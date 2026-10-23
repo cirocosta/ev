@@ -12,8 +12,8 @@ import (
 	"github.com/cirocosta/ev/internal/client"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/server"
-	"github.com/cirocosta/ev/internal/session"
 	"github.com/cirocosta/ev/internal/tool"
+	"github.com/cirocosta/ev/sdk/go/api"
 )
 
 // launchError marks a rejected launch that cannot have created a child.
@@ -132,7 +132,7 @@ func (t *target) child(
 	call tool.Call,
 	request tool.SubagentRequest,
 	child string,
-) (session.Info, error) {
+) (api.SessionInfo, error) {
 	info, err := t.client.Create(ctx, server.CreateRequest{
 		ID:          child,
 		Provider:    request.Provider,
@@ -150,14 +150,14 @@ func (t *target) child(
 	// must not list every session on the destination.
 	infos, listErr := t.client.List(ctx)
 	if listErr != nil {
-		return session.Info{}, listErr
+		return api.SessionInfo{}, listErr
 	}
 	for _, existing := range infos {
 		if existing.ID == child {
 			return existing, nil
 		}
 	}
-	return session.Info{}, err
+	return api.SessionInfo{}, err
 }
 
 // hint tells the model how to wait again on child.

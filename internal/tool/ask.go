@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/sdk/go/presentation"
 )
 
 // AskTool names the tool that asks the reader questions.
@@ -24,7 +25,6 @@ const (
 	maxHintText          = 4000
 	maxOptionTitle       = 100
 	maxOptionDescription = 1000
-	maxReplyText         = 4000
 )
 
 // Asking adds the ask tool, for a session whose reader can answer.
@@ -135,32 +135,7 @@ func checkOption(o event.Option) error {
 // CheckReplies accepts one reply per query whose options exist, are not
 // repeated, and are at most one where the query allows one.
 func CheckReplies(queries []event.Query, replies []event.Reply) error {
-	if len(replies) != len(queries) {
-		return fmt.Errorf("give %d replies, one per question", len(queries))
-	}
-	for i, r := range replies {
-		if err := checkReply(queries[i], r); err != nil {
-			return fmt.Errorf("reply %d: %w", i+1, err)
-		}
-	}
-	return nil
-}
-
-func checkReply(q event.Query, r event.Reply) error {
-	if len(r.Options) > 1 && !q.Multiple {
-		return errors.New("the question allows one option")
-	}
-	if err := checkText("reply text", r.Text, maxReplyText); err != nil {
-		return err
-	}
-	seen := make(map[int]bool)
-	for _, o := range r.Options {
-		if o < 0 || o >= len(q.Options) || seen[o] {
-			return fmt.Errorf("option %d does not exist or repeats", o)
-		}
-		seen[o] = true
-	}
-	return nil
+	return presentation.CheckReplies(queries, replies)
 }
 
 // AnswerText describes the replies to queries in plain words for the

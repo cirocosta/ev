@@ -7,7 +7,7 @@ Each remote server owns its own sessions, credentials, files, and processes.
 ## Session state
 
 A session's event log is its durable source of truth. The fold in
-[`internal/event`](../internal/event) derives conversation and control state.
+[`sdk/go/event`](../sdk/go/event) derives conversation and control state.
 Settings changes, tool calls and results, approvals, questions, goals, and
 workspace provisioning are recorded as events.
 
@@ -45,6 +45,18 @@ Tailscale connects devices belonging to the same user. Explicit HTTP listeners
 use a bearer token. SSH workers use local Unix sockets forwarded by OpenSSH.
 See [remote machines](remote.md) for setup and trust boundaries.
 
+The Go CLI is a separate module in `cli/`. It calls the public Go SDK in
+`sdk/go/`, which owns the HTTP client, wire types, and shared Go event fold.
+Neither module imports the server implementation. The root `cmd/ev` entry point
+links the CLI and server into one executable. Root-owned host hooks provide
+server startup, local dictation, and terminal-local MCP authentication.
+
+The [OpenAPI contract](../api/openapi.yaml) describes the existing HTTP API.
+The [streaming contract](../api/streaming.md) specifies event ordering, cursor
+recovery, and retry behavior. Contract generation runs during development and
+adds no work to request handling. Network handlers currently reject browser
+Origin headers; publishing the contract does not enable browser access.
+
 The viewer folds events into a transcript in `ev-protocol`. The sidebar reads
 session summaries instead of following every journal. Blocking requests and
 streams run outside the UI loop and report results back to it.
@@ -73,9 +85,13 @@ session state.
 
 | Path | Responsibility |
 | --- | --- |
-| `cmd/ev`, `internal/cli` | CLI, configuration, server startup |
-| `internal/server`, `internal/client` | HTTP API and Go client |
-| `internal/event`, `internal/session` | Events, fold, session lifecycle |
+| `cmd/ev`, `internal/host` | Single executable assembly and server construction |
+| `cli`, `cli/internal/term` | Go CLI and terminal presentation |
+| `sdk/go`, `sdk/go/api` | Public HTTP client and wire types |
+| `sdk/go/event`, `sdk/go/message`, `sdk/go/skill` | Shared Go fold, events, and portable metadata |
+| `internal/server`, `internal/session` | HTTP handlers and session lifecycle |
+| `internal/client`, `internal/event` | Internal compatibility aliases for the public SDK |
+| `api`, `internal/apicontract`, `cmd/ev-api` | Generated API contract and development checks |
 | `internal/agent`, `internal/llm`, `internal/claude` | Turns and provider execution |
 | `internal/tool`, `internal/shell` | Agent tools and background processes |
 | `internal/project` | Repository acquisition and workspace ownership |

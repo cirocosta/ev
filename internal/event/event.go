@@ -1,757 +1,543 @@
-// Package event defines the events of a session and the fold that turns a
-// log of them into state. A session is its log: the server and every
-// client apply the same events with the same fold.
+// Package event preserves internal names for the portable session protocol.
+// The single fold is implemented in sdk/go/event.
 package event
 
 import (
-	"errors"
 	"time"
 
-	"github.com/cirocosta/ev/internal/llm"
-	"github.com/cirocosta/ev/internal/skill"
+	portable "github.com/cirocosta/ev/sdk/go/event"
+	llm "github.com/cirocosta/ev/sdk/go/message"
 )
 
-// Persisted event types.
+// Event constants preserve protocol identities and values.
 const (
-	TypeDelete         = "delete"
-	TypeFileEdit       = "file.edit"
-	TypeSession        = "session"
-	TypeInput          = "input"
-	TypeDiscard        = "discard"
-	TypeTurnStart      = "turn.start"
-	TypeMessage        = "message"
-	TypeApproval       = "approval"
-	TypeDecision       = "decision"
-	TypeQuestion       = "question"
-	TypeAnswer         = "answer"
-	TypeTurnEnd        = "turn.end"
-	TypeCompact        = "compact"
-	TypeCompactAttempt = "compact.attempt"
-	TypeClose          = "close"
-	TypeSettings       = "settings"
-	TypeMeta           = "meta"
-	TypeMemory         = "memory"
-	TypeDelegation     = "delegation"
+	TypeArchive           = portable.TypeArchive
+	TypeArchiveReview     = portable.TypeArchiveReview
+	TypeAsideClose        = portable.TypeAsideClose
+	TypeObservation       = portable.TypeObservation
+	TypeCompanionExchange = portable.TypeCompanionExchange
+	TypeCompanionBoundary = portable.TypeCompanionBoundary
+	TypeDiagramRepair     = portable.TypeDiagramRepair
+	TypeDelete            = portable.TypeDelete
+	TypeFileEdit          = portable.TypeFileEdit
+	TypeSession           = portable.TypeSession
+	TypeInput             = portable.TypeInput
+	TypeDiscard           = portable.TypeDiscard
+	TypeTurnStart         = portable.TypeTurnStart
+	TypeMessage           = portable.TypeMessage
+	TypeApproval          = portable.TypeApproval
+	TypeDecision          = portable.TypeDecision
+	TypeQuestion          = portable.TypeQuestion
+	TypeAnswer            = portable.TypeAnswer
+	TypeTurnEnd           = portable.TypeTurnEnd
+	TypeCompact           = portable.TypeCompact
+	TypeCompactAttempt    = portable.TypeCompactAttempt
+	TypeClose             = portable.TypeClose
+	TypeSettings          = portable.TypeSettings
+	TypeMeta              = portable.TypeMeta
+	TypeMemory            = portable.TypeMemory
+	TypeDelegation        = portable.TypeDelegation
+	TypeChildActivity     = portable.TypeChildActivity
+	TypeStatus            = portable.TypeStatus
+	TypeText              = portable.TypeText
+	TypeLive              = portable.TypeLive
+	TypeControl           = portable.TypeControl
+	TypePing              = portable.TypePing
+	Steer                 = portable.Steer
+	Queue                 = portable.Queue
+	Done                  = portable.Done
+	Interrupted           = portable.Interrupted
+	Failed                = portable.Failed
+	FullAccess            = portable.FullAccess
+	Ask                   = portable.Ask
+	MarkRef               = portable.MarkRef
+	MarkFile              = portable.MarkFile
+	TestPass              = portable.TestPass
+	TestFail              = portable.TestFail
+	TestSkip              = portable.TestSkip
+	MaxBefore             = portable.MaxBefore
+	StepPending           = portable.StepPending
+	StepInProgress        = portable.StepInProgress
+	StepDone              = portable.StepDone
+	LabelWorking          = portable.LabelWorking
+	LabelWaiting          = portable.LabelWaiting
+	LabelDone             = portable.LabelDone
+	LabelBlocked          = portable.LabelBlocked
+	ReasonCompaction      = portable.ReasonCompaction
+	TypeGoal              = portable.TypeGoal
+	GoalSet               = portable.GoalSet
+	GoalEdit              = portable.GoalEdit
+	GoalPause             = portable.GoalPause
+	GoalResume            = portable.GoalResume
+	GoalClear             = portable.GoalClear
+	GoalAudit             = portable.GoalAudit
+	GoalWorking           = portable.GoalWorking
+	GoalVerified          = portable.GoalVerified
+	GoalPaused            = portable.GoalPaused
+	GoalCleared           = portable.GoalCleared
+	DefaultGoalBudget     = portable.DefaultGoalBudget
+	MaxGoalBudget         = portable.MaxGoalBudget
+	MaxObjective          = portable.MaxObjective
+	LevelSession          = portable.LevelSession
+	LevelProject          = portable.LevelProject
+	LevelMachine          = portable.LevelMachine
+	ChangeAdd             = portable.ChangeAdd
+	ChangeUpdate          = portable.ChangeUpdate
+	ChangeForget          = portable.ChangeForget
+	ChangeRestore         = portable.ChangeRestore
+	ChangePin             = portable.ChangePin
+	ChangeUnpin           = portable.ChangeUnpin
+	ChangeMove            = portable.ChangeMove
+	ChangeRevert          = portable.ChangeRevert
+	MemoryAdd             = portable.MemoryAdd
+	MemoryUpdate          = portable.MemoryUpdate
+	MemoryForget          = portable.MemoryForget
+	MemorySearch          = portable.MemorySearch
+	MemoryHeader          = portable.MemoryHeader
+	TypePlanning          = portable.TypePlanning
+	CommentDiff           = portable.CommentDiff
+	CommentText           = portable.CommentText
+	CommentPrompt         = portable.CommentPrompt
+	CommentTool           = portable.CommentTool
+	CommentTest           = portable.CommentTest
+	CommentPlan           = portable.CommentPlan
+	CommentQuestion       = portable.CommentQuestion
+	VerdictVerified       = portable.VerdictVerified
+	VerdictNotDone        = portable.VerdictNotDone
+	VerdictUncertain      = portable.VerdictUncertain
+	VerdictChecking       = portable.VerdictChecking
+	VerdictUnavailable    = portable.VerdictUnavailable
+	TypeVoice             = portable.TypeVoice
+	VoiceStart            = portable.VoiceStart
+	VoiceUtterance        = portable.VoiceUtterance
+	VoiceEnd              = portable.VoiceEnd
+	VoiceUser             = portable.VoiceUser
+	VoiceAssistant        = portable.VoiceAssistant
+	VoiceHeader           = portable.VoiceHeader
+	TypeWorkspaceBase     = portable.TypeWorkspaceBase
+	TypeWorkspaceReady    = portable.TypeWorkspaceReady
+	TypeWorkspaceError    = portable.TypeWorkspaceError
 )
 
-// Live-only frame types. They have no sequence number and are never
-// persisted; a client may miss them.
-const (
-	TypeChildActivity = "child.activity"
-	TypeStatus        = "status"
-	TypeText          = "text"
-	TypeLive          = "live"
-	TypeControl       = "control"
-	TypePing          = "ping"
-)
+// Archive records a cleanup intent or a completed keep/remove decision.
+// Force is deliberately not persisted: each destructive retry needs consent.
+type Archive = portable.Archive
 
-// Input delivery modes.
-const (
-	// Steer delivers input to the running turn at its next step.
-	Steer = "steer"
-	// Queue delivers input as a later turn.
-	Queue = "queue"
-)
+// ArchiveReview is the immutable approved archive record.
+type ArchiveReview = portable.ArchiveReview
 
-// Turn end statuses.
-const (
-	Done        = "done"
-	Interrupted = "interrupted"
-	Failed      = "error"
-)
+// Aside captures immutable execution policy and creation identity.
+type Aside = portable.Aside
 
-// Permission modes.
-const (
-	FullAccess = "full-access"
-	Ask        = "ask"
-)
+// CompactAttempt records a compaction request without its input or partial
+// output. Started identifies the compaction operation within Turn. A started
+// record without a finished record has an unknown outcome, including on replay.
+type CompactAttempt = portable.CompactAttempt
 
-// ValidPermissions reports whether p names a permission mode.
-func ValidPermissions(p string) bool {
-	return p == FullAccess || p == Ask
-}
+// Companion is an immutable observer relationship, never a subagent parent.
+type Companion = portable.Companion
+
+// Milestone links a host-owned stable identity to recorded source evidence.
+type Milestone = portable.Milestone
+
+// Observation atomically publishes label, milestone changes and source coverage.
+type Observation = portable.Observation
+
+// CompanionExchange preserves input, visible reply, model usage and pending publication.
+type CompanionExchange = portable.CompanionExchange
+
+// CompanionBoundary resets continuation at an explicit accepted-state grounding.
+type CompanionBoundary = portable.CompanionBoundary
+
+// Delegation records immutable launch intent or a child observation.
+type Delegation = portable.Delegation
+
+// DelegationState is the durable state of one task, not later child turns.
+type DelegationState = portable.DelegationState
+
+// DeleteIntent records irreversible cleanup before removing any resources.
+type DeleteIntent = portable.DeleteIntent
+
+// DiagramRepair binds one correction attempt to an original answer.
+type DiagramRepair = portable.DiagramRepair
 
 // Event is one entry of a session log, or a live frame when Seq is zero.
 // Exactly one payload field is set, matching Type.
-type Event struct {
-	BugReport         *BugReportChange   `json:"bug_report,omitzero"`
-	Review            *ArchiveReview     `json:"review,omitzero"`
-	DiagramRepair     *DiagramRepair     `json:"diagram_repair,omitzero"`
-	Observation       *Observation       `json:"observation,omitzero"`
-	CompanionExchange *CompanionExchange `json:"companion_exchange,omitzero"`
-	CompanionBoundary *CompanionBoundary `json:"companion_boundary,omitzero"`
-	Archive           *Archive           `json:"archive,omitzero"`
-	Delete            *DeleteIntent      `json:"delete,omitzero"`
-	Delegation        *Delegation        `json:"delegation,omitzero"`
-	Seq               uint64             `json:"seq,omitzero"`
-	Time              time.Time          `json:"time"`
-	Type              string             `json:"type"`
-
-	FileEdit       *FileEdit       `json:"file_edit,omitzero"`
-	Session        *Session        `json:"session,omitzero"`
-	Input          *Input          `json:"input,omitzero"`
-	Discard        *Discard        `json:"discard,omitzero"`
-	TurnStart      *TurnStart      `json:"turn_start,omitzero"`
-	Message        *Message        `json:"message,omitzero"`
-	Approval       *Approval       `json:"approval,omitzero"`
-	Decision       *Decision       `json:"decision,omitzero"`
-	Question       *Question       `json:"question,omitzero"`
-	Answer         *Answer         `json:"answer,omitzero"`
-	TurnEnd        *TurnEnd        `json:"turn_end,omitzero"`
-	Compact        *Compact        `json:"compact,omitzero"`
-	CompactAttempt *CompactAttempt `json:"compact_attempt,omitzero"`
-	Settings       *Change         `json:"settings,omitzero"`
-	Planning       *PlanningChange `json:"planning,omitzero"`
-	Goal           *GoalChange     `json:"goal,omitzero"`
-	Meta           *MetaChange     `json:"meta,omitzero"`
-	Memory         *Version        `json:"memory,omitzero"`
-	Voice          *Voice          `json:"voice,omitzero"`
-
-	WorkspaceBase  *WorkspaceBase  `json:"workspace_base,omitzero"`
-	WorkspaceReady *WorkspaceReady `json:"workspace_ready,omitzero"`
-	WorkspaceError *WorkspaceError `json:"workspace_error,omitzero"`
-
-	ChildActivity *ChildActivity `json:"child_activity,omitzero"`
-	Status        *Status        `json:"status,omitzero"`
-	Text          *Text          `json:"text,omitzero"`
-	Live          *Live          `json:"live,omitzero"`
-	Control       *Control       `json:"control,omitzero"`
-}
+type Event = portable.Event
 
 // Change switches the provider, the model, or the reasoning effort of a
 // session from its next turn on; an empty field keeps its value.
-type Change struct {
-	Provider string `json:"provider,omitzero"`
-	Model    string `json:"model,omitzero"`
-	Effort   string `json:"effort,omitzero"`
-}
+type Change = portable.Change
 
 // MetaChange is a person's edit of what names a session: its title and
 // its description. A nil field keeps its value, and an empty one clears
 // it, so that the label routine's shows again. Client is the client that
 // made the edit.
-type MetaChange struct {
-	Title       *string `json:"title,omitzero"`
-	Description *string `json:"description,omitzero"`
-	Client      string  `json:"client,omitzero"`
-}
+type MetaChange = portable.MetaChange
 
 // Meta is what people set of a session; it wins over what the label
 // routine writes. A nil field was never set or was cleared.
-type Meta struct {
-	Title       *Edited `json:"title,omitzero"`
-	Description *Edited `json:"description,omitzero"`
-}
+type Meta = portable.Meta
 
 // Edited is text a person set, the client that set it, and when.
-type Edited struct {
-	Text   string    `json:"text"`
-	Client string    `json:"client,omitzero"`
-	Time   time.Time `json:"time"`
-}
+type Edited = portable.Edited
 
 // Session starts a log.
-type Session struct {
-	Aside     *Aside     `json:"aside,omitzero"`
-	Companion *Companion `json:"companion,omitzero"`
-	General   bool       `json:"general,omitzero"`
-	Fork      *Fork      `json:"fork,omitzero"`
-	ID        string     `json:"id"`
-	Cwd       string     `json:"cwd"`
-	// CacheKey inherits a fork's prefix routing; empty uses this session's ID.
-	CacheKey string `json:"cache_key,omitzero"`
-	// Workspace makes this an inert managed intent until workspace_ready.
-	Workspace *WorkspaceIntent `json:"workspace,omitzero"`
-	// Discovery carries the validated owned boundary for cwd children and /new.
-	Discovery *DiscoveryContext `json:"discovery,omitzero"`
-	// Instructions are the project instructions read when the session
-	// started, so that a resumed session sees the same ones.
-	Instructions string   `json:"instructions,omitzero"`
-	Settings     Settings `json:"settings"`
-	// Skills is the catalog discovered when the session started.
-	Skills []skill.Skill `json:"skills,omitzero"`
-	// Parent links a subagent's session to the session that started it.
-	Parent *Parent `json:"parent,omitzero"`
-	// Routine marks a session that a routine of the user started.
-	Routine *RoutineRun `json:"routine,omitzero"`
-}
+type Session = portable.Session
 
 // RoutineRun links a session to the routine that started it.
-type RoutineRun struct {
-	ID     string          `json:"id"`
-	Name   string          `json:"name"`
-	Source *WorkflowSource `json:"source,omitzero"`
-	// input makes a committed dispatch recoverable before its first submission.
-	Input *Input `json:"input,omitzero"`
-}
+type RoutineRun = portable.RoutineRun
 
 // Parent links a child session to the session and tool call that started
 // it.
-type Parent struct {
-	// Session is the parent's session id.
-	Session string `json:"session"`
-	// Machine is the parent's tailnet machine, empty when unknown.
-	Machine string `json:"machine,omitzero"`
-	// Call is the id of the parent's tool call.
-	Call string `json:"call"`
-}
-
-// Check accepts a nil parent, or one with a session id and a call id.
-func (p *Parent) Check() error {
-	if p != nil && (!ValidID(p.Session) || p.Call == "") {
-		return errors.New(
-			"a parent needs a session id of 32 lowercase hex characters and a call id",
-		)
-	}
-	return nil
-}
+type Parent = portable.Parent
 
 // Settings selects who runs the turns, the model, and how tools are
 // approved. Provider names what runs the turns: empty is codex, ev's own
 // loop with a Codex model; others, such as claude, are listed by the
 // server. Model is a model of that provider.
-type Settings struct {
-	Provider    string `json:"provider,omitzero"`
-	Model       string `json:"model"`
-	Effort      string `json:"effort,omitzero"`
-	Permissions string `json:"permissions"`
-}
+type Settings = portable.Settings
 
 // Input is text a client submitted. ID is chosen by the client, so that a
 // retried submission is recognized. Input that carries a review has the
 // review's text, which the server writes, and so has input that a voice
 // conversation delegated. Attachments are images the client uploaded to
 // the session first; the server fills all but their names.
-type Input struct {
-	Resume      string           `json:"resume,omitzero"`
-	ID          string           `json:"id"`
-	Text        string           `json:"text"`
-	Mode        string           `json:"mode"`
-	Review      *Review          `json:"review,omitzero"`
-	Voice       *VoiceInput      `json:"voice,omitzero"`
-	Attachments []llm.Attachment `json:"attachments,omitzero"`
-}
+type Input = portable.Input
 
 // Discard drops queued input that will not run.
-type Discard struct {
-	Input  string `json:"input"`
-	Reason string `json:"reason"`
-}
+type Discard = portable.Discard
 
 // TurnStart opens a turn.
-type TurnStart struct {
-	ID string `json:"id"`
-}
+type TurnStart = portable.TurnStart
 
 // MCPCall identifies an advertised remote operation for event consumers only.
-type MCPCall struct {
-	Server string `json:"server"`
-	Tool   string `json:"tool"`
-}
+type MCPCall = portable.MCPCall
 
 // Message is one conversation message. A user message names the input it
 // delivered. A tool message reports whether the tool failed, and may carry
 // facts about what the call did. Call and Run time the model call of an
 // assistant message and the run of a tool call; older logs have neither.
-type Message struct {
-	Delegation string `json:"delegation,omitzero"`
-	llm.Message
-	MCPCalls    map[string]MCPCall `json:"mcp_calls,omitzero"`
-	Input       string             `json:"input,omitzero"`
-	Failed      bool               `json:"failed,omitzero"`
-	Interrupted bool               `json:"interrupted,omitzero"`
-	// Skipped marks a call closed before it ran, because new input arrived.
-	Skipped bool       `json:"skipped,omitzero"`
-	Facts   *Facts     `json:"facts,omitzero"`
-	Call    *ModelCall `json:"call,omitzero"`
-	Run     *Run       `json:"run,omitzero"`
-	// Marks are the refs and file links of an answer, for clients to
-	// draw; set only when the server's annotations are on.
-	Marks []Mark `json:"marks,omitzero"`
-	// Memory marks a user message that ev wrote to show the model what
-	// it remembers; the message's text starts with MemoryHeader.
-	Memory *Recall `json:"memory,omitzero"`
-	// Skill marks instructions ev loaded for an explicit skill mention.
-	Skill string `json:"skill,omitzero"`
-	// Planning marks built-in guidance, not a message from the user.
-	Planning bool `json:"planning,omitzero"`
-	// Voice marks a user message that ev wrote with what was said in a
-	// voice conversation that ended; its text starts with VoiceHeader.
-	Voice bool `json:"voice,omitzero"`
-}
-
-// Mark kinds. An ev: link of another kind is recorded as invalid, so that
-// clients count ev: links the same way.
-const (
-	MarkRef  = "ref"
-	MarkFile = "file"
-)
+type Message = portable.Message
 
 // Mark is one link of an assistant message that clients draw: a claim
 // linked to a tool result of the session, [words](ev:ref/sh3), or a file,
 // [parse.go:12](parse.go#L12). Src spans the whole link and Text its
 // words, as UTF-8 byte offsets into the message text, which keeps what
 // the model wrote. The model never sees marks; older logs have none.
-type Mark struct {
-	Kind string `json:"kind"`
-	Src  [2]int `json:"src"`
-	Text [2]int `json:"text"`
-	// Ref is the shell id a ref names, and Calls the tool calls it
-	// resolved to: the run, then its later polls.
-	Ref   string   `json:"ref,omitzero"`
-	Calls []string `json:"calls,omitzero"`
-	// Path is a file link's path, relative to the session directory, with
-	// the lines its fragment names (#L12 or #L12-L20).
-	Path    string `json:"path,omitzero"`
-	Line    int    `json:"line,omitzero"`
-	EndLine int    `json:"end_line,omitzero"`
-	// Invalid says why a link is drawn as plain words.
-	Invalid string `json:"invalid,omitzero"`
-}
+type Mark = portable.Mark
 
 // ModelCall describes one model call, for clients to show; the model
 // never sees it.
-type ModelCall struct {
-	Start      time.Time `json:"start"`
-	DurationMS int64     `json:"duration_ms"`
-	// FirstOutputMS is the time to the first streamed output, zero when
-	// none was streamed.
-	FirstOutputMS int64 `json:"first_output_ms,omitzero"`
-	// Retries counts requests after the first; RetryWaitMS is the time
-	// spent waiting between them.
-	Retries     int       `json:"retries,omitzero"`
-	RetryWaitMS int64     `json:"retry_wait_ms,omitzero"`
-	Usage       llm.Usage `json:"usage"`
-}
-
-// NewModelCall describes a call that started at start and ended now.
-func NewModelCall(start time.Time, response llm.Response) *ModelCall {
-	return &ModelCall{
-		Start:         start,
-		DurationMS:    time.Since(start).Milliseconds(),
-		FirstOutputMS: response.Stats.FirstOutput.Milliseconds(),
-		Retries:       response.Stats.Retries,
-		RetryWaitMS:   response.Stats.RetryWait.Milliseconds(),
-		Usage:         response.Usage,
-	}
-}
+type ModelCall = portable.ModelCall
 
 // Run describes when a tool ran: after its approval and after the calls
 // before it, so a start later than the call's message is time it waited.
-type Run struct {
-	Start      time.Time `json:"start"`
-	DurationMS int64     `json:"duration_ms"`
-}
+type Run = portable.Run
 
 // Facts describe what a tool call did, for clients to show; the model
 // never sees them. A call sets at most one field, except that a shell
 // run may add Tests and a file change adds Diff; older logs have none.
-type Facts struct {
-	Shell    *ShellFacts    `json:"shell,omitzero"`
-	Tests    *TestFacts     `json:"tests,omitzero"`
-	Edit     *EditFacts     `json:"edit,omitzero"`
-	Diff     *DiffFacts     `json:"diff,omitzero"`
-	Read     *ReadFacts     `json:"read,omitzero"`
-	Search   *SearchFacts   `json:"search,omitzero"`
-	Subagent *SubagentFacts `json:"subagent,omitzero"`
-	Plan     *Plan          `json:"plan,omitzero"`
-	Memory   *MemoryFacts   `json:"memory,omitzero"`
-}
+type Facts = portable.Facts
 
 // ShellFacts describe one observation of a shell process.
-type ShellFacts struct {
-	// ID names the process, as the shell tool's poll and stop take it.
-	ID string `json:"id"`
-	// ExitCode is nil while the process runs.
-	ExitCode *int `json:"exit_code,omitzero"`
-	// DurationMS is how long the process ran, or has run so far.
-	DurationMS int64 `json:"duration_ms"`
-	// Background is set when the process still ran after the call.
-	Background  bool `json:"background,omitzero"`
-	OutputBytes int  `json:"output_bytes"`
-	OutputLines int  `json:"output_lines"`
-	// Truncated is set when output was dropped before the model saw it.
-	Truncated bool `json:"truncated,omitzero"`
-}
+type ShellFacts = portable.ShellFacts
 
 // TestFacts describe a test run that a shell command reported: the cases
 // of each file (or package) and the totals.
-type TestFacts struct {
-	// Runner is go, cargo, pytest, jest, or vitest.
-	Runner string     `json:"runner"`
-	Files  []TestFile `json:"files"`
-	Totals TestTotals `json:"totals"`
-}
+type TestFacts = portable.TestFacts
 
 // TestFile is one file, package, or test binary of a run. Tests counts
 // its cases; the runner may report the count without listing them.
-type TestFile struct {
-	File  string     `json:"file"`
-	Tests int        `json:"tests"`
-	Cases []TestCase `json:"cases,omitzero"`
-}
+type TestFile = portable.TestFile
 
 // TestCase is one test; Status is TestPass, TestFail, or TestSkip.
 // Message and Location say why a case failed or was skipped.
-type TestCase struct {
-	Name       string `json:"name"`
-	Status     string `json:"status"`
-	DurationMS int64  `json:"duration_ms,omitzero"`
-	Message    string `json:"message,omitzero"`
-	Location   string `json:"location,omitzero"`
-}
-
-// Test case statuses.
-const (
-	TestPass = "pass"
-	TestFail = "fail"
-	TestSkip = "skip"
-)
+type TestCase = portable.TestCase
 
 // TestTotals count the cases of a run.
-type TestTotals struct {
-	Tests   int `json:"tests"`
-	Passed  int `json:"passed"`
-	Failed  int `json:"failed"`
-	Skipped int `json:"skipped"`
-}
+type TestTotals = portable.TestTotals
 
 // EditFacts describe a file that edit_file or write_file changed. The
 // hashes name the file's content before and after the change, so that a
 // change made elsewhere in between shows; Before is the content before
 // the session first changed the file, when it was text of at most
 // MaxBefore bytes.
-type EditFacts struct {
-	Path       string `json:"path"`
-	Added      int    `json:"added"`
-	Removed    int    `json:"removed"`
-	Created    bool   `json:"created,omitzero"`
-	BeforeHash string `json:"before_hash,omitzero"`
-	AfterHash  string `json:"after_hash,omitzero"`
-	Before     string `json:"before,omitzero"`
-}
-
-// MaxBefore bounds the first version of a file that a log keeps.
-const MaxBefore = 256 << 10
+type EditFacts = portable.EditFacts
 
 // FileChange is how a session changed one file, from before its first
 // change to what the file holds now: Net, its diff, when the first
 // version is known and the file is text, and Note, what a reader should
 // know, such as a change made outside the session.
-type FileChange struct {
-	HumanEdits int        `json:"human_edits,omitzero"`
-	Path       string     `json:"path"`
-	Edits      int        `json:"edits"`
-	Created    bool       `json:"created,omitzero"`
-	Added      int        `json:"added"`
-	Removed    int        `json:"removed"`
-	Net        *DiffFacts `json:"net,omitzero"`
-	Note       string     `json:"note,omitzero"`
-}
+type FileChange = portable.FileChange
 
 // DiffFacts describe how a file changed, as unified hunks numbered as the
 // lines of the file before and after the change.
-type DiffFacts struct {
-	Path  string `json:"path"`
-	Hunks []Hunk `json:"hunks"`
-	// More counts the lines of the hunks left out past the size limit.
-	More int `json:"more,omitzero"`
-}
+type DiffFacts = portable.DiffFacts
 
 // Hunk is one changed region of a file with up to three lines of context
 // around it. A range starts at its first line, from 1; an empty range
 // starts at the line before it. Lines keep the hunk's first lines when
 // the diff was cut.
-type Hunk struct {
-	OldStart int `json:"old_start"`
-	OldLines int `json:"old_lines"`
-	NewStart int `json:"new_start"`
-	NewLines int `json:"new_lines"`
-	// Section is the nearest line above the hunk that starts at the
-	// margin, often the signature of the function that holds it.
-	Section string `json:"section,omitzero"`
-	// Lines start with ' ' for context, '-' when removed, or '+' when
-	// added, and have no newline.
-	Lines []string `json:"lines"`
-}
+type Hunk = portable.Hunk
 
 // ReadFacts describe the lines read_file returned, numbered from 1; End
 // is zero when the range starts past the end of the file.
-type ReadFacts struct {
-	Path  string `json:"path"`
-	Start int    `json:"start"`
-	End   int    `json:"end"`
-	Total int    `json:"total"`
-}
+type ReadFacts = portable.ReadFacts
 
 // SearchFacts describe the results of glob_files or grep_files.
-type SearchFacts struct {
-	Matches int `json:"matches"`
-	Files   int `json:"files"`
-	// Limited is set when the search stopped at its limit.
-	Limited bool `json:"limited,omitzero"`
-}
+type SearchFacts = portable.SearchFacts
 
 // SubagentFacts describe the child session of a subagent call. Status is
 // the child's turn status, empty when the call ended before it was known.
-type SubagentFacts struct {
-	Child   string `json:"child"`
-	Machine string `json:"machine,omitzero"`
-	Status  string `json:"status,omitzero"`
-}
+type SubagentFacts = portable.SubagentFacts
 
 // Plan is the work a session set out to do, as its last plan call wrote
 // it: a short title, what done looks like, and the steps in order.
-type Plan struct {
-	Title string `json:"title"`
-	Goal  string `json:"goal,omitzero"`
-	Steps []Step `json:"steps"`
-}
+type Plan = portable.Plan
 
 // Step is one step of a plan; Status is StepPending, StepInProgress, or
 // StepDone.
-type Step struct {
-	Text   string `json:"text"`
-	Status string `json:"status"`
-}
-
-// Step statuses.
-const (
-	StepPending    = "pending"
-	StepInProgress = "in_progress"
-	StepDone       = "done"
-)
-
-// Progress counts the done steps of p and names the step in progress, or
-// else the first pending one.
-func (p *Plan) Progress() (done, total int, current string) {
-	for _, step := range p.Steps {
-		switch {
-		case step.Status == StepDone:
-			done++
-		case step.Status == StepInProgress:
-			current = step.Text
-		case current == "":
-			current = step.Text
-		}
-	}
-	return done, len(p.Steps), current
-}
+type Step = portable.Step
 
 // Label describes a session in a few words, written by a routine that
 // reads its log: a title, what the session is for, what happened so far,
 // and what is left. People may replace the title and the description
 // (see Meta), never the summary.
-type Label struct {
-	Timeline []Milestone `json:"timeline,omitzero"`
-	Through  uint64      `json:"through,omitzero"`
-	Title    string      `json:"title"`
-	// Description says what the session is for, in a sentence or two.
-	Description string `json:"description,omitzero"`
-	Summary     string `json:"summary"`
-	// briefing previews the latest meaningful result and remaining work.
-	Briefing string `json:"briefing,omitzero"`
-	// State is one of LabelWorking, LabelWaiting, LabelDone, LabelBlocked.
-	State string `json:"state"`
-	// Next says what is left to do, empty when nothing is.
-	Next string `json:"next,omitzero"`
-}
-
-// Label states.
-const (
-	LabelWorking = "working"
-	LabelWaiting = "waiting"
-	LabelDone    = "done"
-	LabelBlocked = "blocked"
-)
+type Label = portable.Label
 
 // Approval asks for a decision on one tool call.
-type Approval struct {
-	Delegation string `json:"delegation,omitzero"`
-	ID         string `json:"id"`
-	CallID     string `json:"call_id"`
-	Tool       string `json:"tool"`
-	Effect     string `json:"effect"`
-}
+type Approval = portable.Approval
 
 // Decision answers an approval.
-type Decision struct {
-	Approval string `json:"approval"`
-	Approved bool   `json:"approved"`
-	Reason   string `json:"reason,omitzero"`
-}
+type Decision = portable.Decision
 
 // Question asks the reader one to four questions on behalf of an ask
 // tool call; the turn waits for an answer.
-type Question struct {
-	ID        string  `json:"id"`
-	CallID    string  `json:"call_id"`
-	Questions []Query `json:"questions"`
-}
+type Question = portable.Question
 
 // Query is one question with the options the model offers. The reader
 // may always answer in their own words.
-type Query struct {
-	Question string   `json:"question"`
-	Hint     string   `json:"hint,omitzero"`
-	Options  []Option `json:"options"`
-	// Multiple allows more than one option.
-	Multiple bool `json:"multiple,omitzero"`
-}
+type Query = portable.Query
 
 // Option is one answer the model offers.
-type Option struct {
-	Title       string `json:"title"`
-	Description string `json:"description,omitzero"`
-	// Recommended marks the model's explicit suggestion; it never
-	// preselects an answer.
-	Recommended bool `json:"recommended,omitzero"`
-}
+type Option = portable.Option
 
 // Answer answers a question. Answers holds one reply per query; an answer
 // without replies withdraws the question and gives the reason.
-type Answer struct {
-	Question string  `json:"question"`
-	Answers  []Reply `json:"answers,omitzero"`
-	Reason   string  `json:"reason,omitzero"`
-}
+type Answer = portable.Answer
 
 // Reply answers one query with the indexes of the chosen options and
 // free text, either of which may be empty.
-type Reply struct {
-	Options []int  `json:"options,omitzero"`
-	Text    string `json:"text,omitzero"`
-}
+type Reply = portable.Reply
 
 // TurnEndReason identifies a terminal failure that needs specific recovery.
-type TurnEndReason string
-
-// ReasonCompaction marks failed compaction with preserved history.
-const ReasonCompaction TurnEndReason = "compaction"
+type TurnEndReason = portable.TurnEndReason
 
 // TurnEnd closes a turn.
-type TurnEnd struct {
-	Reason TurnEndReason `json:"reason,omitzero"`
-	ID     string        `json:"id"`
-	Status string        `json:"status"`
-	Error  string        `json:"error,omitzero"`
-	Usage  llm.Usage     `json:"usage"`
-}
+type TurnEnd = portable.TurnEnd
 
 // Compact replaces the messages before Start with Summary or Replay in the model's
 // context. The messages stay in the log. Call covers the compaction operation,
 // including all attempts, reported usage, and backoffs. Token counts estimate
 // context before and after; older logs have none of these diagnostics.
-type Compact struct {
-	Replay       *llm.Replay `json:"replay,omitzero"`
-	Summary      string      `json:"summary"`
-	Start        int         `json:"start"`
-	Call         *ModelCall  `json:"call,omitzero"`
-	BeforeTokens int         `json:"before_tokens,omitzero"`
-	AfterTokens  int         `json:"after_tokens,omitzero"`
-}
+type Compact = portable.Compact
 
 // CompactionProgress describes one transition of the compaction request.
-type CompactionProgress struct {
-	Implementation string    `json:"implementation,omitzero"`
-	Turn           string    `json:"turn"`
-	Started        time.Time `json:"started"`
-	Attempt        int       `json:"attempt"`
-	Phase          string    `json:"phase"`
-	RetryAt        time.Time `json:"retry_at,omitzero"`
-	Error          string    `json:"error,omitzero"`
-}
+type CompactionProgress = portable.CompactionProgress
 
 // Status describes what a running turn is doing.
-type Status struct {
-	Compaction *CompactionProgress `json:"compaction,omitzero"`
-	Activity   string              `json:"activity"`
-}
+type Status = portable.Status
 
 // Text continues the text that the model streams in turn Turn: Delta
 // starts at byte Offset of the text of the current model call. The
 // assistant message, or the end of the turn, replaces the streamed text.
-type Text struct {
-	Turn   string `json:"turn"`
-	Offset int    `json:"offset"`
-	Delta  string `json:"delta"`
-}
+type Text = portable.Text
 
 // Live ends the replay of an attach and carries the in-memory state that
 // no persisted event holds. Text is what the current model call streamed
 // so far.
-type Live struct {
-	Status     Status `json:"status"`
-	Controller string `json:"controller,omitzero"`
-	Text       string `json:"text,omitzero"`
-}
+type Live = portable.Live
 
 // Streamed is the text a client has of the model call that streams: Live
 // starts it, Text frames extend it, and the assistant message or the end
 // of the turn clears it. Gap is set when a frame was missed; the text then
 // stays as it was until it clears.
-type Streamed struct {
-	Text string
-	Gap  bool
-}
-
-// Apply folds e into the streamed text and reports whether the text
-// changed.
-func (s *Streamed) Apply(e Event) bool {
-	switch e.Type {
-	case TypeText:
-		return s.extend(e.Text)
-	case TypeLive:
-		changed := s.Text != e.Live.Text
-		*s = Streamed{Text: e.Live.Text}
-		return changed
-	case TypeTurnStart, TypeTurnEnd:
-		return s.clear()
-	case TypeMessage:
-		if e.Message.Role == llm.Assistant {
-			return s.clear()
-		}
-	}
-	return false
-}
-
-func (s *Streamed) clear() bool {
-	changed := s.Text != ""
-	*s = Streamed{}
-	return changed
-}
-
-// extend appends the part of t the text lacks; an overlap, as after an
-// attach whose live text was ahead of the frames, is skipped.
-func (s *Streamed) extend(t *Text) bool {
-	end := t.Offset + len(t.Delta)
-	switch {
-	case s.Gap || end <= len(s.Text):
-		return false
-	case t.Offset > len(s.Text):
-		s.Gap = true
-		return false
-	}
-	s.Text += t.Delta[len(s.Text)-t.Offset:]
-	return true
-}
+type Streamed = portable.Streamed
 
 // Control names the client that controls the session.
-type Control struct {
-	Client string `json:"client"`
-}
+type Control = portable.Control
 
 // ChildActivity is a bounded, live-only completion summary, never tool output.
-type ChildActivity struct {
-	Child   string `json:"child"`
-	Machine string `json:"machine"`
-	Tool    string `json:"tool"`
-	Hint    string `json:"hint,omitzero"`
-	Failed  bool   `json:"failed,omitzero"`
-}
+type ChildActivity = portable.ChildActivity
 
 // FileEdit records an explicit human save, independently of agent turns.
-type FileEdit struct {
-	Client string    `json:"client"`
-	Edit   EditFacts `json:"edit"`
+type FileEdit = portable.FileEdit
+
+// Fork records the immutable source boundary of an independent conversation.
+type Fork = portable.Fork
+
+// GoalChange is the payload of a goal event.
+type GoalChange = portable.GoalChange
+
+// GoalState is the session's goal as the fold keeps it.
+type GoalState = portable.GoalState
+
+// Fact is one remembered fact: one or two sentences at a level. Scope is
+// the session id of a session fact and the project key of a project
+// fact; a machine fact has none. A forgotten fact is a tombstone that
+// keeps its text, so that forgetting can be undone.
+type Fact = portable.Fact
+
+// FactSource says who wrote a fact or a change: a model's tool call in
+// a session turn, a person through a client, or a routine.
+type FactSource = portable.FactSource
+
+// Version is a fact as one change left it, with the change, who made
+// it, and why. A fact is its newest version.
+type Version = portable.Version
+
+// MemoryFacts describe a memory tool call: the facts it wrote, as they
+// are now, or the facts a search found.
+type MemoryFacts = portable.MemoryFacts
+
+// Recall is what a memory message shows the model: facts it had not
+// seen or that changed since it saw them, the ids of facts forgotten
+// since, and how many more facts it could search.
+type Recall = portable.Recall
+
+// PlanningChange is a controller's explicit mode selection.
+type PlanningChange = portable.PlanningChange
+
+// PlanningState retains the ordinary draft path even after leaving the mode.
+type PlanningState = portable.PlanningState
+
+// Review is a reader's comments on parts of a session, sent as one input:
+// a summary and the comments, each at the part it is about.
+type Review = portable.Review
+
+// Comment is one comment of a review. Kind says what it is about, Anchor
+// is where a client shows it, Location and Quote say it for the model,
+// and Suggestion is the text that should replace the quoted lines of a
+// diff, when the reader wrote one.
+type Comment = portable.Comment
+
+// State is the fold of a session log. Its zero value is ready for the
+// first event.
+type State = portable.State
+
+// Verdict is what Jev, an independent completion auditor, decided about
+// one turn that ended claiming its work done: whether the transcript
+// shows the asked work complete. A routine writes verdicts; the log never
+// holds them.
+type Verdict = portable.Verdict
+
+// VerdictEvidence summarizes the transcript an audit sent: the objective
+// it judged, how many messages and tool results it read, and whether
+// some were left out or clipped.
+type VerdictEvidence = portable.VerdictEvidence
+
+// VerdictUsage counts the tokens of one audit.
+type VerdictUsage = portable.VerdictUsage
+
+// Voice is the payload of a voice event. By is the client that started
+// the attachment; the server writes it.
+type Voice = portable.Voice
+
+// VoiceInput marks input that a voice conversation delegated: Request is
+// the voice model's delegation id, Human the person's transcript, which
+// is the intent, and Revision counts corrections of the same request.
+type VoiceInput = portable.VoiceInput
+
+// WorkflowSource is the observed source version that caused a run.
+type WorkflowSource = portable.WorkflowSource
+
+// WorkspaceIntent is the immutable target recorded before Git side effects.
+// RequestHash fingerprints raw request presence/values, not current defaults
+// or environment secrets. EndpointHash identifies the full validated endpoint.
+type WorkspaceIntent = portable.WorkspaceIntent
+
+// WorkspaceBase pins source and recipe before materialization.
+type WorkspaceBase = portable.WorkspaceBase
+
+// WorkspaceReady confirms the original binding and captures discovery before
+// the runtime is published. A later resume never rediscovers these inputs.
+type WorkspaceReady = portable.WorkspaceReady
+
+// WorkspaceError is a safe, phase-specific failure, not raw Git output.
+// It preserves the selected commit; a matching creation retry may continue.
+type WorkspaceError = portable.WorkspaceError
+
+// WorkspaceState is derived only by the session fold. The initial intent stays
+// in Session.Workspace; a provisioning error never implies resource deletion.
+type WorkspaceState = portable.WorkspaceState
+
+// DiscoveryContext identifies an owned workspace without provisioning another.
+// Only the executing manager may resolve it from its recorded owner binding.
+type DiscoveryContext = portable.DiscoveryContext
+
+// CompanionID gives every root one independent provider/cache identity.
+func CompanionID(root string) string { return portable.CompanionID(root) }
+
+// ObservationSource excludes observer and operational events from eligibility.
+func ObservationSource(e Event) bool { return portable.ObservationSource(e) }
+
+// CheckObservationLabel bounds generated content and rejects model-owned projection fields.
+func CheckObservationLabel(l Label) error { return portable.CheckObservationLabel(l) }
+
+// DiagramTarget hashes the complete original assistant text.
+func DiagramTarget(text string) string { return portable.DiagramTarget(text) }
+
+// ValidPermissions reports whether p names a permission mode.
+func ValidPermissions(p string) bool { return portable.ValidPermissions(p) }
+
+// NewModelCall describes a call that started at start and ended now.
+func NewModelCall(start time.Time, response llm.Response) *ModelCall {
+	return portable.NewModelCall(start, response)
 }
+
+// ForkEvents copies an exact inclusive message prefix and makes it idle.
+// No payload in the returned log aliases the source.
+func ForkEvents(source []Event, target string, seq uint64) ([]Event, error) {
+	return portable.ForkEvents(source, target, seq)
+}
+
+// CheckGoal accepts a change a client may ask for.
+func CheckGoal(c GoalChange) error { return portable.CheckGoal(c) }
+
+// FoldGoal is the goal that the goal events of a log leave, nil when
+// none was set; events of other types do not change it.
+func FoldGoal(events []Event) *GoalState { return portable.FoldGoal(events) }
+
+// NewID returns a random id for a session, an input, a turn, or an
+// approval: 32 lowercase hex characters.
+func NewID() string { return portable.NewID() }
+
+// ValidID reports whether id has the form NewID returns.
+func ValidID(id string) bool { return portable.ValidID(id) }
+
+// ChildID returns the id of the session that the parent's tool call starts,
+// so that a retried call finds the same child.
+func ChildID(parent, call string) string { return portable.ChildID(parent, call) }
+
+// TaskInputID returns the id of the task input submitted to a child, so
+// that a retried submission is accepted once.
+func TaskInputID(child string) string { return portable.TaskInputID(child) }
+
+// Short returns the prefix of a session id that people see.
+func Short(id string) string { return portable.Short(id) }
+
+// ValidLevel reports whether level names a memory level.
+func ValidLevel(level string) bool { return portable.ValidLevel(level) }
+
+// IsMemory reports whether text is the text of a memory message.
+func IsMemory(text string) bool { return portable.IsMemory(text) }
+
+// Known reports whether this fold understands events of type t.
+func Known(t string) bool { return portable.Known(t) }
+
+// Title returns a one-line title of at most 80 characters for text.
+func Title(text string) string { return portable.Title(text) }
+
+// DelegationText attributes child data explicitly in model context.
+func DelegationText(d DelegationState) string { return portable.DelegationText(d) }

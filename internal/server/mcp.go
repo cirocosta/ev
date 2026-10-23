@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cirocosta/ev/internal/mcp"
+	"github.com/cirocosta/ev/sdk/go/api"
 )
 
 // MCPList is a redacted configuration catalog, optionally with explicit probe results.
@@ -24,13 +25,7 @@ type MCPList struct {
 }
 
 // MCPMutation changes profile configuration or exact-fingerprint project trust.
-type MCPMutation struct {
-	File        string      `json:"file,omitempty"`
-	Action      string      `json:"action"`
-	Name        string      `json:"name"`
-	Server      *mcp.Server `json:"server,omitempty"`
-	Fingerprint string      `json:"fingerprint,omitempty"`
-}
+type MCPMutation = api.MCPMutation
 
 func (h *handler) mcpRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/mcp", h.listMCP)
