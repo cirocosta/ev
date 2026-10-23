@@ -72,7 +72,7 @@ func TestAssignmentValidation(t *testing.T) {
 
 func TestCredentialDestinationBinding(t *testing.T) {
 	s := store(t)
-	if err := s.SetAuth("custom", "key", "private"); err != nil {
+	if err := s.SetAuth(providerRevision(t, s), "custom", "key", "private"); err != nil {
 		t.Fatal(err)
 	}
 	c, _ := s.Config()
@@ -135,7 +135,7 @@ func TestLegacyJevKeyOnlyBeforeSave(t *testing.T) {
 
 func TestRemovedIDReusedWithDifferentAdapter(t *testing.T) {
 	s := store(t)
-	if err := s.SetAuth("custom", "key", "private"); err != nil {
+	if err := s.SetAuth(providerRevision(t, s), "custom", "key", "private"); err != nil {
 		t.Fatal(err)
 	}
 	snap, _ := s.Read()

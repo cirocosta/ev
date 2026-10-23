@@ -61,15 +61,28 @@ func readAuth(path string) (authRecord, error) {
 }
 
 // SetAuth selects private credentials without modifying external logins.
-func (s *Store) SetAuth(id, source, key string) error {
+func (s *Store) SetAuth(revision, id, source, key string) error {
 	lock, err := s.lock()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = lock.Close() }()
-	c, err := s.connection(id)
+	config, current, err := s.load()
 	if err != nil {
 		return err
+	}
+	if revision != current {
+		return ErrConflict
+	}
+	var c Connection
+	for _, conn := range config.Connections {
+		if conn.ID == id {
+			c = conn
+			break
+		}
+	}
+	if c.ID == "" {
+		return errors.New("unknown provider connection")
 	}
 	record, err := selectAuth(c.Adapter, source, key)
 	if err != nil {

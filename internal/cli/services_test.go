@@ -109,7 +109,7 @@ func TestBackgroundUsesAssignedTextProvider(t *testing.T) {
 		c.Defaults.Background.Connection = "cheap"
 		c.Defaults.Background.Model = "flash"
 	})
-	if err := s.SetAuth("cheap", "key", "fixture"); err != nil {
+	if err := s.SetAuth(providerRevision(t, s), "cheap", "key", "fixture"); err != nil {
 		t.Fatal(err)
 	}
 	work, err := a.serviceDefaults(s)
@@ -160,7 +160,7 @@ func TestServiceSelectionPinnedUntilNextTurn(t *testing.T) {
 			},
 		)
 	})
-	if err := s.SetAuth("custom", "key", "fixture"); err != nil {
+	if err := s.SetAuth(providerRevision(t, s), "custom", "key", "fixture"); err != nil {
 		t.Fatal(err)
 	}
 	settings := event.Settings{Provider: "custom", Model: "model"}
@@ -178,7 +178,7 @@ func TestServiceSelectionPinnedUntilNextTurn(t *testing.T) {
 	if _, err := a.serviceRuntime(s, settings); err == nil {
 		t.Fatal("endpoint edit reused credentials without confirmation")
 	}
-	if err := s.SetAuth("custom", "key", "fixture"); err != nil {
+	if err := s.SetAuth(providerRevision(t, s), "custom", "key", "fixture"); err != nil {
 		t.Fatal(err)
 	}
 	next, err := a.serviceRuntime(s, settings)
@@ -238,7 +238,7 @@ func TestServiceDefaultsActivateWithoutChangingExistingSettings(t *testing.T) {
 
 func TestSubscriptionLogoutAppliesToWorkAndBothAudioRoles(t *testing.T) {
 	a, s := serviceApp(t)
-	if err := s.SetAuth("codex", "logged-out", ""); err != nil {
+	if err := s.SetAuth(providerRevision(t, s), "codex", "logged-out", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.serviceRuntime(s, event.Settings{Model: defaultModel}); err == nil {
@@ -249,7 +249,7 @@ func TestSubscriptionLogoutAppliesToWorkAndBothAudioRoles(t *testing.T) {
 			t.Fatalf("%s ignored logout", role)
 		}
 	}
-	if err := s.SetAuth("codex", "auto", ""); err != nil {
+	if err := s.SetAuth(providerRevision(t, s), "codex", "auto", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.serviceRuntime(s, event.Settings{Model: defaultModel}); err != nil {

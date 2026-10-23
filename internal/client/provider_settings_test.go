@@ -53,21 +53,21 @@ func TestProviderSettingsClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := c.SetProviderAuth(ctx, "chat", "key", "test-secret")
+	auth, err := c.SetProviderAuth(ctx, saved.Revision, "chat", "key", "test-secret")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if auth.Revision != saved.Revision || !auth.Providers[0].AuthConfigured {
 		t.Fatalf("auth: %+v", auth)
 	}
-	auth, err = c.DeleteProviderAuth(ctx, "chat")
+	auth, err = c.DeleteProviderAuth(ctx, saved.Revision, "chat")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if auth.Providers[0].AuthConfigured {
 		t.Fatal("delete left auth configured")
 	}
-	if _, err = c.SetProviderAuth(ctx, "chat", "auto", ""); err != nil {
+	if _, err = c.SetProviderAuth(ctx, saved.Revision, "chat", "auto", ""); err != nil {
 		t.Fatal(err)
 	}
 }

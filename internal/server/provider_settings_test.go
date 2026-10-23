@@ -50,7 +50,7 @@ func providerFixture(t *testing.T) (*providerconfig.Store, providerconfig.Config
 
 func TestProviderSettingsBoundariesAndDiscovery(t *testing.T) {
 	store, c := providerFixture(t)
-	if err := store.SetAuth("chat", "key", "secret-sentinel"); err != nil {
+	if err := store.SetAuth(providerRevision(t, store), "chat", "key", "secret-sentinel"); err != nil {
 		t.Fatal(err)
 	}
 	local := Handler(Config{ProviderSettings: store}, true, "")
@@ -190,5 +190,35 @@ func TestProviderSettingsInvalidAndUnavailable(t *testing.T) {
 	old := Handler(Config{}, true, "")
 	if w := providerRequest(t, old, "GET", "/v1/provider-settings", nil, ""); w.Code != 404 {
 		t.Fatalf("old server: %d", w.Code)
+	}
+}
+
+func TestProviderAuthRejectsStaleDestination(t *testing.T) {
+	store, config := providerFixture(t)
+	original, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Connections[0].BaseURL = "https://other.example/v1"
+	saved, err := store.Save(original.Revision, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := Handler(Config{ProviderSettings: store}, true, "")
+	for _, method := range []string{"POST", "DELETE"} {
+		w := providerRequest(t, h, method, "/v1/provider-settings/chat/key", map[string]string{"revision": original.Revision, "source": "key", "key": "stale-secret"}, "")
+		if w.Code != 409 {
+			t.Fatalf("stale %s: %d %s", method, w.Code, w.Body)
+		}
+	}
+	if _, err := store.Key("chat"); err == nil {
+		t.Fatal("stale key was installed at new destination")
+	}
+	w := providerRequest(t, h, "POST", "/v1/provider-settings/chat/key", map[string]string{"revision": saved.Revision, "source": "key", "key": "current-secret"}, "")
+	if w.Code != 200 {
+		t.Fatalf("current key: %d %s", w.Code, w.Body)
+	}
+	if key, err := store.Key("chat"); err != nil || key != "current-secret" {
+		t.Fatalf("key=%q err=%v", key, err)
 	}
 }

@@ -31,8 +31,9 @@ type ProviderDefaultsRequest struct {
 
 // ProviderKeyRequest selects machine-local auth; keys are never returned.
 type ProviderKeyRequest struct {
-	Source string `json:"source"`
-	Key    string `json:"key"`
+	Revision string `json:"revision"`
+	Source   string `json:"source"`
+	Key      string `json:"key"`
 }
 
 func (h *handler) currentDefaults() (event.Settings, error) {
@@ -181,10 +182,11 @@ func (h *handler) providerKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := ProviderKeyRequest{Source: "key"}
+	if !providerDecode(w, r, &request) {
+		return
+	}
 	if r.Method == http.MethodDelete {
 		request.Source = "logged-out"
-	} else if !providerDecode(w, r, &request) {
-		return
 	}
 	if request.Source == "" {
 		request.Source = "key"
@@ -198,11 +200,16 @@ func (h *handler) providerKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.config.ProviderSettings.SetAuth(
+		request.Revision,
 		r.PathValue("id"),
 		request.Source,
 		request.Key,
 	); err != nil {
-		fail(w, 400, CodeInvalid, err)
+		if errors.Is(err, providerconfig.ErrConflict) {
+			providerWriteError(w, err)
+		} else {
+			fail(w, 400, CodeInvalid, err)
+		}
 		return
 	}
 	h.providerSettings(w, r)
