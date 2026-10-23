@@ -17,6 +17,14 @@ pub struct Preview {
     footer: Option<AnyElement>,
     full: bool,
     sections: Vec<Section>,
+    quiet: bool,
+}
+
+impl Preview {
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
 }
 
 pub struct Layout {
@@ -32,6 +40,7 @@ pub fn preview(sections: Vec<Section>, footer: impl IntoElement, full: bool) -> 
         footer: Some(footer.into_any_element()),
         full,
         sections,
+        quiet: false,
     }
 }
 
@@ -113,7 +122,10 @@ impl Element for Preview {
         cx: &mut App,
     ) {
         let mut state = state.borrow_mut();
-        let mut child = div().w_full().bg(crate::theme::code_bg());
+        let mut child = div().w_full();
+        if !self.quiet {
+            child = child.bg(crate::theme::code_bg());
+        }
         for section in &state.sections {
             child = child.child(div().id(section.id).text_color(section.color).child(
                 if section.id.ends_with("-label") {

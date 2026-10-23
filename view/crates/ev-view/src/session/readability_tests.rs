@@ -63,7 +63,7 @@ fn fixture(name: &str) -> Vec<Event> {
 
 #[gpui::test]
 fn run_click_preserves_the_reading_edge_and_insets_expanded_calls(cx: &mut TestAppContext) {
-    let session = session(&super::super::fixture::diff_session(2, 1), cx);
+    let session = session(&super::super::fixture::diff_session(4, 1), cx);
     let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
         session: session.clone(),
         only: Some(Row::Item(0, 0)),
@@ -119,7 +119,7 @@ fn run_click_preserves_the_reading_edge_and_insets_expanded_calls(cx: &mut TestA
 fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppContext) {
     for events in [
         super::super::fixture::diff_session(1, 1),
-        super::super::fixture::diff_session(2, 1),
+        super::super::fixture::diff_session(4, 1),
         fixture("tests"),
     ] {
         let session = session(&events, cx);

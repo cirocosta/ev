@@ -718,6 +718,8 @@ mod search_ui;
 pub(crate) use local::LocalState;
 #[cfg(feature = "perf")]
 pub mod perf;
+#[cfg(feature = "perf")]
+pub mod preview;
 mod quoting;
 mod reviewing;
 mod rows;

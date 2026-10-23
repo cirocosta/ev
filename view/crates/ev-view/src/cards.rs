@@ -14,9 +14,13 @@ use crate::border;
 
 mod browser;
 mod change;
+#[cfg(test)]
+mod feed_tests;
 mod layer;
+mod memory_detail;
 mod output;
 mod path;
+mod run_summary;
 use crate::icons::{self, Icon};
 use crate::session::{Key, SessionView};
 use crate::theme;
@@ -644,6 +648,9 @@ fn activity_text(
                     .child(tools::shell_hint(&tool.call)),
             );
     }
+    if let Some(text) = memory_detail::forgotten_text(tool) {
+        return call_text("memory", "Removed memory", text.to_string(), color);
+    }
     call_text(
         &tool.call.name,
         tools::call_verb(&tool.call, tool.result.as_ref()),
@@ -657,12 +664,15 @@ fn activity_label(
     tool: &ToolCallItem,
     cwd: &str,
     outcome: Option<&Outcome>,
-    color: gpui::Rgba,
+    (color, expanded): (gpui::Rgba, bool),
     view: &Entity<SessionView>,
 ) -> AnyElement {
-    let label = activity_text(tool, cwd, outcome, color)
-        .flex_1()
-        .debug_selector(|| "activity-title".into());
+    let text = if expanded && memory_detail::forgotten_text(tool).is_some() {
+        call_text("memory", "Removed memory", String::new(), color)
+    } else {
+        activity_text(tool, cwd, outcome, color)
+    };
+    let label = text.flex_1().debug_selector(|| "activity-title".into());
     if tool.call.name != "read_file" {
         return label.into_any_element();
     }
@@ -794,6 +804,9 @@ pub enum Listing<'a> {
         snapshot: &'a tools::BrowserSnapshot,
         raw: bool,
     },
+    Memory {
+        raw: bool,
+    },
 }
 
 pub fn tool(
@@ -833,7 +846,14 @@ pub fn tool(
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
         .child(chevron(expanded))
         .child(mark(status, call_icon(tool)))
-        .child(activity_label(key, tool, cwd, outcome, color, view))
+        .child(activity_label(
+            key,
+            tool,
+            cwd,
+            outcome,
+            (color, expanded),
+            view,
+        ))
         .children(details(match outcome {
             Some(o) => o.facts.iter().map(|f| (f.clone(), Tone::Faint)).collect(),
             None => tools::details(&tool.call, result),
@@ -871,6 +891,10 @@ pub fn tool(
                 Listing::Browser { snapshot, raw } => {
                     (browser::body(key, snapshot, raw, view), raw)
                 }
+                Listing::Memory { raw } => (
+                    memory_detail::body(tool, key, row, shown.full, raw, view),
+                    raw,
+                ),
             };
             card.child(summary).when(raw, |card| {
                 card.child(expanded_body(body, row, shown.full, show_all))
@@ -1358,8 +1382,7 @@ pub fn test_case(
         .into_any_element()
 }
 
-/// The plan of a turn: a line with its title and progress and, when
-/// open, its goal and its steps under a thin rule.
+/// the plan's goal and steps share the title edge and the outer activity guide.
 pub fn plan(
     row: usize,
     key: Key,
@@ -1375,17 +1398,11 @@ pub fn plan(
         .child(mark(&Status::Done, Icon::ListChecks))
         .child(
             div()
-                .flex_none()
-                .text_color(theme::muted())
-                .debug_selector(|| "activity-title".into())
-                .child("Plan:"),
-        )
-        .child(
-            div()
-                .ml_1()
+                .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(theme::text())
+                .debug_selector(|| "activity-title".into())
                 .child(plan.title.clone()),
         )
         .child(
@@ -1409,21 +1426,14 @@ pub fn plan(
             .child(plan.goal.clone())
     });
     card.children(goal)
-        .child(border::single(
-            div()
-                .ml(px(DISCLOSURE_WIDTH + MARK_CENTER))
-                .pl(px(MARK_WIDTH - MARK_CENTER - 1.))
-                .border_l_1()
-                .border_color(theme::border())
-                .flex()
-                .flex_col()
-                .children(
-                    plan.steps
-                        .iter()
-                        .enumerate()
-                        .map(|(i, step)| steps(i, plan_step(step))),
-                ),
-        ))
+        .child(
+            div().pl(px(DISCLOSURE_WIDTH)).flex().flex_col().children(
+                plan.steps
+                    .iter()
+                    .enumerate()
+                    .map(|(i, step)| steps(i, plan_step(step))),
+            ),
+        )
         .into_any_element()
 }
 
@@ -1442,7 +1452,8 @@ pub fn plan_step(step: &Step) -> Div {
         .text_size(px(theme::SMALL))
         .child(
             div()
-                .h(px(18.))
+                .w(px(MARK_WIDTH))
+                .h(px(20.))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -1450,8 +1461,9 @@ pub fn plan_step(step: &Step) -> Div {
         )
         .child(
             div()
-                .ml_2()
+                .flex_1()
                 .min_w_0()
+                .debug_selector(|| "plan-step-text".into())
                 .text_color(text_color)
                 .child(step.text.clone()),
         )
@@ -1479,7 +1491,7 @@ pub fn run(
                 .flex_none()
                 .text_color(theme::muted())
                 .debug_selector(|| "activity-title".into())
-                .child(format!("{} tool calls", calls.len())),
+                .child(run_summary::label(calls)),
         );
     let line = if let Some(call) = last {
         line.child(
@@ -1492,11 +1504,12 @@ pub fn run(
         line.child(
             div()
                 .ml_2()
+                .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(theme::faint())
                 .text_xs()
-                .child(tools::activity_run_tally(calls)),
+                .child(run_summary::tally(calls)),
         )
         .children(tests_tally(calls))
     };
@@ -2113,6 +2126,7 @@ pub fn recalled(
     let noun = if n == 1 { "memory" } else { "memories" };
     let line = call_line(ElementId::NamedInteger("recalled".into(), row as u64))
         .on_click(move |_, _, cx| on_toggle(cx))
+        .child(chevron(open))
         .child(mark(&Status::Done, Icon::Bookmark))
         .child(call_text(
             "memory",
@@ -2121,7 +2135,6 @@ pub fn recalled(
             theme::muted(),
         ))
         .children(details(vec![(detail, Tone::Faint)]))
-        .child(disclosure(open))
         .child(div().flex_1());
     let mut card = div().flex().flex_col().child(line);
     if open {
