@@ -54,8 +54,15 @@ func checkEdit(f EditFacts) error {
 }
 
 func validHash(s string) bool {
-	b, err := hex.DecodeString(s)
-	return err == nil && len(b) == 8 && s == hex.EncodeToString(b)
+	if len(s) != 16 {
+		return false
+	}
+	for i := range len(s) {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func baselineHash(s string) string {

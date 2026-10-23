@@ -65,3 +65,16 @@ func TestHumanFileEditValidationLeavesStateUnchanged(t *testing.T) {
 		})
 	}
 }
+
+func TestFileEditHashesAreCanonical(t *testing.T) {
+	for _, hash := range []string{"0123456789abcdef", "0000000000000000", "ffffffffffffffff"} {
+		if !validHash(hash) {
+			t.Fatalf("valid hash rejected: %q", hash)
+		}
+	}
+	for _, hash := range []string{"", "0123456789abcde", "0123456789abcdef0", "0123456789ABCDEF", "0123456789abcdeg", "\x000123456789abcde", "界123456789abcd"} {
+		if validHash(hash) {
+			t.Fatalf("invalid hash accepted: %q", hash)
+		}
+	}
+}
