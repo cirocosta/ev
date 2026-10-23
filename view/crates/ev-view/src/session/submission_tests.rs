@@ -400,7 +400,7 @@ fn goal_discovery_refreshes_existing_suggestions_and_fails_closed() {
                 v.slash.items.as_ref().unwrap()[0].pick,
                 crate::commands::Pick::Unavailable
             );
-            SessionView::fetch_goal_support(client, cx);
+            SessionView::fetch_goal_support(client, v.services_generation, cx);
         });
         cx.run_until_parked();
         assert_eq!(worker.join().unwrap().line, "GET /v1/info HTTP/1.1\r\n");
@@ -480,4 +480,60 @@ fn header_confirmation_cannot_confirm_a_composer_goal_action() {
         assert!(v.notice.as_deref().unwrap().contains("Click Send"));
         assert!(v.submitting.is_none());
     });
+}
+
+#[test]
+fn refreshed_services_replace_choices_without_consuming_draft() {
+    let mut cx = TestAppContext::single();
+    let view = session(&mut cx, crate::bench_client());
+    cx.run_until_parked();
+    for enabled in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let client = Client::new(
+            Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "viewer",
+        );
+        let worker = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let mut stream = accept_request(&listener);
+                let request = read_request(&mut stream);
+                let body = if request.line.starts_with("GET /v1/info ") {
+                    if enabled {
+                        r#"{"api":7,"capabilities":["goals"]}"#
+                    } else {
+                        r#"{"api":7}"#
+                    }
+                } else {
+                    assert!(request.line.starts_with("GET /v1/models "));
+                    r#"{"providers":[{"name":"custom","models":["new"]}]}"#
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        view.update(&mut cx, |v, cx| {
+            v.client = client;
+            v.set_box("/goal unsent objective", cx);
+            v.refresh_services(cx);
+        });
+        cx.run_until_parked();
+        worker.join().unwrap();
+        view.read_with(&cx, |v, cx| {
+            assert_eq!(
+                v.goals,
+                if enabled {
+                    GoalSupport::Available
+                } else {
+                    GoalSupport::Unavailable
+                }
+            );
+            assert_eq!(v.models.providers[0].models, ["new"]);
+            assert_eq!(v.box_text(cx), "/goal unsent objective");
+        });
+    }
 }

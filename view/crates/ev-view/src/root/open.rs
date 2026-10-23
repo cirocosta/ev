@@ -141,6 +141,9 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         if self.selected.as_ref() == Some(&(machine.clone(), id.clone())) {
+            if let Some(session) = &self.session {
+                session.update(cx, SessionView::refresh_services);
+            }
             return;
         }
         if let Some(session) = &self.session {
@@ -183,6 +186,7 @@ impl Root {
             })
             .clone();
         if self.session_events.contains_key(&key) {
+            session.update(cx, SessionView::refresh_services);
             return session;
         }
         let events = vec![

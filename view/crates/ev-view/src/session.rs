@@ -204,6 +204,7 @@ pub struct SessionView {
     /// What the server lets a session switch to.
     models: ev_client::Models,
     goals: crate::commands::GoalSupport,
+    services_generation: u64,
     /// The open menu of the message box.
     picker: Option<Picker>,
     /// The commands the box suggests.
@@ -326,8 +327,8 @@ impl SessionView {
         let changing = changing::Changing::new(cx);
         let attaching = attaching::Attaching::new(cx);
         let steering = Steering::new(client.clone(), id.clone(), cx);
-        Self::fetch_models(client.clone(), cx);
-        Self::fetch_goal_support(client.clone(), cx);
+        Self::fetch_models(client.clone(), 0, cx);
+        Self::fetch_goal_support(client.clone(), 0, cx);
         Self::fetch_verdicts(client.clone(), id.clone(), cx);
         let editor_events = Self::box_events(&editor, cx);
         let voice = Self::voice_events(cx);
@@ -391,6 +392,7 @@ impl SessionView {
             choice: ev_protocol::Change::default(),
             models: ev_client::Models::default(),
             goals: crate::commands::GoalSupport::default(),
+            services_generation: 0,
             picker: None,
             slash: Slash::default(),
             trail: Trail::default(),

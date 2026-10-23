@@ -3,6 +3,7 @@
 use gpui::{AppContext as _, Context, Entity, EntityId, FocusHandle, Subscription, Window};
 
 use super::{MainWindow, Root};
+use crate::session::SessionView;
 use crate::settings::{Closed, Settings};
 
 // visibility and deferred focus work advance independently of each other.
@@ -89,6 +90,9 @@ impl Root {
     pub(super) fn hide_settings(&mut self, cx: &mut Context<Self>) {
         if !self.settings.visible {
             return;
+        }
+        if let Some(session) = &self.session {
+            session.update(cx, SessionView::refresh_services);
         }
         self.settings.visible = false;
         self.settings.focus_pending = false;

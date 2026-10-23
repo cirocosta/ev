@@ -757,7 +757,17 @@ impl SessionView {
         )
     }
 
-    pub(super) fn fetch_goal_support(client: Client, cx: &mut Context<Self>) {
+    /// Refreshes machine-owned choices without changing the draft or session settings.
+    pub fn refresh_services(&mut self, cx: &mut Context<Self>) {
+        self.services_generation += 1;
+        self.goals = commands::GoalSupport::Loading;
+        Self::fetch_goal_support(self.client.clone(), self.services_generation, cx);
+        Self::fetch_models(self.client.clone(), self.services_generation, cx);
+        self.suggest(cx);
+        cx.notify();
+    }
+
+    pub(super) fn fetch_goal_support(client: Client, generation: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let support = cx
                 .background_executor()
@@ -772,6 +782,9 @@ impl SessionView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
+                if view.services_generation != generation {
+                    return;
+                }
                 view.goals = support;
                 view.suggest(cx);
                 cx.notify();
@@ -781,13 +794,16 @@ impl SessionView {
     }
 
     /// Asks the server what models a session may switch to.
-    pub(super) fn fetch_models(client: Client, cx: &mut Context<Self>) {
+    pub(super) fn fetch_models(client: Client, generation: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let models = cx
                 .background_executor()
                 .spawn(async move { client.models().unwrap_or_default() })
                 .await;
             let _ = this.update(cx, |view, cx| {
+                if view.services_generation != generation {
+                    return;
+                }
                 view.models = models;
                 view.suggest(cx);
                 cx.notify();

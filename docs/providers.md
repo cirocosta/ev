@@ -82,8 +82,13 @@ Choose **Save** to persist edits. Changes apply to the next task or audio
 attachment, not to work already running. Work defaults apply to new sessions;
 existing sessions keep their selected provider, model, and effort. Use
 `/provider NAME [MODEL]`, `/model NAME`, or `/effort LEVEL` to change an existing
-session from its next turn. If another client changes the configuration before
-you save, reload and review your edits before trying again.
+session from its next turn. Retained session tabs refresh model choices and goal
+availability when you return from Settings, select the tab, or reactivate the
+window. Changes from another client appear on that next refresh.
+
+If another client changes the configuration before you save defaults or
+credentials, reload and review your edits before trying again. A key submission
+cannot follow a concurrent change to its connection's endpoint.
 
 ### Other machines and overrides
 
@@ -110,7 +115,8 @@ Keys do not belong in `providers.json`.
 
 Until `providers.json` exists, ev seeds the configuration from legacy
 `settings.json` provider/model/effort and routine settings and the existing model
-catalogs. Reading settings does not write a migration. The first configuration
+catalogs. The legacy `routines.provider` selects the initial Background connection.
+Reading settings does not write a migration. The first configuration
 save makes `providers.json` authoritative: later edits to those legacy settings
 or catalogs do not change saved provider connections or role assignments. Other
 settings, such as projects and notifications, keep their existing storage.

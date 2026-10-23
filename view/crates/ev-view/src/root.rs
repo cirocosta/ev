@@ -481,6 +481,12 @@ impl Root {
         });
         let activation = cx.observe_window_activation(window, |root, window, cx| {
             root.tell_focus(Some(window.is_window_active()), cx);
+            if window.is_window_active()
+                && !root.settings.visible
+                && let Some(session) = &root.session
+            {
+                session.update(cx, SessionView::refresh_services);
+            }
         });
         self.subscriptions.push(activation);
         self.tell_focus(Some(window.is_window_active()), cx);
