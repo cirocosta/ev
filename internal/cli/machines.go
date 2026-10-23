@@ -47,9 +47,9 @@ func (a *app) machines(ctx context.Context, args []string) error {
 // with no request of its own. The local server describes this machine.
 func printMachines(out io.Writer, machines []server.Machine) error {
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "MACHINE\tOS\tCPUS\tLOAD\tFREE\tRUNNING\tEV")
+	_, _ = fmt.Fprintln(w, "MACHINE\tOS\tCPUS\tLOAD\tFREE\tRUNNING\tEV\tBUILD")
 	for _, m := range machines {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", m.Name, m.OS, hostColumns(m.Host), serves(m))
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", singleLine(m.Name), singleLine(m.OS), hostColumns(m.Host), singleLine(serves(m)), machineBuild(m))
 	}
 	return w.Flush()
 }
@@ -80,4 +80,11 @@ func serves(m server.Machine) string {
 	default:
 		return "-"
 	}
+}
+
+func machineBuild(m server.Machine) string {
+	if m.Build == "" {
+		return "unknown"
+	}
+	return singleLine(m.Build)
 }
