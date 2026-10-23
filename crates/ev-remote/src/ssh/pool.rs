@@ -1,0 +1,283 @@
+use super::{Tunnel, Worker, read_workers};
+use crate::Error;
+use crate::discovery::Server;
+use std::collections::HashMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+struct Published {
+    servers: HashMap<String, Server>,
+    diagnostic: Option<String>,
+}
+
+struct Job {
+    worker: Worker,
+    cancel: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+/// Watches worker settings, retaining the last valid configuration on bad edits.
+/// A worker's local socket path remains stable across connection retries.
+pub struct WorkerPool {
+    cancel: Arc<AtomicBool>,
+    published: Arc<Mutex<Published>>,
+    monitor: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl WorkerPool {
+    pub fn start(settings: PathBuf) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let published = Arc::new(Mutex::new(Published::default()));
+        let worker_cancel = Arc::clone(&cancel);
+        let worker_published = Arc::clone(&published);
+        let monitor = thread::spawn(move || monitor(&settings, &worker_cancel, &worker_published));
+        Self {
+            cancel,
+            published,
+            monitor: Mutex::new(Some(monitor)),
+        }
+    }
+
+    pub fn snapshot(&self) -> Vec<Server> {
+        let Ok(published) = self.published.lock() else {
+            return Vec::new();
+        };
+        let mut servers: Vec<_> = published.servers.values().cloned().collect();
+        servers.sort_by(|a, b| a.name.cmp(&b.name));
+        servers
+    }
+
+    pub fn diagnostic(&self) -> Option<String> {
+        self.published.lock().ok()?.diagnostic.clone()
+    }
+
+    pub fn close(&self) {
+        self.cancel.store(true, Ordering::Release);
+        if let Ok(mut monitor) = self.monitor.lock()
+            && let Some(monitor) = monitor.take()
+        {
+            let _ = monitor.join();
+        }
+    }
+}
+
+impl Drop for WorkerPool {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn monitor(settings: &std::path::Path, cancel: &AtomicBool, published: &Arc<Mutex<Published>>) {
+    let mut jobs: HashMap<String, Job> = HashMap::new();
+    while !cancel.load(Ordering::Acquire) {
+        match read_workers(settings) {
+            Ok(workers) => {
+                let desired: HashMap<_, _> = workers
+                    .into_iter()
+                    .map(|worker| (worker.name.clone(), worker))
+                    .collect();
+                let removed: Vec<_> = jobs
+                    .iter()
+                    .filter(|(name, job)| desired.get(*name) != Some(&job.worker))
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                for name in removed {
+                    if let Some(job) = jobs.remove(&name) {
+                        job.cancel.store(true, Ordering::Release);
+                        let _ = job.thread.join();
+                    }
+                    if let Ok(mut published) = published.lock() {
+                        published.servers.remove(&format!("ssh:{name}"));
+                    }
+                }
+                for (name, worker) in desired {
+                    if jobs.contains_key(&name) {
+                        continue;
+                    }
+                    let job_cancel = Arc::new(AtomicBool::new(false));
+                    let thread_cancel = Arc::clone(&job_cancel);
+                    let thread_worker = worker.clone();
+                    let thread_published = Arc::clone(published);
+                    publish(
+                        published,
+                        Server {
+                            name: format!("ssh:{name}"),
+                            diagnostic: "connecting".into(),
+                            ..Server::default()
+                        },
+                    );
+                    let thread = thread::spawn(move || {
+                        worker_loop(&thread_worker, &thread_cancel, &thread_published);
+                    });
+                    jobs.insert(
+                        name,
+                        Job {
+                            worker,
+                            cancel: job_cancel,
+                            thread,
+                        },
+                    );
+                }
+                if let Ok(mut published) = published.lock() {
+                    published.diagnostic = None;
+                }
+            }
+            Err(error) => {
+                if let Ok(mut published) = published.lock() {
+                    published.diagnostic =
+                        Some(format!("SSH workers: fix {}: {error}", settings.display()));
+                }
+            }
+        }
+        pause(cancel, Duration::from_secs(1));
+    }
+    for job in jobs.values() {
+        job.cancel.store(true, Ordering::Release);
+    }
+    for (_, job) in jobs {
+        let _ = job.thread.join();
+    }
+}
+
+fn publish(published: &Mutex<Published>, server: Server) {
+    if let Ok(mut published) = published.lock() {
+        published.servers.insert(server.name.clone(), server);
+    }
+}
+
+fn worker_loop(worker: &Worker, cancel: &AtomicBool, published: &Mutex<Published>) {
+    let directory = match tempfile::Builder::new()
+        .prefix("ev-ssh-")
+        .tempdir_in("/tmp")
+    {
+        Ok(directory) => Arc::new(directory),
+        Err(error) => {
+            publish_failure(worker, published, &Error(error.to_string()));
+            return;
+        }
+    };
+    if let Err(error) = fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)) {
+        publish_failure(worker, published, &Error(error.to_string()));
+        return;
+    }
+    let mut delay = Duration::from_secs(1);
+    while !cancel.load(Ordering::Acquire) {
+        match Tunnel::connect_in(
+            worker,
+            Arc::clone(&directory),
+            cancel,
+            Duration::from_secs(12),
+        ) {
+            Ok(mut tunnel) => {
+                let mut server = Server {
+                    name: format!("ssh:{}", worker.name),
+                    unix: tunnel.socket().to_string_lossy().into_owned(),
+                    online: true,
+                    ..Server::default()
+                };
+                server.answered(tunnel.info());
+                publish(published, server);
+                while !cancel.load(Ordering::Acquire) && tunnel.running() {
+                    match super::tunnel::probe(tunnel.socket()) {
+                        Ok(info) => {
+                            let mut server = Server {
+                                name: format!("ssh:{}", worker.name),
+                                unix: tunnel.socket().to_string_lossy().into_owned(),
+                                online: true,
+                                ..Server::default()
+                            };
+                            server.answered(&info);
+                            publish(published, server);
+                        }
+                        Err(_) => {
+                            publish(published,Server { name:format!("ssh:{}",worker.name),diagnostic:"waiting for compatible remote ev; check its socket and version".into(),..Server::default() });
+                        }
+                    }
+                    pause(cancel, Duration::from_millis(300));
+                }
+                drop(tunnel);
+                if !cancel.load(Ordering::Acquire) {
+                    publish_failure(worker, published, &Error("SSH exited".into()));
+                }
+            }
+            Err(error) if !cancel.load(Ordering::Acquire) => {
+                publish_failure(worker, published, &error);
+            }
+            Err(_) => {}
+        }
+        pause(cancel, delay);
+        delay = (delay * 2).min(Duration::from_secs(30));
+    }
+}
+
+fn publish_failure(worker: &Worker, published: &Mutex<Published>, error: &Error) {
+    if let Ok(mut published) = published.lock() {
+        published.servers.insert(
+            format!("ssh:{}", worker.name),
+            Server {
+                name: format!("ssh:{}", worker.name),
+                diagnostic: "check SSH authentication, host key and remote ev socket".into(),
+                ..Server::default()
+            },
+        );
+        published.diagnostic = Some(format!("SSH worker {}: {error}", worker.name));
+    }
+}
+
+fn pause(cancel: &AtomicBool, duration: Duration) {
+    let end = Instant::now() + duration;
+    while !cancel.load(Ordering::Acquire) && Instant::now() < end {
+        thread::sleep(
+            end.saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(20)),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    #[test]
+    fn malformed_reload_retains_existing_workers_and_shutdown_reaps_jobs() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("settings.json");
+        let config = temp.path().join("ssh_config");
+        fs::write(&config, "Host fixture\n HostName 127.0.0.1\n Port 1\n").unwrap();
+        let worker = Worker {
+            name: "fixture".into(),
+            host: "fixture".into(),
+            config: config.to_string_lossy().into_owned(),
+            socket: "/missing".into(),
+        };
+        fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({"ssh_workers":[worker]})).unwrap(),
+        )
+        .unwrap();
+        let pool = WorkerPool::start(path.clone());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while pool.snapshot().is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(pool.snapshot().len(), 1);
+        let mut file = FileForTest::create(&path).unwrap();
+        file.write_all(b"{\"ssh_workers\":null}").unwrap();
+        drop(file);
+        thread::sleep(Duration::from_millis(1100));
+        assert_eq!(pool.snapshot().len(), 1);
+        assert!(pool.diagnostic().is_some());
+        let start = Instant::now();
+        pool.close();
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    type FileForTest = std::fs::File;
+}

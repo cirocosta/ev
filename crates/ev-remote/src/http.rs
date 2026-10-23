@@ -1,0 +1,220 @@
+//! Bounded HTTP requests for host-local daemons and compatibility probes.
+
+use crate::Error;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub(crate) enum Endpoint {
+    Unix(PathBuf),
+    Tcp(String),
+}
+
+trait Connection: Read + Write {}
+impl Connection for UnixStream {}
+impl Connection for TcpStream {}
+
+impl Endpoint {
+    fn connect(&self, timeout: Duration) -> Result<Box<dyn Connection>, Error> {
+        match self {
+            Self::Unix(path) => {
+                let connection = UnixStream::connect(path)?;
+                connection.set_read_timeout(Some(timeout))?;
+                connection.set_write_timeout(Some(timeout))?;
+                Ok(Box::new(connection))
+            }
+            Self::Tcp(address) => {
+                let addresses: Vec<SocketAddr> = address.to_socket_addrs()?.collect();
+                let mut last = None;
+                for address in addresses {
+                    match TcpStream::connect_timeout(&address, timeout) {
+                        Ok(connection) => {
+                            connection.set_read_timeout(Some(timeout))?;
+                            connection.set_write_timeout(Some(timeout))?;
+                            return Ok(Box::new(connection));
+                        }
+                        Err(error) => last = Some(error),
+                    }
+                }
+                Err(Error(last.map_or_else(
+                    || "no destination addresses".into(),
+                    |e| e.to_string(),
+                )))
+            }
+        }
+    }
+}
+
+pub(crate) fn get(
+    endpoint: &Endpoint,
+    path: &str,
+    authorization: Option<&str>,
+    limit: usize,
+    timeout: Duration,
+) -> Result<(u16, Vec<u8>), Error> {
+    if path.contains(['\r', '\n']) || authorization.is_some_and(|a| a.contains(['\r', '\n'])) {
+        return Err(Error("invalid daemon request".into()));
+    }
+    let mut connection = endpoint.connect(timeout)?;
+    write!(
+        connection,
+        "GET {path} HTTP/1.1\r\nHost: local-tailscaled.sock\r\nConnection: close\r\n"
+    )?;
+    if let Some(authorization) = authorization {
+        write!(connection, "Authorization: {authorization}\r\n")?;
+    }
+    connection.write_all(b"\r\n")?;
+    connection.flush()?;
+    let mut reader = BufReader::new(connection);
+    let status = line(&mut reader, 8192)?;
+    let mut status = status.split_whitespace();
+    if !matches!(status.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
+        return Err(Error("invalid daemon HTTP response".into()));
+    }
+    let status: u16 = status
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| Error("invalid daemon response status".into()))?;
+    let mut length = None;
+    let mut chunked = false;
+    let mut header_bytes = 0;
+    loop {
+        let header = line(&mut reader, 8192)?;
+        header_bytes += header.len() + 2;
+        if header_bytes > 32_768 {
+            return Err(Error("daemon response headers too large".into()));
+        }
+        if header.is_empty() {
+            break;
+        }
+        let (name, value) = header
+            .split_once(':')
+            .ok_or_else(|| Error("malformed daemon HTTP header".into()))?;
+        if name.eq_ignore_ascii_case("content-length") {
+            let next = value
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| Error("invalid daemon content length".into()))?;
+            if length.is_some_and(|previous| previous != next) {
+                return Err(Error("conflicting daemon content lengths".into()));
+            }
+            length = Some(next);
+        }
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            if !value.trim().eq_ignore_ascii_case("chunked") {
+                return Err(Error("unsupported daemon transfer encoding".into()));
+            }
+            chunked = true;
+        }
+    }
+    if chunked && length.is_some() {
+        return Err(Error("ambiguous daemon response framing".into()));
+    }
+    let mut body = Vec::new();
+    if chunked {
+        loop {
+            let size = line(&mut reader, 128)?;
+            let size = usize::from_str_radix(size.split(';').next().unwrap_or("").trim(), 16)
+                .map_err(|_| Error("invalid daemon HTTP chunk".into()))?;
+            if size == 0 {
+                break;
+            }
+            if body.len().saturating_add(size) > limit {
+                return Err(Error("daemon response too large".into()));
+            }
+            let offset = body.len();
+            body.resize(offset + size, 0);
+            reader.read_exact(&mut body[offset..])?;
+            let mut end = [0; 2];
+            reader.read_exact(&mut end)?;
+            if end != *b"\r\n" {
+                return Err(Error("invalid daemon HTTP chunk terminator".into()));
+            }
+        }
+    } else if let Some(size) = length {
+        if size > limit {
+            return Err(Error("daemon response too large".into()));
+        }
+        body.resize(size, 0);
+        reader.read_exact(&mut body)?;
+    } else {
+        reader.take(limit as u64 + 1).read_to_end(&mut body)?;
+        if body.len() > limit {
+            return Err(Error("daemon response too large".into()));
+        }
+    }
+    Ok((status, body))
+}
+
+fn line(reader: &mut impl BufRead, limit: usize) -> Result<String, Error> {
+    let mut bytes = Vec::new();
+    reader
+        .take(limit as u64 + 1)
+        .read_until(b'\n', &mut bytes)?;
+    if bytes.len() > limit || !bytes.ends_with(b"\r\n") {
+        return Err(Error("invalid or oversized daemon HTTP line".into()));
+    }
+    bytes.truncate(bytes.len() - 2);
+    String::from_utf8(bytes).map_err(|_| Error("non-UTF-8 daemon HTTP header".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    fn response(raw: &[u8], limit: usize) -> Result<(u16, Vec<u8>), Error> {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("socket");
+        let listener = UnixListener::bind(&path).unwrap();
+        let raw = raw.to_vec();
+        let server = std::thread::spawn(move || {
+            let (mut connection, _) = listener.accept().unwrap();
+            connection
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(connection.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            connection.write_all(&raw).unwrap();
+        });
+        let result = get(
+            &Endpoint::Unix(path),
+            "/fixture",
+            None,
+            limit,
+            Duration::from_secs(2),
+        );
+        server.join().unwrap();
+        result
+    }
+
+    #[test]
+    fn bounded_http_reads_chunked_and_rejects_ambiguous_framing() {
+        assert_eq!(
+            response(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+                3
+            )
+            .unwrap(),
+            (200, b"abc".to_vec())
+        );
+        assert!(response(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n1234", 3).is_err());
+        assert!(
+            response(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n",
+                3
+            )
+            .is_err()
+        );
+        assert!(response(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n12", 4).is_err());
+    }
+}

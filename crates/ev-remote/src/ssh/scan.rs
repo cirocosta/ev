@@ -1,0 +1,279 @@
+use super::literal_alias;
+use nix::fcntl::{OFlag, open};
+use nix::sys::stat::Mode;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Component, Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Alias {
+    pub host: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Aliases {
+    pub aliases: Vec<Alias>,
+    pub warnings: Vec<String>,
+}
+
+/// Lists literal aliases without evaluating `Match`, `ProxyCommand` or expansion.
+pub fn scan_aliases(paths: &[PathBuf], home: &Path) -> Aliases {
+    let mut scanner = Scanner {
+        output: Aliases {
+            aliases: Vec::new(),
+            warnings: vec![
+                "Aliases are local config suggestions; conditional rules are not evaluated.".into(),
+            ],
+        },
+        home,
+        files: HashSet::new(),
+        hosts: HashSet::new(),
+        bytes: 0,
+    };
+    for path in paths {
+        scanner.file(path, 0);
+    }
+    scanner.output
+}
+
+struct Scanner<'a> {
+    output: Aliases,
+    home: &'a Path,
+    files: HashSet<PathBuf>,
+    hosts: HashSet<String>,
+    bytes: u64,
+}
+
+impl Scanner<'_> {
+    fn file(&mut self, path: &Path, depth: u32) {
+        let path = clean(path);
+        if self.files.contains(&path) {
+            return;
+        }
+        if depth > 8 || self.files.len() >= 64 || self.bytes >= 2 << 20 {
+            self.output
+                .warnings
+                .push("SSH config scan limit reached".into());
+            return;
+        }
+        self.files.insert(path.clone());
+        let Ok(fd) = open(
+            &path,
+            OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        ) else {
+            return;
+        };
+        let file = File::from(fd);
+        if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+            self.output.warnings.push(format!(
+                "Skipped non-regular SSH config: {}",
+                path.display()
+            ));
+            return;
+        }
+        let mut reader = BufReader::new(file.take((2 << 20) - self.bytes));
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match reader.by_ref().take(16_385).read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) if line.len() > 16_384 => {
+                    self.output.warnings.push(format!(
+                        "SSH config line exceeds scan limit: {}",
+                        path.display()
+                    ));
+                    break;
+                }
+                Ok(_) => {
+                    self.bytes += line.len() as u64;
+                    self.line(&path, &String::from_utf8_lossy(&line), depth);
+                    if self.bytes >= 2 << 20 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn line(&mut self, path: &Path, line: &str, depth: u32) {
+        let line = line.trim();
+        let end = line.find([' ', '=', '\t']).unwrap_or(line.len());
+        let key = &line[..end];
+        if !key.eq_ignore_ascii_case("host") && !key.eq_ignore_ascii_case("include") {
+            return;
+        }
+        let rest = line[end..].trim().trim_start_matches('=').trim();
+        let Some(arguments) = fields(rest) else {
+            self.output
+                .warnings
+                .push(format!("Unsupported SSH config syntax: {}", path.display()));
+            return;
+        };
+        if key.eq_ignore_ascii_case("host") {
+            for host in arguments {
+                if self.output.aliases.len() < 512
+                    && literal_alias(&host)
+                    && self.hosts.insert(host.clone())
+                {
+                    self.output.aliases.push(Alias {
+                        host,
+                        source: path.to_string_lossy().into_owned(),
+                    });
+                }
+            }
+        } else {
+            for pattern in arguments {
+                self.include(path, &pattern, depth);
+            }
+        }
+    }
+
+    fn include(&mut self, source: &Path, pattern: &str, depth: u32) {
+        if self.files.len() >= 64 || depth >= 8 {
+            return;
+        }
+        if pattern.contains(['$', '%', '`', '\\']) {
+            self.output.warnings.push(format!(
+                "Unsupported SSH Include expansion: {}",
+                source.display()
+            ));
+            return;
+        }
+        let pattern = if let Some(relative) = pattern.strip_prefix("~/") {
+            self.home.join(relative)
+        } else if Path::new(pattern).is_absolute() {
+            PathBuf::from(pattern)
+        } else if source.starts_with("/etc/ssh") {
+            Path::new("/etc/ssh").join(pattern)
+        } else {
+            self.home.join(".ssh").join(pattern)
+        };
+        for path in bounded_glob(&pattern) {
+            self.file(&path, depth + 1);
+        }
+    }
+}
+
+fn clean(path: &Path) -> PathBuf {
+    let mut result = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                result.pop();
+            }
+            Component::CurDir => {}
+            _ => result.push(component),
+        }
+    }
+    result
+}
+
+fn bounded_glob(pattern: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![PathBuf::from("/")];
+    for component in clean(pattern).components() {
+        let Component::Normal(segment) = component else {
+            continue;
+        };
+        let segment = segment.to_string_lossy();
+        if !segment.contains(['*', '?', '[']) {
+            for path in &mut paths {
+                path.push(segment.as_ref());
+            }
+            continue;
+        }
+        let Ok(pattern) = glob::Pattern::new(&segment) else {
+            return Vec::new();
+        };
+        let mut matched = Vec::new();
+        for path in paths {
+            let Ok(entries) = std::fs::read_dir(path) else {
+                continue;
+            };
+            for entry in entries.flatten().take(512) {
+                if pattern.matches(&entry.file_name().to_string_lossy()) {
+                    matched.push(entry.path());
+                    if matched.len() >= 64 {
+                        break;
+                    }
+                }
+            }
+            if matched.len() >= 64 {
+                break;
+            }
+        }
+        matched.sort();
+        paths = matched;
+    }
+    paths
+}
+
+fn fields(mut line: &str) -> Option<Vec<String>> {
+    let mut output = Vec::new();
+    while !line.is_empty() {
+        if line.starts_with('#') {
+            break;
+        }
+        let (token, rest) = if line.starts_with(['\'', '"']) {
+            let quote = line.chars().next()?;
+            let end = line[1..].find(quote)? + 1;
+            let rest = &line[end + 1..];
+            if !rest.is_empty() && !rest.starts_with([' ', '\t', '#']) {
+                return None;
+            }
+            (&line[1..end], rest)
+        } else {
+            let end = line.find([' ', '\t', '#']).unwrap_or(line.len());
+            let token = &line[..end];
+            if token.contains(['\\', '"', '\'']) {
+                return None;
+            }
+            (token, &line[end..])
+        };
+        output.push(token.to_owned());
+        line = rest.trim();
+    }
+    Some(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn includes_are_bounded_and_aliases_are_literal() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join(".ssh")).unwrap();
+        let config = home.path().join(".ssh/config");
+        fs::write(
+            &config,
+            "Host one *.example !excluded\nInclude '*.conf'\nMatch exec dangerous\nHost two\nInclude config\n",
+        )
+        .unwrap();
+        fs::write(
+            home.path().join(".ssh/extra.conf"),
+            "Host three one user@host\n",
+        )
+        .unwrap();
+        let output = scan_aliases(&[config], home.path());
+        assert_eq!(
+            output
+                .aliases
+                .iter()
+                .map(|a| a.host.as_str())
+                .collect::<Vec<_>>(),
+            vec!["one", "three", "user@host", "two"]
+        );
+    }
+
+    #[test]
+    fn tokenizer_never_evaluates_shell_expansion() {
+        assert!(fields("\"unfinished").is_none());
+        assert!(fields("host\\escaped").is_none());
+        assert_eq!(fields("'a b' # comment").unwrap(), vec!["a b"]);
+    }
+}

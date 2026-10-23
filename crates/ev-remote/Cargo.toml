@@ -1,0 +1,18 @@
+[package]
+name = "ev-remote"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "Verified worker bundles, private SSH workers and same-owner tailnet discovery"
+
+[dependencies]
+base64 = "0.22"
+nix = { version = "0.31", features = ["signal", "process", "user", "fs"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile = "3"
+glob = "0.3"
+
+[lints]
+workspace = true
