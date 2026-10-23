@@ -29,10 +29,16 @@
 
 mod chrome;
 pub mod cpu;
+#[cfg(target_os = "macos")]
 mod gpu;
 #[cfg(feature = "trace")]
 mod gpui_spans;
+#[cfg(target_os = "macos")]
 mod signpost;
+#[cfg(not(target_os = "macos"))]
+mod unavailable;
+#[cfg(not(target_os = "macos"))]
+use unavailable::{gpu, signpost};
 
 use std::cell::{Cell, RefCell};
 use std::ffi::CStr;
@@ -364,7 +370,9 @@ impl Trace {
     /// Starts timing an interval named `name`.
     fn open(&mut self, name: &'static CStr, counted: Counted) -> Open {
         let signpost = self.signposts.as_mut().map_or(0, |s| s.begin(name));
-        let cpu = (counted == Counted::Yes && self.chrome.is_some()).then(cpu::counted);
+        let cpu = (counted == Counted::Yes && self.chrome.is_some())
+            .then(cpu::counted)
+            .filter(|count| count.instructions > 0);
         Open {
             name,
             start: Instant::now(),
@@ -450,12 +458,14 @@ impl Trace {
         }
         let gpu_ns = self.gpu.as_mut().and_then(gpu::Gpu::busy_ns);
         let gpu = match (self.gpu_ns, gpu_ns) {
-            (Some(was), Some(now)) => Duration::from_nanos(now.saturating_sub(was)),
-            _ => Duration::ZERO,
+            (Some(was), Some(now)) => Some(Duration::from_nanos(now.saturating_sub(was))),
+            _ => None,
         };
-        self.gpu_ns = gpu_ns.or(self.gpu_ns);
+        self.gpu_ns = gpu_ns;
         if let Some(chrome) = &mut self.chrome {
-            chrome.counter("gpu", &format!("\"busy_ms\":{:.2}", ms(gpu)));
+            if let Some(gpu) = gpu {
+                chrome.counter("gpu", &format!("\"busy_ms\":{:.2}", ms(gpu)));
+            }
             chrome.flush();
         }
         let parts = self.parts.iter().filter(|(_, n)| n.count > 0);
@@ -463,12 +473,12 @@ impl Trace {
             Print::Off => {}
             Print::Text => {
                 let mut line = format!(
-                    "frames {}x worst {:.2}ms slow {} anim {} gpu {:.2}ms",
+                    "frames {}x worst {:.2}ms slow {} anim {} gpu {}",
                     self.frames.count,
                     ms(self.frames.worst),
                     self.slow,
                     self.animated,
-                    ms(gpu),
+                    gpu.map_or_else(|| "n/a".into(), |gpu| format!("{:.2}ms", ms(gpu))),
                 );
                 for (p, n) in parts {
                     let _ = write!(
@@ -501,7 +511,7 @@ impl Trace {
                     "frames_slow": self.slow,
                     "frame_budget_ms": ms(FRAME_BUDGET),
                     "animated": self.animated,
-                    "gpu_ms": ms(gpu),
+                    "gpu_ms": gpu.map(ms),
                     "parts": parts,
                 });
                 eprintln!("{line}");
