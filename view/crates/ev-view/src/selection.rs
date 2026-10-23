@@ -663,16 +663,20 @@ fn rectangles(layout: &TextLayout, text: &str, range: Range<usize>) -> Vec<Bound
         };
         if offset + logical.len() > range.start {
             let content = logical.strip_suffix('\n').unwrap_or(logical);
-            let positions = line_positions(&line, content, origin, layout.line_height());
-            for pair in positions.windows(2) {
-                if offset + pair[0].0 >= range.start && offset + pair[0].0 < range.end {
-                    append_rectangle(&mut rectangles, layout, pair[0].1, pair[1].1, false);
+            let mut positions = line_positions(&line, content, origin, layout.line_height());
+            let mut from = positions.next().unwrap();
+            for to in positions {
+                if offset + from.0 >= range.end {
+                    break;
                 }
+                if offset + from.0 >= range.start {
+                    append_rectangle(&mut rectangles, layout, from.1, to.1, false);
+                }
+                from = to;
             }
             let newline = offset + content.len();
             if logical.ends_with('\n') && range.contains(&newline) {
-                let from = positions.last().unwrap().1;
-                append_rectangle(&mut rectangles, layout, from, from, true);
+                append_rectangle(&mut rectangles, layout, from.1, from.1, true);
             }
         }
         offset += logical.len();
@@ -681,24 +685,24 @@ fn rectangles(layout: &TextLayout, text: &str, range: Range<usize>) -> Vec<Bound
     rectangles
 }
 
-fn line_positions(
-    line: &gpui::WrappedLineLayout,
-    text: &str,
+fn line_positions<'a>(
+    line: &'a gpui::WrappedLineLayout,
+    text: &'a str,
     origin: Point<Pixels>,
     height: Pixels,
-) -> Vec<(usize, Point<Pixels>)> {
+) -> impl Iterator<Item = (usize, Point<Pixels>)> + 'a {
     let mut glyphs = line.runs().iter().flat_map(|run| &run.glyphs).peekable();
     let mut wraps = line
         .wrap_boundaries
         .iter()
-        .map(|boundary| &line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix])
+        .map(move |boundary| &line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix])
         .peekable();
     let mut row = origin;
     let mut left = px(0.);
     text.char_indices()
         .map(|(byte, _)| byte)
         .chain([text.len()])
-        .map(|byte| {
+        .map(move |byte| {
             while wraps.peek().is_some_and(|glyph| glyph.index < byte) {
                 left = wraps.next().unwrap().position.x;
                 row.y += height;
@@ -711,7 +715,6 @@ fn line_positions(
                 .map_or(line.unwrapped_layout.width, |glyph| glyph.position.x);
             (byte, point(row.x + x - left, row.y))
         })
-        .collect()
 }
 
 fn append_rectangle(
