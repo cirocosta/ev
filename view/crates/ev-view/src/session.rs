@@ -583,7 +583,9 @@ impl SessionView {
         let view: Entity<Self> = cx.entity();
         if self.attaching.markup.is_some() {
             // the opaque editor needs no transcript layout or painting behind it.
-            return div().size_full().children(self.preview_overlay(window, &view));
+            return div()
+                .size_full()
+                .children(self.preview_overlay(window, &view));
         }
         self.prepare_search(window, cx);
         let conversation = !self.files.visible && !self.changing.open;
