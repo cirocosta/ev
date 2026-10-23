@@ -10,6 +10,12 @@ setup to two seconds, checks the assigned host port acknowledgement and leaves
 all subsequent guest bytes for the caller. No additional dependency is needed
 for the host transport.
 
+The caller selects and records an exact runtime directory before starting a
+guest. `Start` creates it exclusively and refuses an existing directory without
+changing its contents. Recovery therefore has an endpoint identity even when
+startup does not return to its caller. This is a prerequisite for machine
+journals; it does not implement journal replay or orphan adoption.
+
 This verifies the process and file ownership layer of the
 [managed worker plan](../cluster-plan.md). It does not provide an `ev cluster`
 command, ev guest readiness, machine journals, network enrollment, graceful

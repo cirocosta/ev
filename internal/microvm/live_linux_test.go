@@ -61,7 +61,7 @@ func liveConfig(t *testing.T) Config {
 		CombinedOutput(); err != nil {
 		t.Fatalf("format fixture data: %s: %v", out, err)
 	}
-	log, err := os.Create(filepath.Join(c.RuntimeParent, "serial.log"))
+	log, err := os.Create(filepath.Join(filepath.Dir(c.DataDisk), "serial.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +191,7 @@ func TestLiveIndependentDisksAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	first.ID = strings.Repeat("3", 32)
+	first.RuntimeDir += "-restart"
 	a = startLive(t, first)
 	awaitGuest(t, first, a, 2)
 	if data, _ := os.ReadFile(
@@ -208,7 +209,7 @@ func TestLiveIndependentDisksAndResume(t *testing.T) {
 // This prevents a test from changing adoption policy for other package tests.
 func TestLiveSupervisorDeath(t *testing.T) {
 	c := liveConfig(t)
-	configPath := filepath.Join(c.RuntimeParent, "config.json")
+	configPath := filepath.Join(filepath.Dir(c.DataDisk), "config.json")
 	data, err := json.Marshal(c)
 	if err != nil {
 		t.Fatal(err)
@@ -226,7 +227,7 @@ func TestLiveSupervisorDeath(t *testing.T) {
 
 func TestLiveTimeoutBeforeReadiness(t *testing.T) {
 	c := liveConfig(t)
-	path := filepath.Join(c.RuntimeParent, "config.json")
+	path := filepath.Join(filepath.Dir(c.DataDisk), "config.json")
 	data, err := json.Marshal(c)
 	if err != nil {
 		t.Fatal(err)
@@ -383,7 +384,7 @@ func TestReaperHelper(t *testing.T) {
 
 func awaitOrphanWrite(t *testing.T, c Config) {
 	t.Helper()
-	path := filepath.Join(c.RuntimeParent, "serial.log")
+	path := filepath.Join(filepath.Dir(c.DataDisk), "serial.log")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -413,7 +414,7 @@ func TestSupervisorHelper(t *testing.T) {
 	}
 	c := readLiveConfig(t, flag.Args()[0])
 	log, err := os.OpenFile(
-		filepath.Join(c.RuntimeParent, "serial.log"),
+		filepath.Join(filepath.Dir(c.DataDisk), "serial.log"),
 		os.O_WRONLY|os.O_APPEND,
 		0,
 	)

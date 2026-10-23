@@ -45,11 +45,11 @@ func processConfig(t *testing.T) Config {
 		t.Fatal(err)
 	}
 	c := Config{
-		ID:            testID,
-		Executable:    script,
-		RuntimeParent: dir,
-		CPUs:          1,
-		MemoryMiB:     128,
+		ID:         testID,
+		Executable: script,
+		RuntimeDir: filepath.Join(dir, "runtime"),
+		CPUs:       1,
+		MemoryMiB:  128,
 		RootDisk: filepath.Join(
 			dir,
 			"root",
@@ -162,7 +162,7 @@ func TestFailedStartJoinsAndReleases(t *testing.T) {
 		t.Run(digit, func(t *testing.T) {
 			c := processConfig(t)
 			c.ID = strings.Repeat(digit, 32)
-			log, err := os.Create(filepath.Join(c.RuntimeParent, "log"))
+			log, err := os.Create(filepath.Join(filepath.Dir(c.DataDisk), "log"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -190,9 +190,8 @@ func TestFailedStartJoinsAndReleases(t *testing.T) {
 				}
 				_ = f.Close()
 			}
-			matches, _ := filepath.Glob(filepath.Join(c.RuntimeParent, "ev-vm-*"))
-			if len(matches) != 0 {
-				t.Fatalf("failed startup leaked runtime directories: %v", matches)
+			if _, err := os.Stat(c.RuntimeDir); !os.IsNotExist(err) {
+				t.Fatalf("failed startup leaked runtime directory: %v", err)
 			}
 			data, err := os.ReadFile(log.Name())
 			if err != nil {
@@ -244,4 +243,28 @@ func TestPreparedFilesCannotBeReplacedByMissingOrLinkedStorage(t *testing.T) {
 	if _, err := Start(t.Context(), c); !errors.Is(err, ErrDiskBusy) {
 		t.Fatalf("aliased writable disks: %v", err)
 	}
+}
+
+func TestRuntimeRefusesExistingIncarnationDirectory(t *testing.T) {
+	c := processConfig(t)
+	if err := os.Mkdir(c.RuntimeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(c.RuntimeDir, "owner")
+	if err := os.WriteFile(marker, []byte("earlier incarnation"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Start(t.Context(), c)
+	if r != nil || !errors.Is(err, os.ErrExist) {
+		t.Fatalf("existing incarnation accepted: %v %v", r, err)
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil || string(data) != "earlier incarnation" {
+		t.Fatalf("existing incarnation changed: %q %v", data, err)
+	}
+	f, err := openRegular(c.DataDisk, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
 }

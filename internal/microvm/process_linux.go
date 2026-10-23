@@ -29,13 +29,12 @@ func Start(ctx context.Context, c Config) (*Runtime, error) {
 		return nil, err
 	}
 	defer closeFiles(files)
-	dir, err := runtimeDirectory(c.RuntimeParent)
-	if err != nil {
+	if err := runtimeDirectory(c.RuntimeDir); err != nil {
 		return nil, err
 	}
-	r, err := launch(ctx, c, dir, files)
+	r, err := launch(ctx, c, c.RuntimeDir, files)
 	if err != nil {
-		return nil, errors.Join(err, removeEndpoints(dir))
+		return nil, errors.Join(err, removeEndpoints(c.RuntimeDir))
 	}
 	if err := r.boot(ctx, c); err != nil {
 		return nil, errors.Join(err, r.Close())
@@ -43,19 +42,14 @@ func Start(ctx context.Context, c Config) (*Runtime, error) {
 	return r, nil
 }
 
-func runtimeDirectory(parent string) (string, error) {
-	dir, err := os.MkdirTemp(parent, "ev-vm-")
-	if err != nil {
-		return "", err
-	}
+func runtimeDirectory(dir string) error {
 	// vsock may append a port suffix to its Unix socket path.
 	if len(filepath.Join(dir, "vsock_4294967295")) >= 108 {
-		return "", errors.Join(
-			errors.New("microVM socket path is too long; use a shorter runtime parent"),
-			os.Remove(dir),
-		)
+		return errors.New("microVM socket path is too long; use a shorter runtime directory")
 	}
-	return dir, nil
+	// exclusive creation fences stale or concurrent incarnations. Only the
+	// durable coordinator may reconcile a directory left by an earlier start.
+	return os.Mkdir(dir, 0o700)
 }
 
 func launch(ctx context.Context, c Config, dir string, files []*os.File) (*Runtime, error) {
