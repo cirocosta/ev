@@ -148,7 +148,7 @@ mod tests {
                     reader.read_exact(&mut bytes).unwrap();
                     write!(
                         socket,
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{response}",
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
                         response.len()
                     )
                     .unwrap();
