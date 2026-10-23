@@ -12,7 +12,7 @@ func BenchmarkMaintVoicePrompt(b *testing.B) {
 		{"escaped", strings.Repeat("<日本語&>", 10000)},
 	} {
 		b.Run(text.name, func(b *testing.B) {
-			tr := transcript{entries: []entry{{role: "user", text: text.value}}}
+			tr := transcript{entries: []entry{{role: "user", text: tailBytes(text.value, 8192)}}}
 			b.ReportAllocs()
 			for b.Loop() {
 				if len(tr.prompt(text.value)) > 9000 {

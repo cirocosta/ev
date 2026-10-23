@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 )
 
@@ -43,6 +44,10 @@ func TestCompactionNativeRejectionFallsBackToSummary(t *testing.T) {
 				err:    tc.err,
 			}
 			h := fallbackHost()
+			h.messages = append([]llm.Message{{
+				Role: llm.User, Text: event.MemoryHeader + " stale memory",
+			}}, h.messages...)
+			wantTranscript := transcript(h.messages[:len(h.messages)-1])
 			l := loop(p)
 			l.Window = 20000
 			if err := l.compact(t.Context(), h, new(llm.Usage), true); err != nil {
@@ -52,6 +57,12 @@ func TestCompactionNativeRejectionFallsBackToSummary(t *testing.T) {
 				h.compacts[0].Summary != "summary" || h.compacts[0].Replay != nil {
 				t.Fatalf("native=%d summaries=%d compacts=%+v",
 					len(p.compactions), len(p.requests), h.compacts)
+			}
+			if request := p.requests[0]; request.Instructions != summaryInstructions ||
+				len(request.Messages) != 1 || request.Messages[0].Role != llm.User ||
+				request.Messages[0].Text != wantTranscript ||
+				strings.Contains(request.Messages[0].Text, "stale memory") {
+				t.Fatalf("portable summary request = %+v", request)
 			}
 			var got []string
 			for _, a := range h.attempts {

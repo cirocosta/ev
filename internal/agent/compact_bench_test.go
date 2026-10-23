@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -26,6 +27,14 @@ func BenchmarkMaintTranscript(b *testing.B) {
 }
 
 func BenchmarkMaintNativeCompaction(b *testing.B) {
+	benchmarkMaintCompaction(b, false)
+}
+
+func BenchmarkMaintFallbackCompaction(b *testing.B) {
+	benchmarkMaintCompaction(b, true)
+}
+
+func benchmarkMaintCompaction(b *testing.B, fallback bool) {
 	for _, count := range []int{10, 100} {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {
 			messages := make([]llm.Message, count)
@@ -38,13 +47,23 @@ func BenchmarkMaintNativeCompaction(b *testing.B) {
 				},
 			}
 			l := loop(p)
-			l.Window = 100000
+			l.Window = count*1024/4 + 8192
+			if fallback {
+				p.err = errors.New("native compaction unsupported")
+			}
 			b.ReportAllocs()
 			for b.Loop() {
 				p.compactions = nil
+				p.requests = nil
+				if fallback {
+					p.answers = []func(llm.Request) (llm.Response, error){text("summary")}
+				}
 				h := &host{messages: messages}
 				if err := l.compact(b.Context(), h, new(llm.Usage), true); err != nil {
 					b.Fatal(err)
+				}
+				if len(p.compactions) != 1 || len(h.compacts) != 1 {
+					b.Fatalf("native=%d compacts=%d", len(p.compactions), len(h.compacts))
 				}
 			}
 		})
