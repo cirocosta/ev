@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"syscall"
 )
 
@@ -32,6 +33,10 @@ func (a *app) view(ctx context.Context, args []string) error {
 	path, err := findViewer(exe, exec.LookPath)
 	if err != nil {
 		return err
+	}
+	// local log exports and dump help do not need a server.
+	if len(args) > 0 && args[0] == "dump" && !slices.Contains(args[1:], "--live") {
+		return a.startViewer(ctx, path, args, replace)
 	}
 	c, err := a.localServer(ctx, !replace)
 	if err != nil {
