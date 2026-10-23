@@ -84,8 +84,8 @@ func interactiveRole(role string) bool {
 	return false
 }
 
-func axLine(n axNode, ref string) string {
-	line := "- " + n.Role.text()
+func axLine(n axNode, role, ref string) string {
+	line := "- " + role
 	if name := n.Name.text(); name != "" {
 		line += " " + strconv.Quote(name)
 	}
@@ -109,7 +109,8 @@ func renderAX(
 	var out strings.Builder
 	out.WriteString(observationBound("Page: "+url+"\n", maxObservation-90))
 	for _, n := range nodes {
-		if !printAX(n, interactive) {
+		role := printedRole(n, interactive)
+		if role == "" {
 			continue
 		}
 		ref := stable[n.Backend]
@@ -117,7 +118,7 @@ func renderAX(
 		if n.Backend != 0 && ref == "" {
 			break
 		}
-		line := axLine(n, ref)
+		line := axLine(n, role, ref)
 		if out.Len()+len(line) > maxObservation-90 {
 			out.WriteString("[observation truncated; scope the next snapshot/read with selector]\n")
 			break
@@ -171,13 +172,16 @@ func recordObservationRef(
 	return next
 }
 
-func printAX(n axNode, interactive bool) bool {
+func printedRole(n axNode, interactive bool) string {
+	if n.Ignored {
+		return ""
+	}
 	role := n.Role.text()
 	// subtree queries list each line box of a text too; its StaticText says it once.
-	if n.Ignored || role == "" || role == "InlineTextBox" {
-		return false
+	if role == "" || role == "InlineTextBox" || interactive && !interactiveRole(role) {
+		return ""
 	}
-	return !interactive || interactiveRole(role)
+	return role
 }
 
 func observationBound(text string, limit int) string {
