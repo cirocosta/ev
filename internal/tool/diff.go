@@ -58,6 +58,9 @@ func editScript(before, after []string) []byte {
 // algorithm), or removes all of a and adds all of b when the script needs
 // more than maxEdits edits.
 func middle(a, b []string) []byte {
+	if len(a) == 0 || len(b) == 0 {
+		return replace(len(a), len(b))
+	}
 	limit := min(len(a)+len(b), maxEdits)
 	offset := limit + 1
 	v := make([]int, 2*offset+1)
