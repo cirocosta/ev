@@ -1604,7 +1604,11 @@ fn directory_form_recovers_in_place_from_feed_updates(cx: &mut TestAppContext) {
         root.take_listing(Ok(listing(std::iter::empty())), cx);
     });
     cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear());
+    // cached paint does not copy debug bounds into the next frame.
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
     assert!(
         cx.debug_bounds("directory-path").is_some(),
         "discovery refreshes the open form"
