@@ -73,10 +73,21 @@ pub(super) fn is_child((_, child): Entry, (_, parent): Entry) -> bool {
 /// Splits sessions into those shown at the top, and subagent sessions
 /// whose parent is listed, which show under it.
 pub(super) fn nest<'a>(entries: &[Entry<'a>]) -> (Vec<Entry<'a>>, Vec<Entry<'a>>) {
-    entries
-        .iter()
-        .copied()
-        .partition(|&e| !entries.iter().any(|&p| is_child(e, p)))
+    if entries.len() < 32 {
+        return entries
+            .iter()
+            .copied()
+            .partition(|&e| !entries.iter().any(|&p| is_child(e, p)));
+    }
+    if entries.iter().all(|(_, s)| s.parent.is_none()) {
+        return (entries.to_vec(), Vec::new());
+    }
+    let ids: rustc_hash::FxHashSet<&str> = entries.iter().map(|(_, s)| s.id.as_str()).collect();
+    entries.iter().copied().partition(|(_, s)| {
+        s.parent
+            .as_ref()
+            .is_none_or(|parent| !ids.contains(parent.session.as_str()))
+    })
 }
 
 /// What a machine is doing in a few characters, such as
@@ -798,6 +809,46 @@ mod workload_perf {
                     (timer.stop(), 1)
                 });
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn nesting_preserves_order_with_duplicate_ids_cycles_and_orphans() {
+        for count in [8, 64] {
+            let relations = [
+                ("kid", Some("top")),
+                ("top", None),
+                ("orphan", Some("missing")),
+                ("grand", Some("kid")),
+                ("cycle-a", Some("cycle-b")),
+                ("cycle-b", Some("cycle-a")),
+                ("self", Some("self")),
+                ("top", None),
+            ];
+            let sessions: Vec<_> = (0..count)
+                .map(|i| {
+                    let mut session = super::super::fixture::session(i);
+                    if let Some(&(id, parent)) = relations.get(i) {
+                        session.id = id.into();
+                        session.parent = parent.map(|parent| {
+                            serde_json::from_value(serde_json::json!({"session":parent,"call":"c"}))
+                                .unwrap()
+                        });
+                    }
+                    session
+                })
+                .collect();
+            let entries: Vec<_> = sessions.iter().map(|s| ("local", s)).collect();
+            let expected: (Vec<_>, Vec<_>) = entries
+                .iter()
+                .copied()
+                .partition(|&entry| !entries.iter().any(|&parent| is_child(entry, parent)));
+            assert_eq!(nest(&entries), expected);
         }
     }
 }
