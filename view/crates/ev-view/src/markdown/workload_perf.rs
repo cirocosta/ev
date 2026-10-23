@@ -6,7 +6,7 @@ use std::hint::black_box;
 
 #[test]
 #[ignore = "manual headless performance comparison"]
-fn bench_agave_inline() {
+fn bench_workload_inline() {
     for (name, source) in [
         ("render.inline_plain", "a short fact".to_string()),
         (
@@ -27,7 +27,7 @@ fn bench_agave_inline() {
 
 #[test]
 #[ignore = "manual headless performance comparison"]
-fn bench_agave_code_spans() {
+fn bench_workload_code_spans() {
     for (name, source) in [
         (
             "render.code_plain",

@@ -103,10 +103,10 @@ fn memory_turn(tools: usize, kind: &str, count: usize) -> (Transcript, Event) {
 
 #[test]
 #[ignore = "manual headless performance comparison"]
-fn bench_agave_observations() {
+fn bench_workload_observations() {
     for (timeline, milestones) in [(0, 0), (0, 1), (0, 8), (128, 0), (128, 1), (128, 8)] {
         let (state, event) = observed(timeline, milestones);
-        let name = format!("agave.model.observation.timeline{timeline}.milestones{milestones}");
+        let name = format!("viewer.model.observation.timeline{timeline}.milestones{milestones}");
         headless::measure(&name, timeline, || {
             let mut states = vec![state.clone(); 8];
             let timer = Timer::start();
@@ -121,7 +121,7 @@ fn bench_agave_observations() {
 
 #[test]
 #[ignore = "manual headless performance comparison"]
-fn bench_agave_memory() {
+fn bench_workload_memory() {
     for (tools, kind, facts) in [
         (1, "plain", 0),
         (128, "plain", 0),
@@ -131,7 +131,7 @@ fn bench_agave_memory() {
         (128, "write", 8),
     ] {
         let (transcript, event) = memory_turn(tools, kind, facts);
-        let name = format!("agave.model.memory.{kind}.tools{tools}.facts{facts}");
+        let name = format!("viewer.model.memory.{kind}.tools{tools}.facts{facts}");
         headless::measure(&name, tools, || {
             let mut work: Vec<_> = (0..4)
                 .map(|_| (transcript.clone(), Some(Box::new(event.clone()))))
@@ -148,15 +148,15 @@ fn bench_agave_memory() {
 
 #[test]
 #[ignore = "manual headless performance comparison"]
-fn bench_agave_child_ids() {
+fn bench_workload_child_ids() {
     for (name, parent, call) in [
         (
-            "agave.model.child_id.short",
+            "viewer.model.child_id.short",
             ROOT.to_string(),
             "call-1".to_string(),
         ),
         (
-            "agave.model.child_id.long",
+            "viewer.model.child_id.long",
             "root/界".repeat(200),
             "call/界".repeat(200),
         ),

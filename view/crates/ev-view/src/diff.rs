@@ -942,4 +942,4 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "perf"))]
-mod agave_perf;
+mod workload_perf;

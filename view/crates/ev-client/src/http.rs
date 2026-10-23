@@ -1063,4 +1063,4 @@ mod gzip_tests {
 
 #[cfg(test)]
 #[path = "http_perf.rs"]
-mod agave_perf;
+mod workload_perf;

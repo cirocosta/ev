@@ -353,14 +353,14 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "perf"))]
-mod agave_perf {
+mod workload_perf {
     use super::*;
     use crate::bench::{Timer, headless};
     use std::hint::black_box;
 
     #[test]
     #[ignore = "manual headless performance comparison"]
-    fn bench_agave_activity() {
+    fn bench_workload_activity() {
         let since: Time = "2026-01-02T03:00:00Z".parse().unwrap();
         for count in [8, 300, 2000] {
             for style in ["roots", "family", "orphans"] {
@@ -391,7 +391,7 @@ mod agave_perf {
                     now: since + chrono::Duration::hours(1),
                     sessions,
                 };
-                headless::measure(&format!("agave.lanes.{count}.{style}"), count, || {
+                headless::measure(&format!("viewer.lanes.{count}.{style}"), count, || {
                     let timer = Timer::start();
                     black_box(lanes(black_box(&activity)));
                     (timer.stop(), 1)
@@ -422,7 +422,7 @@ mod agave_perf {
                     }],
                 };
                 headless::measure(
-                    &format!("agave.busy.{count}.overlap{overlap}"),
+                    &format!("viewer.busy.{count}.overlap{overlap}"),
                     count,
                     || {
                         let timer = Timer::start();

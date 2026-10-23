@@ -15,7 +15,7 @@ fn handoff(mut blocks: Vec<Prepared>) {
 
 #[test]
 #[ignore = "manual headless performance comparison"]
-fn bench_agave_preview_handoff() {
+fn bench_workload_preview_handoff() {
     for (name, source) in [
         (
             "render.handoff_plain",
@@ -39,7 +39,7 @@ fn bench_agave_preview_handoff() {
 
 #[test]
 #[ignore = "manual headless performance comparison"]
-fn bench_agave_preview_prepare() {
+fn bench_workload_preview_prepare() {
     for (name, source) in [
         (
             "render.prepare_plain",
@@ -62,7 +62,7 @@ fn bench_agave_preview_prepare() {
 
 #[test]
 #[ignore = "manual headless performance comparison"]
-fn bench_agave_fence_highlight() {
+fn bench_workload_fence_highlight() {
     for (name, fence) in [
         ("render.fence_lower", "json"),
         ("render.fence_upper", "JSON"),

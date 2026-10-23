@@ -1005,7 +1005,7 @@ mod tests {
     #[cfg(feature = "perf")]
     #[gpui::test]
     #[ignore = "manual headless performance comparison"]
-    fn bench_agave_selection_rectangles(cx: &mut TestAppContext) {
+    fn bench_workload_selection_rectangles(cx: &mut TestAppContext) {
         use crate::bench::{Timer, headless};
         use std::hint::black_box;
         for (name, text) in [
@@ -1386,14 +1386,14 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "perf"))]
-mod agave_perf {
+mod workload_perf {
     use super::*;
     use crate::bench::{Timer, headless};
     use std::hint::black_box;
 
     #[test]
     #[ignore = "manual headless performance comparison"]
-    fn bench_agave_selection_boundary() {
+    fn bench_workload_selection_boundary() {
         for (name, text) in [
             ("small", "a😀e\u{301}".to_owned()),
             (
@@ -1413,7 +1413,7 @@ mod agave_perf {
 }
 
 #[cfg(test)]
-mod agave_tests {
+mod regression_tests {
     use super::*;
 
     #[test]

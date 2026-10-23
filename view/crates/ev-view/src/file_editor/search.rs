@@ -634,14 +634,14 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "perf"))]
-mod agave_perf {
+mod workload_perf {
     use super::*;
     use crate::bench::{Timer, headless};
     use std::hint::black_box;
 
     #[test]
     #[ignore = "manual headless performance comparison"]
-    fn bench_agave_editor_search() {
+    fn bench_workload_editor_search() {
         for (name, source, query) in [
             ("small", "hello needle end".to_owned(), "needle"),
             ("dense", "x needle ".repeat(1 << 16), "needle"),

@@ -587,14 +587,14 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "perf"))]
-mod agave_perf {
+mod workload_perf {
     use super::*;
     use crate::bench::{Timer, headless};
     use std::hint::black_box;
 
     #[gpui::test]
     #[ignore = "manual headless performance comparison"]
-    fn bench_agave_palette(cx: &mut gpui::TestAppContext) {
+    fn bench_workload_palette(cx: &mut gpui::TestAppContext) {
         for count in [8, 512, 8192] {
             let items = (0..count)
                 .map(|i| {
@@ -616,7 +616,7 @@ mod agave_perf {
                 cx.add_window_view(|window, cx| Palette::new(items, Mode::Everything, window, cx));
             palette.update(view_cx, |palette, _| {
                 for query in ["", "needle", "absent"] {
-                    headless::measure(&format!("agave.palette.{count}.{query}"), count, || {
+                    headless::measure(&format!("viewer.palette.{count}.{query}"), count, || {
                         let timer = Timer::start();
                         palette.filter(black_box(query));
                         black_box(&palette.shown);

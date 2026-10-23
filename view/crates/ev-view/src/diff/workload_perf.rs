@@ -7,7 +7,7 @@ use std::hint::black_box;
 
 #[test]
 #[ignore = "manual headless performance comparison"]
-fn bench_agave_diff_facts() {
+fn bench_workload_diff_facts() {
     for count in [1, 500] {
         let facts = DiffFacts {
             path: "source.rs".into(),
@@ -35,7 +35,7 @@ fn bench_agave_diff_facts() {
 
 #[test]
 #[ignore = "manual headless performance comparison"]
-fn bench_agave_diff_texts() {
+fn bench_workload_diff_texts() {
     for (name, count, common) in [
         ("render.diff_text_small", 4, true),
         ("render.diff_text_prefix", 400, true),

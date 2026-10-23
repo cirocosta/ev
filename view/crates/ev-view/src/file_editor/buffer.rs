@@ -1095,5 +1095,5 @@ mod batch_tests;
 mod command_tests;
 
 #[cfg(all(test, feature = "perf"))]
-#[path = "buffer/agave_perf.rs"]
-mod agave_perf;
+#[path = "buffer/workload_perf.rs"]
+mod workload_perf;

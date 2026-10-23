@@ -1410,14 +1410,14 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "perf"))]
-mod agave_perf {
+mod workload_perf {
     use super::*;
     use crate::bench::{Timer, headless};
     use std::hint::black_box;
 
     #[test]
     #[ignore = "manual headless performance comparison"]
-    fn bench_agave_flame() {
+    fn bench_workload_flame() {
         let now: Time = "2026-01-02T03:00:00Z".parse().unwrap();
         for count in [8, 300, 3000] {
             for style in ["ordered", "reversed", "overlap"] {
@@ -1437,7 +1437,7 @@ mod agave_perf {
                         )
                     })
                     .collect();
-                headless::measure(&format!("agave.flame_busy.{count}.{style}"), count, || {
+                headless::measure(&format!("viewer.flame_busy.{count}.{style}"), count, || {
                     let timer = Timer::start();
                     black_box(busy_of(black_box(&spans).iter().copied()));
                     (timer.stop(), 1)

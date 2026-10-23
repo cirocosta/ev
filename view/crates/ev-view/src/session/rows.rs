@@ -2098,14 +2098,14 @@ mod setup_tests {
 }
 
 #[cfg(all(test, feature = "perf"))]
-mod agave_perf {
+mod workload_perf {
     use super::*;
     use crate::bench::{Timer, headless};
     use std::hint::black_box;
 
     #[test]
     #[ignore = "manual headless performance comparison"]
-    fn bench_agave_run_rows() {
+    fn bench_workload_run_rows() {
         for count in [4, 100, 1000] {
             for opened in [false, true] {
                 let mut transcript =
@@ -2156,7 +2156,7 @@ mod agave_perf {
                 let children = HashMap::new();
                 let views = ToolCache::default();
                 headless::measure(
-                    &format!("agave.run_rows.{count}.open{opened}"),
+                    &format!("viewer.run_rows.{count}.open{opened}"),
                     count,
                     || {
                         let timer = Timer::start();
