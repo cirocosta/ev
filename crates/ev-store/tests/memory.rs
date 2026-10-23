@@ -237,7 +237,7 @@ fn watcher_replay_registration_has_no_gap_and_drops_slow_watchers() {
             )
             .unwrap();
     }
-    let received = watcher.receiver.into_iter().collect::<Vec<_>>();
+    let received = watcher.receiver.iter().collect::<Vec<_>>();
     assert_eq!(received.len(), 256);
     assert_eq!(received[0].seq, 2);
     assert_eq!(store.watch(257).unwrap().replay.len(), 1);

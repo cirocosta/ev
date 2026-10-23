@@ -1,4 +1,5 @@
 //! Versioned machine and project memory. Session facts remain in their journals.
+use flume::{Receiver, Sender as SyncSender, TrySendError};
 mod proposals;
 mod recall;
 mod text;
@@ -16,10 +17,7 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::{
-        Mutex, MutexGuard,
-        mpsc::{self, Receiver, SyncSender, TrySendError},
-    },
+    sync::{Arc, Mutex, MutexGuard, Weak},
 };
 
 pub const MAX_FACTS: usize = 200;
@@ -145,7 +143,7 @@ pub struct Store {
     directory: PathBuf,
     pub machine: String,
     pub epoch: String,
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
     _writer: File,
 }
 #[derive(Default)]
@@ -154,13 +152,25 @@ struct Inner {
     latest: HashMap<String, usize>,
     known: HashSet<String>,
     clock: Option<Time>,
-    watchers: Vec<SyncSender<Version>>,
+    watchers: HashMap<u64, SyncSender<Version>>,
+    next_watcher: u64,
     proposals: Vec<Proposal>,
     failed: bool,
 }
 pub struct Watcher {
     pub replay: Vec<Version>,
     pub receiver: Receiver<Version>,
+    id: u64,
+    owner: Weak<Mutex<Inner>>,
+}
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        if let Some(owner) = self.owner.upgrade()
+            && let Ok(mut owner) = owner.lock()
+        {
+            owner.watchers.remove(&self.id);
+        }
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Digest {
@@ -186,7 +196,7 @@ impl Store {
             directory: directory.as_ref().to_path_buf(),
             machine: machine.into(),
             epoch: random_id(12)?,
-            inner: Mutex::new(Inner::default()),
+            inner: Arc::new(Mutex::new(Inner::default())),
             _writer: writer,
         };
         let mut paths = vec![store.directory.join("machine.jsonl")];
@@ -262,15 +272,25 @@ impl Store {
     }
     pub fn watch(&self, after: u64) -> Result<Watcher> {
         let mut inner = self.lock()?;
-        let (sender, receiver) = mpsc::sync_channel(256);
+        let (sender, receiver) = flume::bounded(256);
         let replay = inner
             .versions
             .iter()
             .skip(usize::try_from(after).unwrap_or(usize::MAX))
             .cloned()
             .collect();
-        inner.watchers.push(sender);
-        Ok(Watcher { replay, receiver })
+        inner.next_watcher = inner
+            .next_watcher
+            .checked_add(1)
+            .ok_or_else(|| invalid("memory watcher identities exhausted"))?;
+        let id = inner.next_watcher;
+        inner.watchers.insert(id, sender);
+        Ok(Watcher {
+            replay,
+            receiver,
+            id,
+            owner: Arc::downgrade(&self.inner),
+        })
     }
     pub fn add(&self, mut draft: Draft, mut by: FactSource, force: bool) -> Result<Version> {
         if draft.level == "machine" {
@@ -567,7 +587,7 @@ impl Inner {
         }
         self.versions.push(version.clone());
         self.watchers
-            .retain(|sender| match sender.try_send(version.clone()) {
+            .retain(|_, sender| match sender.try_send(version.clone()) {
                 Ok(()) => true,
                 Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
             });
@@ -681,4 +701,31 @@ fn read_lines(path: &Path) -> Result<Vec<Vec<u8>>> {
         file.sync_all()?;
     }
     Ok(lines)
+}
+
+#[cfg(test)]
+mod watcher_tests {
+    use super::*;
+    #[test]
+    fn idle_disconnects_release_channels_without_waiting_for_a_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path().join("memory"), "test").unwrap();
+        for _ in 0..512 {
+            let watcher = store.watch(0).unwrap();
+            assert_eq!(store.lock().unwrap().watchers.len(), 1);
+            drop(watcher);
+            assert_eq!(store.lock().unwrap().watchers.len(), 0);
+        }
+    }
+    #[test]
+    fn watcher_does_not_keep_store_writer_alive() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memory");
+        let store = Store::open(&path, "test").unwrap();
+        let watcher = store.watch(0).unwrap();
+        drop(store);
+        assert!(watcher.receiver.recv().is_err());
+        let _next = Store::open(&path, "test").unwrap();
+        drop(watcher);
+    }
 }

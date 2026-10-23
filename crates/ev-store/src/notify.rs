@@ -3,15 +3,13 @@
 use crate::{Error, Result, fs, invalid};
 use chrono::{Duration, Utc};
 use ev_protocol::Time;
+use flume::{Receiver, Sender as SyncSender};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{
-        Mutex, MutexGuard,
-        mpsc::{self, Receiver, SyncSender},
-    },
+    sync::{Arc, Mutex, MutexGuard, Weak},
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,15 +113,27 @@ struct Saved {
 }
 struct Inner {
     file: Saved,
-    subscribers: Vec<SyncSender<Frame>>,
+    subscribers: BTreeMap<u64, SyncSender<Frame>>,
+    next_subscriber: u64,
 }
 pub struct Center {
     path: PathBuf,
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
 }
 pub struct Subscription {
     pub snapshot: List,
     pub receiver: Receiver<Frame>,
+    id: u64,
+    owner: Weak<Mutex<Inner>>,
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(owner) = self.owner.upgrade()
+            && let Ok(mut owner) = owner.lock()
+        {
+            owner.subscribers.remove(&self.id);
+        }
+    }
 }
 impl Center {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
@@ -137,10 +147,11 @@ impl Center {
         };
         Ok(Self {
             path,
-            inner: Mutex::new(Inner {
+            inner: Arc::new(Mutex::new(Inner {
                 file,
-                subscribers: Vec::new(),
-            }),
+                subscribers: BTreeMap::new(),
+                next_subscriber: 0,
+            })),
         })
     }
     fn lock(&self) -> Result<MutexGuard<'_, Inner>> {
@@ -162,10 +173,20 @@ impl Center {
     }
     pub fn subscribe(&self) -> Result<Subscription> {
         let mut inner = self.lock()?;
-        let (sender, receiver) = mpsc::sync_channel(256);
+        let (sender, receiver) = flume::bounded(256);
         let snapshot = list(&inner.file);
-        inner.subscribers.push(sender);
-        Ok(Subscription { snapshot, receiver })
+        inner.next_subscriber = inner
+            .next_subscriber
+            .checked_add(1)
+            .ok_or_else(|| invalid("notification subscriber identities exhausted"))?;
+        let id = inner.next_subscriber;
+        inner.subscribers.insert(id, sender);
+        Ok(Subscription {
+            snapshot,
+            receiver,
+            id,
+            owner: Arc::downgrade(&self.inner),
+        })
     }
     pub fn set(&self, slot: &str, next: Option<Notification>) -> Result<()> {
         let mut inner = self.lock()?;
@@ -260,7 +281,7 @@ impl Center {
         for frame in frames {
             inner
                 .subscribers
-                .retain(|sender| sender.try_send(frame.clone()).is_ok());
+                .retain(|_, sender| sender.try_send(frame.clone()).is_ok());
         }
         Ok(())
     }
@@ -726,4 +747,29 @@ fn finished_notification(
         notification.detail.push_str(": Jev verified the work");
     }
     Some(notification)
+}
+
+#[cfg(test)]
+mod subscription_tests {
+    use super::*;
+    #[test]
+    fn idle_disconnects_release_channels_without_waiting_for_a_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let center = Center::open(directory.path().join("notifications.json")).unwrap();
+        for _ in 0..512 {
+            let subscription = center.subscribe().unwrap();
+            assert_eq!(center.lock().unwrap().subscribers.len(), 1);
+            drop(subscription);
+            assert_eq!(center.lock().unwrap().subscribers.len(), 0);
+        }
+    }
+    #[test]
+    fn subscription_does_not_keep_its_owner_alive() {
+        let directory = tempfile::tempdir().unwrap();
+        let center = Center::open(directory.path().join("notifications.json")).unwrap();
+        let subscription = center.subscribe().unwrap();
+        drop(center);
+        assert!(subscription.receiver.recv().is_err());
+        drop(subscription);
+    }
 }
