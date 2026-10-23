@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/cirocosta/ev/internal/agent"
+	"github.com/cirocosta/ev/internal/catalog"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 )
@@ -83,12 +84,16 @@ func TestOpenRouterLookupFailureKeepsDefaults(t *testing.T) {
 		http.Error(w, "down", http.StatusBadGateway)
 	}))
 	t.Cleanup(server.Close)
-	lookup := openRouterLookup("test")
+	lookup := catalog.Lister(llm.OpenRouterModels, "test")
 	if m, answered := lookup(server.URL, "any/model"); answered || m.ContextTokens != 0 {
 		t.Fatalf("lookup = %+v, %v", m, answered)
 	}
-	window, vision, known := (chatAPI{lookup: lookup}).describe(nil, server.URL, "any/model")
-	if window != defaultChatWindow || vision != nil || known {
+	window, vision, known := (catalog.Provider{Lookup: lookup}).Describe(
+		nil,
+		server.URL,
+		"any/model",
+	)
+	if window != catalog.DefaultWindow || vision != nil || known {
 		t.Fatalf("describe = %d, %v", window, vision)
 	}
 }
@@ -124,7 +129,7 @@ func TestOpenRouterLookupFailureDoesNotPinWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if native := runtime.(agent.Native); native.Window != defaultChatWindow {
+	if native := runtime.(agent.Native); native.Window != catalog.DefaultWindow {
 		t.Fatalf("fallback window = %d", native.Window)
 	}
 	up.Store(true)

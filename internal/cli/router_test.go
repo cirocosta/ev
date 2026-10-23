@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/cirocosta/ev/internal/agent"
+	"github.com/cirocosta/ev/internal/catalog"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/providerconfig"
@@ -43,7 +44,8 @@ func TestRouterProvider(t *testing.T) {
 	}{
 		{"custom", 345678, new(false)}, {llm.RouterDefaultModel, 777777, new(false)}, {"zai-org/GLM-5.3", 1000000, new(false)}, {"unknown", 128000, nil},
 	} {
-		window, vision, _ := routerAPI().describe(routerAPI().models(a.paths.ConfigDir), "", c.id)
+		p, _ := catalog.ByAdapter("router")
+		window, vision, _ := p.Describe(p.Catalog(a.paths.ConfigDir), "", c.id)
 		if window != c.window || (vision == nil) != (c.vision == nil) ||
 			(vision != nil && *vision != *c.vision) {
 			t.Errorf("%s: %d %v", c.id, window, vision)
@@ -79,11 +81,12 @@ func TestRouterProvider(t *testing.T) {
 }
 
 func TestRouterCatalogKnownCapabilities(t *testing.T) {
-	models := routerCatalog()
+	p, _ := catalog.ByAdapter("router")
+	models := p.Models
 	if len(models) != 15 {
 		t.Fatalf("known models=%d", len(models))
 	}
-	window, vision, _ := routerAPI().describe(models, "", llm.RouterDefaultModel)
+	window, vision, _ := p.Describe(models, "", llm.RouterDefaultModel)
 	if window != 1000000 || vision == nil || !*vision {
 		t.Fatalf("default=%d %v", window, vision)
 	}

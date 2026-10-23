@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/cirocosta/ev/internal/agent"
+	"github.com/cirocosta/ev/internal/catalog"
 	"github.com/cirocosta/ev/internal/claude"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
@@ -73,21 +74,6 @@ func (a *app) serviceSeed() providerconfig.Config {
 	}}
 }
 
-func serviceLabel(id string) string {
-	switch id {
-	case codexName:
-		return "Codex subscription"
-	case claude.Name:
-		return "Claude Code"
-	case llm.RouterName:
-		return "AI Model Router"
-	case llm.OpenRouterName:
-		return "OpenRouter"
-	default:
-		return id
-	}
-}
-
 func (a *app) serviceDefaults(store *providerconfig.Store) (event.Settings, error) {
 	config, err := store.Effective()
 	if err != nil {
@@ -133,18 +119,10 @@ func serviceModel(c providerconfig.Connection) string {
 	if len(c.Models) > 0 {
 		return c.Models[0]
 	}
-	switch c.Adapter {
-	case "codex":
-		return defaultModel
-	case "claude":
-		return claude.DefaultModel
-	case "router":
-		return llm.RouterDefaultModel
-	case "openrouter":
-		return llm.OpenRouterDefaultModel
-	default:
-		return ""
+	if p, ok := catalog.ByAdapter(c.Adapter); ok {
+		return p.Default
 	}
+	return ""
 }
 
 func (a *app) serviceCatalog(store *providerconfig.Store) ([]server.Provider, error) {
@@ -235,17 +213,11 @@ func (a *app) serviceChat(
 	c providerconfig.Connection,
 	model string,
 ) (agent.Native, error) {
-	api := chatAPI{name: c.ID, base: c.BaseURL}
-	switch c.Adapter {
-	case "router":
-		api = routerAPI()
-	case "openrouter":
-		api = a.openRouterAPI()
-	case "chat":
-	default:
-		return agent.Native{}, fmt.Errorf("provider %q cannot generate text", c.ID)
+	p, err := a.chatProvider(c)
+	if err != nil {
+		return agent.Native{}, err
 	}
-	base, err := llm.ChatBase(api.base, api.baseEnv, a.getenv(api.baseEnv))
+	base, err := llm.ChatBase(p.Base, p.BaseEnv, a.getenv(p.BaseEnv))
 	if err != nil {
 		return agent.Native{}, err
 	}
@@ -254,8 +226,8 @@ func (a *app) serviceChat(
 	if err != nil {
 		return agent.Native{}, err
 	}
-	window, vision, _ := api.describe(api.models(a.paths.ConfigDir), base, model)
-	p, err := llm.NewChat(
+	window, vision, _ := p.Describe(p.Catalog(a.paths.ConfigDir), base, model)
+	chat, err := llm.NewChat(
 		llm.ChatConfig{
 			Name:    c.ID,
 			Model:   model,
@@ -263,11 +235,37 @@ func (a *app) serviceChat(
 			Key:     func() (string, error) { return key, nil },
 			Version: a.version,
 			Vision:  vision,
-			Auth:    api.auth,
-			Headers: api.headers,
+			Auth:    p.Auth,
+			Headers: p.Headers,
 		},
 	)
-	return agent.Native{Provider: p, Window: window}, err
+	return agent.Native{Provider: chat, Window: window}, err
+}
+
+// chatProvider resolves the catalog entry of a chat-completions
+// connection: the built-in provider of its adapter, or a bare custom
+// instance. Credentials stay with the connection.
+func (a *app) chatProvider(c providerconfig.Connection) (catalog.Provider, error) {
+	p, ok := catalog.ByAdapter(c.Adapter)
+	switch {
+	case ok:
+		p.Lookup = a.lookup(p)
+	case c.Adapter == "chat":
+		p = catalog.Provider{ID: c.ID, Base: c.BaseURL}
+	default:
+		return catalog.Provider{}, fmt.Errorf("provider %q cannot generate text", c.ID)
+	}
+	return p, nil
+}
+
+// lookup describes models through the provider's live list, fetched
+// once per base for the app's lifetime.
+func (a *app) lookup(p catalog.Provider) func(base, id string) (catalog.Model, bool) {
+	if p.List == nil {
+		return nil
+	}
+	a.listOnce.Do(func() { a.lists = catalog.Lister(p.List, a.version) })
+	return a.lists
 }
 
 func (a *app) backgroundProvider(store *providerconfig.Store) (llm.Provider, error) {
