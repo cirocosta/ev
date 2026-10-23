@@ -32,7 +32,6 @@ func bugInput(
 	candidates []event.BugIssueCandidate,
 ) (string, []bugSource) {
 	var records []bugSource
-	names := bugToolNames(events)
 	bytes := 0
 	for i := len(events) - 1; i >= 0; i-- {
 		e := events[i]
@@ -43,11 +42,14 @@ func bugInput(
 		if bytes+len(text) > 32<<10 || len(records) == 24 {
 			break
 		}
-		record := newBugSource(e, text, names[e.Message.ToolCallID])
+		record := newBugSource(e, text)
 		records = append(records, record)
 		bytes += len(text)
 	}
 	slices.Reverse(records)
+	if len(records) > 0 {
+		nameBugSources(events, records)
+	}
 	data, _ := json.Marshal(struct {
 		Source     string                    `json:"source_session"`
 		Report     event.BugRequest          `json:"report"`
@@ -58,11 +60,10 @@ func bugInput(
 	return string(data), records
 }
 
-func newBugSource(e event.Event, text, tool string) bugSource {
+func newBugSource(e event.Event, text string) bugSource {
 	record := bugSource{
 		Seq:       e.Seq,
 		Role:      e.Message.Role,
-		Tool:      tool,
 		Text:      text,
 		Failed:    e.Message.Failed,
 		Truncated: len(text) < len(e.Message.Text),
@@ -128,14 +129,32 @@ func bugCandidateExists(candidates []event.BugIssueCandidate, number int) bool {
 	return false
 }
 
-func bugToolNames(events []event.Event) map[string]string {
+func nameBugSources(events []event.Event, records []bugSource) {
+	// only the selected evidence and its opening turn can supply these names.
+	events = bugSourceWindow(events, records[0].Seq)
 	names := make(map[string]string)
-	for _, e := range events {
-		if e.Message != nil {
-			for _, call := range e.Message.ToolCalls {
-				names[call.ID] = call.Name
-			}
+	for i := 0; i < len(events) && len(records) > 0; i++ {
+		e := events[i]
+		if e.Type == event.TypeTurnStart {
+			clear(names)
+		}
+		if e.Message == nil {
+			continue
+		}
+		for _, call := range e.Message.ToolCalls {
+			names[call.ID] = call.Name
+		}
+		if e.Seq == records[0].Seq {
+			records[0].Tool = names[e.Message.ToolCallID]
+			records = records[1:]
 		}
 	}
-	return names
+}
+
+func bugSourceWindow(events []event.Event, first uint64) []event.Event {
+	start := int(first) - 1
+	for start > 0 && events[start].Type != event.TypeTurnStart {
+		start--
+	}
+	return events[start:]
 }
