@@ -260,15 +260,19 @@ func (l *Loop) execute(ctx context.Context, h Host, t *turn, calls []llm.ToolCal
 // adjacent and leaving no implied execution for recovery or forks.
 func skipCalls(h Host, calls []llm.ToolCall) error {
 	for _, call := range calls {
-		if err := recordOutcome(h, call, outcome{
-			text: "Skipped before execution because new user input is waiting. " +
-				"Reconsider this call after reading it.",
-			skipped: true,
-		}); err != nil {
+		if err := recordOutcome(h, call, skippedOutcome()); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func skippedOutcome() outcome {
+	return outcome{
+		text: "Skipped before execution because new user input is waiting. " +
+			"Reconsider this call after reading it.",
+		skipped: true,
+	}
 }
 
 // continues reports whether an answer without tool calls says it is not
@@ -339,17 +343,12 @@ func (l *Loop) batchLen(calls []llm.ToolCall) int {
 	return l.readBatchLen(calls)
 }
 
-// a poll consumes output. A repeated resource key starts another segment,
-// after all earlier observations have finished and persisted.
+// resource dependencies are enforced inside the read window; only serial tools
+// end a region, so an unrelated read can pass a repeated consuming key.
 func (l *Loop) readBatchLen(calls []llm.ToolCall) int {
-	seen := make(map[string]bool)
 	for i, call := range calls {
-		key := l.Tools.ReadKey(call)
-		if key == "" || key != tool.IndependentRead && seen[key] {
+		if l.Tools.ReadKey(call) == "" {
 			return max(1, i)
-		}
-		if key != tool.IndependentRead {
-			seen[key] = true
 		}
 	}
 	return len(calls)
