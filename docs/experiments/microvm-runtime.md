@@ -1,0 +1,92 @@
+# Firecracker runtime verification
+
+On 2026-10-22, `internal/microvm` booted real Firecracker guests, retained
+independent writable disks across a restart, and kept an exclusive disk lock
+after supervisor death. The guest continued writing after that death. A second
+writer could acquire the disk only after Firecracker exited.
+
+This verifies the process and file ownership layer of the
+[managed worker plan](../cluster-plan.md). It does not provide an `ev cluster`
+command, ev guest readiness, machine journals, network enrollment, graceful
+shutdown, or session confinement. `Runtime.Close` forcefully terminates the VM.
+The restart assertion covers previously synced data, not unsynced write recovery
+or host power loss.
+
+## Environment and assets
+
+The test host was Linux amd64, kernel `7.0.0-30-generic`, with an Intel Core
+i9-9900K and user access to `/dev/kvm`. Each guest used one vCPU and 128 MiB RAM.
+The synthetic root and data filesystems were ext4; their host backing files were
+under `/tmp` on tmpfs. These are lifecycle checks, not storage benchmarks or
+host reboot durability measurements.
+
+The input pins come from
+[agentbox at 8c7adb1](https://github.com/cirocosta/agentbox/blob/8c7adb15cef88c1569b5cebf8ff9a8c919ea5e68/internal/runner/assets_linux.go).
+The tests additionally verify the extracted Firecracker executable's digest.
+
+| Asset | SHA-256 |
+| --- | --- |
+| Firecracker 1.17.0 archive | `06094a1108ae9e82aa4c23a775aa92758f53f1175d422270d9d6162cb9ade558` |
+| Extracted Firecracker executable | `99ad0f5cd0514a88aad0e9ae8cfdb3cc3b4ab9d190e1194602406c786b5de7a5` |
+| Linux 6.18.51 kernel | `946e164b5a50675341a5d0a6ac2b516711806267ed0c73e17c6289c97aad81ea` |
+| Alpine 3.24.2 minirootfs | `c5ca053cfe1d85c5b96dff8b9bc57045f7f184a30ffb6b65776409ca90388677` |
+
+## Reproduce
+
+Use Linux amd64 with writable `/dev/kvm`, Go, curl, tar and `mkfs.ext4`.
+The fixture uses no host mounts or host network changes. Run these commands
+from the repository root. Keep the images and downloaded executables local.
+
+```sh
+mkdir -p .agi.local/microvm-assets
+curl -fL --output .agi.local/microvm-assets/firecracker.tgz \
+  https://github.com/firecracker-microvm/firecracker/releases/download/v1.17.0/firecracker-v1.17.0-x86_64.tgz
+curl -fL --output .agi.local/microvm-assets/vmlinux \
+  https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261008-40f3a4819490-0/x86_64/vmlinux-6.18.51
+curl -fL --output .agi.local/microvm-assets/alpine.tar.gz \
+  https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.2-x86_64.tar.gz
+```
+
+Verify the archive before extracting it:
+
+```sh
+printf '%s  %s\n' \
+  06094a1108ae9e82aa4c23a775aa92758f53f1175d422270d9d6162cb9ade558 \
+  .agi.local/microvm-assets/firecracker.tgz | sha256sum -c -
+tar -xzf .agi.local/microvm-assets/firecracker.tgz \
+  -C .agi.local/microvm-assets \
+  release-v1.17.0-x86_64/firecracker-v1.17.0-x86_64
+```
+
+Use a new fixture directory. The script verifies Alpine before extraction;
+the live tests verify the kernel, Firecracker archive and executable before use.
+
+```sh
+scripts/microvm-fixture.sh .agi.local/microvm-assets .agi.local/microvm-fixture
+EV_MICROVM_ASSETS="$PWD/.agi.local/microvm-assets" \
+EV_MICROVM_ROOTFS="$PWD/.agi.local/microvm-fixture/rootfs.ext4" \
+  go test -race ./internal/microvm -count=1 -v
+```
+
+Without both environment variables, the real KVM tests skip. The ordinary
+package tests still exercise bounded HTTP responses, cancellation, process
+failure, concurrent close, inherited file handles and disk contention. The
+runtime refuses missing files, symlinks, FIFOs and aliased writable disks.
+
+## Observed assertions
+
+- `TestLiveIndependentDisksAndResume`: two simultaneous guests each reported
+  boot count 1. Restarting the first with a new incarnation reported count 2;
+  the sibling remained at count 1.
+- `TestLiveSupervisorDeath`: a dedicated subreaper killed the supervisor,
+  observed another completed guest write and a running Firecracker API, and
+  failed to acquire the data lock. It killed and reaped Firecracker, then
+  successfully acquired the lock.
+- `TestLiveTimeoutBeforeReadiness`: a helper stalled after `InstanceStart`.
+  The deadline killed its owned process group and the data lock became free.
+
+The timeout harness waits for the group leader without reaping it, kills the
+entire group, then reaps the leader. This prevents PID reuse during teardown.
+Logs use regular files so a surviving descendant cannot hold a pipe open and
+block the test runner. Ordinary failure paths also kill and join the directly
+owned runtime before removing its endpoints.
