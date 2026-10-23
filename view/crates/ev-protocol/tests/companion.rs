@@ -112,6 +112,9 @@ fn malformed_observations_are_atomic() {
     let mut bad = valid.clone();
     bad["label"]["title"] = json!("  \n\t ");
     invalid.push(bad);
+    let mut bad = valid.clone();
+    bad["label"]["briefing"] = json!("b".repeat(1025));
+    invalid.push(bad);
     let mut bad = valid;
     let duplicate = bad["milestones"][0].clone();
     bad["milestones"].as_array_mut().unwrap().push(duplicate);
