@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 
 use crate::event::{
@@ -292,10 +292,12 @@ impl State {
         if observation.milestones.len() > 8 {
             return Err("too many milestone operations".into());
         }
-        let mut seen = HashSet::new();
-        for milestone in &observation.milestones {
+        for (index, milestone) in observation.milestones.iter().enumerate() {
             self.check_milestone(observation, milestone)?;
-            if !seen.insert(&milestone.id) {
+            if observation.milestones[..index]
+                .iter()
+                .any(|seen| seen.id == milestone.id)
+            {
                 return Err("duplicate milestone identity".into());
             }
         }
