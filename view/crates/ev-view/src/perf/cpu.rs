@@ -7,6 +7,7 @@
 //! frame, phase and GPUI span.
 #![allow(unsafe_code)]
 
+#[cfg(target_os = "macos")]
 use std::ffi::{c_int, c_void};
 
 /// What a thread retired, in total and on the efficiency cores.
@@ -55,10 +56,13 @@ impl std::ops::Div<u32> for Count {
 
 /// `PROC_PIDTHREADCOUNTS` from xnu's `sys/proc_info.h` (macOS 13 and
 /// later): one record per core type, performance cores first.
+#[cfg(target_os = "macos")]
 const PROC_PIDTHREADCOUNTS: c_int = 34;
 /// Core types this reads; Apple silicon has two.
+#[cfg(target_os = "macos")]
 const LEVELS: usize = 2;
 
+#[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct LevelCounts {
@@ -69,6 +73,7 @@ struct LevelCounts {
     energy_nj: u64,
 }
 
+#[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Default)]
 struct ThreadCounts {
@@ -78,6 +83,7 @@ struct ThreadCounts {
     counts: [LevelCounts; LEVELS],
 }
 
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn proc_pidinfo(pid: c_int, flavor: c_int, arg: u64, buffer: *mut c_void, size: c_int)
     -> c_int;
@@ -86,6 +92,7 @@ unsafe extern "C" {
 
 /// What the calling thread has retired so far; zeros where the kernel
 /// keeps no counters.
+#[cfg(target_os = "macos")]
 pub fn counted() -> Count {
     let mut tid = 0u64;
     let mut counts = ThreadCounts::default();
@@ -117,7 +124,7 @@ pub fn counted() -> Count {
 /// Asks the scheduler to treat this thread as drawing the UI, as a
 /// window's main thread is: it then keeps to the performance cores
 /// unless they are all busy, which steadies timings on a loaded machine.
-#[cfg(feature = "perf")]
+#[cfg(all(feature = "perf", target_os = "macos"))]
 pub fn interactive() -> bool {
     unsafe extern "C" {
         fn pthread_set_qos_class_self_np(class: u32, priority: c_int) -> c_int;
@@ -127,7 +134,17 @@ pub fn interactive() -> bool {
     unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) == 0 }
 }
 
-#[cfg(test)]
+#[cfg(not(target_os = "macos"))]
+pub fn counted() -> Count {
+    Count::default()
+}
+
+#[cfg(all(feature = "perf", not(target_os = "macos")))]
+pub fn interactive() -> bool {
+    false
+}
+
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
