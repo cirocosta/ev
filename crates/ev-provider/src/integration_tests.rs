@@ -405,3 +405,111 @@ fn failed_completion_preserves_consumed_tokens_for_budget_accounting() {
     assert!(matches!(error.cause(), Error::Protocol(_)));
     handle.join().unwrap();
 }
+
+#[test]
+fn context_limit_after_reasoning_is_terminal_and_cannot_trigger_compaction() {
+    let body = event(
+        json!({"choices":[{"index":0,"delta":{"reasoning":"started"},"finish_reason":null}]}),
+    ) + &event(
+        json!({"error":{"code":"context_length_exceeded","message":"context overflow after output"}}),
+    );
+    let (address, handle, count) = server(vec![(200, body)]);
+    let provider = chat(address);
+    let error = provider
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap_err();
+    assert!(
+        !matches!(error.cause(), Error::ContextLimit(_)),
+        "a native loop must not compact and replay observed work"
+    );
+    assert_eq!(count.load(Ordering::Acquire), 1);
+    handle.join().unwrap();
+}
+#[test]
+fn prose_only_context_refusal_can_trigger_safe_compaction_before_output() {
+    let (address, handle, count) = server(vec![(
+        400,
+        "{\"error\":{\"message\":\"This model has a maximum context length of 100 tokens\"}}"
+            .into(),
+    )]);
+    let provider = chat(address);
+    let error = provider
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap_err();
+    assert!(matches!(error.cause(), Error::ContextLimit(_)));
+    assert_eq!(count.load(Ordering::Acquire), 1);
+    handle.join().unwrap();
+}
+
+#[test]
+fn malformed_claude_stdout_cancels_a_host_waiting_for_approval() {
+    struct WaitingHost {
+        marker: PathBuf,
+    }
+    impl claude::Host for WaitingHost {
+        fn progress(&mut self, _: Progress) {}
+        fn record(&mut self, _: Message, _: bool) -> Result<(), Error> {
+            Ok(())
+        }
+        fn approve(&mut self, _: &ToolCall, cancel: &AtomicBool) -> Result<bool, Error> {
+            fs::write(&self.marker, b"waiting")?;
+            let until = Instant::now() + Duration::from_secs(2);
+            while !cancel.load(Ordering::Acquire) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(cancel.load(Ordering::Acquire));
+            Ok(false)
+        }
+    }
+    let temp = Scratch::new();
+    let provider = script(
+        &temp,
+        r#"
+printf '%s\n' '{"type":"control_request","request_id":"approval","request":{"subtype":"hook_callback","callback_id":"ev-before-tool","tool_use_id":"c","input":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}}}'
+while ! test -f "$WAIT_MARKER"; do sleep 0.005; done
+printf '%s\n' '{invalid json'
+"#,
+    );
+    let marker = temp.0.join("waiting");
+    let environment =
+        BTreeMap::from([("WAIT_MARKER".into(), marker.to_string_lossy().into_owned())]);
+    let mut host = WaitingHost { marker };
+    let started = Instant::now();
+    assert!(
+        provider
+            .run(
+                &Request::default(),
+                &temp.0,
+                &environment,
+                &AtomicBool::new(false),
+                &mut host
+            )
+            .is_err()
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+#[test]
+fn provider_errors_preserve_operator_recovery_hints_without_echoing_keys() {
+    for (status, message, hint) in [
+        (402, "credits needed", "add credits"),
+        (403, "flagged by moderation", "rephrase"),
+        (401, "bad fixture-key", "check the API key"),
+    ] {
+        let body = json!({"error":{"message":message}}).to_string();
+        let (address, handle, _) = server(vec![(status, body)]);
+        let error = chat(address)
+            .complete(
+                &Request {
+                    single_attempt: true,
+                    ..Request::default()
+                },
+                &AtomicBool::new(false),
+                &mut |_| {},
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(hint), "{error}");
+        assert!(!error.contains("fixture-key"));
+        handle.join().unwrap();
+    }
+}

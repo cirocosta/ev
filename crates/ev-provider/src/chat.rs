@@ -18,6 +18,8 @@ pub struct Config {
     pub key: KeySource,
     pub version: String,
     pub vision: Option<bool>,
+    pub context_tokens: usize,
+    pub auto_compact_tokens: usize,
     pub headers: BTreeMap<String, String>,
 }
 impl Config {
@@ -29,6 +31,8 @@ impl Config {
             key,
             version: String::new(),
             vision: None,
+            context_tokens: 128_000,
+            auto_compact_tokens: 0,
             headers: BTreeMap::new(),
         }
     }
@@ -139,7 +143,7 @@ impl Chat {
                 let response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=send.send()=>r?};
                 if response.status().as_u16()!=200{
                     let status=response.status().as_u16();let delay=response.headers().get("Retry-After").and_then(|v|v.to_str().ok()).and_then(|v|v.parse::<u64>().ok()).map(|v|Duration::from_secs(v.min(10)));
-                    let bytes=crate::read_response(response,64<<10,cancel).await?;let value=serde_json::from_slice(&bytes[..bytes.len().min(64<<10)]).unwrap_or(Value::Null);return Err(crate::fault(status,&value,delay));
+                    let bytes=crate::read_response(response,64<<10,cancel).await?;let value=serde_json::from_slice(&bytes[..bytes.len().min(64<<10)]).unwrap_or(Value::Null);return Err(rejected(status,&value,delay));
                 }
                 if response.headers().get("Content-Type").and_then(|v|v.to_str().ok()).is_some_and(|v|!v.starts_with("text/event-stream")){return Err(Error::Protocol("chat provider did not return an event stream".into()));}
                 sse::read(response,cancel,|data|state.consume(data)).await?;state.response()
@@ -152,6 +156,11 @@ impl Chat {
                 }
                 Err(error) => {
                     let observed = state.observed;
+                    let error = if observed && matches!(error.cause(), Error::ContextLimit(_)) {
+                        Error::Protocol(format!("chat completion failed after output: {error}"))
+                    } else {
+                        error
+                    };
                     let error = mask(error, &key);
                     if request.single_attempt || observed {
                         return Err(error.with_usage(state.usage));
@@ -180,6 +189,12 @@ impl Provider for Chat {
         self.runtime
             .block_on(self.execute(request, cancel, progress))
     }
+    fn context_budget(&self) -> Option<(usize, usize)> {
+        Some((
+            self.config.context_tokens.max(1),
+            self.config.auto_compact_tokens,
+        ))
+    }
     fn replay_size(&self, message: &Message) -> usize {
         message
             .replay
@@ -190,6 +205,44 @@ impl Provider for Chat {
                     && r.model == self.config.model
             })
             .map_or(0, |r| r.items.iter().map(|i| i.to_string().len()).sum())
+    }
+}
+fn rejected(status: u16, value: &Value, retry_after: Option<Duration>) -> Error {
+    let fault = crate::fault(status, value, retry_after);
+    match fault {
+        Error::Provider {
+            status,
+            code,
+            mut message,
+            retry_after,
+        } => {
+            if status == 400 && message.to_ascii_lowercase().contains("context length") {
+                return Error::ContextLimit(message);
+            }
+            let hint = match status {
+                403 if message.to_ascii_lowercase().contains("moderation")
+                    || message.to_ascii_lowercase().contains("flagged") =>
+                {
+                    "the request was flagged by moderation; try another model or rephrase the prompt"
+                }
+                401 | 403 => "check the API key in provider settings",
+                402 => "add credits to the account, then retry",
+                429 => "rate limited; wait, then retry",
+                500..=599 => "the provider failed; retry later",
+                _ => "",
+            };
+            if !hint.is_empty() {
+                message.push_str("; ");
+                message.push_str(hint);
+            }
+            Error::Provider {
+                status,
+                code,
+                message,
+                retry_after,
+            }
+        }
+        other => other,
     }
 }
 fn mask(error: Error, key: &str) -> Error {

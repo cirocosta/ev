@@ -25,6 +25,7 @@ pub struct Codex {
     runtime: tokio::runtime::Runtime,
     client: reqwest::Client,
     endpoint: String,
+    budget: Option<(usize, usize)>,
 }
 impl Codex {
     pub fn new(config: Config) -> Result<Self, Error> {
@@ -41,7 +42,13 @@ impl Codex {
             runtime,
             client,
             endpoint: "https://chatgpt.com/backend-api/codex/responses".into(),
+            budget: None,
         })
+    }
+    #[must_use]
+    pub fn with_context_budget(mut self, budget: (usize, usize)) -> Self {
+        self.budget = Some(budget);
+        self
     }
     /// A loopback endpoint for deterministic integration tests.
     pub fn with_test_endpoint(mut self, endpoint: &str) -> Result<Self, Error> {
@@ -128,6 +135,13 @@ impl Codex {
                 Err(error) => {
                     let observed = state.observed;
                     if observed {
+                        let error = if matches!(error.cause(), Error::ContextLimit(_)) {
+                            Error::Protocol(format!(
+                                "Codex completion failed after output: {error}"
+                            ))
+                        } else {
+                            error
+                        };
                         return Err(error.with_usage(state.usage));
                     }
                     let unauthorized = matches!(&error, Error::Provider { status: 401, .. });
@@ -172,6 +186,16 @@ impl Provider for Codex {
     fn compact(&self, request: &Request, cancel: &AtomicBool) -> Result<Response, Error> {
         self.runtime
             .block_on(self.execute(request, cancel, &mut |_| {}, true))
+    }
+    fn context_budget(&self) -> Option<(usize, usize)> {
+        self.budget.or_else(|| {
+            Some(crate::catalog::budget(
+                &self.config.home,
+                "codex",
+                "codex",
+                &self.config.model,
+            ))
+        })
     }
     fn replay_size(&self, message: &Message) -> usize {
         message
@@ -234,7 +258,7 @@ fn body(model: &str, effort: &str, request: &Request) -> Result<Value, Error> {
             }
             input.push(value);
         }
-        for call in message.tool_calls {
+        for call in &message.tool_calls {
             input.push(json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":serde_json::to_string(&call.arguments)?}));
         }
     }

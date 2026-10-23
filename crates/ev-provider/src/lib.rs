@@ -145,6 +145,10 @@ impl From<serde_json::Error> for Error {
 }
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
+        // invalid headers/URLs will never succeed on another identical attempt.
+        if e.is_builder() {
+            return Self::Protocol("invalid provider HTTP request configuration".into());
+        }
         // request URLs can contain secrets; only expose the error category.
         let kind = if e.is_timeout() {
             "provider transport timed out"
@@ -171,6 +175,9 @@ pub trait Provider: Send + Sync {
             "provider does not support native compaction".into(),
         ))
     }
+    fn context_budget(&self) -> Option<(usize, usize)> {
+        None
+    }
     fn replay_size(&self, _message: &Message) -> usize {
         0
     }
@@ -190,6 +197,16 @@ impl Factory {
         model: &str,
         effort: &str,
     ) -> Result<Box<dyn Provider>, Error> {
+        self.provider_with_cancel(name, model, effort, &AtomicBool::new(false))
+    }
+    pub fn provider_with_cancel(
+        &self,
+        name: &str,
+        model: &str,
+        effort: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Box<dyn Provider>, Error> {
+        check_cancel(cancel)?;
         let store = config::Store::new(
             self.home.clone(),
             self.codex_home.clone(),
@@ -198,27 +215,40 @@ impl Factory {
         let captured = store.connection(if name.is_empty() { "codex" } else { name })?;
         store.session_enabled(&captured)?;
         if captured.adapter == "codex" {
-            return Ok(Box::new(codex::Codex::new(codex::Config {
-                model: if model.is_empty() {
-                    captured
-                        .models
-                        .first()
-                        .map_or("gpt-6.1-sol", String::as_str)
-                } else {
-                    model
-                }
-                .into(),
-                effort: effort.into(),
-                home: self.home.clone(),
-                codex_home: self.codex_home.clone(),
-                version: self.version.clone(),
-            })?));
+            let selected = if model.is_empty() {
+                captured
+                    .models
+                    .first()
+                    .map_or("gpt-6.1-sol", String::as_str)
+            } else {
+                model
+            };
+            let budget = catalog::budget(&self.home, &captured.id, &captured.adapter, selected);
+            return Ok(Box::new(
+                codex::Codex::new(codex::Config {
+                    model: selected.into(),
+                    effort: effort.into(),
+                    home: self.home.clone(),
+                    codex_home: self.codex_home.clone(),
+                    version: self.version.clone(),
+                })?
+                .with_context_budget(budget),
+            ));
         }
         if captured.adapter == "claude" {
             return Err(Error::Protocol(
                 "Claude Code requires the hosted turn runtime".into(),
             ));
         }
+        self.chat_provider(&store, &captured, model, cancel)
+    }
+    fn chat_provider(
+        &self,
+        store: &config::Store,
+        captured: &config::Connection,
+        model: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Box<dyn Provider>, Error> {
         let base = match captured.adapter.as_str() {
             "router" => "https://ai-model-router-api.eu.foundations.prod.int.hellofresh.io/v1",
             "openrouter" => "https://openrouter.ai/api/v1",
@@ -266,7 +296,7 @@ impl Factory {
         } else {
             model
         };
-        let key = store.key_for(&captured)?;
+        let key = store.key_for(captured)?;
         let mut cfg = chat::Config::new(
             captured.id.clone(),
             selected.into(),
@@ -274,8 +304,22 @@ impl Factory {
             Arc::new(move || Ok(key.clone())),
         );
         cfg.version.clone_from(&self.version);
-        cfg.vision =
-            catalog::describe(&self.home, &captured.id, &captured.adapter, selected).vision;
+        let metadata = catalog::describe_remote(
+            &self.home,
+            &captured.id,
+            &captured.adapter,
+            selected,
+            base,
+            cancel,
+        )?;
+        cfg.vision = metadata.vision;
+        (cfg.context_tokens, cfg.auto_compact_tokens) = catalog::budget_with_window(
+            &self.home,
+            &captured.id,
+            &captured.adapter,
+            selected,
+            metadata.context_tokens,
+        );
         if captured.adapter == "openrouter" {
             cfg.headers.insert(
                 "HTTP-Referer".into(),

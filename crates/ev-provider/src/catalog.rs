@@ -1,7 +1,12 @@
 //! Dated built-in model metadata, extended by machine-local overrides.
 use crate::Error;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Mutex, OnceLock, atomic::AtomicBool},
+    time::Duration,
+};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Model {
@@ -76,7 +81,10 @@ pub fn builtin(adapter: &str) -> Vec<Model> {
     }
 }
 pub fn overrides(home: &Path, id: &str) -> Vec<Model> {
-    let path = home.join(if id == "codex" {
+    overrides_for(home, id, id)
+}
+pub fn overrides_for(home: &Path, id: &str, adapter: &str) -> Vec<Model> {
+    let path = home.join(if id == "codex" && adapter == "codex" {
         "models.json".into()
     } else {
         format!("models-{id}.json")
@@ -88,7 +96,7 @@ pub fn overrides(home: &Path, id: &str) -> Vec<Model> {
 }
 pub fn catalog(home: &Path, id: &str, adapter: &str) -> Vec<Model> {
     let mut models = builtin(adapter);
-    for incoming in overrides(home, id) {
+    for incoming in overrides_for(home, id, adapter) {
         if incoming.id.is_empty() {
             continue;
         }
@@ -99,6 +107,7 @@ pub fn catalog(home: &Path, id: &str, adapter: &str) -> Vec<Model> {
             if incoming.vision.is_some() {
                 existing.vision = incoming.vision;
             }
+            existing.auto_compact_tokens = incoming.auto_compact_tokens;
         } else {
             models.push(incoming);
         }
@@ -116,19 +125,33 @@ pub fn describe(home: &Path, id: &str, adapter: &str, model: &str) -> Model {
     result
 }
 pub fn budget(home: &Path, id: &str, adapter: &str, model_id: &str) -> (usize, usize) {
+    budget_with_window(home, id, adapter, model_id, 128_000)
+}
+pub fn budget_with_window(
+    home: &Path,
+    id: &str,
+    adapter: &str,
+    model_id: &str,
+    fallback_window: usize,
+) -> (usize, usize) {
     let built = builtin(adapter).into_iter().find(|m| m.id == model_id);
     let known = built.is_some();
-    let mut window = built.map_or(128_000, |m| m.context_tokens.max(1));
-    let incoming = overrides(home, id).into_iter().find(|m| m.id == model_id);
+    let mut window = built.map_or(fallback_window.max(1), |m| m.context_tokens.max(1));
+    let incoming = overrides_for(home, id, adapter)
+        .into_iter()
+        .find(|m| m.id == model_id);
     if let Some(m) = &incoming
         && m.context_tokens > 0
     {
         window = m.context_tokens;
     }
     let ceiling = if adapter == "codex" && known {
-        window * 90 / 100
+        window.saturating_mul(90) / 100
     } else {
-        window.saturating_sub(8192.min(window / 4)) * 80 / 100
+        window
+            .saturating_sub(8192.min(window / 4))
+            .saturating_mul(80)
+            / 100
     };
     let requested = incoming.map_or(0, |m| m.auto_compact_tokens);
     let threshold = if requested > 0 {
@@ -149,11 +172,77 @@ pub fn openrouter_models(
         return Err(Error::Protocol("invalid model listing endpoint".into()));
     }
     crate::runtime()?.block_on(async{
-        let client=crate::client()?;let response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=client.get(format!("{}/models",base.trim_end_matches('/'))).send()=>r?};
+        let client=crate::client()?;
+        let response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=client.get(format!("{}/models",base.trim_end_matches('/'))).timeout(Duration::from_secs(10)).send()=>r?};
         if response.status().as_u16()!=200{return Err(Error::Protocol("model list request failed".into()));}
-        let mut response=response;let mut bytes=Vec::new();while let Some(chunk)=response.chunk().await?{bytes.extend_from_slice(&chunk);if bytes.len()>32<<20{return Err(Error::Protocol("model list exceeds size limit".into()));}}
-        let value:serde_json::Value=serde_json::from_slice(&bytes)?;let mut models=Vec::new();if let Some(data)=value["data"].as_array(){for item in data{if let Some(id)=item["id"].as_str(){let vision=item["architecture"]["input_modalities"].as_array().is_some_and(|inputs|inputs.iter().any(|v|v=="image"));models.push(model(id,item["context_length"].as_u64().and_then(|v|usize::try_from(v).ok()).unwrap_or_default(),Some(vision)));}}}Ok(models)
+        let bytes=crate::read_response(response,32<<20,cancel).await?;
+        let value:serde_json::Value=serde_json::from_slice(&bytes)?;
+        let data=value["data"].as_array().ok_or_else(||Error::Protocol("model list has no data array".into()))?;
+        if data.len()>4096{return Err(Error::Protocol("model list exceeds 4096 entries".into()));}
+        let mut models=Vec::with_capacity(data.len());
+        for item in data{
+            let id=item["id"].as_str().filter(|id|!id.is_empty()&&id.len()<=512&&!id.chars().any(char::is_control)).ok_or_else(||Error::Protocol("model list contains an invalid model ID".into()))?;
+            let vision=item["architecture"]["input_modalities"].as_array().is_some_and(|inputs|inputs.iter().any(|v|v=="image"));
+            models.push(model(id,item["context_length"].as_u64().and_then(|v|usize::try_from(v).ok()).unwrap_or_default(),Some(vision)));
+        }
+        Ok(models)
     })
+}
+
+// model metadata is public, process-wide, and keyed by its captured endpoint.
+static LIVE: OnceLock<Mutex<BTreeMap<String, Vec<Model>>>> = OnceLock::new();
+pub fn describe_remote(
+    home: &Path,
+    id: &str,
+    adapter: &str,
+    model_id: &str,
+    base: &str,
+    cancel: &AtomicBool,
+) -> Result<Model, Error> {
+    crate::check_cancel(cancel)?;
+    if let Some(known) = catalog(home, id, adapter)
+        .into_iter()
+        .find(|m| m.id == model_id)
+    {
+        return Ok(normalize(known));
+    }
+    let fallback = || model(model_id, 128_000, None);
+    if adapter != "openrouter" {
+        return Ok(fallback());
+    }
+    let cache = LIVE.get_or_init(Mutex::default);
+    let cached = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(base)
+        .map(|models| models.iter().find(|m| m.id == model_id).cloned());
+    if let Some(cached) = cached {
+        return Ok(cached.map_or_else(fallback, normalize));
+    }
+    let fetched = match openrouter_models(base, cancel) {
+        Ok(models) => models,
+        Err(Error::Cancelled) => return Err(Error::Cancelled),
+        Err(_) => return Ok(fallback()),
+    };
+    let selected = fetched
+        .iter()
+        .find(|m| m.id == model_id)
+        .cloned()
+        .map_or_else(fallback, normalize);
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= 32 {
+        cache.pop_first();
+    }
+    cache.insert(base.into(), fetched);
+    Ok(selected)
+}
+fn normalize(mut model: Model) -> Model {
+    if model.context_tokens == 0 {
+        model.context_tokens = 128_000;
+    }
+    model
 }
 
 #[cfg(test)]
@@ -185,5 +274,170 @@ mod tests {
         );
         assert_eq!(model.vision, Some(false));
         assert_eq!(model.context_tokens, 1_048_576);
+    }
+    #[test]
+    fn custom_instances_keep_compaction_overrides_with_live_model_windows() {
+        let home = std::env::temp_dir().join(format!(
+            "ev-budgets-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("models-team.json"),
+            br#"[{"id":"gpt-6.1-sol","context_tokens":100000,"auto_compact_tokens":25000}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("models-openrouter.json"),
+            br#"[{"id":"live-custom","auto_compact_tokens":70000}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            budget(&home, "team", "codex", "gpt-6.1-sol"),
+            (100_000, 25_000)
+        );
+        assert_eq!(
+            budget_with_window(&home, "openrouter", "openrouter", "live-custom", 2_000_000),
+            (2_000_000, 70000)
+        );
+        assert_eq!(
+            describe(&home, "team", "codex", "gpt-6.1-sol").auto_compact_tokens,
+            25000
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+    fn fixture(responses: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!(
+            "http://{}/{}",
+            listener.local_addr().unwrap(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        );
+        let thread = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, body) in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                let mut byte = [0];
+                while !bytes.ends_with(b"\r\n\r\n") {
+                    socket.read_exact(&mut byte).unwrap();
+                    bytes.push(byte[0]);
+                }
+                requests.push(String::from_utf8(bytes).unwrap());
+                write!(socket,"HTTP/1.1 {status} fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+            }
+            requests
+        });
+        (base, thread)
+    }
+    #[test]
+    fn unknown_openrouter_metadata_is_lazy_cached_per_endpoint_and_never_authenticated() {
+        let response=serde_json::json!({"data":[{"id":"new-model","context_length":2_000_000,"architecture":{"input_modalities":["text"]}}]}).to_string();
+        let (base, server) = fixture(vec![(200, response)]);
+        let cancel = AtomicBool::new(false);
+        let home = Path::new("/nonexistent");
+        let known = describe_remote(
+            home,
+            "openrouter",
+            "openrouter",
+            "z-ai/glm-5.3",
+            &base,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(known.vision, Some(false));
+        let metadata = describe_remote(
+            home,
+            "openrouter",
+            "openrouter",
+            "new-model",
+            &base,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(metadata.context_tokens, 2_000_000);
+        assert_eq!(metadata.vision, Some(false));
+        assert_eq!(
+            describe_remote(
+                home,
+                "other-instance",
+                "openrouter",
+                "new-model",
+                &base,
+                &cancel
+            )
+            .unwrap()
+            .context_tokens,
+            2_000_000
+        );
+        assert_eq!(
+            describe_remote(
+                home,
+                "openrouter",
+                "openrouter",
+                "not-listed",
+                &base,
+                &cancel
+            )
+            .unwrap()
+            .context_tokens,
+            128_000
+        );
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(!requests[0].to_ascii_lowercase().contains("authorization:"));
+    }
+    #[test]
+    fn failed_model_discovery_is_retried_without_blocking_generation() {
+        let response=serde_json::json!({"data":[{"id":"unknown","context_length":900_000,"architecture":{"input_modalities":["text","image"]}}]}).to_string();
+        let (base, server) = fixture(vec![(503, "{}".into()), (200, response)]);
+        let cancel = AtomicBool::new(false);
+        let home = Path::new("/nonexistent");
+        assert_eq!(
+            describe_remote(home, "openrouter", "openrouter", "unknown", &base, &cancel)
+                .unwrap()
+                .context_tokens,
+            128_000
+        );
+        let metadata =
+            describe_remote(home, "openrouter", "openrouter", "unknown", &base, &cancel).unwrap();
+        assert_eq!(metadata.context_tokens, 900_000);
+        assert_eq!(metadata.vision, Some(true));
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+    #[test]
+    fn custom_chat_instance_named_codex_uses_its_own_overrides() {
+        let home = std::env::temp_dir().join(format!(
+            "ev-custom-models-{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("models.json"),
+            br#"[{"id":"shared","context_tokens":100000}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("models-codex.json"),
+            br#"[{"id":"shared","context_tokens":700000,"vision":false}]"#,
+        )
+        .unwrap();
+        let model = describe(&home, "codex", "chat", "shared");
+        assert_eq!(model.context_tokens, 700_000);
+        assert_eq!(model.vision, Some(false));
+        std::fs::remove_dir_all(home).unwrap();
     }
 }
