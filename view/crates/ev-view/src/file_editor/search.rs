@@ -251,6 +251,10 @@ impl FileEditor {
             return;
         }
         self.search.query = query;
+        // a failed or empty preview must not keep the preceding query's jump.
+        if let Some(origin) = self.search.origin.clone() {
+            self.restore_search_origin(origin);
+        }
         self.search.jump = self
             .search
             .origin
@@ -272,13 +276,7 @@ impl FileEditor {
             self.search.query = self.search.committed.clone();
             self.search.jump = None;
             self.request_search(cx);
-            self.buffer.cursor = origin.cursor;
-            self.selected = origin.cursor..origin.cursor;
-            self.first_line = origin.first_line;
-            self.offset = origin.offset;
-            self.horizontal = origin.horizontal;
-            self.horizontal_rest = origin.horizontal_rest;
-            self.reveal_pending = false;
+            self.restore_search_origin(origin);
         } else {
             if self.search.query.is_empty() {
                 self.search.query = self.search.committed.clone();
@@ -288,6 +286,16 @@ impl FileEditor {
             self.search.committed = self.search.query.clone();
         }
         cx.notify();
+    }
+
+    fn restore_search_origin(&mut self, origin: Origin) {
+        self.buffer.cursor = origin.cursor;
+        self.selected = origin.cursor..origin.cursor;
+        self.first_line = origin.first_line;
+        self.offset = origin.offset;
+        self.horizontal = origin.horizontal;
+        self.horizontal_rest = origin.horizontal_rest;
+        self.reveal_pending = false;
     }
 
     pub(super) fn search_reset(&mut self) {
