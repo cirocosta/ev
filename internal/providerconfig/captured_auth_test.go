@@ -9,14 +9,14 @@ func TestCapturedConnectionCannotReceiveReplacementDestinationKey(t *testing.T) 
 		t.Fatal(err)
 	}
 	captured := snapshot.Config.Connections[2]
-	if err := s.SetAuth(captured.ID, "key", "old-destination-key"); err != nil {
+	if err := s.SetAuth(providerRevision(t, s), captured.ID, "key", "old-destination-key"); err != nil {
 		t.Fatal(err)
 	}
 	snapshot.Config.Connections[2].BaseURL = "https://another.example/v1"
 	if _, err := s.Save(snapshot.Revision, snapshot.Config); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetAuth(captured.ID, "key", "new-destination-key"); err != nil {
+	if err := s.SetAuth(providerRevision(t, s), captured.ID, "key", "new-destination-key"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.KeyFor(captured); err == nil {

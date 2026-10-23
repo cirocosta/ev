@@ -409,6 +409,10 @@ impl Providers {
             cx.notify();
             return;
         }
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        let revision = snapshot.revision.clone();
         let id = c.id.clone();
         let key = self.key.read(cx).text().to_string();
         self.key.update(cx, |e, cx| e.set_text("", cx));
@@ -417,7 +421,7 @@ impl Providers {
         self.set_busy(true, cx);
         let task = cx
             .background_executor()
-            .spawn(async move { client.set_provider_auth(&id, source, &key) });
+            .spawn(async move { client.set_provider_auth(&revision, &id, source, &key) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {

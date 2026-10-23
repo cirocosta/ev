@@ -53,14 +53,14 @@ func (c *Client) SaveProviderDefaults(
 // SetProviderAuth selects key, auto, or logged-out auth on the local machine.
 func (c *Client) SetProviderAuth(
 	ctx context.Context,
-	id, source, key string,
+	revision, id, source, key string,
 ) (server.ProviderSettings, error) {
 	var out server.ProviderSettings
 	err := c.call(
 		ctx,
 		http.MethodPost,
 		"/v1/provider-settings/"+url.PathEscape(id)+"/key",
-		server.ProviderKeyRequest{Source: source, Key: key},
+		server.ProviderKeyRequest{Revision: revision, Source: source, Key: key},
 		&out,
 	)
 	return out, err
@@ -69,14 +69,14 @@ func (c *Client) SetProviderAuth(
 // DeleteProviderAuth selects logged-out auth, suppressing credential fallback.
 func (c *Client) DeleteProviderAuth(
 	ctx context.Context,
-	id string,
+	revision, id string,
 ) (server.ProviderSettings, error) {
 	var out server.ProviderSettings
 	err := c.call(
 		ctx,
 		http.MethodDelete,
 		"/v1/provider-settings/"+url.PathEscape(id)+"/key",
-		nil,
+		server.ProviderKeyRequest{Revision: revision},
 		&out,
 	)
 	return out, err

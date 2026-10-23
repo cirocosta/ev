@@ -130,31 +130,42 @@ impl Client {
     }
     pub fn set_provider_auth(
         &self,
+        revision: &str,
         id: &str,
         source: AuthSource,
         key: &str,
     ) -> Result<Snapshot, Error> {
         #[derive(Serialize)]
         struct Body<'a> {
+            revision: &'a str,
             source: AuthSource,
             key: &'a str,
         }
         validate_id(id)?;
         self.send(
             &format!("/v1/provider-settings/{id}/key"),
-            &Body { source, key },
+            &Body {
+                revision,
+                source,
+                key,
+            },
         )
     }
     /// Selects logged-out credentials without changing external CLI login files.
-    pub fn delete_provider_auth(&self, id: &str) -> Result<Snapshot, Error> {
+    pub fn delete_provider_auth(&self, revision: &str, id: &str) -> Result<Snapshot, Error> {
         validate_id(id)?;
         let path = format!("/v1/provider-settings/{id}/key");
+        let bytes = encode(&serde_json::json!({"revision": revision}))?;
         let response = http::request(
             &self.endpoint,
             "DELETE",
             &path,
             &self.id,
-            None,
+            Some(http::Body {
+                content_type: "application/json",
+                bytes: &bytes,
+                progress: &mut |_| {},
+            }),
             (HEAD_TIMEOUT, HEAD_TIMEOUT),
         )?;
         decode(&path, &answer(response, &path)?)
@@ -200,9 +211,9 @@ mod tests {
             .put_provider_defaults("rev-two", &Defaults::default())
             .unwrap();
         client
-            .set_provider_auth("router", AuthSource::Key, "secret-fixture")
+            .set_provider_auth("rev-three", "router", AuthSource::Key, "secret-fixture")
             .unwrap();
-        client.delete_provider_auth("router").unwrap();
+        client.delete_provider_auth("rev-four", "router").unwrap();
         let requests = task.join().unwrap();
         assert!(requests[0].0.starts_with("GET /v1/provider-settings "));
         assert!(requests[1].0.starts_with("PUT /v1/provider-settings "));
@@ -215,6 +226,8 @@ mod tests {
                 .0
                 .starts_with("POST /v1/provider-settings/router/key ")
         );
+        assert_eq!(requests[3].1["revision"], "rev-three");
+        assert_eq!(requests[4].1["revision"], "rev-four");
         assert_eq!(requests[3].1["source"], "key");
         assert_eq!(requests[3].1["key"], "secret-fixture");
         assert!(
@@ -227,7 +240,7 @@ mod tests {
     fn auth_ids_cannot_escape_route() {
         let client = Client::new(crate::Endpoint::Tcp("127.0.0.1:1".into()), "test");
         assert!(matches!(
-            client.set_provider_auth("../work", AuthSource::Auto, ""),
+            client.set_provider_auth("rev", "../work", AuthSource::Auto, ""),
             Err(Error::Invalid(_))
         ));
     }

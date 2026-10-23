@@ -98,7 +98,7 @@ func TestAuthIsolationLogoutAndRedaction(t *testing.T) {
 		t.Fatal("custom used built-in auth")
 	}
 	for _, source := range []string{"key", "logged-out", "auto"} {
-		if err := s.SetAuth("ai-model-router", source, "secret-saved"); err != nil {
+		if err := s.SetAuth(providerRevision(t, s), "ai-model-router", source, "secret-saved"); err != nil {
 			t.Fatal(err)
 		}
 		key, err := s.Key("ai-model-router")
@@ -128,7 +128,7 @@ func TestAuthIsolationLogoutAndRedaction(t *testing.T) {
 			t.Fatal("auth changed revision")
 		}
 	}
-	if err := s.SetAuth("codex", "key", "secret"); err == nil {
+	if err := s.SetAuth(providerRevision(t, s), "codex", "key", "secret"); err == nil {
 		t.Fatal("accepted subscription key")
 	}
 }
@@ -226,13 +226,13 @@ func TestSubscriptionLocalReadAndTombstone(t *testing.T) {
 		strings.Contains(string(data), "localhost") {
 		t.Fatal("discovery leaked credential or URL")
 	}
-	if err = s.SetAuth("codex", "logged-out", ""); err != nil {
+	if err = s.SetAuth(providerRevision(t, s), "codex", "logged-out", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.Key("codex"); err == nil {
 		t.Fatal("logout ignored")
 	}
-	if err = s.SetAuth("codex", "auto", ""); err != nil {
+	if err = s.SetAuth(providerRevision(t, s), "codex", "auto", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.Key("codex"); err != nil {
