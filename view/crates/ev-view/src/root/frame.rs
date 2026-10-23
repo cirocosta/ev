@@ -214,6 +214,13 @@ impl Root {
                     .child(
                         crate::cards::button("return-archive-review", false)
                             .track_focus(&focus)
+                            .capture_key_up(|event, window, cx| {
+                                // inspection can move focus here before its opening key is released.
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                }
+                            })
                             .border_1()
                             .border_color(if focus.is_focused(window) {
                                 theme::attention()
@@ -461,6 +468,51 @@ impl Render for Part {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn inspection_key_release_does_not_activate_return_banner(cx: &mut gpui::TestAppContext) {
+        for key in ["enter", "space"] {
+            let (_, rx) = async_channel::bounded(1);
+            let target = ("mac".to_string(), format!("{:032x}", 5));
+            let (root, cx) = cx.add_window_view(|_, cx| {
+                let mut root = Root::with_feed(
+                    None,
+                    rx,
+                    crate::attention::Seen::new(super::super::fixture::at(1)),
+                    cx,
+                );
+                root.machines = Ok(super::super::fixture::listing(std::iter::once(
+                    super::super::fixture::session(5),
+                )));
+                root.begin_archive_review(&target, cx);
+                root
+            });
+            let review = root.read_with(cx, |root, _| root.archive_review.clone().unwrap());
+            review.update(cx, |_, cx| {
+                cx.emit(crate::archive_review::ReviewEvent::InspectChanges);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear();
+                window.focus(&root.read(cx).archive_return_focus);
+                window.draw(cx).clear();
+            });
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+            assert!(
+                root.read_with(cx, |root, _| root.archive_presentation
+                    == super::super::archive_review::Presentation::Inspecting),
+                "releasing the inspection key must not immediately return to review"
+            );
+            cx.simulate_keystrokes("enter");
+            assert!(root.read_with(cx, |root, _| root.archive_review_visible()));
+            assert_eq!(
+                root.read_with(cx, |root, _| root.archive_review.clone()),
+                Some(review)
+            );
+        }
+    }
 
     #[gpui::test]
     fn command_brackets_select_adjacent_tabs_and_wrap(cx: &mut gpui::TestAppContext) {
