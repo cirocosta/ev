@@ -77,7 +77,7 @@ Verification on macOS arm64:
   memory wrapping, sparse/busy switching, group disclosure, and original-output
   disclosure checked. Light appearance exercised; dark appearance not checked.
 
-### Performance: not cleared for merge
+### Initial performance review
 
 `make view-perf` was attempted, but aborted in the untouched file-editor benchmark
 at `file_editor/perf.rs` (`current revision must have syntax spans`). A focused
@@ -102,13 +102,57 @@ No budgets or baseline entries were changed.
 | transcript.toggle | 0.928 ms | 1.097 ms | 2,581 | -6.3% | -3.1% |
 | session.open_300k | 25.128 ms | 29.327 ms | 63,967 | -0.3% | -1.6% |
 
-Remaining gates: allocations in `mcp.expanded`, `session.replayed`, and
-`session.status.open`; instructions in `session.replayed`. The new policy
-intentionally renders more standalone small batches and failures, so a matched
-control is needed to separate additional visible UI from avoidable overhead.
-The branch is for design review, not performance-certified release. Next step:
-quiet matched-control measurements and reducing/explaining those costs before
-merging; repair the unrelated harness failure separately.
+At that review, remaining gates included allocations in `mcp.expanded`,
+`session.replayed`, and `session.status.open`, and instructions in
+`session.replayed`. Matched-control measurements were still needed to separate
+additional visible UI from avoidable overhead.
+
+### Maintainer integration follow-up
+
+The integration combines this feed policy with prompt inspection, readable ask
+previews, actionable question notifications, and in-pane archive review. It is
+not an isolated measurement of this feature. On the same macOS arm64 machine,
+release builds of unchanged main (`157de39`) and the integrated code (`e74ce26`)
+used the same toolchain and settings, without changing baselines or budgets.
+
+A full 147-case integration run completed under load. Unchanged main reproduced
+the syntax-readiness assertion under heavier load, then completed all 126
+baseline-covered cases. After builds stopped, a 40-case main control ran at
+load 2.80–2.63 and all 133 non-syntax integration cases at 2.68–2.75, with five
+measurement rounds each. The unchanged syntax suite was not repeated in that
+final run; it remains a separate harness issue, not a waived assertion.
+
+| Case | Main p95 (ms) | Integrated p95 (ms) | Allocations: main → integrated | Instruction change |
+| --- | ---: | ---: | ---: | ---: |
+| diff.relayout | 0.157 | 0.169 | 37 → 39 | +2.8% |
+| delegation.update | 0.176 | 0.171 | 68 → 70 | +0.0% |
+| session.replayed | 14.675 | 17.303 | 17,894 → 19,749 | +14.5% |
+| model.update.open | 0.590 | 1.223 | 33 → 33 | +49.2% |
+| session.status.open | 0.672 | 0.775 | 1,138 → 1,245 | +11.0% |
+| session.status.folded | 0.782 | 0.963 | 1,137 → 1,222 | +12.0% |
+| window.tabs | 2.767 | 3.002 | 6,903 → 7,590 | +6.8% |
+| window.switch | 7.065 | 7.227 | 6,934 → 7,873 | +8.2% |
+| notify.question.maximum | 0.435 | 0.485 | 653 → 865 | +11.6% |
+
+The review removed two avoidable costs without changing presentation:
+
+- Unchanged inspected run boundaries now skip protection maps and old diff/test
+  subrow scans. Diff relayout fell from 48 to 39 allocations/sample, and
+  delegation updates from 79 to 70. Closed histories do not prime the cache;
+  child resets invalidate it. Growth, failure splits, and reader-anchor tests
+  still pass.
+- Question callbacks share one immutable projection per render and do not
+  capture disabled controls. The maximum-question case fell from 941 to 865
+  allocations/sample while retaining full-projection stale checks.
+
+**Performance is not globally green.** The final run still reports 34 failures
+against the historical baseline, and the quiet main control also fails gates.
+The additional standalone small batches/failures change the open-history row
+workload; Prompt links, Instructions controls, and actionable choices add real
+UI work. These are accepted visibility/usability costs for this integration,
+not speedups. All final measured p95 values fit their absolute case budgets;
+relative timing and allocation/instruction gates remain visible. No baseline
+or budget was relaxed to turn those results green.
 
 ## Verification
 
