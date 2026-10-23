@@ -39,6 +39,7 @@ func (c *Computer) Run(ctx context.Context, r Request) (Observation, error) {
 	if err := ctx.Err(); err != nil {
 		return Observation{}, err
 	}
+	//nolint:staticcheck // the macOS constructor can succeed.
 	if c.native == nil {
 		b, err := newBackend()
 		if err != nil {
