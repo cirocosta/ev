@@ -1,0 +1,402 @@
+//! Native model transports, machine credentials, and the Claude Code adapter.
+pub mod audit;
+pub mod auth;
+pub mod catalog;
+pub mod chat;
+pub mod claude;
+pub mod codex;
+pub mod config;
+mod images;
+mod sse;
+
+pub use ev_protocol::model::{Attachment, Message, Replay, ToolCall, ToolSpec, Usage};
+use std::{
+    fmt,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+pub trait BlobReader: Send + Sync {
+    fn read(&self, reference: &str) -> Result<Vec<u8>, Error>;
+}
+impl<F: Fn(&str) -> Result<Vec<u8>, Error> + Send + Sync> BlobReader for F {
+    fn read(&self, reference: &str) -> Result<Vec<u8>, Error> {
+        self(reference)
+    }
+}
+#[derive(Clone, Default)]
+pub struct Request {
+    pub session: String,
+    pub cache_key: String,
+    pub instructions: String,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolSpec>,
+    pub blobs: Option<Arc<dyn BlobReader>>,
+    pub single_attempt: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Progress {
+    Text(String),
+    Thinking,
+}
+#[derive(Debug, Clone, Default)]
+pub struct Stats {
+    pub first_output: Duration,
+    pub retries: usize,
+    pub retry_wait: Duration,
+}
+#[derive(Debug, Clone, Default)]
+pub struct Response {
+    pub message: Message,
+    pub usage: Usage,
+    pub stats: Stats,
+}
+#[derive(Debug)]
+pub enum Error {
+    Cancelled,
+    ContextLimit(String),
+    Credentials(String),
+    Protocol(String),
+    Transport(String),
+    Provider {
+        status: u16,
+        code: String,
+        message: String,
+        retry_after: Option<Duration>,
+    },
+    Io(std::io::Error),
+    Json(serde_json::Error),
+    Conflict,
+    Disabled(String),
+    Partial {
+        usage: Usage,
+        source: Box<Error>,
+    },
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("provider request cancelled"),
+            Self::ContextLimit(s)
+            | Self::Credentials(s)
+            | Self::Protocol(s)
+            | Self::Transport(s)
+            | Self::Disabled(s) => f.write_str(s),
+            Self::Provider {
+                status,
+                code,
+                message,
+                ..
+            } => write!(f, "provider HTTP {status} {code}: {message}"),
+            Self::Io(e) => e.fmt(f),
+            Self::Json(e) => e.fmt(f),
+            Self::Conflict => f.write_str("provider settings changed; reload before saving"),
+            Self::Partial { source, .. } => source.fmt(f),
+        }
+    }
+}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Partial { source, .. } => Some(source.as_ref()),
+            Self::Io(error) => Some(error),
+            Self::Json(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+impl Error {
+    pub fn usage(&self) -> Usage {
+        match self {
+            Self::Partial { usage, .. } => *usage,
+            _ => Usage::default(),
+        }
+    }
+    pub fn cause(&self) -> &Self {
+        match self {
+            Self::Partial { source, .. } => source.cause(),
+            other => other,
+        }
+    }
+    pub(crate) fn with_usage(self, usage: Usage) -> Self {
+        if usage == Usage::default() {
+            self
+        } else {
+            Self::Partial {
+                usage,
+                source: Box::new(self),
+            }
+        }
+    }
+}
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+impl From<serde_json::Error> for Error {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Json(e)
+    }
+}
+impl From<reqwest::Error> for Error {
+    fn from(e: reqwest::Error) -> Self {
+        // request URLs can contain secrets; only expose the error category.
+        let kind = if e.is_timeout() {
+            "provider transport timed out"
+        } else if e.is_connect() {
+            "provider connection failed"
+        } else if e.is_body() {
+            "provider stream read failed"
+        } else {
+            "provider transport failed"
+        };
+        Self::Transport(kind.into())
+    }
+}
+pub trait Provider: Send + Sync {
+    fn model(&self) -> &str;
+    fn complete(
+        &self,
+        request: &Request,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Response, Error>;
+    fn compact(&self, _request: &Request, _cancel: &AtomicBool) -> Result<Response, Error> {
+        Err(Error::Protocol(
+            "provider does not support native compaction".into(),
+        ))
+    }
+    fn replay_size(&self, _message: &Message) -> usize {
+        0
+    }
+}
+
+#[derive(Clone)]
+pub struct Factory {
+    pub home: PathBuf,
+    pub codex_home: PathBuf,
+    pub version: String,
+    pub environment: std::collections::BTreeMap<String, String>,
+}
+impl Factory {
+    pub fn provider(
+        &self,
+        name: &str,
+        model: &str,
+        effort: &str,
+    ) -> Result<Box<dyn Provider>, Error> {
+        let store = config::Store::new(
+            self.home.clone(),
+            self.codex_home.clone(),
+            self.environment.clone(),
+        );
+        let captured = store.connection(if name.is_empty() { "codex" } else { name })?;
+        store.session_enabled(&captured)?;
+        if captured.adapter == "codex" {
+            return Ok(Box::new(codex::Codex::new(codex::Config {
+                model: if model.is_empty() {
+                    captured
+                        .models
+                        .first()
+                        .map_or("gpt-6.1-sol", String::as_str)
+                } else {
+                    model
+                }
+                .into(),
+                effort: effort.into(),
+                home: self.home.clone(),
+                codex_home: self.codex_home.clone(),
+                version: self.version.clone(),
+            })?));
+        }
+        if captured.adapter == "claude" {
+            return Err(Error::Protocol(
+                "Claude Code requires the hosted turn runtime".into(),
+            ));
+        }
+        let base = match captured.adapter.as_str() {
+            "router" => "https://ai-model-router-api.eu.foundations.prod.int.hellofresh.io/v1",
+            "openrouter" => "https://openrouter.ai/api/v1",
+            "chat" => captured.base_url.as_str(),
+            _ => {
+                return Err(Error::Protocol(
+                    "connection does not support native sessions".into(),
+                ));
+            }
+        };
+        let override_name = match captured.adapter.as_str() {
+            "router" => "EV_ROUTER_URL",
+            "openrouter" => "EV_OPENROUTER_URL",
+            _ => "",
+        };
+        let base = if let Some(endpoint) = self
+            .environment
+            .get(override_name)
+            .filter(|s| !s.is_empty())
+        {
+            let url = url::Url::parse(endpoint)
+                .map_err(|_| Error::Protocol("invalid loopback provider override".into()))?;
+            if !config::safe_url(endpoint)
+                || !url.host_str().is_some_and(|s| {
+                    s == "localhost"
+                        || s.parse::<std::net::IpAddr>()
+                            .is_ok_and(|ip| ip.is_loopback())
+                })
+            {
+                return Err(Error::Protocol(
+                    "provider endpoint override must use a loopback host".into(),
+                ));
+            }
+            endpoint.as_str()
+        } else {
+            base
+        };
+        let fallback = if captured.adapter == "router" {
+            "zai-org/GLM-5.3-Flash"
+        } else {
+            "z-ai/glm-5.3-flash"
+        };
+        let selected = if model.is_empty() {
+            captured.models.first().map_or(fallback, String::as_str)
+        } else {
+            model
+        };
+        let key = store.key_for(&captured)?;
+        let mut cfg = chat::Config::new(
+            captured.id.clone(),
+            selected.into(),
+            format!("{}/chat/completions", base.trim_end_matches('/')),
+            Arc::new(move || Ok(key.clone())),
+        );
+        cfg.version.clone_from(&self.version);
+        cfg.vision =
+            catalog::describe(&self.home, &captured.id, &captured.adapter, selected).vision;
+        if captured.adapter == "openrouter" {
+            cfg.headers.insert(
+                "HTTP-Referer".into(),
+                "https://github.com/cirocosta/ev".into(),
+            );
+            cfg.headers.insert("X-Title".into(), "ev".into());
+        }
+        Ok(Box::new(chat::Chat::new(cfg)?))
+    }
+}
+
+pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<(), Error> {
+    if cancel.load(Ordering::Acquire) {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+pub(crate) async fn cancelled(cancel: &AtomicBool) {
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, Error> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .map_err(Error::Io)
+}
+pub(crate) fn client() -> Result<reqwest::Client, Error> {
+    Ok(reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(30))
+        .build()?)
+}
+pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
+    if attempt >= 5 {
+        return None;
+    }
+    match error {
+        Error::Transport(_) => Some(Duration::from_millis(200 << (attempt - 1))),
+        Error::Provider {
+            status,
+            code,
+            retry_after,
+            ..
+        } if *status == 429
+            || (500..600).contains(status)
+            || code == "server_is_overloaded"
+            || code
+                .parse::<u16>()
+                .is_ok_and(|n| n == 429 || (500..600).contains(&n)) =>
+        {
+            Some(
+                retry_after
+                    .unwrap_or(Duration::from_millis(200 << (attempt - 1)))
+                    .min(Duration::from_secs(10)),
+            )
+        }
+        _ => None,
+    }
+}
+pub(crate) async fn wait_retry(delay: Duration, cancel: &AtomicBool) -> Result<Duration, Error> {
+    let start = Instant::now();
+    tokio::select! { () = cancelled(cancel) => Err(Error::Cancelled), () = tokio::time::sleep(delay) => Ok(start.elapsed()) }
+}
+pub(crate) fn fault(
+    status: u16,
+    value: &serde_json::Value,
+    retry_after: Option<Duration>,
+) -> Error {
+    let e = value.get("error").unwrap_or(value);
+    let code = e.get("code").map_or(String::new(), |v| {
+        v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+    });
+    let message = e
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("model request failed")
+        .to_owned();
+    if [
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "input_too_long",
+    ]
+    .contains(&code.as_str())
+    {
+        return Error::ContextLimit(message);
+    }
+    Error::Provider {
+        status,
+        code,
+        message,
+        retry_after,
+    }
+}
+
+#[cfg(test)]
+mod integration_tests;
+
+pub(crate) async fn read_response(
+    mut response: reqwest::Response,
+    limit: usize,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    loop {
+        let chunk = tokio::select! {()=cancelled(cancel)=>return Err(Error::Cancelled),chunk=response.chunk()=>chunk?};
+        let Some(chunk) = chunk else {
+            break;
+        };
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > limit {
+            return Err(Error::Protocol(
+                "provider response exceeds size limit".into(),
+            ));
+        }
+    }
+    Ok(bytes)
+}

@@ -1,0 +1,407 @@
+use super::*;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    sync::atomic::AtomicUsize,
+};
+
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Self {
+        let p = std::env::temp_dir().join(format!(
+            "ev-provider-fixture-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn read_request(stream: &mut TcpStream) -> Vec<u8> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut bytes = Vec::new();
+    let mut byte = [0];
+    while !bytes.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).unwrap();
+        bytes.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&bytes);
+    let size = head
+        .lines()
+        .find_map(|l| {
+            l.split_once(':')
+                .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, s)| s.trim().parse::<usize>().ok())
+        })
+        .unwrap_or_default();
+    let start = bytes.len();
+    bytes.resize(start + size, 0);
+    stream.read_exact(&mut bytes[start..]).unwrap();
+    bytes
+}
+fn reply(stream: &mut TcpStream, status: u16, body: &str) {
+    write!(stream,"HTTP/1.1 {status} fixture\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+}
+fn server(
+    responses: Vec<(u16, String)>,
+) -> (
+    String,
+    std::thread::JoinHandle<Vec<Vec<u8>>>,
+    Arc<AtomicUsize>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = format!(
+        "http://{}/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+    let count = Arc::new(AtomicUsize::new(0));
+    let server_count = Arc::clone(&count);
+    let handle = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for (status, body) in responses {
+            let start = Instant::now();
+            loop {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        requests.push(read_request(&mut stream));
+                        server_count.fetch_add(1, Ordering::Release);
+                        reply(&mut stream, status, &body);
+                        break;
+                    }
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && start.elapsed() < Duration::from_secs(3) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => return requests,
+                }
+            }
+        }
+        requests
+    });
+    (address, handle, count)
+}
+fn chat(url: String) -> chat::Chat {
+    chat::Chat::new(chat::Config::new(
+        "fixture".into(),
+        "m".into(),
+        url,
+        Arc::new(|| Ok("fixture-key".into())),
+    ))
+    .unwrap()
+}
+#[allow(clippy::needless_pass_by_value)] // fixture values are consumed at each call site.
+fn event(value: Value) -> String {
+    format!("data: {value}\n\n")
+}
+fn finish() -> String {
+    event(json!({"choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}))
+        + "data: [DONE]\n\n"
+}
+#[test]
+fn actual_http_stream_retries_only_before_output() {
+    let (address, handle, count) = server(vec![
+        (503, "{\"error\":{\"message\":\"busy\"}}".into()),
+        (200, finish()),
+    ]);
+    let provider = chat(address);
+    let mut progress = Vec::new();
+    let response = provider
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |p| {
+            progress.push(p);
+        })
+        .unwrap();
+    assert_eq!(response.message.text, "answer");
+    assert_eq!(response.stats.retries, 1);
+    assert_eq!(count.load(Ordering::Acquire), 2);
+    let requests = handle.join().unwrap();
+    assert!(String::from_utf8_lossy(&requests[0]).contains("Bearer fixture-key"));
+    assert_eq!(progress, vec![Progress::Text("answer".into())]);
+}
+#[test]
+fn truncated_reasoning_stream_does_not_issue_another_request() {
+    let body = event(
+        json!({"choices":[{"index":0,"delta":{"reasoning":"started"},"finish_reason":null}]}),
+    );
+    let (address, handle, count) = server(vec![(200, body)]);
+    let provider = chat(address);
+    assert!(
+        provider
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+            .is_err()
+    );
+    assert_eq!(count.load(Ordering::Acquire), 1);
+    handle.join().unwrap();
+}
+#[test]
+fn cancellation_aborts_http_response_wait() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/chat", listener.local_addr().unwrap());
+    let flag = Arc::new(AtomicBool::new(false));
+    let set = Arc::clone(&flag);
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_request(&mut stream);
+        set.store(true, Ordering::Release);
+        let mut byte = [0];
+        stream
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let _ = stream.read(&mut byte);
+    });
+    let provider = chat(address);
+    let start = Instant::now();
+    assert!(matches!(
+        provider.complete(&Request::default(), &flag, &mut |_| {}),
+        Err(Error::Cancelled)
+    ));
+    assert!(start.elapsed() < Duration::from_secs(1));
+    handle.join().unwrap();
+}
+#[test]
+fn credential_echo_is_masked_in_provider_errors() {
+    let (address, handle, _) = server(vec![(
+        401,
+        "{\"error\":{\"message\":\"bad fixture-key\"}}".into(),
+    )]);
+    let provider = chat(address);
+    let error = provider
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("fixture-key"));
+    assert!(error.contains("[redacted]"));
+    handle.join().unwrap();
+}
+#[test]
+fn codex_cli_login_is_read_only_and_full_output_replays() {
+    let temp = Scratch::new();
+    let token=format!("a.{}.c",URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!({"exp":chrono::Utc::now().timestamp()+3600,"https://api.openai.com/auth":{"chatgpt_account_id":"account"}})).unwrap()));
+    let auth=serde_json::to_vec(&json!({"tokens":{"access_token":token,"account_id":"account","refresh_token":"never-rotate"}})).unwrap();
+    auth::replace(&temp.0.join("auth.json"), &auth).unwrap();
+    let body = event(
+        json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":12,"output_tokens":2}}}),
+    );
+    let (address, handle, _) = server(vec![(200, body)]);
+    let provider = codex::Codex::new(codex::Config {
+        model: "m".into(),
+        effort: "high".into(),
+        home: temp.0.join("ev"),
+        codex_home: temp.0.clone(),
+        version: "fixture".into(),
+    })
+    .unwrap()
+    .with_test_endpoint(&address)
+    .unwrap();
+    let response = provider
+        .complete(
+            &Request {
+                session: "s".into(),
+                ..Request::default()
+            },
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(response.message.text, "done");
+    assert_eq!(response.message.phase, "final_answer");
+    assert_eq!(response.message.replay.unwrap().provider, "codex-output");
+    assert_eq!(fs::read(temp.0.join("auth.json")).unwrap(), auth);
+    assert!(!temp.0.join("ev/codex-auth.json").exists());
+    handle.join().unwrap();
+}
+#[derive(Default)]
+struct ClaudeHost {
+    records: Vec<(Message, bool)>,
+    progress: Vec<Progress>,
+    approvals: usize,
+    wait_cancel: bool,
+}
+impl claude::Host for ClaudeHost {
+    fn progress(&mut self, p: Progress) {
+        self.progress.push(p);
+    }
+    fn record(&mut self, m: Message, failed: bool) -> Result<(), Error> {
+        self.records.push((m, failed));
+        Ok(())
+    }
+    fn approve(&mut self, _call: &ToolCall, cancel: &AtomicBool) -> Result<bool, Error> {
+        self.approvals += 1;
+        if self.wait_cancel {
+            let start = Instant::now();
+            while !cancel.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(cancel.load(Ordering::Acquire));
+            return Ok(false);
+        }
+        Ok(true)
+    }
+}
+fn script(temp: &Scratch, body: &str) -> claude::Claude {
+    let path = temp.0.join("claude");
+    fs::write(&path,format!("#!/bin/sh\nread -r init\nprintf '%s\\n' '{{\"type\":\"control_response\",\"response\":{{\"request_id\":\"ev-initialize\",\"subtype\":\"success\"}}}}'\nread -r input\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    claude::Claude {
+        executable: path.to_string_lossy().into_owned(),
+        model: "default".into(),
+    }
+}
+#[test]
+fn claude_handshake_records_approved_tool_and_deduplicates_streamed_text() {
+    let temp = Scratch::new();
+    let provider = script(
+        &temp,
+        r#"
+cat <<'FRAME'
+{"type":"control_request","request_id":"approval","request":{"subtype":"hook_callback","callback_id":"ev-before-tool","tool_use_id":"c","input":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file":"a"}}}}
+FRAME
+read -r approval
+cat <<'FRAMES'
+{"type":"assistant","uuid":"one","message":{"id":"m","content":[{"type":"tool_use","id":"c","name":"Read","input":{"file":"a"}}]}}
+{"type":"user","uuid":"two","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"file bytes"}]}}
+{"type":"stream_event","event":{"type":"message_start","message":{"id":"text"}}}
+{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ans"}}}
+{"type":"assistant","uuid":"three","message":{"id":"text","content":[{"type":"text","text":"answer"}]}}
+{"type":"assistant","uuid":"three","message":{"id":"text","content":[{"type":"text","text":"answer"}]}}
+{"type":"result","subtype":"success","usage":{"input_tokens":2,"output_tokens":1}}
+FRAMES
+"#,
+    );
+    let mut host = ClaudeHost::default();
+    let usage = provider
+        .run(
+            &Request::default(),
+            &temp.0,
+            &BTreeMap::new(),
+            &AtomicBool::new(false),
+            &mut host,
+        )
+        .unwrap();
+    assert_eq!(host.approvals, 1);
+    assert_eq!(host.records.len(), 3);
+    assert_eq!(host.records[1].0.text, "file bytes");
+    assert_eq!(host.records[2].0.text, "answer");
+    assert_eq!(
+        host.progress,
+        vec![Progress::Text("ans".into()), Progress::Text("wer".into())]
+    );
+    assert_eq!(usage.input_tokens, 2);
+}
+#[test]
+fn claude_cancellation_reader_unblocks_pending_approval() {
+    let temp = Scratch::new();
+    let provider = script(
+        &temp,
+        r#"
+printf '%s\n' '{"type":"control_request","request_id":"approval","request":{"subtype":"hook_callback","callback_id":"ev-before-tool","tool_use_id":"c","input":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file":"a"}}}}'
+sleep 0.05
+printf '%s\n' '{"type":"control_cancel_request","request_id":"approval"}'
+read -r approval
+printf '%s\n' '{"type":"result","subtype":"success"}'
+"#,
+    );
+    let mut host = ClaudeHost {
+        wait_cancel: true,
+        ..ClaudeHost::default()
+    };
+    provider
+        .run(
+            &Request::default(),
+            &temp.0,
+            &BTreeMap::new(),
+            &AtomicBool::new(false),
+            &mut host,
+        )
+        .unwrap();
+    assert_eq!(host.approvals, 1);
+}
+#[test]
+fn claude_cannot_record_unapproved_native_tool_work() {
+    let temp = Scratch::new();
+    let provider = script(
+        &temp,
+        r#"printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c","name":"Bash","input":{"command":"unsafe"}}]}}'"#,
+    );
+    let mut host = ClaudeHost::default();
+    assert!(
+        provider
+            .run(
+                &Request::default(),
+                &temp.0,
+                &BTreeMap::new(),
+                &AtomicBool::new(false),
+                &mut host
+            )
+            .is_err()
+    );
+    assert_eq!(host.records, [] as [(ev_protocol::model::Message, bool); 0]);
+}
+#[test]
+fn claude_history_excludes_native_replay_and_quotes_original_roles() {
+    let request = Request {
+        messages: vec![Message {
+            role: "user".into(),
+            text: "request".into(),
+            replay: Some(Replay {
+                provider: "codex".into(),
+                model: "m".into(),
+                items: vec![json!({"encrypted":"secret"})],
+            }),
+            ..Message::default()
+        }],
+        ..Request::default()
+    };
+    let history = claude::history(&request).unwrap().to_string();
+    assert!(!history.contains("secret"));
+    assert!(history.contains("quoted, attributed conversation context"));
+    assert!(history.contains("request"));
+}
+
+#[test]
+fn failed_completion_preserves_consumed_tokens_for_budget_accounting() {
+    let temp = Scratch::new();
+    let token=format!("a.{}.c",URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!({"exp":chrono::Utc::now().timestamp()+3600,"https://api.openai.com/auth":{"chatgpt_account_id":"account"}})).unwrap()));
+    auth::replace(
+        &temp.0.join("auth.json"),
+        &serde_json::to_vec(&json!({"tokens":{"access_token":token,"account_id":"account"}}))
+            .unwrap(),
+    )
+    .unwrap();
+    let body = event(
+        json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":20,"output_tokens":5}}}),
+    );
+    let (address, handle, _) = server(vec![(200, body)]);
+    let provider = codex::Codex::new(codex::Config {
+        model: "m".into(),
+        effort: "low".into(),
+        home: temp.0.join("ev"),
+        codex_home: temp.0.clone(),
+        version: "fixture".into(),
+    })
+    .unwrap()
+    .with_test_endpoint(&address)
+    .unwrap();
+    let error = provider
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap_err();
+    assert_eq!(error.usage().input_tokens, 20);
+    assert_eq!(error.usage().output_tokens, 5);
+    assert!(matches!(error.cause(), Error::Protocol(_)));
+    handle.join().unwrap();
+}

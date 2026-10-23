@@ -1,0 +1,22 @@
+[package]
+name = "ev-provider"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ev-protocol = { path = "../ev-protocol" }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+futures-util = "0.3"
+url = "2"
+fs2 = "0.4"
+nix = { version = "0.31", features = ["signal", "process", "user"] }
+
+[lints]
+workspace = true

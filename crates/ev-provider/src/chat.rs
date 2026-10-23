@@ -1,0 +1,598 @@
+use crate::{
+    Error, Message, Progress, Provider, Replay, Request, Response, Stats, ToolCall, Usage,
+    images::{self, Budget},
+    sse,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
+pub type KeySource = Arc<dyn Fn() -> Result<String, Error> + Send + Sync>;
+#[derive(Clone)]
+pub struct Config {
+    pub name: String,
+    pub model: String,
+    pub url: String,
+    pub key: KeySource,
+    pub version: String,
+    pub vision: Option<bool>,
+    pub headers: BTreeMap<String, String>,
+}
+impl Config {
+    pub fn new(name: String, model: String, url: String, key: KeySource) -> Self {
+        Self {
+            name,
+            model,
+            url,
+            key,
+            version: String::new(),
+            vision: None,
+            headers: BTreeMap::new(),
+        }
+    }
+}
+pub struct Chat {
+    config: Config,
+    runtime: tokio::runtime::Runtime,
+    client: reqwest::Client,
+}
+impl Chat {
+    pub fn new(config: Config) -> Result<Self, Error> {
+        if config.name.is_empty()
+            || config.model.is_empty()
+            || !crate::config::safe_url(&config.url)
+        {
+            return Err(Error::Protocol(
+                "chat completions requires a name, model, and safe endpoint".into(),
+            ));
+        }
+        let runtime = crate::runtime()?;
+        let client = {
+            let _enter = runtime.enter();
+            crate::client()?
+        };
+        Ok(Self {
+            config,
+            runtime,
+            client,
+        })
+    }
+    pub fn body(&self, request: &Request) -> Result<Value, Error> {
+        let mut messages = Vec::new();
+        if !request.instructions.is_empty() {
+            messages.push(json!({"role":"system","content":request.instructions}));
+        }
+        let mut images = Budget::new(request);
+        for message in images::messages(request) {
+            let content = if message.attachments.is_empty() {
+                if message.text.is_empty() && !message.tool_calls.is_empty() {
+                    Value::Null
+                } else {
+                    json!(message.text)
+                }
+            } else {
+                json!(images.parts(&message, true, self.config.vision, &self.config.model))
+            };
+            let mut projected = json!({"role":message.role,"content":content});
+            if !message.tool_call_id.is_empty() {
+                projected["tool_call_id"] = json!(message.tool_call_id);
+            }
+            if !message.tool_calls.is_empty() {
+                let mut calls = Vec::new();
+                for call in &message.tool_calls {
+                    calls.push(json!({"id":call.id,"type":"function","function":{"name":call.name,"arguments":serde_json::to_string(&call.arguments)?}}));
+                }
+                projected["tool_calls"] = json!(calls);
+            }
+            if let Some(replay) = message.replay.as_ref().filter(|r| {
+                message.role == "assistant"
+                    && r.provider == self.config.name
+                    && r.model == self.config.model
+            }) {
+                for key in ["reasoning", "reasoning_content"] {
+                    let joined: String = replay
+                        .items
+                        .iter()
+                        .filter_map(|i| i[key].as_str())
+                        .collect();
+                    if !joined.is_empty() {
+                        projected[key] = json!(joined);
+                    }
+                }
+            }
+            messages.push(projected);
+        }
+        let tools:Vec<_>=request.tools.iter().map(|t|json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.parameters}})).collect();
+        Ok(
+            json!({"model":self.config.model,"messages":messages,"tools":tools,"stream":true,"stream_options":{"include_usage":true}}),
+        )
+    }
+    async fn execute(
+        &self,
+        request: &Request,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Response, Error> {
+        crate::check_cancel(cancel)?;
+        let body = self.body(request)?;
+        let key = (self.config.key)()?;
+        let mut metrics = Stats::default();
+        let start = Instant::now();
+        for attempt in 1..=5 {
+            let mut state = Stream::new(&self.config.name, &self.config.model, progress, start);
+            let mut send = self
+                .client
+                .post(&self.config.url)
+                .bearer_auth(&key)
+                .header("Accept", "text/event-stream")
+                .header(
+                    "User-Agent",
+                    format!("cirocosta/ev/{}", self.config.version),
+                )
+                .json(&body);
+            for (name, value) in &self.config.headers {
+                send = send.header(name, value);
+            }
+            let result=async{
+                let response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=send.send()=>r?};
+                if response.status().as_u16()!=200{
+                    let status=response.status().as_u16();let delay=response.headers().get("Retry-After").and_then(|v|v.to_str().ok()).and_then(|v|v.parse::<u64>().ok()).map(|v|Duration::from_secs(v.min(10)));
+                    let bytes=crate::read_response(response,64<<10,cancel).await?;let value=serde_json::from_slice(&bytes[..bytes.len().min(64<<10)]).unwrap_or(Value::Null);return Err(crate::fault(status,&value,delay));
+                }
+                if response.headers().get("Content-Type").and_then(|v|v.to_str().ok()).is_some_and(|v|!v.starts_with("text/event-stream")){return Err(Error::Protocol("chat provider did not return an event stream".into()));}
+                sse::read(response,cancel,|data|state.consume(data)).await?;state.response()
+            }.await;
+            match result {
+                Ok(mut response) => {
+                    metrics.first_output = response.stats.first_output;
+                    response.stats = metrics;
+                    return Ok(response);
+                }
+                Err(error) => {
+                    let observed = state.observed;
+                    let error = mask(error, &key);
+                    if request.single_attempt || observed {
+                        return Err(error.with_usage(state.usage));
+                    }
+                    let Some(delay) = crate::retry_delay(attempt, &error) else {
+                        return Err(error.with_usage(state.usage));
+                    };
+                    metrics.retry_wait += crate::wait_retry(delay, cancel).await?;
+                    metrics.retries += 1;
+                }
+            }
+        }
+        Err(Error::Protocol("chat retry budget exhausted".into()))
+    }
+}
+impl Provider for Chat {
+    fn model(&self) -> &str {
+        &self.config.model
+    }
+    fn complete(
+        &self,
+        request: &Request,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Response, Error> {
+        self.runtime
+            .block_on(self.execute(request, cancel, progress))
+    }
+    fn replay_size(&self, message: &Message) -> usize {
+        message
+            .replay
+            .as_ref()
+            .filter(|r| {
+                message.role == "assistant"
+                    && r.provider == self.config.name
+                    && r.model == self.config.model
+            })
+            .map_or(0, |r| r.items.iter().map(|i| i.to_string().len()).sum())
+    }
+}
+fn mask(error: Error, key: &str) -> Error {
+    if key.is_empty() {
+        return error;
+    }
+    match error {
+        Error::Provider {
+            status,
+            code,
+            message,
+            retry_after,
+        } => Error::Provider {
+            status,
+            code: code.replace(key, "[redacted]"),
+            message: message.replace(key, "[redacted]"),
+            retry_after,
+        },
+        Error::Protocol(s) => Error::Protocol(s.replace(key, "[redacted]")),
+        Error::ContextLimit(s) => Error::ContextLimit(s.replace(key, "[redacted]")),
+        Error::Credentials(s) => Error::Credentials(s.replace(key, "[redacted]")),
+        Error::Transport(s) => Error::Transport(s.replace(key, "[redacted]")),
+        other => other,
+    }
+}
+#[derive(Default)]
+struct Call {
+    id: String,
+    name: String,
+    arguments: String,
+}
+struct Stream<'a> {
+    provider: &'a str,
+    model: &'a str,
+    progress: &'a mut dyn FnMut(Progress),
+    text: String,
+    reasoning: String,
+    reasoning_content: String,
+    calls: BTreeMap<usize, Call>,
+    usage: Usage,
+    finish: String,
+    done: bool,
+    observed: bool,
+    thinking: bool,
+    start: Instant,
+    first: Option<Duration>,
+    bytes: usize,
+    events: usize,
+}
+impl<'a> Stream<'a> {
+    fn new(
+        provider: &'a str,
+        model: &'a str,
+        progress: &'a mut dyn FnMut(Progress),
+        start: Instant,
+    ) -> Self {
+        Self {
+            provider,
+            model,
+            progress,
+            text: String::new(),
+            reasoning: String::new(),
+            reasoning_content: String::new(),
+            calls: BTreeMap::new(),
+            usage: Usage::default(),
+            finish: String::new(),
+            done: false,
+            observed: false,
+            thinking: false,
+            start,
+            first: None,
+            bytes: 0,
+            events: 0,
+        }
+    }
+    fn consume(&mut self, data: &[u8]) -> Result<bool, Error> {
+        self.bytes += data.len();
+        self.events += 1;
+        if self.bytes > 64 << 20 || self.events > 100_000 {
+            return Err(Error::Protocol("chat stream exceeds limit".into()));
+        }
+        if data == b"[DONE]" {
+            self.validate()?;
+            self.done = true;
+            return Ok(true);
+        }
+        let value: Value = serde_json::from_slice(data)?;
+        if !value["error"].is_null() {
+            return Err(crate::fault(0, &value, None));
+        }
+        if let Some(usage) = value.get("usage").filter(|v| !v.is_null()) {
+            self.record_usage(usage)?;
+        }
+        let choices = value["choices"]
+            .as_array()
+            .ok_or_else(|| Error::Protocol("chat chunk has no completion choice".into()))?;
+        if choices.is_empty() && !value["usage"].is_null() && !self.finish.is_empty() {
+            return Ok(false);
+        }
+        if choices.len() != 1 {
+            return Err(Error::Protocol(
+                "chat provider must return one completion choice".into(),
+            ));
+        }
+        let choice = &choices[0];
+        if choice["index"].as_i64() != Some(0) || !choice["delta"].is_object() {
+            return Err(Error::Protocol("invalid chat choice index or delta".into()));
+        }
+        let delta = &choice["delta"];
+        if delta["role"]
+            .as_str()
+            .is_some_and(|r| !r.is_empty() && r != "assistant")
+            || !delta["function_call"].is_null()
+            || !delta["audio"].is_null()
+        {
+            return Err(Error::Protocol("unsupported chat completion delta".into()));
+        }
+        let text = format!(
+            "{}{}",
+            delta["content"].as_str().unwrap_or_default(),
+            delta["refusal"].as_str().unwrap_or_default()
+        );
+        let reasoning = delta["reasoning"].as_str().unwrap_or_default();
+        let content = delta["reasoning_content"].as_str().unwrap_or_default();
+        let calls = delta["tool_calls"].as_array();
+        let output = !text.is_empty()
+            || !reasoning.is_empty()
+            || !content.is_empty()
+            || calls.is_some_and(|c| !c.is_empty());
+        if !self.finish.is_empty() {
+            if output
+                || choice["finish_reason"]
+                    .as_str()
+                    .is_some_and(|s| s != self.finish)
+            {
+                return Err(Error::Protocol(
+                    "chat provider sent output after its finish reason".into(),
+                ));
+            }
+            return Ok(false);
+        }
+        if output {
+            self.observed = true;
+            if self.first.is_none() {
+                self.first = Some(self.start.elapsed());
+            }
+        }
+        self.reasoning.push_str(reasoning);
+        self.reasoning_content.push_str(content);
+        if self.reasoning.len() + self.reasoning_content.len() > 4 << 20 {
+            return Err(Error::Protocol("chat reasoning exceeds byte limit".into()));
+        }
+        if !self.thinking && (!reasoning.is_empty() || !content.is_empty()) {
+            self.thinking = true;
+            (self.progress)(Progress::Thinking);
+        }
+        if let Some(calls) = calls {
+            for delta in calls {
+                self.record_call(delta)?;
+            }
+        }
+        if !text.is_empty() {
+            self.text.push_str(&text);
+            (self.progress)(Progress::Text(text));
+        }
+        if let Some(finish) = choice["finish_reason"].as_str() {
+            self.finish = finish.into();
+        }
+        Ok(false)
+    }
+    fn record_usage(&mut self, usage: &Value) -> Result<(), Error> {
+        let input = count(usage, "prompt_tokens")?;
+        let output = count(usage, "completion_tokens")?;
+        let cached = count(&usage["prompt_tokens_details"], "cached_tokens")?;
+        let reasoning = count(&usage["completion_tokens_details"], "reasoning_tokens")?;
+        let cost = usage["cost"].as_f64().unwrap_or_default();
+        if !cost.is_finite() || cost < 0.0 {
+            return Err(Error::Protocol(
+                "chat provider reported an invalid cost".into(),
+            ));
+        }
+        self.usage = Usage {
+            input_tokens: input,
+            output_tokens: output,
+            cached_input_tokens: cached,
+            reasoning_tokens: reasoning,
+            cost_usd: cost,
+        };
+        Ok(())
+    }
+    fn record_call(&mut self, delta: &Value) -> Result<(), Error> {
+        let index = delta["index"]
+            .as_u64()
+            .filter(|i| *i < 128)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| Error::Protocol("invalid chat tool index".into()))?;
+        if delta["type"]
+            .as_str()
+            .is_some_and(|t| !t.is_empty() && t != "function")
+        {
+            return Err(Error::Protocol("invalid chat tool type".into()));
+        }
+        let call = self.calls.entry(index).or_default();
+        if let Some(id) = delta["id"].as_str().filter(|s| !s.is_empty()) {
+            if !call.id.is_empty() && call.id != id {
+                return Err(Error::Protocol("chat tool call changed identity".into()));
+            }
+            call.id = id.into();
+        }
+        call.name
+            .push_str(delta["function"]["name"].as_str().unwrap_or_default());
+        call.arguments
+            .push_str(delta["function"]["arguments"].as_str().unwrap_or_default());
+        if call.id.len() > 1024 || call.name.len() > 1024 || call.arguments.len() > 4 << 20 {
+            return Err(Error::Protocol("chat tool call exceeds byte limit".into()));
+        }
+        Ok(())
+    }
+    fn validate(&self) -> Result<(), Error> {
+        if self.finish == "stop" && !self.calls.is_empty()
+            || self.finish == "tool_calls" && self.calls.is_empty()
+            || !["stop", "tool_calls"].contains(&self.finish.as_str())
+        {
+            return Err(Error::Protocol(
+                "chat completion has no usable finish reason or unfinished calls".into(),
+            ));
+        }
+        let mut ids = HashSet::new();
+        for call in self.calls.values() {
+            if call.id.is_empty() || call.name.is_empty() || !ids.insert(&call.id) {
+                return Err(Error::Protocol(
+                    "chat tool calls require unique IDs and nonempty names".into(),
+                ));
+            }
+            let value: Value = serde_json::from_str(&call.arguments)
+                .map_err(|_| Error::Protocol("chat tool arguments must be a JSON object".into()))?;
+            if !value.is_object() {
+                return Err(Error::Protocol(
+                    "chat tool arguments must be a JSON object".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+    fn response(&self) -> Result<Response, Error> {
+        if !self.done {
+            return Err(Error::Protocol("chat stream has no DONE marker".into()));
+        }
+        let mut message = Message {
+            role: "assistant".into(),
+            text: self.text.clone(),
+            ..Message::default()
+        };
+        for call in self.calls.values() {
+            message.tool_calls.push(ToolCall {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: serde_json::from_str(&call.arguments)?,
+            });
+        }
+        if !self.reasoning.is_empty() || !self.reasoning_content.is_empty() {
+            message.replay = Some(Replay {
+                provider: self.provider.into(),
+                model: self.model.into(),
+                items: vec![
+                    json!({"reasoning":self.reasoning,"reasoning_content":self.reasoning_content}),
+                ],
+            });
+        }
+        Ok(Response {
+            message,
+            usage: self.usage,
+            stats: Stats {
+                first_output: self.first.unwrap_or_default(),
+                ..Stats::default()
+            },
+        })
+    }
+}
+fn count(value: &Value, key: &str) -> Result<i64, Error> {
+    let n = value[key].as_i64().unwrap_or_default();
+    if n < 0 {
+        Err(Error::Protocol(
+            "chat provider reported a negative token count".into(),
+        ))
+    } else {
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[allow(clippy::needless_pass_by_value)] // test builders consume inline fixture values.
+    fn chunk(delta: Value, finish: Value) -> Value {
+        json!({"choices":[{"index":0,"delta":delta,"finish_reason":finish}]})
+    }
+    #[test]
+    fn streamed_tool_fragments_and_reasoning_replay_round_trip() {
+        let mut progress = Vec::new();
+        let mut cb = |p| progress.push(p);
+        let mut state = Stream::new("fixture", "m", &mut cb, Instant::now());
+        for event in [
+            chunk(json!({"reasoning":"hidden"}), Value::Null),
+            chunk(
+                json!({"tool_calls":[{"index":0,"id":"call","type":"function","function":{"name":"re","arguments":"{\"a\":"}}]}),
+                Value::Null,
+            ),
+            chunk(
+                json!({"tool_calls":[{"index":0,"function":{"name":"ad","arguments":"1}"}}]}),
+                json!("tool_calls"),
+            ),
+            json!({"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2,"cost":0.1}}),
+        ] {
+            state.consume(&serde_json::to_vec(&event).unwrap()).unwrap();
+        }
+        assert!(state.consume(b"[DONE]").unwrap());
+        let response = state.response().unwrap();
+        assert_eq!(response.message.tool_calls[0].name, "read");
+        assert_eq!(response.message.tool_calls[0].arguments, json!({"a":1}));
+        assert_eq!(
+            response.message.replay.unwrap().items[0]["reasoning"],
+            "hidden"
+        );
+        assert_eq!(response.usage.input_tokens, 4);
+        drop(state);
+        assert_eq!(progress, vec![Progress::Thinking]);
+    }
+    #[test]
+    fn malformed_terminal_contracts_are_rejected() {
+        for events in [
+            vec![chunk(json!({}), json!("length"))],
+            vec![chunk(json!({}), json!("tool_calls"))],
+            vec![chunk(
+                json!({"tool_calls":[{"index":0,"id":"c","function":{"name":"tool","arguments":"{}"}}]}),
+                json!("stop"),
+            )],
+            vec![chunk(
+                json!({"tool_calls":[{"index":0,"id":"c","function":{"name":"tool","arguments":"[]"}}]}),
+                json!("tool_calls"),
+            )],
+        ] {
+            let mut cb = |_| {};
+            let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
+            for event in events {
+                stream
+                    .consume(&serde_json::to_vec(&event).unwrap())
+                    .unwrap();
+            }
+            assert!(stream.consume(b"[DONE]").is_err());
+        }
+    }
+    #[test]
+    fn output_after_finish_and_changing_call_identity_fail() {
+        let mut cb = |_| {};
+        let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
+        stream
+            .consume(&serde_json::to_vec(&chunk(json!({}), json!("stop"))).unwrap())
+            .unwrap();
+        assert!(
+            stream
+                .consume(
+                    &serde_json::to_vec(&chunk(json!({"content":"late"}), Value::Null)).unwrap()
+                )
+                .is_err()
+        );
+        let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
+        for id in ["a", "b"] {
+            let result=stream.consume(&serde_json::to_vec(&chunk(json!({"tool_calls":[{"index":0,"id":id,"function":{"name":"t","arguments":"{}"}}]}),Value::Null)).unwrap());
+            if id == "b" {
+                assert!(result.is_err());
+            }
+        }
+    }
+    #[test]
+    fn multiple_choices_negative_usage_and_legacy_calls_fail() {
+        for value in [
+            json!({"choices":[{"index":0,"delta":{}},{"index":1,"delta":{}}]}),
+            json!({"choices":[],"usage":{"prompt_tokens":-1}}),
+            chunk(json!({"function_call":{"name":"old"}}), Value::Null),
+        ] {
+            let mut cb = |_| {};
+            let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
+            assert!(
+                stream
+                    .consume(&serde_json::to_vec(&value).unwrap())
+                    .is_err()
+            );
+        }
+    }
+    #[test]
+    fn progress_makes_reasoning_and_tool_fragments_unsafe_to_retry() {
+        for delta in [
+            json!({"content":"a"}),
+            json!({"reasoning":"hidden"}),
+            json!({"tool_calls":[{"index":0,"id":"c","function":{"name":"tool","arguments":"{"}}]}),
+        ] {
+            let mut cb = |_| {};
+            let mut stream = Stream::new("p", "m", &mut cb, Instant::now());
+            stream
+                .consume(&serde_json::to_vec(&chunk(delta, Value::Null)).unwrap())
+                .unwrap();
+            assert!(stream.observed);
+        }
+    }
+}

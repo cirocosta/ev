@@ -1,0 +1,878 @@
+//! Revisioned machine configuration and destination-bound private credentials.
+use crate::{
+    Error,
+    auth::{lock, private_read, replace},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::PathBuf,
+};
+
+pub use ev_protocol::providers::{Assignment, Config, Connection, Defaults};
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct AuthRecord {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    adapter: String,
+    #[serde(default)]
+    destination: String,
+    #[serde(default)]
+    key: String,
+}
+#[derive(Clone)]
+pub struct Store {
+    home: PathBuf,
+    codex_home: PathBuf,
+    environment: BTreeMap<String, String>,
+    seed: Config,
+}
+impl Store {
+    pub fn new(home: PathBuf, codex_home: PathBuf, environment: BTreeMap<String, String>) -> Self {
+        let seed = legacy_seed(&home);
+        Self {
+            home,
+            codex_home,
+            environment,
+            seed,
+        }
+    }
+    #[must_use]
+    pub fn with_seed(mut self, seed: Config) -> Self {
+        self.seed = seed;
+        self
+    }
+    pub fn config(&self) -> Result<(Config, String), Error> {
+        let bytes = match private_read(&self.home.join("providers.json"), 1 << 20) {
+            Ok(v) => v,
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                serde_json::to_vec(&self.seed)?
+            }
+            Err(e) => return Err(e),
+        };
+        let config: Config = serde_json::from_slice(&bytes).map_err(|_| {
+            Error::Protocol("invalid provider settings JSON; repair or remove the file".into())
+        })?;
+        validate(&config)?;
+        Ok((config, format!("{:x}", Sha256::digest(bytes))))
+    }
+    pub fn effective(&self) -> Result<Config, Error> {
+        let (mut c, _) = self.config()?;
+        self.overrides(&mut c);
+        validate(&c)?;
+        Ok(c)
+    }
+    pub fn connection(&self, id: &str) -> Result<Connection, Error> {
+        self.config()?
+            .0
+            .connections
+            .into_iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| Error::Protocol("unknown provider connection".into()))
+    }
+    pub fn resolve(&self, role: &str) -> Result<(Connection, Assignment), Error> {
+        let config = self.effective()?;
+        let assignment = config
+            .defaults
+            .role(role)
+            .ok_or_else(|| Error::Protocol("unknown provider role".into()))?;
+        if !assignment.enabled {
+            return Err(Error::Disabled(format!("{role} provider role is disabled")));
+        }
+        let connection = config
+            .connections
+            .iter()
+            .find(|c| c.id == assignment.connection)
+            .ok_or_else(|| Error::Protocol("provider connection is unavailable".into()))?;
+        Ok((connection.clone(), assignment.clone()))
+    }
+    pub fn defaults(&self) -> Result<ev_protocol::Settings, Error> {
+        let (connection, mut a) = self.resolve("work")?;
+        if a.model.is_empty() {
+            a.model = connection
+                .models
+                .first()
+                .cloned()
+                .or_else(|| default_models(&connection.adapter).into_iter().next())
+                .unwrap_or_default();
+        }
+        Ok(serde_json::from_value(
+            json!({"provider":a.connection,"model":a.model,"effort":a.effort,"permissions":"full-access"}),
+        )?)
+    }
+    pub fn catalog(&self) -> Result<Value, Error> {
+        let config = self.effective()?;
+        let providers: Vec<_> = config
+            .connections
+            .iter()
+            .filter(|c| supports(&c.adapter, "session"))
+            .map(|c| {
+                let mut models = Vec::new();
+                if c.id == config.defaults.work.connection && !config.defaults.work.model.is_empty()
+                {
+                    models.push(config.defaults.work.model.clone());
+                }
+                for id in if c.models.is_empty() {
+                    default_models(&c.adapter)
+                } else {
+                    c.models.clone()
+                } {
+                    if !models.contains(&id) {
+                        models.push(id);
+                    }
+                }
+                json!({"name":c.id,"models":models})
+            })
+            .collect();
+        let models = providers
+            .first()
+            .and_then(|p| p.get("models"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        Ok(
+            json!({"models":models,"providers":providers,"efforts":["minimal","low","medium","high"]}),
+        )
+    }
+    pub fn read(&self) -> Result<Value, Error> {
+        let (c, revision) = self.config()?;
+        self.snapshot(&c, &revision)
+    }
+    fn snapshot(&self, config: &Config, revision: &str) -> Result<Value, Error> {
+        let mut effective = config.clone();
+        let overrides = self.overrides(&mut effective);
+        validate(&effective)?;
+        let providers:Vec<_>=config.connections.iter().map(|c|{
+            let result=self.credentials(c);let(source,problem,configured)=match result{Ok((source,_))=>(source,String::new(),true),Err(e)=>(if c.adapter=="claude"{"cli"}else{"unavailable"}.into(),e.to_string(),false)};
+            json!({"id":c.id,"name":c.name,"adapter":c.adapter,"models":c.models,"capabilities":capabilities(&c.adapter),"auth_configured":configured,"auth_source":source,"problem":problem})
+        }).collect();
+        Ok(
+            json!({"revision":revision,"config":config,"effective":effective.defaults,"providers":providers,"adapters":adapters(),"overrides":overrides}),
+        )
+    }
+    pub fn save(&self, revision: &str, config: Config) -> Result<Value, Error> {
+        self.update(revision, |_| config)
+    }
+    pub fn save_defaults(&self, revision: &str, defaults: Defaults) -> Result<Value, Error> {
+        self.update(revision, |mut c| {
+            c.defaults = defaults;
+            c
+        })
+    }
+    fn update(
+        &self,
+        revision: &str,
+        update: impl FnOnce(Config) -> Config,
+    ) -> Result<Value, Error> {
+        let _lock = lock(&self.home.join(".providers.lock"))?;
+        let (c, current) = self.config()?;
+        if revision != current {
+            return Err(Error::Conflict);
+        }
+        let config = update(c);
+        validate(&config)?;
+        let bytes = serde_json::to_vec_pretty(&config)?;
+        if bytes.len() > 1 << 20 {
+            return Err(Error::Protocol(
+                "provider settings exceed size limit".into(),
+            ));
+        }
+        let snapshot = self.snapshot(&config, &format!("{:x}", Sha256::digest(&bytes)))?;
+        replace(&self.home.join("providers.json"), &bytes)?;
+        Ok(snapshot)
+    }
+    pub fn set_auth(&self, revision: &str, id: &str, source: &str, key: &str) -> Result<(), Error> {
+        let _lock = lock(&self.home.join(".providers.lock"))?;
+        let (c, current) = self.config()?;
+        if revision != current {
+            return Err(Error::Conflict);
+        }
+        let conn = c
+            .connections
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| Error::Protocol("unknown provider connection".into()))?;
+        let source = if source.is_empty() { "key" } else { source };
+        match source {
+            "key" if ["codex", "claude"].contains(&conn.adapter.as_str()) => {
+                return Err(Error::Credentials(
+                    "use the external subscription CLI login".into(),
+                ));
+            }
+            "key" if key.trim().is_empty() || key.len() > 32 << 10 => {
+                return Err(Error::Credentials(
+                    "provide a nonempty API key within the size limit".into(),
+                ));
+            }
+            "key" | "auto" | "logged-out" => {}
+            _ => {
+                return Err(Error::Credentials(
+                    "select key, auto, or logged-out credentials".into(),
+                ));
+            }
+        }
+        let record = AuthRecord {
+            source: source.into(),
+            adapter: conn.adapter.clone(),
+            destination: conn.base_url.clone(),
+            key: if source == "key" {
+                key.into()
+            } else {
+                String::new()
+            },
+        };
+        replace(&self.auth_path(id), &serde_json::to_vec(&record)?)
+    }
+    fn auth_path(&self, id: &str) -> PathBuf {
+        self.home.join(format!("provider-{id}-auth.json"))
+    }
+    pub fn session_enabled(&self, connection: &Connection) -> Result<(), Error> {
+        validate_connection(connection)?;
+        let record = read_auth(&self.auth_path(&connection.id))?;
+        if record.source == "logged-out" {
+            return Err(Error::Credentials(
+                "provider is logged out; select credentials".into(),
+            ));
+        }
+        if record.source != "auto"
+            && (record.adapter != connection.adapter || record.destination != connection.base_url)
+        {
+            return Err(Error::Credentials(
+                "credentials belong to another connection; select credentials again".into(),
+            ));
+        }
+        Ok(())
+    }
+    pub fn key_for(&self, connection: &Connection) -> Result<String, Error> {
+        validate_connection(connection)?;
+        self.credentials(connection).map(|(_, key)| key)
+    }
+    fn credentials(&self, c: &Connection) -> Result<(String, String), Error> {
+        let record = read_auth(&self.auth_path(&c.id))?;
+        if record.source != "auto"
+            && (record.adapter != c.adapter || record.destination != c.base_url)
+        {
+            return Err(Error::Credentials(
+                "credentials belong to another connection; select credentials again".into(),
+            ));
+        }
+        match record.source.as_str() {
+            "logged-out" => {
+                return Err(Error::Credentials(
+                    "provider is logged out; select credentials".into(),
+                ));
+            }
+            "key" => {
+                return if record.key.trim().is_empty() {
+                    Err(Error::Credentials("saved API key is empty".into()))
+                } else {
+                    Ok(("key".into(), record.key))
+                };
+            }
+            _ => {}
+        }
+        if c.adapter == "codex" {
+            // listing only checks local metadata; it never refreshes tokens or performs network I/O.
+            let owned = self.home.join("codex-auth.json");
+            let (value, external) = match private_read(&owned, 64 << 10) {
+                Ok(b) => (b, false),
+                Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => (
+                    private_read(&self.codex_home.join("auth.json"), 64 << 10)?,
+                    true,
+                ),
+                Err(e) => return Err(e),
+            };
+            let value: Value = serde_json::from_slice(&value)
+                .map_err(|_| Error::Credentials("check the Codex subscription login".into()))?;
+            if value["logged_out"].as_bool() == Some(true) {
+                return Err(Error::Credentials(
+                    "check the Codex subscription login".into(),
+                ));
+            }
+            let token = if external {
+                value["tokens"]["access_token"].as_str()
+            } else {
+                value["access_token"].as_str()
+            }
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| {
+                Error::Credentials("run codex login to configure the subscription".into())
+            })?;
+            return Ok(("subscription".into(), token.into()));
+        }
+        if c.adapter == "claude" {
+            return Err(Error::Credentials(
+                "use claude auth status to check the external CLI login".into(),
+            ));
+        }
+        let builtin = match c.adapter.as_str() {
+            "router" => "ai-model-router",
+            "openrouter" => "openrouter",
+            "typesafe" => "typesafe",
+            _ => "",
+        };
+        if builtin.is_empty() || builtin != c.id {
+            return Err(Error::Credentials(
+                "save an API key for this connection".into(),
+            ));
+        }
+        let old = read_auth(&self.home.join(format!("{}-auth.json", c.adapter)))?;
+        if old.source == "logged-out" {
+            return Err(Error::Credentials(
+                "provider is logged out; select credentials".into(),
+            ));
+        }
+        if old.source == "auto" {
+            let env = match c.adapter.as_str() {
+                "router" => "AI_MODEL_ROUTER_KEY",
+                "openrouter" => "OPENROUTER_API_KEY",
+                _ => "",
+            };
+            if let Some(key) = self.environment.get(env).filter(|v| !v.trim().is_empty()) {
+                return Ok(("environment".into(), key.clone()));
+            }
+        }
+        if !old.key.trim().is_empty() {
+            return Ok(("key".into(), old.key));
+        }
+        Err(Error::Credentials(
+            "configure an API key for this provider".into(),
+        ))
+    }
+    fn overrides(&self, c: &mut Config) -> Vec<String> {
+        let mut names = Vec::new();
+        for name in [
+            "EV_PROVIDER",
+            "EV_MODEL",
+            "EV_EFFORT",
+            "EV_ROUTINE_MODEL",
+            "EV_ROUTINES",
+            "EV_JEV",
+            "EV_VOICE",
+        ] {
+            let Some(value) = self.environment.get(name).filter(|v| !v.is_empty()) else {
+                continue;
+            };
+            match name {
+                "EV_PROVIDER" => {
+                    if c.defaults.work.connection != *value {
+                        c.defaults.work.connection.clone_from(value);
+                        c.defaults.work.model = c
+                            .connections
+                            .iter()
+                            .find(|x| x.id == *value)
+                            .and_then(|x| x.models.first())
+                            .cloned()
+                            .unwrap_or_default();
+                    }
+                }
+                "EV_MODEL" => c.defaults.work.model.clone_from(value),
+                "EV_EFFORT" => c.defaults.work.effort.clone_from(value),
+                "EV_ROUTINE_MODEL" => c.defaults.background.model.clone_from(value),
+                "EV_ROUTINES" if value == "off" => {
+                    c.defaults.background.enabled = false;
+                    c.defaults.decisions.enabled = false;
+                }
+                "EV_JEV" if value == "on" || value == "off" => {
+                    c.defaults.decisions.enabled = value == "on"
+                        && self
+                            .environment
+                            .get("EV_ROUTINES")
+                            .is_none_or(|v| v != "off");
+                }
+                "EV_VOICE" => c.defaults.realtime.voice.clone_from(value),
+                _ => continue,
+            }
+            names.push(name.into());
+        }
+        names
+    }
+}
+fn read_auth(path: &std::path::Path) -> Result<AuthRecord, Error> {
+    let mut record = match private_read(path, 64 << 10) {
+        Ok(bytes) => serde_json::from_slice::<AuthRecord>(&bytes).map_err(|_| {
+            Error::Credentials("invalid provider credentials; select credentials again".into())
+        })?,
+        Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => AuthRecord::default(),
+        Err(_) => {
+            return Err(Error::Credentials(
+                "cannot read private provider credentials".into(),
+            ));
+        }
+    };
+    if record.source.is_empty() {
+        record.source = "auto".into();
+    }
+    if !["auto", "key", "logged-out"].contains(&record.source.as_str()) {
+        return Err(Error::Credentials(
+            "invalid provider credential source".into(),
+        ));
+    }
+    Ok(record)
+}
+pub fn capabilities(adapter: &str) -> Vec<&'static str> {
+    match adapter {
+        "codex" => vec!["session", "text", "realtime", "transcription"],
+        "claude" => vec!["session"],
+        "router" | "openrouter" | "chat" => vec!["session", "text"],
+        "typesafe" => vec!["completion-audit"],
+        _ => vec![],
+    }
+}
+pub fn supports(adapter: &str, capability: &str) -> bool {
+    capabilities(adapter).contains(&capability)
+}
+pub fn adapters() -> Value {
+    json!([("codex","Codex","subscription"),("claude","Claude Code","cli"),("router","Router","api-key"),("openrouter","OpenRouter","api-key"),("chat","Chat Completions","api-key"),("typesafe","Typesafe","api-key")].map(|(id,name,auth)|json!({"id":id,"name":name,"capabilities":capabilities(id),"auth":auth,"models":[]})))
+}
+fn default_models(adapter: &str) -> Vec<String> {
+    match adapter {
+        "codex" => vec!["gpt-6.1-sol".into()],
+        "claude" => ["default", "opus", "sonnet", "fable"]
+            .map(str::to_owned)
+            .to_vec(),
+        "router" => vec!["zai-org/GLM-5.3-Flash".into()],
+        "openrouter" => vec!["z-ai/glm-5.3-flash".into()],
+        "typesafe" => vec!["jev-1.14.0".into()],
+        _ => vec![],
+    }
+}
+fn seed() -> Config {
+    let mut config = Config {
+        connections: vec![],
+        defaults: Defaults::default(),
+    };
+    for (id, name, adapter) in [
+        ("codex", "Codex", "codex"),
+        ("claude", "Claude Code", "claude"),
+        ("ai-model-router", "Router", "router"),
+        ("openrouter", "OpenRouter", "openrouter"),
+        ("typesafe", "Typesafe", "typesafe"),
+    ] {
+        config.connections.push(Connection {
+            id: id.into(),
+            name: name.into(),
+            adapter: adapter.into(),
+            models: default_models(adapter),
+            base_url: String::new(),
+        });
+    }
+    config.defaults.work = Assignment {
+        connection: "codex".into(),
+        model: "gpt-6.1-sol".into(),
+        effort: "low".into(),
+        enabled: true,
+        ..Assignment::default()
+    };
+    config.defaults.background = Assignment {
+        connection: "codex".into(),
+        model: "gpt-6-luna".into(),
+        effort: "low".into(),
+        enabled: true,
+        budget: 120,
+        voice: String::new(),
+    };
+    config.defaults.decisions = Assignment {
+        connection: "typesafe".into(),
+        model: "jev-1.14.0".into(),
+        budget: 20,
+        ..Assignment::default()
+    };
+    config.defaults.realtime = Assignment {
+        connection: "codex".into(),
+        model: "gpt-live-1-codex".into(),
+        voice: "maple".into(),
+        enabled: true,
+        ..Assignment::default()
+    };
+    config.defaults.dictation = Assignment {
+        connection: "codex".into(),
+        enabled: true,
+        ..Assignment::default()
+    };
+    config
+}
+fn legacy_seed(home: &std::path::Path) -> Config {
+    let mut config = seed();
+    let legacy: Value = std::fs::read(home.join("settings.json"))
+        .ok()
+        .filter(|b| b.len() <= 1 << 20)
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(Value::Null);
+    let text = |key: &str| {
+        legacy[key]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    if let Some(provider) = text("provider") {
+        config.defaults.work.connection = provider;
+    }
+    if let Some(model) = text("model") {
+        config.defaults.work.model = model;
+    } else if let Some(c) = config
+        .connections
+        .iter()
+        .find(|c| c.id == config.defaults.work.connection)
+    {
+        config.defaults.work.model = c.models.first().cloned().unwrap_or_default();
+    }
+    if let Some(effort) = text("effort") {
+        config.defaults.work.effort = effort;
+    }
+    let routines = &legacy["routines"];
+    if let Some(provider) = routines["provider"].as_str().filter(|s| !s.is_empty()) {
+        config.defaults.background.connection = provider.into();
+    }
+    if let Some(model) = routines["model"].as_str().filter(|s| !s.is_empty()) {
+        config.defaults.background.model = model.into();
+    }
+    config.defaults.background.enabled = routines["off"].as_bool() != Some(true);
+    if let Some(budget) = routines["budget"].as_i64().filter(|n| *n > 0) {
+        config.defaults.background.budget = budget;
+    }
+    config.defaults.decisions.enabled =
+        routines["jev"]["on"].as_bool() == Some(true) && config.defaults.background.enabled;
+    if let Some(budget) = routines["jev"]["budget"].as_i64().filter(|n| *n > 0) {
+        config.defaults.decisions.budget = budget;
+    }
+    for connection in &mut config.connections {
+        let mut models = connection.models.clone();
+        let extra = if connection.adapter == "codex" {
+            crate::catalog::overrides(home, &connection.id)
+        } else {
+            crate::catalog::catalog(home, &connection.id, &connection.adapter)
+        };
+        for model in extra {
+            if !model.id.is_empty() && !models.contains(&model.id) {
+                models.push(model.id);
+            }
+        }
+        if connection.adapter == "codex" && !models.contains(&config.defaults.background.model) {
+            models.push(config.defaults.background.model.clone());
+        }
+        connection.models = models;
+    }
+    config
+}
+pub fn safe_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    if url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    url.scheme() == "https"
+        || url.scheme() == "http"
+            && (url.host_str() == Some("localhost")
+                || url.host_str().is_some_and(|s| {
+                    s.parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+                }))
+}
+fn validate_connection(c: &Connection) -> Result<(), Error> {
+    let id = c.id.as_bytes();
+    let valid = !id.is_empty()
+        && id.len() <= 64
+        && id[0].is_ascii_lowercase()
+        && id
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-');
+    if !valid
+        || c.name.trim().is_empty()
+        || c.name.len() > 256
+        || c.name.chars().any(char::is_control)
+    {
+        return Err(Error::Protocol(
+            "connection needs a valid ID and name".into(),
+        ));
+    }
+    if capabilities(&c.adapter).is_empty() {
+        return Err(Error::Protocol("unknown adapter".into()));
+    }
+    if ["codex", "claude"].contains(&c.adapter.as_str()) && c.id != c.adapter {
+        return Err(Error::Protocol(
+            "subscription connection ID must equal its adapter".into(),
+        ));
+    }
+    if c.adapter == "chat" && !safe_url(&c.base_url) {
+        return Err(Error::Protocol(
+            "chat requires HTTPS or loopback HTTP without credentials, query, or fragment".into(),
+        ));
+    }
+    if c.adapter != "chat" && !c.base_url.is_empty() {
+        return Err(Error::Protocol(
+            "only chat connections accept a base URL".into(),
+        ));
+    }
+    if c.models
+        .iter()
+        .any(|m| m.trim().is_empty() || m.len() > 512 || m.chars().any(char::is_control))
+    {
+        return Err(Error::Protocol("invalid model ID".into()));
+    }
+    Ok(())
+}
+pub fn validate(config: &Config) -> Result<(), Error> {
+    let mut seen = HashSet::new();
+    for c in &config.connections {
+        validate_connection(c)?;
+        if !seen.insert(&c.id) {
+            return Err(Error::Protocol("duplicate connection ID".into()));
+        }
+    }
+    if !config.defaults.work.enabled {
+        return Err(Error::Protocol("work must be enabled".into()));
+    }
+    for (role, a) in config.defaults.named_roles() {
+        if [&a.connection, &a.model, &a.voice]
+            .iter()
+            .any(|s| s.chars().any(char::is_control))
+            || a.model.len() > 512
+            || a.effort.len() > 64
+            || a.voice.len() > 128
+        {
+            return Err(Error::Protocol("invalid assignment value".into()));
+        }
+        if !["", "minimal", "low", "medium", "high"].contains(&a.effort.as_str()) {
+            return Err(Error::Protocol(
+                "select minimal, low, medium, or high effort".into(),
+            ));
+        }
+        if a.budget < 0 || a.enabled && ["background", "decisions"].contains(&role) && a.budget <= 0
+        {
+            return Err(Error::Protocol(
+                "enabled role requires a positive budget".into(),
+            ));
+        }
+        if !a.enabled && a.connection.is_empty() {
+            continue;
+        }
+        let c = config
+            .connections
+            .iter()
+            .find(|c| c.id == a.connection)
+            .ok_or_else(|| Error::Protocol(format!("{role}: select an existing connection")))?;
+        let capability = match role {
+            "work" => "session",
+            "background" => "text",
+            "decisions" => "completion-audit",
+            "realtime" => "realtime",
+            _ => "transcription",
+        };
+        if !supports(&c.adapter, capability) {
+            return Err(Error::Protocol(format!(
+                "{role}: connection does not support this role"
+            )));
+        }
+        if c.adapter == "chat" && a.model.trim().is_empty() {
+            return Err(Error::Protocol("chat requires a model".into()));
+        }
+        if role == "decisions" && !a.model.is_empty() && a.model != "jev-1.14.0" {
+            return Err(Error::Protocol("unsupported completion audit model".into()));
+        }
+        if role == "realtime"
+            && !a.voice.is_empty()
+            && ![
+                "arbor", "breeze", "cove", "ember", "juniper", "maple", "sol", "spruce", "vale",
+            ]
+            .contains(&a.voice.trim().to_ascii_lowercase().as_str())
+        {
+            return Err(Error::Protocol("unsupported realtime voice".into()));
+        }
+        if role == "realtime" && a.model != "gpt-live-1-codex"
+            || role == "dictation" && !a.model.is_empty()
+        {
+            return Err(Error::Protocol("invalid role model".into()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "ev-provider-{}-{}",
+                std::process::id(),
+                chrono::Utc::now().timestamp_nanos_opt().unwrap()
+            ));
+            fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn chat(c: &mut Config, url: &str) {
+        c.connections.push(Connection {
+            id: "custom".into(),
+            name: "Custom".into(),
+            adapter: "chat".into(),
+            base_url: url.into(),
+            models: vec!["m".into()],
+        });
+    }
+    #[test]
+    fn legacy_settings_seed_preserves_roles_and_model_overrides() {
+        let temp = Scratch::new();
+        fs::write(temp.0.join("settings.json"),br#"{"provider":"openrouter","model":"custom-chat","effort":"medium","routines":{"provider":"ai-model-router","model":"background-model","budget":42,"jev":{"on":true,"budget":12}}}"#).unwrap();
+        fs::write(
+            temp.0.join("models.json"),
+            br#"[{"id":"custom-codex","context_tokens":100000}]"#,
+        )
+        .unwrap();
+        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let (config, _) = store.config().unwrap();
+        assert_eq!(config.defaults.work.connection, "openrouter");
+        assert_eq!(config.defaults.work.model, "custom-chat");
+        assert_eq!(config.defaults.work.effort, "medium");
+        assert_eq!(config.defaults.background.budget, 42);
+        assert!(config.defaults.decisions.enabled);
+        assert_eq!(config.defaults.decisions.budget, 12);
+        assert!(config.defaults.dictation.enabled);
+        assert!(config.defaults.realtime.enabled);
+        assert_eq!(config.defaults.realtime.voice, "maple");
+        assert!(
+            config
+                .connections
+                .iter()
+                .find(|c| c.id == "codex")
+                .unwrap()
+                .models
+                .contains(&"custom-codex".into())
+        );
+        assert!(!temp.0.join("providers.json").exists());
+    }
+    #[test]
+    fn subscription_logged_out_selection_is_enforced_before_runtime_creation() {
+        let temp = Scratch::new();
+        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let (_, rev) = store.config().unwrap();
+        let connection = store.connection("claude").unwrap();
+        assert!(store.session_enabled(&connection).is_ok());
+        store.set_auth(&rev, "claude", "logged-out", "").unwrap();
+        assert!(store.session_enabled(&connection).is_err());
+    }
+    #[test]
+    fn stale_auth_writes_cannot_bind_key_to_new_destination() {
+        let temp = Scratch::new();
+        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let (mut config, rev) = store.config().unwrap();
+        chat(&mut config, "https://first.example/v1");
+        let snap = store.save(&rev, config).unwrap();
+        let old = snap["revision"].as_str().unwrap();
+        store.set_auth(old, "custom", "key", "secret-a").unwrap();
+        let (mut config, _) = store.config().unwrap();
+        let captured = config.connections.last().unwrap().clone();
+        config.connections.last_mut().unwrap().base_url = "https://second.example/v1".into();
+        let snap = store.save(old, config).unwrap();
+        assert!(matches!(
+            store.set_auth(old, "custom", "key", "secret-b"),
+            Err(Error::Conflict)
+        ));
+        assert!(store.key_for(&store.connection("custom").unwrap()).is_err());
+        assert_eq!(store.key_for(&captured).unwrap(), "secret-a");
+        assert!(!snap.to_string().contains("secret-a"));
+    }
+    #[test]
+    fn logged_out_and_explicit_keys_do_not_fall_back_to_environment() {
+        let temp = Scratch::new();
+        let store = Store::new(
+            temp.0.clone(),
+            temp.0.join("codex"),
+            BTreeMap::from([("OPENROUTER_API_KEY".into(), "env-key".into())]),
+        );
+        let (_, rev) = store.config().unwrap();
+        let c = store.connection("openrouter").unwrap();
+        assert_eq!(store.key_for(&c).unwrap(), "env-key");
+        store
+            .set_auth(&rev, "openrouter", "key", "saved-key")
+            .unwrap();
+        assert_eq!(store.key_for(&c).unwrap(), "saved-key");
+        store
+            .set_auth(&rev, "openrouter", "logged-out", "")
+            .unwrap();
+        assert!(store.key_for(&c).is_err());
+    }
+    #[test]
+    fn revision_covers_exact_bytes_and_unknown_fields_fail() {
+        let temp = Scratch::new();
+        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let (c, rev) = store.config().unwrap();
+        let saved = store.save(&rev, c).unwrap();
+        assert_ne!(saved["revision"], rev);
+        let (_, rev) = store.config().unwrap();
+        let path = temp.0.join("providers.json");
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.push(b'\n');
+        replace(&path, &bytes).unwrap();
+        assert_ne!(store.config().unwrap().1, rev);
+        let mut v: Value = serde_json::from_slice(&bytes).unwrap();
+        v["unexpected"] = json!(true);
+        replace(&path, &serde_json::to_vec(&v).unwrap()).unwrap();
+        assert!(store.config().is_err());
+    }
+    #[test]
+    fn private_files_and_symlinks_are_rejected() {
+        let temp = Scratch::new();
+        let path = temp.0.join("a");
+        fs::write(&path, b"{}").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(private_read(&path, 100).is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&path, temp.0.join("link")).unwrap();
+        assert!(private_read(&temp.0.join("link"), 100).is_err());
+    }
+    #[test]
+    fn unsafe_endpoint_and_invalid_role_configurations_are_rejected() {
+        for url in [
+            "http://remote.example/v1",
+            "https://user:pass@example.com",
+            "https://example.com?q=x",
+            "https://example.com/#",
+        ] {
+            assert!(!safe_url(url));
+        }
+        for url in [
+            "https://example.com/v1",
+            "http://127.0.0.1:123/v1",
+            "http://localhost/v1",
+        ] {
+            assert!(safe_url(url));
+        }
+        let mut c = seed();
+        chat(&mut c, "https://example.com");
+        c.defaults.work.connection = "custom".into();
+        c.defaults.work.model.clear();
+        assert!(validate(&c).is_err());
+    }
+    #[test]
+    fn disabled_background_overrides_take_precedence_over_audit_enable() {
+        let temp = Scratch::new();
+        let store = Store::new(
+            temp.0.clone(),
+            temp.0.join("codex"),
+            BTreeMap::from([
+                ("EV_ROUTINES".into(), "off".into()),
+                ("EV_JEV".into(), "on".into()),
+            ]),
+        );
+        let c = store.effective().unwrap();
+        assert!(!c.defaults.background.enabled);
+        assert!(!c.defaults.decisions.enabled);
+    }
+}

@@ -14,11 +14,14 @@ mod file;
 pub use file::WorkspaceFiles;
 mod follow;
 mod http;
+mod management;
 mod memory;
 mod notify;
 mod projects;
 pub mod provider_settings;
 mod routines;
+pub use management::MCPMutation;
+pub mod remotes;
 mod ssh;
 mod voice;
 pub use projects::{ConfiguredProject, ProjectCreate};
@@ -616,13 +619,40 @@ impl Client {
 
     /// A client of the server at a URL such as `http://100.70.24.49:7448`.
     /// Only plain HTTP is supported: the tailnet already encrypts.
-    fn from_url(url: &str, id: impl Into<String>) -> Result<Self, Error> {
+    pub fn from_url(url: &str, id: impl Into<String>) -> Result<Self, Error> {
         let addr = url
             .strip_prefix("http://")
             .map(|rest| rest.trim_end_matches('/'))
             .filter(|addr| !addr.is_empty() && !addr.contains('/'))
             .ok_or_else(|| Error::Invalid(format!("unsupported server URL {url:?}")))?;
         Ok(Self::new(Endpoint::Tcp(addr.to_string()), id))
+    }
+
+    /// Connects to an explicitly saved HTTP or HTTPS origin. Credentials and
+    /// paths in URLs are rejected; credentials belong in the bearer token.
+    pub fn remote(url: &str, token: &str, id: impl Into<String>) -> Result<Self, Error> {
+        let parsed =
+            url::Url::parse(url).map_err(|_| Error::Invalid("invalid remote URL".into()))?;
+        if !matches!(parsed.scheme(), "http" | "https")
+            || parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || !matches!(parsed.path(), "" | "/")
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(Error::Invalid("remote URL must be an HTTP or HTTPS origin without credentials, a path, query, or fragment".into()));
+        }
+        if token.bytes().any(|byte| !(0x21..=0x7e).contains(&byte)) {
+            return Err(Error::Invalid("invalid bearer token".into()));
+        }
+        Ok(Self::new(
+            Endpoint::Remote {
+                url: parsed.as_str().trim_end_matches('/').to_owned(),
+                token: token.to_owned(),
+            },
+            id,
+        ))
     }
 
     pub fn endpoint(&self) -> &Endpoint {

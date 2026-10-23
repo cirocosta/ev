@@ -13,14 +13,34 @@ use std::time::{Duration, Instant};
 
 use flate2::bufread::MultiGzDecoder;
 
+mod remote;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Where a server listens.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Endpoint {
     Socket(PathBuf),
     /// `host:port` of a server reached over TCP.
     Tcp(String),
+    /// An HTTP or HTTPS server with an optional bearer credential.
+    Remote {
+        url: String,
+        token: String,
+    },
+}
+
+impl std::fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Socket(path) => f.debug_tuple("Socket").field(path).finish(),
+            Self::Tcp(address) => f.debug_tuple("Tcp").field(address).finish(),
+            Self::Remote { url, .. } => f
+                .debug_struct("Remote")
+                .field("url", url)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// A connection that the response body reads from.
@@ -215,6 +235,9 @@ fn send(
                 .map_err(Failure::into_inner);
         }
         Endpoint::Tcp(addr) => addr,
+        Endpoint::Remote { url, token } => {
+            return remote::send(url, token, head, body, (wait, idle), total);
+        }
     };
     if let Some(stream) = pool::take(addr) {
         // a request goes again on a new connection when it never fully

@@ -16,7 +16,7 @@ pub struct ConfiguredProject {
 }
 
 /// Retain this entire request and its client for an explicit same-id retry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectCreate {
     pub id: String,
     pub alias: String,

@@ -1,0 +1,431 @@
+//! TLS and bearer HTTP transport. Socket and unauthenticated tailnet traffic
+//! retain the small synchronous transport in the parent module.
+use std::collections::VecDeque;
+use std::io::{self, BufReader, Read};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use tokio::runtime::Runtime;
+
+use super::{Body, CONNECT_TIMEOUT, Head, Response};
+
+const MAX_ORIGINS: usize = 8;
+type Clients = VecDeque<(String, reqwest::Client)>;
+static CLIENTS: OnceLock<Mutex<Clients>> = OnceLock::new();
+
+fn runtime() -> io::Result<&'static Runtime> {
+    static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("ev-client-http")
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())
+        })
+        .as_ref()
+        .map_err(|error| io::Error::other(error.clone()))
+}
+
+fn clients() -> &'static Mutex<Clients> {
+    CLIENTS.get_or_init(Mutex::default)
+}
+
+fn client(origin: &str, runtime: &Runtime) -> io::Result<reqwest::Client> {
+    let mut clients = clients().lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(index) = clients.iter().position(|(key, _)| key == origin) {
+        let (key, client) = clients.remove(index).expect("located client");
+        clients.push_back((key, client.clone()));
+        return Ok(client);
+    }
+    let _entered = runtime.enter();
+    let client = builder().build().map_err(http_error)?;
+    if clients.len() == MAX_ORIGINS {
+        clients.pop_front();
+    }
+    clients.push_back((origin.to_owned(), client.clone()));
+    Ok(client)
+}
+
+fn builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .pool_max_idle_per_host(2)
+}
+
+pub(super) fn send(
+    origin: &str,
+    token: &str,
+    head: &Head<'_>,
+    body: Option<Body<'_>>,
+    (head_wait, idle): (Duration, Duration),
+    total: Option<Duration>,
+) -> io::Result<Response> {
+    let runtime = runtime()?;
+    let client = client(origin, runtime)?;
+    let method = reqwest::Method::from_bytes(head.method.as_bytes()).map_err(io::Error::other)?;
+    let mut request = client
+        .request(
+            method,
+            format!("{}{}", origin.trim_end_matches('/'), head.path),
+        )
+        .header("X-Ev-Client", head.client)
+        .header("Accept", "application/json");
+    if !token.is_empty() {
+        request = request.bearer_auth(token);
+    }
+    if let Some(tag) = head.unless {
+        request = request.header("If-None-Match", tag);
+    }
+    let mut progress = None;
+    if let Some(body) = body {
+        request = request
+            .header("Content-Type", body.content_type)
+            .body(body.bytes.to_vec());
+        progress = Some((body.progress, body.bytes.len()));
+    }
+    // header, read-idle, and total timeouts are distinct. A healthy event
+    // stream has no total deadline and remains open across keep-alives.
+    let until = total.map(|total| Instant::now() + total);
+    let response = runtime.block_on(async {
+        tokio::time::timeout(
+            total.map_or(head_wait, |total| total.min(head_wait)),
+            request.send(),
+        )
+        .await
+        .map_err(|_| timed_out())?
+        .map_err(http_error)
+    })?;
+    if let Some((report, bytes)) = progress {
+        report(bytes);
+    }
+    let status = response.status().as_u16();
+    let etag = response
+        .headers()
+        .get("ETag")
+        .and_then(|tag| tag.to_str().ok())
+        .map(str::to_owned);
+    Ok(Response {
+        status,
+        etag,
+        body: Box::new(BufReader::new(RemoteBody {
+            runtime,
+            response,
+            buffered: Bytes::new(),
+            idle,
+            until,
+        })),
+    })
+}
+
+struct RemoteBody {
+    runtime: &'static Runtime,
+    response: reqwest::Response,
+    buffered: Bytes,
+    idle: Duration,
+    until: Option<Instant>,
+}
+
+impl Read for RemoteBody {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        while self.buffered.is_empty() {
+            let wait = match self.until {
+                Some(until) => self.idle.min(
+                    until
+                        .checked_duration_since(Instant::now())
+                        .ok_or_else(timed_out)?,
+                ),
+                None => self.idle,
+            };
+            let chunk = self.runtime.block_on(async {
+                tokio::time::timeout(wait, self.response.chunk())
+                    .await
+                    .map_err(|_| timed_out())?
+                    .map_err(http_error)
+            })?;
+            let Some(chunk) = chunk else {
+                return Ok(0);
+            };
+            self.buffered = chunk;
+        }
+        let count = out.len().min(self.buffered.len());
+        out[..count].copy_from_slice(&self.buffered.split_to(count));
+        Ok(count)
+    }
+}
+
+fn timed_out() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "the request took too long")
+}
+fn http_error(error: reqwest::Error) -> io::Error {
+    io::Error::new(
+        if error.is_timeout() {
+            io::ErrorKind::TimedOut
+        } else {
+            io::ErrorKind::Other
+        },
+        error,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+
+    fn request(reader: &mut impl BufRead) -> String {
+        let mut head = String::new();
+        loop {
+            let mut line = String::new();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            head.push_str(&line);
+            if line == "\r\n" {
+                return head;
+            }
+        }
+    }
+
+    #[test]
+    fn successive_bearer_requests_reuse_the_connection_without_reusing_credentials() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            for token in ["first-secret", "second-secret"] {
+                let head = request(&mut reader).to_ascii_lowercase();
+                assert!(head.contains(&format!("authorization: bearer {token}\r\n")));
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                    .unwrap();
+            }
+        });
+        let head = Head {
+            method: "GET",
+            path: "/v1/info",
+            client: "test",
+            unless: None,
+        };
+        for token in ["first-secret", "second-secret"] {
+            let mut response = send(
+                &origin,
+                token,
+                &head,
+                None,
+                (Duration::from_secs(2), Duration::from_secs(2)),
+                None,
+            )
+            .unwrap();
+            let mut body = String::new();
+            response.body.read_to_string(&mut body).unwrap();
+            assert_eq!(body, "{}");
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn bearer_redirects_are_not_followed() {
+        let destination = TcpListener::bind("127.0.0.1:0").unwrap();
+        destination.set_nonblocking(true).unwrap();
+        let redirected = format!("http://{}", destination.local_addr().unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = request(&mut BufReader::new(socket.try_clone().unwrap()));
+            write!(socket, "HTTP/1.1 302 Found\r\nLocation: {redirected}/v1/info\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let head = Head {
+            method: "GET",
+            path: "/v1/info",
+            client: "test",
+            unless: None,
+        };
+        let response = send(
+            &origin,
+            "secret",
+            &head,
+            None,
+            (Duration::from_secs(2), Duration::from_secs(2)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(response.status, 302);
+        server.join().unwrap();
+        assert_eq!(
+            destination.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    fn tls() -> (Arc<rustls::ServerConfig>, reqwest::Certificate) {
+        let rcgen::CertifiedKey { cert, signing_key } =
+            rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let certificate = reqwest::Certificate::from_der(cert.der()).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
+        )
+        .unwrap();
+        (Arc::new(config), certificate)
+    }
+
+    fn tls_stream(
+        config: Arc<rustls::ServerConfig>,
+        socket: TcpStream,
+    ) -> rustls::StreamOwned<rustls::ServerConnection, TcpStream> {
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), socket)
+    }
+
+    #[test]
+    fn trusted_tls_bearer_stream_uses_idle_timeout_rather_than_total_timeout() {
+        let (tls, certificate) = tls();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!(
+            "https://localhost:{}",
+            listener.local_addr().unwrap().port()
+        );
+        let runtime = runtime().unwrap();
+        let client = {
+            let _entered = runtime.enter();
+            builder().add_root_certificate(certificate).build().unwrap()
+        };
+        clients()
+            .lock()
+            .unwrap()
+            .push_back((origin.clone(), client));
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut stream = BufReader::new(tls_stream(tls, socket));
+            let head = request(&mut stream).to_ascii_lowercase();
+            assert!(head.contains("authorization: bearer tls-secret\r\n"));
+            stream.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").unwrap();
+            stream.get_mut().flush().unwrap();
+            for letter in b"abcdef" {
+                std::thread::sleep(Duration::from_millis(70));
+                stream
+                    .get_mut()
+                    .write_all(&[b'1', b'\r', b'\n', *letter, b'\r', b'\n'])
+                    .unwrap();
+                stream.get_mut().flush().unwrap();
+            }
+            stream.get_mut().write_all(b"0\r\n\r\n").unwrap();
+            stream.get_mut().flush().unwrap();
+        });
+        let head = Head {
+            method: "GET",
+            path: "/v1/sessions/test/events",
+            client: "test",
+            unless: None,
+        };
+        let started = Instant::now();
+        let mut response = send(
+            &origin,
+            "tls-secret",
+            &head,
+            None,
+            (Duration::from_secs(2), Duration::from_millis(300)),
+            None,
+        )
+        .unwrap();
+        let mut body = String::new();
+        response.body.read_to_string(&mut body).unwrap();
+        assert_eq!(body, "abcdef");
+        assert!(started.elapsed() > Duration::from_millis(300));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn untrusted_tls_certificate_is_rejected_before_sending_bearer() {
+        let (tls, _) = tls();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!(
+            "https://localhost:{}",
+            listener.local_addr().unwrap().port()
+        );
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut stream = tls_stream(tls, socket);
+            let mut request = [0; 512];
+            assert!(stream.read(&mut request).is_err());
+        });
+        let head = Head {
+            method: "GET",
+            path: "/v1/info",
+            client: "test",
+            unless: None,
+        };
+        assert!(
+            send(
+                &origin,
+                "tls-secret",
+                &head,
+                None,
+                (Duration::from_secs(2), Duration::from_secs(2)),
+                None
+            )
+            .is_err()
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_lost_mutation_response_is_not_retried() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let _ = request(&mut BufReader::new(socket.try_clone().unwrap()));
+            drop(socket);
+            listener.set_nonblocking(true).unwrap();
+            let until = Instant::now() + Duration::from_millis(200);
+            while Instant::now() < until {
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    io::ErrorKind::WouldBlock
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let head = Head {
+            method: "POST",
+            path: "/v1/shutdown",
+            client: "test",
+            unless: None,
+        };
+        assert!(
+            send(
+                &origin,
+                "secret",
+                &head,
+                None,
+                (Duration::from_secs(2), Duration::from_secs(2)),
+                None
+            )
+            .is_err()
+        );
+        server.join().unwrap();
+    }
+}
