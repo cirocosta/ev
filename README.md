@@ -70,6 +70,7 @@ and [remote machines](docs/remote.md) to run work elsewhere.
 | Choose models and configure credentials | [Providers](docs/providers.md) |
 | Create isolated Git workspaces | [Projects](docs/projects.md) |
 | Connect through Tailscale, SSH, or HTTP | [Remote machines](docs/remote.md) |
+| Integrate with the server | [HTTP API](docs/http-api.md) |
 | Plan work and run toward an objective | [Planning and goals](docs/planning-and-goals.md) |
 | Delegate work or schedule sessions | [Subagents and routines](docs/subagents-and-routines.md) |
 | Reuse facts across sessions | [Memory](docs/memory.md) |
