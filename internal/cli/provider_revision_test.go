@@ -1,8 +1,9 @@
 package cli
 
 import (
-	"github.com/cirocosta/ev/internal/providerconfig"
 	"testing"
+
+	"github.com/cirocosta/ev/internal/providerconfig"
 )
 
 func providerRevision(t *testing.T, store *providerconfig.Store) string {
