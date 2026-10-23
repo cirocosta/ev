@@ -11,6 +11,11 @@ mod footer;
 mod graphemes;
 #[path = "file_editor/highlighting.rs"]
 mod highlighting;
+#[path = "file_editor/insert_escape.rs"]
+mod insert_escape;
+#[cfg(test)]
+#[path = "file_editor/mapping_tests.rs"]
+mod mapping_tests;
 #[cfg(test)]
 #[path = "file_editor/native_regressions.rs"]
 mod native_regressions;
@@ -148,6 +153,8 @@ pub enum FileEditorEvent {
 pub struct FileEditor {
     search: search::Search,
     baseline: String,
+    insert_key: Option<&'static str>,
+    insert_escape: Option<insert_escape::Candidate>,
     buffer: Buffer,
     first_line: usize,
     /// how far the view sits below the top of the first line, in pixels:
@@ -200,6 +207,8 @@ impl FileEditor {
         let mut editor = Self {
             search: search::Search::default(),
             baseline: String::new(),
+            insert_key: None,
+            insert_escape: None,
             buffer: Buffer::default(),
             first_line: 0,
             offset: px(0.),
@@ -273,6 +282,7 @@ impl FileEditor {
         window.focus(&self.focus_handle(cx));
     }
     pub fn replace(&mut self, content: String, line: usize, cx: &mut Context<Self>) {
+        self.reset_insert_escape();
         if self.text() != content {
             cx.emit(FileEditorEvent::Changed);
         }
@@ -298,6 +308,7 @@ impl FileEditor {
         cx.notify();
     }
     pub fn navigate(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.reset_insert_escape();
         self.buffer.escape();
         self.buffer.goto(line);
         self.selected = self.buffer.cursor..self.buffer.cursor;
@@ -313,6 +324,7 @@ impl FileEditor {
         self.buffer.text()
     }
     fn sync_command(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.reset_insert_escape();
         if self.search_command(key, cx) {
             return;
         }
@@ -396,6 +408,7 @@ impl FileEditor {
 
     /// moves the viewport by a scroll wheel's movement, pixel for pixel.
     fn scroll(&mut self, delta: gpui::ScrollDelta, cx: &mut Context<Self>) {
+        self.reset_insert_escape();
         let movement = delta.pixel_delta(self.line_height);
         (self.first_line, self.offset) = scrolled(
             (self.first_line, self.offset),
@@ -414,6 +427,7 @@ impl FileEditor {
 
     /// ctrl-v outside insert mode; inside, the key goes on as text input.
     fn visual_block(&mut self, _: &VisualBlock, _: &mut Window, cx: &mut Context<Self>) {
+        self.reset_insert_escape();
         if self.buffer.insert {
             cx.propagate();
         } else {
@@ -423,6 +437,7 @@ impl FileEditor {
 
     /// scroll one row, moving the cursor only when the top edge passes it.
     fn scroll_down(&mut self, _: &ScrollDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.reset_insert_escape();
         if self.buffer.insert {
             cx.propagate();
             return;
@@ -462,6 +477,7 @@ impl FileEditor {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.reset_insert_escape();
         self.marked = None;
         self.selected = offset..offset;
         self.buffer.set_cursor(offset);
@@ -473,6 +489,7 @@ impl FileEditor {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.reset_insert_escape();
         self.marked = None;
         self.buffer.clear_visual();
         if self.reversed {
@@ -585,6 +602,7 @@ impl FileEditor {
 
     /// selects all the text, so that typing replaces it.
     pub fn select_everything(&mut self, cx: &mut Context<Self>) {
+        self.reset_insert_escape();
         self.buffer.clear_visual();
         self.marked = None;
         self.selected = 0..self.text().len();
@@ -594,6 +612,7 @@ impl FileEditor {
 
     /// deletes the selection, or else the text from the cursor to `to`.
     fn delete_to(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_insert_escape();
         if self.selected.is_empty() {
             self.select_to(to, cx);
         }
@@ -636,6 +655,7 @@ impl FileEditor {
 
     /// replaces the selection with `text`, entering insert mode first.
     fn insert_from_clipboard(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_insert_escape();
         self.marked = None;
         if self.buffer.visual_mode().is_some() {
             self.sync_command("c", cx);
@@ -647,6 +667,7 @@ impl FileEditor {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_insert_escape();
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             // pasted lines end as the file's do.
             let text = text.replace("\r\n", "\n");
@@ -660,6 +681,7 @@ impl FileEditor {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        self.reset_insert_escape();
         let text = self.buffer.visual_text().or_else(|| {
             (!self.selected.is_empty()).then(|| self.text()[self.selected.clone()].to_string())
         });
@@ -669,6 +691,7 @@ impl FileEditor {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_insert_escape();
         if self.buffer.visual_mode().is_some() {
             self.sync_command("d", cx);
         } else if !self.selected.is_empty() {
@@ -678,6 +701,7 @@ impl FileEditor {
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_insert_escape();
         if let Some(input) = &self.search.prompt {
             window.focus(&input.focus_handle(cx));
             return;
@@ -803,6 +827,7 @@ impl EntityInputHandler for FileEditor {
     }
 
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.reset_insert_escape();
         self.marked = None;
     }
 
@@ -810,15 +835,29 @@ impl EntityInputHandler for FileEditor {
         &mut self,
         range: Option<Range<usize>>,
         text: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let typed = self.insert_key.take().filter(|key| {
+            range.is_none()
+                && self.buffer.insert
+                && self.selected.is_empty()
+                && self.marked.is_none()
+                && text == *key
+        });
+        if typed == Some("j") && self.finish_insert_escape(cx) {
+            return;
+        }
+        self.insert_escape = None;
         if let Some(inserted) = self.input(range, text, cx) {
             self.selected = inserted.end..inserted.end;
             self.marked = None;
             self.goal = None;
             self.goal_column = None;
             self.reveal();
+            if typed == Some("k") {
+                self.remember_insert_k(window, cx);
+            }
         }
     }
 
@@ -830,6 +869,7 @@ impl EntityInputHandler for FileEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.reset_insert_escape();
         if let Some(inserted) = self.input(range, text, cx) {
             let at = inserted.start;
             // the input method places the selection within the marked text.
@@ -1317,6 +1357,7 @@ impl FileEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.insert_key_down(event);
         if !self.buffer.insert
             && self.selected.is_empty()
             && self.marked.is_none()
@@ -1390,7 +1431,10 @@ impl FileEditor {
                             e.replace_text_in_range(None, "\t", window, cx);
                         }
                     }))
-                    .on_action(cx.listener(|_, _: &Save, _, cx| cx.emit(FileEditorEvent::Save)))
+                    .on_action(cx.listener(|e, _: &Save, _, cx| {
+                        e.reset_insert_escape();
+                        cx.emit(FileEditorEvent::Save);
+                    }))
                     .on_action(cx.listener(Self::escape_mode))
                     .on_action(cx.listener(|e, _: &Undo, _, cx| e.sync_command("u", cx)))
                     .on_action(cx.listener(|e, _: &Redo, _, cx| e.sync_command("ctrl-r", cx)))

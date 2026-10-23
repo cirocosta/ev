@@ -163,6 +163,18 @@ fn composing_text_must_commit_before_save_and_close(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn quick_kj_then_normal_enter_saves_draft_without_sending_or_closing(cx: &mut TestAppContext) {
+    let (owner, cx) = setup(cx, "draft");
+    cx.simulate_keystrokes("shift-a space");
+    cx.simulate_input("edited");
+    cx.simulate_keystrokes("k j enter");
+    assert_eq!(text(&owner, cx), "draft edited");
+    owner.read_with(cx, |owner, _| assert!(owner.surface.is_some()));
+    cx.simulate_keystrokes("u enter");
+    assert_eq!(text(&owner, cx), "draft");
+}
+
+#[gpui::test]
 fn vim_write_and_undo_keep_history_across_saves(cx: &mut TestAppContext) {
     let (owner, cx) = setup(cx, "draft");
     cx.simulate_input("$a edited");

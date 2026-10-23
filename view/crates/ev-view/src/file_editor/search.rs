@@ -209,6 +209,10 @@ impl FileEditor {
                     self.request_search(cx);
                 }
             }
+            " " if self.buffer.visual_mode().is_none() => {
+                self.search.visible = false;
+                cx.notify();
+            }
             "escape" if self.search.visible => {
                 self.search.visible = false;
                 // also run the usual escape reset, including visual selections.

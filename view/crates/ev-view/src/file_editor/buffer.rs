@@ -797,7 +797,7 @@ impl Buffer {
             }
         }
     }
-    /// returns an intent only after a supported ex command is submitted.
+    /// returns an intent for normal Enter or a supported ex command.
     pub fn command(&mut self, key: &str) -> Option<Command> {
         self.clamp();
         if key == "escape" {
@@ -806,6 +806,9 @@ impl Buffer {
         }
         if self.pending.starts_with(':') {
             return self.ex(key);
+        }
+        if key == "enter" && !self.insert && self.visual.is_none() && self.pending.is_empty() {
+            return Some(Command::Save);
         }
         self.dispatch(key);
         self.clamp_normal();

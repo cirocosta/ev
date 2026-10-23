@@ -2,6 +2,45 @@ use super::*;
 use gpui::TestAppContext;
 
 #[gpui::test]
+fn normal_space_hides_highlights_but_preserves_repeat_search(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.bind_keys(bindings());
+        cx.bind_keys(crate::editor::bindings());
+    });
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("hit hit hit".into(), 1, cx));
+    cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+    cx.simulate_input("/hit");
+    cx.simulate_keystrokes("enter");
+    settle(&editor, cx);
+    cx.simulate_keystrokes("space");
+    editor.read_with(cx, |e, _| {
+        assert!(!e.search.visible);
+        assert_eq!(e.cursor(), 4);
+        assert_eq!(e.search.ranges, vec![0..3, 4..7, 8..11]);
+        assert!(e.search_quads(e.shaped.as_ref().unwrap()).is_empty());
+        assert!(!e.dirty());
+    });
+    cx.simulate_keystrokes("n");
+    editor.read_with(cx, |e, _| {
+        assert!(e.search.visible);
+        assert_eq!(e.cursor(), 8);
+        assert!(!e.search_quads(e.shaped.as_ref().unwrap()).is_empty());
+    });
+    cx.simulate_keystrokes("space shift-n");
+    editor.read_with(cx, |e, _| {
+        assert!(e.search.visible);
+        assert_eq!(e.cursor(), 4);
+    });
+    cx.simulate_keystrokes("v space");
+    editor.read_with(cx, |e, _| assert!(e.search.visible));
+    cx.simulate_keystrokes("escape n r space");
+    editor.read_with(cx, |e, _| {
+        assert_eq!(e.text(), "hit hit  it");
+        assert!(e.search.visible);
+    });
+}
+
+#[gpui::test]
 fn native_search_batch_preserves_document_and_steps(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
