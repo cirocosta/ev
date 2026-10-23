@@ -2,6 +2,7 @@ package tool
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -127,12 +128,12 @@ func grepFile(path, rel string, pattern *regexp.Regexp) []string {
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(nil, maxSearchBytes)
 	for line := 1; scanner.Scan(); line++ {
-		text := scanner.Text()
-		if strings.IndexByte(text, 0) >= 0 {
+		text := scanner.Bytes()
+		if bytes.IndexByte(text, 0) >= 0 {
 			return nil
 		}
-		if pattern.MatchString(text) {
-			out = append(out, fmt.Sprintf("%s:%d: %s", rel, line, clip(text)))
+		if pattern.Match(text) {
+			out = append(out, fmt.Sprintf("%s:%d: %s", rel, line, clip(string(text))))
 		}
 	}
 	return out
