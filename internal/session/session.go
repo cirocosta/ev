@@ -100,7 +100,7 @@ type Session struct {
 
 // Info summarizes a session for listings.
 type Info struct {
-	Review  *event.ArchiveReview `json:"review,omitzero"`
+	Review *event.ArchiveReview `json:"review,omitzero"`
 	// SourceSeq is derived progress for scheduling, never a client-owned cursor.
 	SourceSeq uint64         `json:"-"`
 	Archive   *event.Archive `json:"archive,omitzero"`

@@ -95,7 +95,7 @@ impl Root {
             return;
         };
         self.hide_settings(cx);
-        self.select(machine.into(), id.into(), client, cx);
+        self.select(machine.into(), id.into(), &client, cx);
         if timeline && let Some(session) = &self.session {
             session.update(cx, crate::session::SessionView::show_timeline);
         }

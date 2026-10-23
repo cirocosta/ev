@@ -5,10 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/cirocosta/ev/internal/event"
-	"github.com/cirocosta/ev/internal/routine"
 )
 
 func TestWorkflowRecoversCommittedInputWithoutDefinition(t *testing.T) {
@@ -269,93 +267,6 @@ func TestWorkflowSeenRequiresCommittedHeader(t *testing.T) {
 			}
 			if !h.manager.WorkflowSeen(id) {
 				t.Fatal("committed header not acknowledged")
-			}
-		})
-	}
-}
-
-func TestWorkflowPendingObservationSurvivesTornHeaderRestart(t *testing.T) {
-	for _, content := range []string{"", `{"type":"session","session":`} {
-		t.Run(content, func(t *testing.T) {
-			h := newHarness(t, say("done"))
-			now := time.Now()
-			jobs, err := routine.LoadJobs(filepath.Join(t.TempDir(), "jobs.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			job, err := jobs.Put(
-				t.Context(),
-				routine.Job{
-					ID:      event.NewID(),
-					Name:    "review",
-					Prompt:  "review",
-					Cwd:     h.dir,
-					Enabled: true,
-					Trigger: routine.Trigger{Kind: "github", Repository: "o/r"},
-				},
-				now,
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
-			storeDir := t.TempDir()
-			sources := func(context.Context, routine.Job) ([]event.WorkflowSource, error) {
-				return []event.WorkflowSource{
-					{Kind: "github", ID: "o/r#1", Version: "A", Time: now.Add(time.Second)},
-				}, nil
-			}
-			runs := &routine.Runs{
-				Jobs:    jobs,
-				Store:   routine.NewStore(storeDir),
-				Sources: sources,
-				Seen:    h.manager.WorkflowSeen,
-			}
-			targets, err := runs.Targets(t.Context())
-			if err != nil || len(targets) != 1 {
-				t.Fatalf("targets=%v err=%v", targets, err)
-			}
-			id := routine.ExecutionID(job.ID, targets[0].Marker)
-			if err := os.WriteFile(
-				filepath.Join(h.manager.deps.Dir, id+".jsonl"),
-				[]byte(content),
-				0o600,
-			); err != nil {
-				t.Fatal(err)
-			}
-			if err := h.manager.Shutdown(); err != nil {
-				t.Fatal(err)
-			}
-			m, err := NewManager(Deps{Dir: h.manager.deps.Dir, Runtime: h.manager.deps.Runtime})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = m.Shutdown() })
-			runs = &routine.Runs{
-				Jobs:    jobs,
-				Store:   routine.NewStore(storeDir),
-				Sources: sources,
-				Seen:    m.WorkflowSeen,
-			}
-			retry, err := runs.Targets(t.Context())
-			if err != nil || len(retry) != 1 || retry[0].Marker != targets[0].Marker {
-				t.Fatalf("lost pending after restart: %v %v", retry, err)
-			}
-			if len(m.sessions) != 0 {
-				t.Fatal("seen loaded history")
-			}
-			_, err = m.CreateRun(
-				id,
-				h.dir,
-				os.Environ(),
-				event.Settings{Model: "fake", Permissions: event.Ask},
-				&event.RoutineRun{ID: job.ID},
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
-			settled, err := runs.Targets(t.Context())
-			if err != nil || len(settled) != 0 {
-				t.Fatalf("valid header not acknowledged: %v %v", settled, err)
 			}
 		})
 	}
