@@ -188,17 +188,13 @@ pub fn code_spans(source: &str) -> Inline {
             links: Vec::new(),
         };
     }
-    let mut spans = Vec::new();
+    let mut text = String::with_capacity(source.len());
+    let mut cursor = 0;
+    let mut styled = Vec::new();
     for (event, range) in Parser::new_ext(source, Options::empty()).into_offset_iter() {
         let Event::Code(code) = event else {
             continue;
         };
-        spans.push((range, code.into_string()));
-    }
-    let mut text = String::with_capacity(source.len());
-    let mut cursor = 0;
-    let mut styled = Vec::with_capacity(spans.len());
-    for (range, code) in spans {
         if range.start < cursor {
             continue;
         }
