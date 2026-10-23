@@ -567,6 +567,12 @@ impl Root {
         {
             self.show_directory(cx);
             "Start or cancel the directory session draft before quitting"
+        } else if self
+            .retained
+            .values()
+            .any(|view| view.read(cx).has_image_edit())
+        {
+            "Finish or cancel image annotations before quitting"
         } else if self.has_dirty_files(cx) {
             "Save or explicitly discard all file drafts before quitting"
         } else if self.setups.iter().any(|s| s.view.read(cx).holds_text(cx)) {

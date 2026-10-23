@@ -96,6 +96,30 @@ does not send a draft or restart a model turn. **File > Recovery Drafts** expose
 saved text that needs explicit recovery. This is separate from unsaved file
 editor drafts, which remain in memory only.
 
+## Mark up a screenshot
+
+Paste an image or drop an image file into the composer. Click its attachment
+chip to preview it, then choose **Annotate**. Drag to draw a straight **Arrow**
+(`A`) or an outline **Rectangle** (`R`), and choose red, blue, or yellow.
+**Undo** / **Redo** also accept Cmd-Z / Cmd-Shift-Z (Ctrl on Linux).
+
+**Done** bakes the marks into a lossless PNG and uploads it in the background.
+For an unsent attachment, it replaces that chip only after upload succeeds;
+for an image already in the conversation, it adds a new attachment to your
+draft. Neither operation sends a message or changes conversation history.
+The model receives the marked pixels when you send the draft.
+
+**Cancel** leaves the original unchanged. Esc cancels an unfinished stroke
+first, then the annotation editor. Outside clicks and Space do not dismiss an
+edit. If saving fails, the marks stay available so you can retry or cancel.
+Finish or cancel annotation before sending the draft.
+
+Annotation uses the viewer's image size limit (2048 pixels on the longest
+side), with up to 256 shapes. Marks are flattened on Done, not retained as
+editable objects; unfinished marks do not survive restarting the app. If the
+PNG exceeds 8 MiB, saving reports an error rather than silently switching to
+lossy compression.
+
 ## Review changes
 
 Open **Changes** with Cmd-Shift-C. It shows edits recorded for the session and
