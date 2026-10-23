@@ -43,6 +43,11 @@ user input before automatically delivering results and continuing the parent.
 Ordinary root conversations have a persistent, tool-free companion. It follows
 recorded activity and maintains a title, goal, summary, next step, and milestones.
 The inspector links milestones to source events when they are available.
+Milestones capture substantial outcomes relative to your goal, consequential
+decisions, discoveries that change the approach, and material blockers—not each
+edit, test run, or review. Most updates change only the current summary; related
+work becomes one milestone when its outcome is established. This guidance applies
+to new observations; existing timeline entries are not automatically condensed.
 Human-edited metadata takes precedence over generated wording.
 
 These are model-generated observations. Check tool results and session status
