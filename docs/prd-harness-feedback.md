@@ -1,5 +1,5 @@
 ---
-status: in-progress
+status: implemented
 created: 2026-10-24
 updated: 2026-10-24
 ---
@@ -236,7 +236,7 @@ independent work. File hints recommend discovery, not guessed edits.
 - [x] Validate this PRD with agi prd validate.
 - [x] Run make fmt check test with verbose per-test output and report actual results.
 - [x] Exercise changed shell/file feedback in an isolated scratch build.
-- [ ] Resolve independent review findings and publish a PR with evidence and coverage gaps.
+- [x] Resolve independent review findings and publish a PR with evidence and coverage gaps.
 
 ```mermaid
 flowchart LR
@@ -257,7 +257,8 @@ None blocking. Follow-up input and expired-output retention require separate des
   Fresh review approved scope; required coherent refreshed child snapshots,
   truthful paused/delivered guidance, tool-local shell JSON, and bounded ReadDir.
 - [x] Complete the three parallel workstreams.
-- [ ] Verify, independently review, and publish the pull request.
+- [x] Verify, independently review, and publish the pull request.
+  Delivered as https://github.com/cirocosta/ev/pull/464.
 
 ### Review and runtime verification
 
