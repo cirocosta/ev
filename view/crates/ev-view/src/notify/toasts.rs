@@ -1,6 +1,7 @@
 //! Toasts: a notification that is news shows for a moment at the bottom
-//! right, over the inspector, so it never covers the message box. One
-//! that waits for an answer stays until it is answered or closed; the
+//! right, over the inspector. Questions can grow into the conversation
+//! to give their choices room. One that waits for an answer stays until it
+//! is answered or closed; the
 //! others leave after a few seconds, but never while the pointer rests
 //! on them or the window is in the background.
 
@@ -177,29 +178,50 @@ impl Render for Toasts {
         }
         let me = cx.entity().downgrade();
         let inbox = self.inbox.read(cx);
+        let available = (window.viewport_size().width - px(16.)).max(px(0.));
+        let mut stack_width = px(0.);
         let cards: Vec<AnyElement> = self
             .stack
             .iter()
             .filter_map(|t| {
                 let n = inbox.get(&t.key)?;
-                Some(toast(t, n, inbox, &self.inbox, &me))
+                let width = px(n
+                    .question
+                    .as_ref()
+                    .map_or(WIDTH, |q| super::question::preferred_width(q, window)))
+                .min(available);
+                stack_width = stack_width.max(width);
+                Some(
+                    div()
+                        .debug_selector({
+                            let id = n.id.clone();
+                            move || format!("toast-card/{id}")
+                        })
+                        .w(width)
+                        .flex_none()
+                        .child(toast(t, n, inbox, &self.inbox, &me))
+                        .into_any_element(),
+                )
             })
             .collect();
         let stack = div()
             .id("toasts")
             .debug_selector(|| "toasts".into())
-            .occlude()
             .absolute()
             .right(px(8.))
             .bottom(px(12.))
-            .w(px(WIDTH).min(window.viewport_size().width - px(16.)))
+            .w(stack_width)
             .max_h((window.viewport_size().height - px(theme::BAR + 24.)).max(px(0.)))
             .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
+            .items_end()
             .gap_2()
             .on_hover(cx.listener(|toasts, on: &bool, _, _| toasts.hovered = *on))
+            // GPUI applies the scroll offset before this bubble listener. The
+            // stack owns wheel input (including its gutters), not the pane below.
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .children(cards);
         // cached views lay out their root separately; anchor the stack
         // inside a full-window container, not on that root.
@@ -216,6 +238,7 @@ fn toast(
     me: &WeakEntity<Toasts>,
 ) -> AnyElement {
     let key = t.key.clone();
+    let interactive_question = n.done.is_empty() && n.question.is_some();
     let (icon, color) = look(n);
     let (open, close) = (key.clone(), key.clone());
     let (on_open, on_close) = (me.clone(), me.clone());
@@ -239,11 +262,14 @@ fn toast(
         .shadow_lg()
         .text_color(theme::text())
         .font_family(theme::SANS)
-        .on_click(move |_, _, cx| {
-            let _ = on_open.update(cx, |toasts, cx| {
-                toasts.close(&open, cx);
-                toasts.inbox.update(cx, |inbox, cx| inbox.open(&open, cx));
-            });
+        .when(interactive_question, Styled::cursor_default)
+        .when(!interactive_question, |card| {
+            card.on_click(move |_, _, cx| {
+                let _ = on_open.update(cx, |toasts, cx| {
+                    toasts.close(&open, cx);
+                    toasts.inbox.update(cx, |inbox, cx| inbox.open(&open, cx));
+                });
+            })
         })
         .child(
             div()
@@ -409,12 +435,20 @@ pub fn actions(
 /// A quiet button, as the reference toast's Undo: a hairline and the
 /// label, the primary one in full text color.
 pub fn button(id: String, label: &str, primary: bool, armed: bool) -> Stateful<Div> {
+    button_base(id, label, primary, armed)
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
+}
+
+pub(super) fn button_base(id: String, label: &str, primary: bool, armed: bool) -> Stateful<Div> {
     let color = match (armed, primary) {
         (true, _) => theme::attention(),
         (_, true) => theme::text(),
         _ => theme::muted(),
     };
-    clickable(gpui::ElementId::Name(id.into()))
+    div()
+        .id(gpui::ElementId::Name(id.into()))
+        .cursor_pointer()
         .flex_none()
         .max_w_full()
         .min_h(px(26.))
@@ -432,7 +466,6 @@ pub fn button(id: String, label: &str, primary: bool, armed: bool) -> Stateful<D
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(color)
-        .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
         .child(div().min_w_0().child(SharedString::from(label.to_string())))
 }
 
@@ -444,6 +477,9 @@ fn recommended(n: &Notification, action: &ev_client::Action) -> bool {
         .and_then(|q| q.questions[0].options.get(action.option))
         .is_some_and(|option| option.recommended)
 }
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod question_tests {

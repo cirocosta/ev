@@ -402,6 +402,7 @@ fn owned_card(
     owner: Option<gpui::WeakEntity<Center>>,
 ) -> AnyElement {
     let (icon, color) = look(n);
+    let interactive_question = n.done.is_empty() && n.question.is_some();
     let open = (key.clone(), handle.clone());
     let place = place(&key.0, n);
     let mut body = div()
@@ -482,9 +483,12 @@ fn owned_card(
     .rounded(px(6.))
     .when(!n.read, |c| c.bg(theme::ground()))
     .hover(|c| c.bg(theme::hover()))
-    .on_click(move |_, _, cx| {
-        let (key, handle) = &open;
-        handle.update(cx, |inbox, cx| inbox.open(key, cx));
+    .when(interactive_question, Styled::cursor_default)
+    .when(!interactive_question, |card| {
+        card.on_click(move |_, _, cx| {
+            let (key, handle) = &open;
+            handle.update(cx, |inbox, cx| inbox.open(key, cx));
+        })
     })
     .child(div().pt(px(2.)).child(icons::icon(icon, 14., color)))
     .child(body)

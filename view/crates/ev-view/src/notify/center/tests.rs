@@ -279,6 +279,49 @@ fn clicking_local_toast_keeps_full_detail_until_marked_read(cx: &mut TestAppCont
     center.read_with(cx, |center, _| assert_eq!(center.rows, Vec::<Row>::new()));
 }
 
+#[gpui::test]
+fn only_waiting_question_forms_require_explicit_session_navigation(cx: &mut TestAppContext) {
+    for completed in [false, true] {
+        let mut n = finished();
+        n.kind = "question".into();
+        n.detail.clear();
+        n.question = Some(serde_json::from_value(serde_json::json!({
+            "id":"q", "call_id":"call", "questions":[{"question":"Which store?", "options":[{"title":"Local"}, {"title":"Remote"}]}]
+        })).unwrap());
+        if completed {
+            n.done = "Answered".into();
+        }
+        let inbox = inbox(cx, vec![n.clone()]);
+        let (_, cx) = cx.add_window_view(|_, _| CardView {
+            inbox: inbox.clone(),
+            notification: n,
+        });
+        draw_center(cx);
+        let card = cx.debug_bounds("card").unwrap();
+        cx.simulate_click(
+            gpui::point(card.left() + px(60.), card.top() + px(14.)),
+            gpui::Modifiers::default(),
+        );
+        inbox.read_with(cx, |inbox, _| {
+            assert_eq!(
+                inbox
+                    .get(&("layout-machine".into(), "finished-layout".into()))
+                    .unwrap()
+                    .read,
+                completed
+            );
+            assert_eq!(inbox.open, !completed);
+        });
+        if !completed {
+            let open = cx
+                .debug_bounds("center-open/layout-machine/finished-layout")
+                .unwrap();
+            cx.simulate_click(open.center(), gpui::Modifiers::default());
+            inbox.read_with(cx, |inbox, _| assert!(!inbox.open));
+        }
+    }
+}
+
 #[test]
 fn metadata_keeps_project_and_machine() {
     assert_eq!(
