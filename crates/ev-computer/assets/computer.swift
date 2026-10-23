@@ -53,7 +53,7 @@ func matches(_ element: AXUIElement,_ window: Window) throws -> Bool {
     return text==window.title
 }
 func noModal(_ element: AXUIElement) throws {
-    for (name,condition) in [(kAXSheetsAttribute as CFString,"sheets"),(kAXModalAttribute as CFString,"modal")] {
+    for (name,condition) in [("AXSheets" as CFString,"sheets"),(kAXModalAttribute as CFString,"modal")] {
         var value: CFTypeRef?
         let status=AXUIElementCopyAttributeValue(element,name,&value)
         if status == .noValue || status == .attributeUnsupported { continue }
@@ -93,8 +93,8 @@ func windows() throws -> [Window] {
     for row in list {
         guard let id=row[kCGWindowNumber as String] as? UInt32,
               let pid=row[kCGWindowOwnerPID as String] as? Int32,
-              let nativeBounds=row[kCGWindowBounds as String] as? CFDictionary,
-              let bounds=CGRect(dictionaryRepresentation:nativeBounds),
+              let nativeBounds=row[kCGWindowBounds as String] as? [String: Any],
+              let bounds=CGRect(dictionaryRepresentation:nativeBounds as CFDictionary),
               let layer=row[kCGWindowLayer as String] as? Int,
               let alpha=row[kCGWindowAlpha as String] as? Double else { continue }
         let app=row[kCGWindowOwnerName as String] as? String ?? ""
