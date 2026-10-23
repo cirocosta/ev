@@ -15,6 +15,10 @@ Address issues #413–#421 and #423 on an isolated agi workspace from origin/mai
 7. Clarify the viewer's retained-control wording (#417) without changing control semantics or tracking new presence state. Keep atomic claim-and-send behavior.
 8. Focus command help and print parser errors once (#420), preserving help success and usage exit 2, including help without connection. Start with sessions/projects/machines; preserve other command semantics and pipe output.
 
+## Reviewed contracts
+
+Fresh critique: `/tmp/ev-ux-design-review.md`. Session status selection accepts a comma-separated list of literal existing statuses; `--top-level` is independent, and defaults/ordering stay unchanged. Invalid selection fails before connection, and all listing paths use the same predicate. Parser output has one owner and preserves help/usage/operational exit distinctions. Full dump exports the existing folded visible transcript, not raw events or recalled memory contents, and is not a secret redactor or binary attachment export. Names preserve the existing Rust helper's explicit-empty-title fallback. Machine build freshness travels through the existing asynchronous info/health response, including info responses without host metadata; offline cached metadata must be identified as last-known. No presence/ownership semantics change.
+
 ## Verification and review
 
 - Reproduce new defects with regression tests before fixes. Reviewed patches retain previous red/green evidence and receive targeted reruns.
