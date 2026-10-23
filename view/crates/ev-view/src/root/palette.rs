@@ -171,20 +171,10 @@ impl Palette {
         } else {
             narrow(&self.items, 0..self.items.len(), &query)
         };
-        self.shown = if self.matched.is_empty() {
-            Vec::new()
-        } else if query.is_empty() {
-            self.matched.iter().take(SHOWN).map(|&(_, i)| i).collect()
-        } else {
-            let mut scored = self.matched.clone();
-            if scored.len() > SHOWN {
-                scored.select_nth_unstable(SHOWN);
-                scored.truncate(SHOWN);
-            }
-            // the index keeps equal scores in sessions, commands, actions, machines order.
-            scored.sort_unstable();
-            scored.into_iter().map(|(_, i)| i).collect()
-        };
+        let mut scored = self.matched.clone();
+        // stable: equal scores keep the order sessions, commands, actions, machines.
+        scored.sort_by_key(|&(s, i)| (s, i));
+        self.shown = scored.into_iter().take(SHOWN).map(|(_, i)| i).collect();
         self.last = Some(query);
         self.selected = 0;
     }
