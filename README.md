@@ -16,6 +16,8 @@ steer, answer, and review without a terminal.
 ![ev-view: a session with its plan, tool calls, and answer, and the inspector on the right](docs/images/ev-view-transcript.png)
 
 See [docs/design.md](docs/design.md) for how it works.
+See [the OpenShell integration experiment](docs/openshell.md) for the sandbox
+boundary design, measured compatibility blocker, and reproducible checks.
 
 ## Get started
 

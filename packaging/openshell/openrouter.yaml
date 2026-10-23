@@ -1,0 +1,23 @@
+id: ev-openrouter
+display_name: ev OpenRouter
+description: Chat completions and model metadata for ev
+category: inference
+inference_capable: true
+credentials:
+  - name: api_key
+    description: Dedicated OpenRouter key for this sandbox
+    env_vars: [OPENROUTER_API_KEY]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+discovery:
+  credentials: [api_key]
+endpoints:
+  - host: openrouter.ai
+    port: 443
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow: {method: POST, path: /api/v1/chat/completions}
+      - allow: {method: GET, path: /api/v1/models}
+binaries: [/usr/local/bin/ev]
