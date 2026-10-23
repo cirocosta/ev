@@ -551,7 +551,7 @@ impl MachineView {
             machine: self.machine.clone(),
             session: s.id.clone(),
         };
-        let title = session_title(s).to_string();
+        let title = s.display_title().to_string();
         // the page stays still: a static dot, by the sidebar's colors.
         let mark = crate::attention::dot(crate::attention::mark(&self.machine, s, None), None);
         clickable(gpui::ElementId::Name(
@@ -829,36 +829,9 @@ fn session_page(sessions: &[SessionInfo], page: usize) -> Vec<&SessionInfo> {
     sorted.split_off(start.min(sorted.len()))
 }
 
-fn session_title(session: &SessionInfo) -> &str {
-    session.display_title()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn machine_titles_follow_display_title_including_empty_explicit() {
-        let mut value = serde_json::json!({
-            "id":"a", "cwd":"/w", "status":"idle", "updated":"2026-01-01T00:00:00Z",
-            "title":"first\nsecond", "label":{"title":"Generated", "description":"", "summary":"", "state":"done"}
-        });
-        for (explicit, expected) in [
-            (None, "Generated"),
-            (Some("Renamed 雪"), "Renamed 雪"),
-            (Some(""), "first"),
-        ] {
-            if let Some(text) = explicit {
-                value["meta"] = serde_json::json!({"title":{"text":text,"client":"v","time":"2026-01-01T00:00:00Z"}});
-            }
-            let session: SessionInfo = serde_json::from_value(value.clone()).unwrap();
-            assert_eq!(session_title(&session), expected);
-        }
-        value.as_object_mut().unwrap().remove("meta");
-        value.as_object_mut().unwrap().remove("label");
-        let session: SessionInfo = serde_json::from_value(value).unwrap();
-        assert_eq!(session_title(&session), "first");
-    }
 
     #[gpui::test]
     fn build_refreshes_without_host_and_failure_marks_last_known(cx: &mut gpui::TestAppContext) {
