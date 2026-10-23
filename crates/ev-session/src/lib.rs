@@ -1,0 +1,1138 @@
+//! Durable session ownership, execution, recovery, and cursor subscriptions.
+mod background;
+mod blobs;
+mod delegation;
+mod remote_children;
+pub use remote_children::{RemoteChildren, RemoteHandle, RemotePool};
+mod error;
+mod files;
+mod goals;
+mod journal;
+mod lifecycle;
+mod memory;
+mod prompts;
+mod runtime;
+mod side;
+mod voice;
+pub use background::{AuditBudget, Background, BackgroundConfig, WorkflowSources};
+pub use goals::GoalAuditor;
+
+use delegation::ManagerLink;
+pub use error::{Result, SessionError};
+use ev_protocol::authority::AuthoritativeState;
+pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
+pub use files::{file_version, read_file};
+use flume::{Receiver, Sender as SyncSender};
+use journal::Journal;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+/// Tests and embedded hosts can supply a provider without process-global state.
+pub trait RuntimeFactory: Send + Sync {
+    fn provider(
+        &self,
+        settings: &Settings,
+    ) -> std::result::Result<Box<dyn ev_provider::Provider>, ev_provider::Error>;
+}
+impl RuntimeFactory for ev_provider::Factory {
+    fn provider(
+        &self,
+        settings: &Settings,
+    ) -> std::result::Result<Box<dyn ev_provider::Provider>, ev_provider::Error> {
+        self.provider(&settings.provider, &settings.model, &settings.effort)
+    }
+}
+pub type Changed = Arc<dyn Fn(&str, &str) + Send + Sync>;
+pub type ToolExtensions =
+    Arc<dyn Fn(&Session) -> Vec<Arc<dyn ev_tools::ToolExtension>> + Send + Sync>;
+#[derive(Clone)]
+pub struct Config {
+    pub directory: PathBuf,
+    pub provider: Arc<ev_provider::Factory>,
+    pub runtime: Option<Arc<dyn RuntimeFactory>>,
+    pub config_directory: PathBuf,
+    pub user_home: PathBuf,
+    pub build: String,
+    pub memory: Option<Arc<ev_store::memory::Store>>,
+    pub auditor: Option<Arc<dyn GoalAuditor>>,
+    pub changed: Option<Changed>,
+    pub audit_budget: Arc<AuditBudget>,
+    pub tool_extensions: Option<ToolExtensions>,
+    pub remote_children: Option<Arc<dyn RemoteChildren>>,
+}
+impl Config {
+    pub fn new(directory: PathBuf) -> Self {
+        let user_home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+        let config_directory =
+            std::env::var_os("EV_HOME").map_or_else(|| user_home.join(".ev"), PathBuf::from);
+        let codex_home =
+            std::env::var_os("CODEX_HOME").map_or_else(|| user_home.join(".codex"), PathBuf::from);
+        Self {
+            directory,
+            provider: Arc::new(ev_provider::Factory {
+                home: config_directory.clone(),
+                codex_home,
+                version: env!("CARGO_PKG_VERSION").into(),
+                environment: std::env::vars().collect(),
+            }),
+            runtime: None,
+            memory: None,
+            auditor: None,
+            changed: None,
+            audit_budget: Arc::new(AuditBudget::default()),
+            tool_extensions: None,
+            remote_children: None,
+            config_directory,
+            user_home,
+            build: env!("CARGO_PKG_VERSION").into(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Manager {
+    config: Arc<Config>,
+    sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
+    operations: Arc<Mutex<()>>,
+    stopped: Arc<AtomicBool>,
+    peeks: Arc<Mutex<HashMap<String, (String, Value)>>>,
+}
+impl Manager {
+    pub fn open(config: Config) -> Result<Self> {
+        fs::create_dir_all(&config.directory)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&config.directory, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(Self {
+            config: Arc::new(config),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            operations: Arc::new(Mutex::new(())),
+            stopped: Arc::new(AtomicBool::new(false)),
+            peeks: Arc::default(),
+        })
+    }
+    pub fn create(
+        &self,
+        id: &str,
+        cwd: &str,
+        environment: Vec<String>,
+        settings: Settings,
+        parent: Option<Parent>,
+    ) -> Result<Arc<Session>> {
+        self.create_raw(
+            json!({"id":id,"cwd":cwd,"settings":serde_json::to_value(settings)?,"parent":serde_json::to_value(parent)?}),
+            environment,
+        )
+    }
+    pub fn create_raw(&self, description: Value, environment: Vec<String>) -> Result<Arc<Session>> {
+        let _operation = lock(&self.operations);
+        self.create_raw_locked(description, environment)
+    }
+    fn create_raw_locked(
+        &self,
+        mut description: Value,
+        environment: Vec<String>,
+    ) -> Result<Arc<Session>> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(SessionError::closed());
+        }
+        let id = text(&description, "id").to_owned();
+        validate_id(&id)?;
+        let cwd = text(&description, "cwd").to_owned();
+        if !Path::new(&cwd).is_absolute()
+            || (!description["workspace"].is_object() && !Path::new(&cwd).is_dir())
+        {
+            return Err(SessionError::invalid(
+                "session directory must be an existing absolute directory",
+            ));
+        }
+        let permissions = text(&description["settings"], "permissions");
+        if permissions != "ask" && permissions != "full-access" {
+            return Err(SessionError::invalid(
+                "permissions must be ask or full-access",
+            ));
+        }
+        if description["parent"].is_object() {
+            validate_id(text(&description["parent"], "session"))?;
+            if text(&description["parent"], "call").is_empty() {
+                return Err(SessionError::invalid("parent needs a call id"));
+            }
+        }
+        if let Some(session) = lock(&self.sessions).get(&id).cloned() {
+            return Ok(session);
+        }
+        let path = self.path(&id);
+        if path.exists() {
+            return self.load_locked(&id);
+        }
+        if description["parent"].is_object() && text(&description["parent"], "machine").is_empty() {
+            let parent_id = text(&description["parent"], "session");
+            let loaded_parent = lock(&self.sessions).get(parent_id).cloned();
+            let parent = if let Some(parent) = loaded_parent {
+                parent
+            } else {
+                self.load_locked(parent_id)?
+            };
+            let parent_state = lock(&parent.inner);
+            if parent_state.state.session["parent"].is_object() {
+                return Err(SessionError::invalid("subagents cannot start subagents"));
+            }
+            if parent_state.state.closed {
+                return Err(SessionError::closed());
+            }
+        }
+        if description.get("instructions").is_none() && !description["workspace"].is_object() {
+            let discovery = ev_store::instructions::discover(
+                Path::new(&cwd),
+                &self.config.user_home,
+                &self.config.config_directory,
+            )
+            .map_err(crate::memory::store_error)?;
+            description["instructions"] = json!(discovery.instructions);
+            description["instruction_sources"] = json!(discovery.instruction_sources);
+            let skills = ev_tools::skills::discover(
+                Path::new(&cwd),
+                &self.config.user_home,
+                &self.config.config_directory,
+                false,
+            );
+            description["skills"] = json!(skills.catalog);
+            for warning in skills.warnings {
+                let instructions = text(&description, "instructions").to_owned();
+                description["instructions"] = json!(format!(
+                    "{instructions}\nSkill discovery warning (skipped): {warning}"
+                ));
+            }
+        }
+        if !description["workspace"].is_object()
+            && description.get("repository").is_none()
+            && let Ok(output) = std::process::Command::new("git")
+                .args(["-C", &cwd, "config", "--get", "remote.origin.url"])
+                .output()
+            && output.status.success()
+        {
+            let origin = String::from_utf8_lossy(&output.stdout);
+            description["repository"] =
+                json!(ev_store::project::normalize_repository(origin.trim()));
+        }
+        let journal = Journal::create(&path)?;
+        let session = Session::new(self.config.clone(), journal, environment);
+        *lock(&session.manager) = Some(self.downgrade());
+        {
+            let mut owner = lock(&session.inner);
+            session.append(&mut owner, "session", "session", description, false)?;
+        }
+        lock(&self.sessions).insert(id, session.clone());
+        Ok(session)
+    }
+    pub fn get(&self, id: &str) -> Result<Arc<Session>> {
+        validate_id(id)?;
+        if let Some(session) = lock(&self.sessions).get(id).cloned() {
+            return Ok(session);
+        }
+        let _operation = lock(&self.operations);
+        if let Some(session) = lock(&self.sessions).get(id).cloned() {
+            return Ok(session);
+        }
+        self.load_locked(id)
+    }
+    fn load_locked(&self, id: &str) -> Result<Arc<Session>> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(SessionError::closed());
+        }
+        let journal = match Journal::open(&self.path(id)) {
+            Ok(journal) => journal,
+            Err(_error) if !self.path(id).exists() => return Err(SessionError::not_found()),
+            Err(error) => return Err(error),
+        };
+        if journal.records.is_empty() {
+            drop(journal);
+            fs::remove_file(self.path(id))?;
+            return Err(SessionError::not_found());
+        }
+        let session = Session::new(
+            self.config.clone(),
+            journal,
+            std::env::vars().map(|(k, v)| format!("{k}={v}")).collect(),
+        );
+        *lock(&session.manager) = Some(self.downgrade());
+        {
+            let mut owner = lock(&session.inner);
+            for event in &owner.journal.records.clone() {
+                owner
+                    .state
+                    .apply(event)
+                    .map_err(|e| SessionError::invalid(e.to_string()))?;
+            }
+            if text(&owner.state.session, "id") != id {
+                return Err(SessionError::invalid(
+                    "journal session id does not match its filename",
+                ));
+            }
+            if owner.state.session["companion"].is_object() {
+                return Err(SessionError::not_found());
+            }
+            if owner.state.delete.is_some() {
+                return Err(SessionError::closed());
+            }
+            session.recover(&mut owner)?;
+        }
+        lock(&self.sessions).insert(id.to_owned(), session.clone());
+        session.resume_delegations();
+        Ok(session)
+    }
+    pub fn describe(&self, id: &str) -> Result<Value> {
+        validate_id(id)?;
+        if let Some(session) = lock(&self.sessions).get(id).cloned() {
+            return Ok(session.info());
+        }
+        let metadata = fs::symlink_metadata(self.path(id)).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                SessionError::not_found()
+            } else {
+                e.into()
+            }
+        })?;
+        if !metadata.is_file() {
+            return Err(SessionError::invalid(
+                "session journal must be a regular file",
+            ));
+        }
+        #[cfg(unix)]
+        let stamp = {
+            use std::os::unix::fs::MetadataExt;
+            format!(
+                "{}:{}:{}:{}:{}",
+                metadata.dev(),
+                metadata.ino(),
+                metadata.len(),
+                metadata.mtime(),
+                metadata.mtime_nsec()
+            )
+        };
+        #[cfg(not(unix))]
+        let stamp = format!("{}:{:?}", metadata.len(), metadata.modified());
+        if let Some((_, summary)) = lock(&self.peeks)
+            .get(id)
+            .filter(|(previous, _)| previous == &stamp)
+        {
+            return Ok(summary.clone());
+        }
+        let mut state = AuthoritativeState::default();
+        for event in Journal::snapshot(&self.path(id))? {
+            state
+                .apply(&event)
+                .map_err(|e| SessionError::invalid(e.to_string()))?;
+        }
+        if text(&state.session, "id") != id
+            || state.session["companion"].is_object()
+            || state.delete.is_some()
+        {
+            return Err(SessionError::not_found());
+        }
+        let summary = summarize(&state, "", 0, "", false);
+        lock(&self.peeks).insert(id.to_owned(), (stamp, summary.clone()));
+        Ok(summary)
+    }
+    pub fn raw_events(&self, id: &str) -> Result<Vec<Value>> {
+        validate_id(id)?;
+        if let Some(session) = lock(&self.sessions).get(id).cloned() {
+            return Ok(session.events());
+        }
+        Journal::snapshot(&self.path(id))
+    }
+    pub fn list(&self) -> Result<Vec<Value>> {
+        let mut ids: Vec<_> = fs::read_dir(&self.config.directory)?
+            .filter_map(std::result::Result::ok)
+            .filter_map(|entry| {
+                entry
+                    .file_name()
+                    .to_str()?
+                    .strip_suffix(".jsonl")
+                    .filter(|id| valid_id(id))
+                    .map(str::to_owned)
+            })
+            .collect();
+        ids.sort();
+        let mut list = Vec::new();
+        for id in ids {
+            match self.describe(&id) {
+                Ok(summary) => list.push(summary),
+                Err(e) if e.code == "not_found" || e.code == "closed" => {}
+                Err(e) => return Err(e),
+            }
+        }
+        list.sort_by(|a, b| text(b, "updated").cmp(text(a, "updated")));
+        Ok(list)
+    }
+    pub fn loaded_shells(&self) -> BTreeMap<String, Vec<ev_tools::shell::Info>> {
+        let loaded: Vec<_> = lock(&self.sessions)
+            .iter()
+            .map(|(id, session)| (id.clone(), session.clone()))
+            .collect();
+        loaded
+            .into_iter()
+            .filter_map(|(id, session)| {
+                let shells = session.shells();
+                (!shells.is_empty()).then_some((id, shells))
+            })
+            .collect()
+    }
+    pub fn shutdown(&self) -> Result<()> {
+        self.stopped.store(true, Ordering::Release);
+        let operation = lock(&self.operations);
+        let sessions: Vec<_> = lock(&self.sessions).values().cloned().collect();
+        drop(operation);
+        let mut failure = None;
+        for session in sessions {
+            if let Err(error) = session.shutdown() {
+                failure = Some(error);
+            }
+        }
+        if let Some(error) = failure {
+            Err(error)
+        } else {
+            Ok(())
+        }
+    }
+    fn path(&self, id: &str) -> PathBuf {
+        self.config.directory.join(format!("{id}.jsonl"))
+    }
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent transient gates for shutdown, saves, audit and delegated replies"
+)]
+struct Inner {
+    state: AuthoritativeState,
+    journal: Journal,
+    controller: String,
+    subscribers: HashMap<u64, SyncSender<Value>>,
+    next_subscriber: u64,
+    cancel: Option<Arc<AtomicBool>>,
+    side_cancel: Option<Arc<AtomicBool>>,
+    auditing: bool,
+    forwarding: bool,
+    stopping: bool,
+    saving: bool,
+    broken: Option<SessionError>,
+    partial: String,
+    activity: String,
+    decision: Option<bool>,
+    answer: Option<Value>,
+    environment: BTreeMap<String, String>,
+}
+pub struct Session {
+    inner: Mutex<Inner>,
+    changed: Condvar,
+    config: Arc<Config>,
+    tools: OnceLock<Arc<ev_tools::ToolSet>>,
+    blob_lock: Mutex<()>,
+    manager: Mutex<Option<ManagerLink>>,
+    observer_cancel: Arc<AtomicBool>,
+}
+pub struct Subscription {
+    pub replay: Vec<Value>,
+    pub live: Value,
+    pub receiver: Receiver<Value>,
+    id: u64,
+    session: std::sync::Weak<Session>,
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.upgrade() {
+            lock(&session.inner).subscribers.remove(&self.id);
+        }
+    }
+}
+impl Session {
+    fn new(config: Arc<Config>, journal: Journal, environment: Vec<String>) -> Arc<Self> {
+        let environment = environment
+            .into_iter()
+            .filter_map(|s| s.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
+            .collect();
+        Arc::new(Self {
+            inner: Mutex::new(Inner {
+                state: AuthoritativeState::default(),
+                journal,
+                controller: String::new(),
+                subscribers: HashMap::new(),
+                next_subscriber: 0,
+                cancel: None,
+                side_cancel: None,
+                auditing: false,
+                forwarding: false,
+                stopping: false,
+                saving: false,
+                broken: None,
+                partial: String::new(),
+                activity: String::new(),
+                decision: None,
+                answer: None,
+                environment,
+            }),
+            changed: Condvar::new(),
+            config,
+            tools: OnceLock::new(),
+            blob_lock: Mutex::new(()),
+            manager: Mutex::new(None),
+            observer_cancel: Arc::new(AtomicBool::new(false)),
+        })
+    }
+    pub fn cwd(&self) -> String {
+        text(&lock(&self.inner).state.session, "cwd").to_owned()
+    }
+    pub fn events(&self) -> Vec<Value> {
+        lock(&self.inner).journal.records.clone()
+    }
+    pub fn shells(&self) -> Vec<ev_tools::shell::Info> {
+        let tools = self.tools.get().cloned();
+        tools.map_or_else(Vec::new, |tools| tools.shells().list())
+    }
+    pub fn info(&self) -> Value {
+        let shells = self.shells().iter().filter(|s| s.running).count();
+        let owner = lock(&self.inner);
+        let mut info = summarize(
+            &owner.state,
+            &owner.controller,
+            owner.subscribers.len(),
+            &owner.activity,
+            owner.auditing,
+        );
+        info["shells"] = json!(shells);
+        info
+    }
+    pub fn claim(&self, client: &str) -> Result<()> {
+        if client.is_empty() {
+            return Err(SessionError::invalid("a client identity is required"));
+        }
+        let mut owner = lock(&self.inner);
+        if owner.stopping || owner.state.closed {
+            return Err(SessionError::closed());
+        }
+        client.clone_into(&mut owner.controller);
+        self.broadcast(
+            &mut owner,
+            frame("control", "control", json!({"client":client})),
+        );
+        Ok(())
+    }
+    pub fn subscribe(self: &Arc<Self>, after: u64, claim: &str) -> Result<Subscription> {
+        let mut owner = lock(&self.inner);
+        if after > owner.journal.records.len() as u64 {
+            return Err(SessionError::new(
+                "cursor",
+                "the session log is shorter than the client's; attach again",
+            ));
+        }
+        if !claim.is_empty() {
+            claim.clone_into(&mut owner.controller);
+            self.broadcast(
+                &mut owner,
+                frame("control", "control", json!({"client":claim})),
+            );
+        }
+        let (sender, receiver) = flume::bounded(1024);
+        owner.next_subscriber += 1;
+        let id = owner.next_subscriber;
+        owner.subscribers.insert(id, sender);
+        let live = frame(
+            "live",
+            "live",
+            json!({"controller":owner.controller,"activity":owner.activity,"text":owner.partial}),
+        );
+        Ok(Subscription {
+            replay: owner.journal.records
+                [usize::try_from(after).expect("validated replay cursor")..]
+                .to_vec(),
+            live,
+            receiver,
+            id,
+            session: Arc::downgrade(self),
+        })
+    }
+    pub fn submit(self: &Arc<Self>, client: &str, mut input: Input) -> Result<()> {
+        validate_id(&input.id)?;
+        if input.mode != "steer" && input.mode != "queue" {
+            return Err(SessionError::invalid("input mode must be steer or queue"));
+        }
+        if input.text.len() > 1 << 20 {
+            return Err(SessionError::invalid(
+                "input must have nonempty text or an attachment and fit within 1 MB",
+            ));
+        }
+        if input.text.trim().is_empty() && input.attachments.is_empty() {
+            return Ok(());
+        }
+        voice::prepare_voice_input(&mut input)?;
+        self.resolve_attachments(&mut input)?;
+        let mut owner = lock(&self.inner);
+        if owner.state.seen(&input.id) {
+            return Ok(());
+        }
+        self.action(&owner, client)?;
+        if owner.broken.is_some() {
+            if owner.cancel.is_some() {
+                return Err(SessionError::conflict(
+                    "the session is stopping after a storage failure; retry sending once it settles",
+                ));
+            }
+            if let Some(event) = owner.journal.retry()? {
+                owner
+                    .state
+                    .apply(&event)
+                    .map_err(|e| SessionError::invalid(e.to_string()))?;
+                self.broadcast(&mut owner, event);
+            }
+            owner.broken = None;
+            self.recover(&mut owner)?;
+        }
+        if let Some(paused) = owner.state.view.compaction_paused.as_deref()
+            && input.resume.as_deref() != Some(paused)
+        {
+            return Err(SessionError::conflict(
+                "compaction recovery requires the paused turn identity",
+            ));
+        }
+        self.append(&mut owner, "input", "input", json!(input), false)?;
+        self.changed.notify_all();
+        drop(owner);
+        self.start_turn();
+        Ok(())
+    }
+    pub fn configure(&self, client: &str, change: Change) -> Result<()> {
+        let mut owner = lock(&self.inner);
+        self.action(&owner, client)?;
+        self.append(
+            &mut owner,
+            "settings",
+            "settings",
+            serde_json::to_value(change)?,
+            false,
+        )
+    }
+    pub fn set_meta(&self, client: &str, change: MetaChange) -> Result<()> {
+        self.set_meta_if_title(client, change, None)
+    }
+    pub fn set_meta_if_title(
+        &self,
+        client: &str,
+        mut change: MetaChange,
+        expected: Option<&ev_protocol::Edited>,
+    ) -> Result<()> {
+        let mut owner = lock(&self.inner);
+        self.action(&owner, client)?;
+        if let Some(expected) = expected
+            && owner.state.view.meta.title.as_ref() != Some(expected)
+        {
+            return Err(SessionError::conflict(
+                "session title changed; reload before saving",
+            ));
+        }
+        if change
+            .title
+            .as_ref()
+            .is_some_and(|s| s.chars().count() > 200)
+            || change
+                .description
+                .as_ref()
+                .is_some_and(|s| s.len() > 16 << 10)
+        {
+            return Err(SessionError::invalid("session metadata is too long"));
+        }
+        client.clone_into(&mut change.client);
+        self.append(
+            &mut owner,
+            "meta",
+            "meta",
+            serde_json::to_value(change)?,
+            false,
+        )
+    }
+    pub fn discard(&self, client: &str, input_id: &str) -> Result<()> {
+        let mut owner = lock(&self.inner);
+        self.action(&owner, client)?;
+        self.append(
+            &mut owner,
+            "discard",
+            "discard",
+            json!({"input":input_id,"reason":"discarded by user"}),
+            false,
+        )
+    }
+    pub fn interrupt(&self, client: &str, turn: &str) -> Result<()> {
+        let owner = lock(&self.inner);
+        self.action(&owner, client)?;
+        if !turn.is_empty() && owner.state.turn.as_deref() != Some(turn) {
+            return Err(SessionError::conflict(
+                "the turn changed; reload before interrupting",
+            ));
+        }
+        if let Some(cancel) = &owner.cancel {
+            cancel.store(true, Ordering::Release);
+            self.changed.notify_all();
+        }
+        Ok(())
+    }
+    pub fn decide(&self, client: &str, decision: Decision) -> Result<()> {
+        let mut owner = lock(&self.inner);
+        self.action(&owner, client)?;
+        if owner.broken.is_some() && owner.journal.pending() {
+            if let Some(event) = owner.journal.retry()? {
+                owner
+                    .state
+                    .apply(&event)
+                    .map_err(|e| SessionError::invalid(e.to_string()))?;
+                self.broadcast(&mut owner, event);
+            }
+            owner.broken = None;
+        }
+        if owner.state.approval.as_ref().map(|a| text(a, "id")) != Some(decision.approval.as_str())
+        {
+            if owner.journal.records.iter().any(|e| {
+                text(e, "type") == "decision"
+                    && text(&e["decision"], "approval") == decision.approval
+                    && e["decision"]["approved"].as_bool() == Some(decision.approved)
+            }) {
+                return Ok(());
+            }
+            return Err(SessionError::conflict(
+                "decision for an approval that does not wait",
+            ));
+        }
+        let delegated = owner
+            .state
+            .approval
+            .as_ref()
+            .map(|a| text(a, "delegation").to_owned())
+            .unwrap_or_default();
+        let machine = owner
+            .state
+            .view
+            .delegations
+            .iter()
+            .find(|d| d.child == delegated)
+            .map(|d| d.machine.clone())
+            .unwrap_or_default();
+        if !delegated.is_empty() {
+            owner.forwarding = true;
+            drop(owner);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if machine.is_empty() {
+                    self.forward_decision(&delegated, decision.clone())
+                } else {
+                    let remote = self.config.remote_children.as_ref().ok_or_else(|| {
+                        SessionError::new("unavailable", "remote transport unavailable")
+                    })?;
+                    let handle = RemoteHandle {
+                        machine,
+                        session: delegated.clone(),
+                        client: format!("ev-parent-{delegated}"),
+                    };
+                    remote.decide(&handle, decision.clone(), &self.observer_cancel)
+                }
+            }))
+            .map_err(|_| SessionError::new("unavailable", "delegated decision failed internally"))
+            .and_then(|result| result);
+            owner = lock(&self.inner);
+            owner.forwarding = false;
+            self.changed.notify_all();
+            result?;
+            if owner
+                .state
+                .approval
+                .as_ref()
+                .is_none_or(|approval| text(approval, "id") != decision.approval)
+            {
+                return Ok(());
+            }
+        }
+        let approved = decision.approved;
+        self.append(
+            &mut owner,
+            "decision",
+            "decision",
+            serde_json::to_value(decision)?,
+            false,
+        )?;
+        if delegated.is_empty() {
+            owner.decision = Some(approved);
+        }
+        self.changed.notify_all();
+        Ok(())
+    }
+    pub fn answer(&self, client: &str, answer: ev_protocol::Answer) -> Result<()> {
+        self.answer_raw(client, serde_json::to_value(answer)?)
+    }
+    pub fn answer_raw(&self, client: &str, answer: Value) -> Result<()> {
+        let mut owner = lock(&self.inner);
+        self.action(&owner, client)?;
+        if owner.state.question.as_ref().map(|q| text(q, "id")) != Some(text(&answer, "question")) {
+            return Err(SessionError::conflict(
+                "answer for a question that does not wait",
+            ));
+        }
+        self.append(&mut owner, "answer", "answer", answer.clone(), false)?;
+        owner.answer = Some(answer);
+        self.changed.notify_all();
+        Ok(())
+    }
+    pub fn planning(&self, client: &str, enabled: bool) -> Result<()> {
+        let mut owner = lock(&self.inner);
+        self.action(&owner, client)?;
+        if owner.state.turn.is_some() || !owner.state.queue.is_empty() || owner.saving {
+            return Err(SessionError::conflict(
+                "planning mode can change only between turns",
+            ));
+        }
+        self.append(
+            &mut owner,
+            "planning",
+            "planning",
+            json!({"enabled":enabled,"client":client}),
+            false,
+        )
+    }
+    pub fn close(&self, client: &str) -> Result<()> {
+        let mut owner = lock(&self.inner);
+        if owner.state.closed {
+            return Ok(());
+        }
+        self.action(&owner, client)?;
+        owner.stopping = true;
+        self.observer_cancel.store(true, Ordering::Release);
+        if let Some(cancel) = &owner.cancel {
+            cancel.store(true, Ordering::Release);
+        }
+        if let Some(cancel) = &owner.side_cancel {
+            cancel.store(true, Ordering::Release);
+        }
+        self.changed.notify_all();
+        while owner.cancel.is_some()
+            || owner.side_cancel.is_some()
+            || owner.saving
+            || owner.forwarding
+        {
+            owner = self
+                .changed
+                .wait(owner)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        if let Some(event) = owner.journal.retry()? {
+            owner
+                .state
+                .apply(&event)
+                .map_err(|e| SessionError::invalid(e.to_string()))?;
+            self.broadcast(&mut owner, event);
+            owner.broken = None;
+        }
+        self.discard_pending(&mut owner, "the session closed")?;
+        self.append(&mut owner, "close", "", Value::Null, true)?;
+        owner.subscribers.clear();
+        drop(owner);
+        if let Some(tools) = self.tools.get() {
+            tools.close();
+        }
+        Ok(())
+    }
+    fn shutdown(&self) -> Result<()> {
+        let mut owner = lock(&self.inner);
+        owner.stopping = true;
+        self.observer_cancel.store(true, Ordering::Release);
+        if let Some(cancel) = &owner.cancel {
+            cancel.store(true, Ordering::Release);
+        }
+        if let Some(cancel) = &owner.side_cancel {
+            cancel.store(true, Ordering::Release);
+        }
+        self.changed.notify_all();
+        while owner.cancel.is_some()
+            || owner.side_cancel.is_some()
+            || owner.saving
+            || owner.forwarding
+        {
+            owner = self
+                .changed
+                .wait(owner)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        owner.subscribers.clear();
+        owner.journal.close()?;
+        drop(owner);
+        if let Some(tools) = self.tools.get() {
+            tools.close();
+        }
+        Ok(())
+    }
+    #[expect(
+        clippy::unused_self,
+        reason = "command admission is kept on the owning session interface"
+    )]
+    fn action(&self, owner: &Inner, client: &str) -> Result<()> {
+        if owner.state.closed || owner.stopping {
+            return Err(SessionError::closed());
+        }
+        if owner.state.archive.is_some() {
+            return Err(SessionError::closed());
+        }
+        if !owner.controller.is_empty() && owner.controller != client {
+            return Err(SessionError::new(
+                "not_controller",
+                "another client controls this session",
+            ));
+        }
+        if client.is_empty() {
+            return Err(SessionError::invalid("a client identity is required"));
+        }
+        if owner.state.session["workspace"].is_object()
+            && owner
+                .state
+                .workspace
+                .as_ref()
+                .is_none_or(|w| !w["ready"].as_bool().unwrap_or(false))
+        {
+            return Err(SessionError::new(
+                "unavailable",
+                "the managed workspace is not ready",
+            ));
+        }
+        Ok(())
+    }
+    fn append(
+        &self,
+        owner: &mut Inner,
+        kind: &str,
+        payload: &str,
+        value: Value,
+        ending: bool,
+    ) -> Result<()> {
+        if let Some(error) = &owner.broken {
+            return Err(error.clone());
+        }
+        let mut event = json!({"seq":owner.state.last_seq+1,"time":now(),"type":kind});
+        if !payload.is_empty() {
+            event[payload] = value;
+        }
+        owner.journal.fits(&event, ending)?;
+        let prepared = owner
+            .state
+            .prepare(&event)
+            .map_err(|e| SessionError::invalid(e.to_string()))?;
+        if let Err(error) = owner.journal.append(event.clone(), ending) {
+            if owner.journal.pending() {
+                owner.broken = Some(error.clone());
+                if let Some(cancel) = &owner.cancel {
+                    cancel.store(true, Ordering::Release);
+                }
+            }
+            return Err(error);
+        }
+        owner
+            .state
+            .apply_prepared(prepared)
+            .map_err(|e| SessionError::invalid(e.to_string()))?;
+        self.broadcast(owner, event);
+        self.changed.notify_all();
+        if let Some(callback) = &self.config.changed {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                callback(text(&owner.state.session, "id"), kind);
+            }));
+        }
+        Ok(())
+    }
+    #[expect(
+        clippy::unused_self,
+        clippy::needless_pass_by_value,
+        reason = "broadcast consumes the completed event after journal ownership transfers"
+    )]
+    fn broadcast(&self, owner: &mut Inner, event: Value) {
+        let persisted = event["seq"].as_u64().unwrap_or(0) > 0;
+        owner
+            .subscribers
+            .retain(|_, sender| match sender.try_send(event.clone()) {
+                Ok(()) => true,
+                Err(flume::TrySendError::Full(_)) => !persisted,
+                Err(flume::TrySendError::Disconnected(_)) => false,
+            });
+    }
+    fn recover(&self, owner: &mut Inner) -> Result<()> {
+        if owner.state.turn.is_some() {
+            self.end_turn(
+                owner,
+                ev_protocol::model::Usage::default(),
+                Some("the server restarted during this turn"),
+                true,
+            )?;
+        }
+        if !owner.state.closed {
+            self.discard_pending(owner, "the server restarted before this input ran")?;
+        }
+        self.pause_goal_after_restart(owner)?;
+        self.finish_aside(owner)?;
+        Ok(())
+    }
+    fn discard_pending(&self, owner: &mut Inner, reason: &str) -> Result<()> {
+        for input in owner.state.queue.clone() {
+            self.append(
+                owner,
+                "discard",
+                "discard",
+                json!({"input":input.id,"reason":reason}),
+                true,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+pub fn new_id() -> String {
+    ev_store::random_id(16).expect("operating system random source")
+}
+
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn validate_id(id: &str) -> Result<()> {
+    if valid_id(id) {
+        Ok(())
+    } else {
+        Err(SessionError::invalid(
+            "session and input ids need 32 lowercase hex characters",
+        ))
+    }
+}
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+}
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or("")
+}
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+fn frame(kind: &str, key: &str, value: Value) -> Value {
+    let mut frame = json!({"time":now(),"type":kind});
+    frame[key] = value;
+    frame
+}
+
+#[cfg(test)]
+mod tests;
+
+fn summarize(
+    state: &AuthoritativeState,
+    controller: &str,
+    watchers: usize,
+    activity: &str,
+    auditing: bool,
+) -> Value {
+    let mut result = json!({"id":state.session["id"],"cwd":state.session["cwd"]});
+    let object = result.as_object_mut().expect("session description");
+    for field in [
+        "aside",
+        "general",
+        "fork",
+        "workspace",
+        "discovery",
+        "parent",
+        "routine",
+    ] {
+        if let Some(value) = state.session.get(field)
+            && !value.is_null()
+        {
+            object.insert(field.into(), value.clone());
+        }
+    }
+    let status = if state.closed {
+        "closed"
+    } else if state.approval.is_some() {
+        "approval"
+    } else if state.question.is_some() {
+        "question"
+    } else if state.turn.is_some() {
+        "running"
+    } else {
+        "idle"
+    };
+    object.insert("status".into(), json!(status));
+    if let Some(repository) = state.session.get("repository") {
+        object.insert("repo".into(), repository.clone());
+    }
+    object.insert("title".into(), json!(state.view.title));
+    object.insert("meta".into(), state.meta.clone());
+    object.insert("updated".into(), json!(state.updated));
+    object.insert("created".into(), json!(state.created));
+    object.insert("controller".into(), json!(controller));
+    object.insert("watchers".into(), json!(watchers));
+    object.insert("source_seq".into(), json!(state.view.source_seq()));
+    object.insert(
+        "workflow_pending".into(),
+        json!(
+            !state.closed
+                && state.session["routine"]["input"].is_object()
+                && !state.seen(text(&state.session["routine"]["input"], "id"))
+        ),
+    );
+    object.insert("turn".into(), json!(state.turn.as_deref().unwrap_or("")));
+    object.insert("activity".into(), json!(activity));
+    for field in ["model", "effort"] {
+        object.insert(field.into(), state.session["settings"][field].clone());
+    }
+    if let Some(ended) = &state.ended {
+        let mut summary = ended.clone();
+        summary["turn"] = ended["id"].clone();
+        summary["time"] = json!(state.ended_time);
+        if let Some(object) = summary.as_object_mut() {
+            object.remove("id");
+        }
+        object.insert("ended".into(), summary);
+    }
+    if let Some(approval) = &state.approval {
+        object.insert("approval".into(), approval.clone());
+    }
+    if let Some(question) = &state.question {
+        object.insert("question".into(), question.clone());
+    }
+    if let Some(plan) = &state.plan {
+        object.insert("plan".into(), plan.clone());
+    }
+    if let Some(workspace) = &state.workspace {
+        object.insert("provisioning".into(), workspace.clone());
+    }
+    if let Some(archive) = &state.archive {
+        object.insert("archive".into(), archive.clone());
+    }
+    if let Some(goal) = &state.view.goal {
+        object.insert("goal".into(), {
+            let mut goal = json!(goal);
+            if auditing && text(&goal, "status") == "working" {
+                goal["status"] = json!("auditing");
+            }
+            goal
+        });
+    }
+    if let Some(label) = &state.view.label {
+        object.insert("label".into(), json!(label));
+    }
+    if let Some(review) = &state.review {
+        object.insert("review".into(), review.clone());
+    }
+    result
+}

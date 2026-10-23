@@ -1,0 +1,421 @@
+//! Human editor saves with descriptor-relative paths and optimistic versions.
+use crate::{
+    Arc, BTreeMap, Mutex, Path, Result, Session, SessionError, Value, fs, json, lock, new_id, text,
+};
+use rustix::fs::{AtFlags, Mode, OFlags, open, openat, renameat, unlinkat};
+use sha2::{Digest as _, Sha256};
+use std::{
+    fs::{File, Metadata},
+    io::{Read, Write},
+    os::fd::OwnedFd,
+};
+
+const MAX_FILE: usize = 1 << 20;
+static SAVES: Mutex<()> = Mutex::new(());
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct SaveRequest {
+    path: String,
+    content: String,
+    version: String,
+}
+
+struct OpenFile {
+    parent: OwnedFd,
+    name: String,
+    path: String,
+    file: File,
+}
+impl OpenFile {
+    fn open(root: &str, path: &str) -> Result<Self> {
+        let parts = components(path)?;
+        let mut parent = open(
+            root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io_error)?;
+        for part in &parts[..parts.len() - 1] {
+            parent = openat(
+                &parent,
+                *part,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(io_error)?;
+        }
+        let name = parts[parts.len() - 1].to_owned();
+        let file: File = openat(
+            &parent,
+            name.as_str(),
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io_error)?
+        .into();
+        check_metadata(&file.metadata()?)?;
+        Ok(Self {
+            parent,
+            name,
+            path: path.into(),
+            file,
+        })
+    }
+    fn read(&mut self) -> Result<Value> {
+        let metadata = self.file.metadata()?;
+        check_metadata(&metadata)?;
+        let mut bytes = Vec::new();
+        Read::by_ref(&mut self.file)
+            .take((MAX_FILE + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_FILE || bytes.contains(&0) {
+            return Err(SessionError::invalid(
+                "file must be UTF-8 text of at most 1 MB",
+            ));
+        }
+        let content = String::from_utf8(bytes.clone())
+            .map_err(|_| SessionError::invalid("file must contain UTF-8 text"))?;
+        Ok(json!({"path":self.path,"content":content,"version":file_version(&metadata,&bytes)}))
+    }
+}
+fn components(path: &str) -> Result<Vec<&str>> {
+    if path.is_empty() || path.starts_with('/') || path.contains('\\') {
+        return Err(SessionError::invalid(
+            "file path must be a relative path within the session directory",
+        ));
+    }
+    let parts: Vec<_> = path.split('/').collect();
+    if parts.iter().any(|part| {
+        part.is_empty() || *part == "." || *part == ".." || part.eq_ignore_ascii_case(".git")
+    }) {
+        return Err(SessionError::invalid(
+            "file path must not contain empty, dot, parent, or .git components",
+        ));
+    }
+    Ok(parts)
+}
+fn check_metadata(metadata: &Metadata) -> Result<()> {
+    if !metadata.is_file() || metadata.len() > MAX_FILE as u64 {
+        return Err(SessionError::invalid(
+            "file must be a regular text file of at most 1 MB",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.mode() & 0o7000 != 0 {
+            return Err(SessionError::invalid(
+                "file has unsupported special permissions",
+            ));
+        }
+    }
+    Ok(())
+}
+fn io_error(error: rustix::io::Errno) -> SessionError {
+    std::io::Error::from_raw_os_error(error.raw_os_error()).into()
+}
+
+pub fn file_version(metadata: &Metadata, bytes: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        for n in [
+            metadata.dev(),
+            metadata.ino(),
+            metadata.len(),
+            metadata.mtime().cast_unsigned(),
+            metadata.mtime_nsec().cast_unsigned(),
+        ] {
+            hash.update(n.to_le_bytes());
+        }
+    }
+    #[cfg(not(unix))]
+    hash.update(metadata.len().to_le_bytes());
+    hash.update(bytes);
+    format!("{:x}", hash.finalize())
+}
+pub fn read_file(root: &str, path: &str) -> Result<Value> {
+    OpenFile::open(root, path)?.read()
+}
+
+impl Session {
+    pub fn skill_root(&self, location: &str) -> Result<String> {
+        self.verify_workspace()?;
+        let catalog = {
+            let owner = lock(&self.inner);
+            owner.state.session["skills"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        };
+        if location.is_empty() || !catalog.iter().any(|skill| text(skill, "path") == location) {
+            return Err(SessionError::invalid(
+                "this session's captured catalog does not list that skill location",
+            ));
+        }
+        let root = Path::new(location)
+            .parent()
+            .ok_or_else(|| SessionError::invalid("skill path has no directory"))?;
+        if !root.is_absolute() || fs::canonicalize(root)? != root {
+            return Err(SessionError::conflict(
+                "skill directory is no longer canonical; rediscover before editing",
+            ));
+        }
+        Ok(root.to_string_lossy().into_owned())
+    }
+    pub fn save_skill_file(
+        self: &Arc<Self>,
+        client: &str,
+        location: &str,
+        request: Value,
+    ) -> Result<Value> {
+        let root = self.skill_root(location)?;
+        self.save_file_at(client, request, Some(root))
+    }
+    pub fn save_file(self: &Arc<Self>, client: &str, request: Value) -> Result<Value> {
+        self.save_file_at(client, request, None)
+    }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep atomic replacement and its uncertainty boundary together"
+    )]
+    fn save_file_at(
+        self: &Arc<Self>,
+        client: &str,
+        request: Value,
+        root: Option<String>,
+    ) -> Result<Value> {
+        self.verify_workspace()?;
+        let SaveRequest {
+            path,
+            content,
+            version,
+        } = serde_json::from_value(request)?;
+        if content.len() > MAX_FILE || content.contains('\0') {
+            return Err(SessionError::invalid(
+                "file content must be UTF-8 text of at most 1 MB",
+            ));
+        }
+        let cwd = {
+            let mut owner = lock(&self.inner);
+            self.action(&owner, client)?;
+            if owner.state.turn.is_some() || owner.saving {
+                return Err(SessionError::conflict("file saves require an idle session"));
+            }
+            owner.saving = true;
+            text(&owner.state.session, "cwd").to_owned()
+        };
+        let cwd = root.unwrap_or(cwd);
+        let outcome = (|| {
+            let _save = lock(&SAVES);
+            let mut opened = OpenFile::open(&cwd, &path)?;
+            let before = opened.read()?;
+            if version.is_empty() || text(&before, "version") != version {
+                return Err(SessionError::conflict(
+                    "file changed; reload it before saving",
+                ));
+            }
+            let temporary = format!(".ev-save-{}", new_id());
+            let mut temporary_file: File = openat(
+                &opened.parent,
+                temporary.as_str(),
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .map_err(io_error)?
+            .into();
+            let write = (|| -> Result<()> {
+                temporary_file.set_permissions(opened.file.metadata()?.permissions())?;
+                temporary_file.write_all(content.as_bytes())?;
+                temporary_file.sync_all()?;
+                let mut current: File = openat(
+                    &opened.parent,
+                    opened.name.as_str(),
+                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .map_err(io_error)?
+                .into();
+                let metadata = current.metadata()?;
+                check_metadata(&metadata)?;
+                let mut bytes = Vec::new();
+                Read::by_ref(&mut current)
+                    .take((MAX_FILE + 1) as u64)
+                    .read_to_end(&mut bytes)?;
+                if file_version(&metadata, &bytes) != version {
+                    return Err(SessionError::conflict(
+                        "file changed; reload it before saving",
+                    ));
+                }
+                renameat(
+                    &opened.parent,
+                    temporary.as_str(),
+                    &opened.parent,
+                    opened.name.as_str(),
+                )
+                .map_err(io_error)?;
+                Ok(())
+            })();
+            if write.is_err() {
+                let _ = unlinkat(&opened.parent, temporary.as_str(), AtFlags::empty());
+            }
+            write?;
+            // rename committed; failures from here must tell the editor to reload.
+            let before_content = text(&before, "content");
+            let absolute = Path::new(&cwd).join(&path);
+            let mut facts = ev_tools::files::edit_facts(&absolute, before_content, &content, false)
+                .edit
+                .expect("edit facts");
+            let mut owner = lock(&self.inner);
+            if owner
+                .state
+                .touched
+                .contains(absolute.to_str().unwrap_or(""))
+            {
+                facts.before.clear();
+            }
+            let event = json!({"client":client,"edit":facts});
+            if let Err(error) = self.append(&mut owner, "file.edit", "file_edit", event, false) {
+                return Err(SessionError::new(
+                    "saved_uncertain",
+                    format!(
+                        "file saved, but its session record failed; reload before retrying: {error}"
+                    ),
+                ));
+            }
+            drop(owner);
+            let parent_file: File = opened.parent.into();
+            parent_file.sync_all().map_err(|e| {
+                SessionError::new(
+                    "saved_uncertain",
+                    format!("file saved, but directory sync failed; reload before retrying: {e}"),
+                )
+            })?;
+            read_file(&cwd, &path).map_err(|e| {
+                SessionError::new(
+                    "saved_uncertain",
+                    format!("file saved, but reread failed; reload before retrying: {e}"),
+                )
+            })
+        })();
+        {
+            let mut owner = lock(&self.inner);
+            owner.saving = false;
+            self.changed.notify_all();
+        }
+        self.start_turn();
+        outcome
+    }
+    pub fn changes(&self) -> Result<Value> {
+        let events = self.events();
+        let mut edits: BTreeMap<String, (Value, usize, usize, String, bool)> = BTreeMap::new();
+        let mut order = Vec::new();
+        for event in &events {
+            let (edit, human) = if text(event, "type") == "file.edit" {
+                (&event["file_edit"]["edit"], true)
+            } else if text(&event["message"], "role") == "tool"
+                && !event["message"]["failed"].as_bool().unwrap_or(false)
+            {
+                (&event["message"]["facts"]["edit"], false)
+            } else {
+                continue;
+            };
+            let path = text(edit, "path");
+            if path.is_empty() {
+                continue;
+            }
+            if let Some(entry) = edits.get_mut(path) {
+                entry.1 += 1;
+                entry.2 += usize::from(human);
+                entry.4 &= text(edit, "before_hash") == entry.3;
+                entry.3 = text(edit, "after_hash").into();
+            } else {
+                order.push(path.to_owned());
+                edits.insert(
+                    path.into(),
+                    (
+                        edit.clone(),
+                        1,
+                        usize::from(human),
+                        text(edit, "after_hash").into(),
+                        true,
+                    ),
+                );
+            }
+        }
+        let mut changes = Vec::new();
+        for path in order {
+            let (first, count, human, last, chained) = edits.remove(&path).expect("ordered edit");
+            let mut value = json!({"path":path,"edits":count,"human_edits":human,"created":first["created"].as_bool().unwrap_or(false)});
+            let before = text(&first, "before");
+            if !first["created"].as_bool().unwrap_or(false)
+                && short_hash(before.as_bytes()) != text(&first, "before_hash")
+            {
+                value["note"] = json!("Its first version was not kept, so only its steps show.");
+            } else {
+                let gone = !Path::new(&path).exists();
+                let after = if gone {
+                    String::new()
+                } else if let Ok(text) = ev_tools::files::read_text(Path::new(&path)) {
+                    text
+                } else {
+                    value["note"] = json!("It is not a text file now.");
+                    changes.push(value);
+                    continue;
+                };
+                let facts = ev_tools::files::edit_facts(Path::new(&path), before, &after, false);
+                let edit = facts.edit.expect("edit facts");
+                value["added"] = json!(edit.added);
+                value["removed"] = json!(edit.removed);
+                value["net"] = json!(facts.diff);
+                let mut notes = Vec::new();
+                if !Path::new(&path).exists() {
+                    notes.push("It is gone now.");
+                }
+                if !chained {
+                    notes.push("It also changed outside this session between its changes.");
+                }
+                if !last.is_empty() && short_hash(after.as_bytes()) != last {
+                    notes.push("It changed after this session last changed it.");
+                }
+                value["note"] = json!(notes.join(" "));
+            }
+            changes.push(value);
+        }
+        Ok(json!({"files":changes}))
+    }
+}
+fn short_hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))[..16].into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn version_detects_replacement_with_identical_bytes() {
+        let dir = std::env::temp_dir().join(format!("ev-nativefile-{}", new_id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("file"), "same").unwrap();
+        let old = read_file(dir.to_str().unwrap(), "file").unwrap();
+        fs::write(dir.join("next"), "same").unwrap();
+        fs::rename(dir.join("next"), dir.join("file")).unwrap();
+        let next = read_file(dir.to_str().unwrap(), "file").unwrap();
+        assert_ne!(old["version"], next["version"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn editor_rejects_links_parent_and_git_paths() {
+        let dir = std::env::temp_dir().join(format!("ev-nativefile-link-{}", new_id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("file"), "same").unwrap();
+        std::os::unix::fs::symlink(dir.join("file"), dir.join("link")).unwrap();
+        for path in ["link", "../file", ".git/config", "/etc/passwd"] {
+            assert!(read_file(dir.to_str().unwrap(), path).is_err(), "{path}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

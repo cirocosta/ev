@@ -1,0 +1,444 @@
+use crate::{BTreeMap, Inner, Result, Session, SessionError, Value, json, lock, text};
+use ev_protocol::{Fact, FactSource, Version};
+use ev_store::memory::{self, Draft, Edit, Pool};
+
+impl Session {
+    pub fn project(&self) -> String {
+        let owner = lock(&self.inner);
+        let repository = text(&owner.state.session["discovery"], "repository");
+        if repository.is_empty() {
+            text(&owner.state.session, "repository").to_owned()
+        } else {
+            repository.to_owned()
+        }
+    }
+    pub fn memory_facts(&self, all: bool) -> Vec<Fact> {
+        let owner = lock(&self.inner);
+        owner
+            .state
+            .memory_order
+            .iter()
+            .filter_map(|id| owner.state.memory.get(id))
+            .filter_map(|v| serde_json::from_value::<Fact>(v.clone()).ok())
+            .filter(|f| all || (!f.forgotten && f.level == "session"))
+            .collect()
+    }
+    pub fn memory_history(&self, id: &str) -> Vec<Version> {
+        self.events()
+            .iter()
+            .filter(|e| text(e, "type") == "memory" && text(&e["memory"], "id") == id)
+            .filter_map(|e| serde_json::from_value(e["memory"].clone()).ok())
+            .collect()
+    }
+    pub fn memory_add(&self, client: &str, mut request: Value) -> Result<Value> {
+        let force = request["force"].as_bool().unwrap_or(false);
+        let draft = if let Some(draft) = request.get_mut("draft") {
+            draft.take()
+        } else {
+            if let Some(object) = request.as_object_mut() {
+                object.remove("force");
+            }
+            request
+        };
+        let draft: Draft = serde_json::from_value(draft)?;
+        let mut owner = lock(&self.inner);
+        self.action(&owner, client)?;
+        self.add_fact(
+            &mut owner,
+            draft,
+            FactSource {
+                client: client.into(),
+                ..Default::default()
+            },
+            force,
+        )
+        .and_then(|f| serde_json::to_value(f).map_err(Into::into))
+    }
+    fn add_fact(
+        &self,
+        owner: &mut Inner,
+        mut draft: Draft,
+        source: FactSource,
+        force: bool,
+    ) -> Result<Fact> {
+        let facts: Vec<_> = owner
+            .state
+            .session_facts()
+            .into_iter()
+            .filter_map(|v| serde_json::from_value::<Fact>(v).ok())
+            .collect();
+        if facts.len() >= memory::MAX_SESSION {
+            return Err(SessionError::conflict(
+                "this session holds 100 facts; forget some first",
+            ));
+        }
+        if !force && facts.iter().any(|f| memory::similar(&f.text, &draft.text)) {
+            return Err(SessionError::conflict(
+                "a similar session fact exists; update it instead",
+            ));
+        }
+        draft.level = "session".into();
+        draft.scope = text(&owner.state.session, "id").into();
+        let version = memory::new_fact(draft, source, chrono::Utc::now().fixed_offset())
+            .map_err(store_error)?;
+        self.append(owner, "memory", "memory", json!(version), false)?;
+        Ok(version.fact)
+    }
+    pub fn memory_change(&self, client: &str, id: &str, request: Value) -> Result<Value> {
+        let mut owner = lock(&self.inner);
+        self.action(&owner, client)?;
+        let old: Fact = owner
+            .state
+            .memory
+            .get(id)
+            .ok_or_else(|| SessionError::new("not_found", "no such session fact"))
+            .and_then(|v| serde_json::from_value(v.clone()).map_err(Into::into))?;
+        let source = FactSource {
+            client: client.into(),
+            ..Default::default()
+        };
+        let now = old
+            .updated
+            .map_or(chrono::Utc::now().fixed_offset(), |previous| {
+                memory::after(previous, chrono::Utc::now().fixed_offset())
+            });
+        let version = if let Some(updated) = request.get("revert").and_then(Value::as_str) {
+            let old_version = owner
+                .journal
+                .records
+                .iter()
+                .filter(|e| text(e, "type") == "memory" && text(&e["memory"], "id") == id)
+                .filter_map(|e| serde_json::from_value::<Version>(e["memory"].clone()).ok())
+                .find(|v| {
+                    v.fact.updated.is_some_and(|t| {
+                        t.to_rfc3339() == updated
+                            || updated.parse::<ev_protocol::Time>().ok() == Some(t)
+                    })
+                })
+                .ok_or_else(|| {
+                    SessionError::new("not_found", "fact has no version at that time")
+                })?;
+            let mut fact = old_version.fact;
+            fact.updated = Some(now);
+            fact.created = old.created;
+            fact.source = old.source.clone();
+            Version {
+                fact,
+                change: "revert".into(),
+                by: source,
+                reason: String::new(),
+                seq: 0,
+            }
+        } else {
+            let mut edit: Edit =
+                serde_json::from_value(request.get("edit").cloned().unwrap_or(request))?;
+            if edit.level == "session" {
+                edit.scope = text(&owner.state.session, "id").into();
+            }
+            if edit.level == "project" && edit.scope.is_empty() {
+                edit.scope = text(&owner.state.session["discovery"], "repository").into();
+            }
+            memory::apply(&old, edit, source, now).map_err(store_error)?
+        };
+        if version.fact.level != "session" {
+            let store = self
+                .config
+                .memory
+                .as_ref()
+                .ok_or_else(|| SessionError::new("unavailable", "memory store is disabled"))?;
+            if owner.saving {
+                return Err(SessionError::conflict(
+                    "another save is in progress; retry after it finishes",
+                ));
+            }
+            owner.saving = true;
+            drop(owner);
+            let stored = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                store.put(version.clone())
+            }))
+            .map_err(|_| SessionError::new("unavailable", "memory store failed internally"))
+            .and_then(|result| result.map_err(store_error));
+            owner = lock(&self.inner);
+            owner.saving = false;
+            self.changed.notify_all();
+            stored?;
+        }
+        self.append(&mut owner, "memory", "memory", json!(version), false)?;
+        Ok(json!(version.fact))
+    }
+    pub fn take_fact(&self, client: &str, mut version: Version) -> Result<Fact> {
+        let mut owner = lock(&self.inner);
+        if owner.state.closed || owner.stopping {
+            return Err(SessionError::closed());
+        }
+        self.action(&owner, client)?;
+        if owner.state.session_facts().len() >= memory::MAX_SESSION
+            && !owner.state.memory.contains_key(&version.fact.id)
+        {
+            return Err(SessionError::conflict(
+                "this session holds 100 facts; forget some first",
+            ));
+        }
+        version.fact.level = "session".into();
+        version.fact.scope = text(&owner.state.session, "id").into();
+        version.change = "move".into();
+        version.fact.forgotten = false;
+        self.append(&mut owner, "memory", "memory", json!(version), false)?;
+        Ok(version.fact)
+    }
+    pub(crate) fn recall(&self, query: &str, fresh: bool) -> Result<()> {
+        let Some(store) = &self.config.memory else {
+            return Ok(());
+        };
+        let (mut pool, seen, turn) = {
+            let owner = lock(&self.inner);
+            let mut seen = BTreeMap::new();
+            let start = usize::try_from(owner.state.compact["start"].as_u64().unwrap_or(0))
+                .unwrap_or(usize::MAX);
+            for message in owner.state.message_records.iter().skip(start) {
+                if let Some(facts) = message["memory"]["facts"]
+                    .as_array()
+                    .or_else(|| message["facts"]["memory"]["facts"].as_array())
+                {
+                    for value in facts {
+                        if let Ok(fact) = serde_json::from_value::<Fact>(value.clone()) {
+                            if fact.forgotten {
+                                seen.remove(&fact.id);
+                            } else {
+                                seen.insert(fact.id.clone(), fact);
+                            }
+                        }
+                    }
+                }
+                if let Some(forgotten) = message["memory"]["forgotten"].as_array() {
+                    for id in forgotten.iter().filter_map(Value::as_str) {
+                        seen.remove(id);
+                    }
+                }
+            }
+            let facts = owner
+                .state
+                .session_facts()
+                .into_iter()
+                .filter_map(|v| serde_json::from_value(v).ok())
+                .collect();
+            (
+                Pool {
+                    facts,
+                    project: {
+                        let repository = text(&owner.state.session["discovery"], "repository");
+                        if repository.is_empty() {
+                            text(&owner.state.session, "repository").into()
+                        } else {
+                            repository.into()
+                        }
+                    },
+                    machine: store.machine.clone(),
+                },
+                seen,
+                owner.state.turn.clone(),
+            )
+        };
+        if !pool.project.is_empty() {
+            pool.facts.extend(
+                store
+                    .facts("project", &pool.project, false)
+                    .map_err(store_error)?,
+            );
+        }
+        pool.facts
+            .extend(store.facts("machine", "", false).map_err(store_error)?);
+        let recall = memory::recall(&pool, &seen, query, memory::FIRST_BUDGET, fresh);
+        if recall.facts.is_empty() && recall.forgotten.is_empty() {
+            return Ok(());
+        }
+        let body = memory::recall_text(&recall, &pool, &seen);
+        let mut owner = lock(&self.inner);
+        if owner.state.turn != turn || turn.is_none() {
+            return Ok(());
+        }
+        self.append(
+            &mut owner,
+            "message",
+            "message",
+            json!({"role":"user","text":body,"memory":recall}),
+            false,
+        )
+    }
+    pub(crate) fn memory_tool(&self, call: &ev_protocol::model::ToolCall) -> ev_tools::ToolResult {
+        let outcome = {
+            let action = text(&call.arguments, "action");
+            let level = match text(&call.arguments, "level") {
+                "" => "session",
+                level => level,
+            };
+            let scope = if level == "session" {
+                text(&lock(&self.inner).state.session, "id").to_owned()
+            } else if level == "project" {
+                self.project()
+            } else {
+                String::new()
+            };
+            let source = {
+                let owner = lock(&self.inner);
+                FactSource {
+                    session: text(&owner.state.session, "id").into(),
+                    turn: owner.state.turn.clone().unwrap_or_default(),
+                    call: call.id.clone(),
+                    ..Default::default()
+                }
+            };
+            if level == "session" {
+                self.session_memory_tool(call, action, scope, source)
+            } else {
+                self.scoped_memory_tool(call, action, level, &scope, source)
+            }
+        };
+        match outcome {
+            Ok(facts) => {
+                let evidence = json!({"action":text(&call.arguments,"action"),"facts":facts});
+                ev_tools::ToolResult {
+                    text: evidence.to_string(),
+                    facts: serde_json::from_value(json!({"memory":evidence})).ok(),
+                    ..Default::default()
+                }
+            }
+            Err(error) => ev_tools::ToolResult::failure(error),
+        }
+    }
+    fn session_memory_tool(
+        &self,
+        call: &ev_protocol::model::ToolCall,
+        action: &str,
+        scope: String,
+        source: FactSource,
+    ) -> Result<Value> {
+        match action {
+            "search" => Ok(json!(memory::search(
+                &self.memory_facts(false),
+                text(&call.arguments, "query"),
+                20
+            ))),
+            "add" => {
+                let draft = Draft {
+                    level: "session".into(),
+                    scope,
+                    text: text(&call.arguments, "text").into(),
+                    tags: serde_json::from_value(call.arguments["tags"].clone())
+                        .unwrap_or_default(),
+                    pinned: false,
+                };
+                let mut owner = lock(&self.inner);
+                Ok(json!(vec![
+                    self.add_fact(&mut owner, draft, source, false)?
+                ]))
+            }
+            "update" | "forget" => {
+                let mut owner = lock(&self.inner);
+                let id = text(&call.arguments, "id");
+                let old: Fact = serde_json::from_value(
+                    owner
+                        .state
+                        .memory
+                        .get(id)
+                        .ok_or_else(|| SessionError::new("not_found", "no such fact"))?
+                        .clone(),
+                )?;
+                let edit = Edit {
+                    text: if action == "update" {
+                        Some(text(&call.arguments, "text").into())
+                    } else {
+                        None
+                    },
+                    forgotten: if action == "forget" { Some(true) } else { None },
+                    ..Default::default()
+                };
+                let version = memory::apply(&old, edit, source, chrono::Utc::now().fixed_offset())
+                    .map_err(store_error)?;
+                self.append(&mut owner, "memory", "memory", json!(version), false)?;
+                Ok(json!(vec![version.fact]))
+            }
+            _ => Err(SessionError::invalid(
+                "memory action must be add, update, forget, or search",
+            )),
+        }
+    }
+    fn scoped_memory_tool(
+        &self,
+        call: &ev_protocol::model::ToolCall,
+        action: &str,
+        level: &str,
+        scope: &str,
+        source: FactSource,
+    ) -> Result<Value> {
+        let store = self
+            .config
+            .memory
+            .as_ref()
+            .ok_or_else(|| SessionError::new("unavailable", "memory is disabled"))?;
+        match action {
+            "search" => Ok(json!(
+                store
+                    .search(level, scope, text(&call.arguments, "query"), 20)
+                    .map_err(store_error)?
+            )),
+            "add" => {
+                let draft = Draft {
+                    level: level.into(),
+                    scope: scope.into(),
+                    text: text(&call.arguments, "text").into(),
+                    tags: serde_json::from_value(call.arguments["tags"].clone())
+                        .unwrap_or_default(),
+                    pinned: false,
+                };
+                Ok(json!(vec![
+                    store.add(draft, source, false).map_err(store_error)?.fact
+                ]))
+            }
+            "update" | "forget" => {
+                let id = text(&call.arguments, "id");
+                let fact = store
+                    .get(id)
+                    .map_err(store_error)?
+                    .ok_or_else(|| SessionError::new("not_found", "no such fact"))?;
+                if fact.level != level || (level == "project" && fact.scope != scope) {
+                    return Err(SessionError::invalid("fact does not belong to this scope"));
+                }
+                let edit = Edit {
+                    text: if action == "update" {
+                        Some(text(&call.arguments, "text").into())
+                    } else {
+                        None
+                    },
+                    forgotten: if action == "forget" { Some(true) } else { None },
+                    ..Default::default()
+                };
+                Ok(json!(
+                    store
+                        .change(id, edit, source)
+                        .map_err(store_error)?
+                        .into_iter()
+                        .map(|v| v.fact)
+                        .collect::<Vec<_>>()
+                ))
+            }
+            _ => Err(SessionError::invalid(
+                "memory action must be add, update, forget, or search",
+            )),
+        }
+    }
+}
+pub(crate) fn store_error(error: ev_store::Error) -> SessionError {
+    match error {
+        ev_store::Error::Conflict(message) => SessionError::new("conflict", message),
+        ev_store::Error::NotFound(message) => SessionError::new("not_found", message),
+        ev_store::Error::Io(error) => SessionError::new("unavailable", error.to_string()),
+        ev_store::Error::Invalid(message) | ev_store::Error::Dirty(message) => {
+            SessionError::new("invalid", message)
+        }
+        ev_store::Error::Json(error) => {
+            SessionError::new("invalid", format!("invalid stored JSON: {error}"))
+        }
+        ev_store::Error::Cancelled => SessionError::new("invalid", "operation cancelled"),
+    }
+}

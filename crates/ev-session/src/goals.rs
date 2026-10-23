@@ -1,0 +1,304 @@
+use crate::{
+    Arc, AtomicBool, Inner, Result, Session, SessionError, Value, json, lock, new_id, text,
+};
+use ev_protocol::{Goal, Verdict};
+
+pub trait GoalAuditor: Send + Sync {
+    fn audit(&self, events: &[Value], goal: &Goal, cancel: &AtomicBool) -> Result<Verdict>;
+}
+impl Session {
+    pub fn goals_available(&self) -> bool {
+        self.config.auditor.is_some() || ev_provider::audit::availability(&self.config.provider)
+    }
+    pub fn goal(self: &Arc<Self>, client: &str, mut change: Value) -> Result<()> {
+        let action = text(&change, "action").to_owned();
+        if !["set", "edit", "pause", "resume", "clear"].contains(&action.as_str()) {
+            return Err(SessionError::invalid(
+                "goal action must be set, edit, pause, resume, or clear",
+            ));
+        }
+        if matches!(action.as_str(), "set" | "resume") && !self.goals_available() {
+            return Err(SessionError::new(
+                "unavailable",
+                "goals need a completion auditor; enable decisions in Settings > Defaults",
+            ));
+        }
+        if matches!(action.as_str(), "set" | "edit") {
+            let objective = text(&change, "objective").trim().to_owned();
+            if objective.len() > 16 << 10 || (action == "set" && objective.is_empty()) {
+                return Err(SessionError::invalid(
+                    "a goal needs an objective of 1 to 16384 UTF-8 bytes",
+                ));
+            }
+            change["objective"] = json!(objective);
+        }
+        if change["budget"].as_u64().is_some_and(|n| n > 100) {
+            return Err(SessionError::invalid(
+                "a goal budget cannot exceed 100 turns",
+            ));
+        }
+        let mut owner = lock(&self.inner);
+        self.action(&owner, client)?;
+        if matches!(action.as_str(), "set" | "resume")
+            && owner
+                .state
+                .view
+                .planning
+                .as_ref()
+                .is_some_and(|p| p.enabled)
+        {
+            return Err(SessionError::conflict(
+                "leave planning mode before starting a goal",
+            ));
+        }
+        if action == "set" {
+            change["id"] = json!(new_id());
+        } else {
+            change["id"] = json!(
+                owner
+                    .state
+                    .view
+                    .goal
+                    .as_ref()
+                    .ok_or_else(|| SessionError::conflict(
+                        "the session has no goal to change; set one first"
+                    ))?
+                    .id
+            );
+        }
+        if let Some(object) = change.as_object_mut() {
+            object.remove("verdict");
+            object.remove("reason");
+        }
+        if action == "pause" {
+            change["reason"] = json!("You paused it");
+        }
+        self.append(&mut owner, "goal", "goal", change.clone(), false)?;
+        let prompt = match action.as_str() {
+            "set" => Some(text(&change, "objective").to_owned()),
+            "resume" if owner.state.turn.is_none() && !owner.auditing => Some(format!(
+                "Resume working toward the goal: {}\n\nInspect the current state first; earlier turns may have done part of it. Verify completion before your final response.",
+                owner
+                    .state
+                    .view
+                    .goal
+                    .as_ref()
+                    .expect("goal applied")
+                    .objective
+            )),
+            _ => None,
+        };
+        if let Some(prompt) = prompt {
+            self.queue_goal(&mut owner, prompt)?;
+        }
+        drop(owner);
+        self.start_turn();
+        Ok(())
+    }
+    fn queue_goal(&self, owner: &mut Inner, text: String) -> Result<()> {
+        self.append(
+            owner,
+            "input",
+            "input",
+            json!({"id":new_id(),"text":Value::String(text),"mode":"queue"}),
+            false,
+        )
+    }
+    fn pause_goal(&self, owner: &mut Inner, reason: &str) -> Result<()> {
+        let Some(goal) = owner.state.view.goal.as_ref() else {
+            return Ok(());
+        };
+        if goal.status != "working" {
+            return Ok(());
+        }
+        self.append(
+            owner,
+            "goal",
+            "goal",
+            json!({"id":goal.id,"action":"pause","reason":reason}),
+            false,
+        )
+    }
+    pub(crate) fn pause_goal_after_panic(&self, owner: &mut Inner) -> Result<()> {
+        self.pause_goal(
+            owner,
+            "The completion auditor failed internally; resume after checking its configuration",
+        )
+    }
+    pub(crate) fn pause_goal_after_restart(&self, owner: &mut Inner) -> Result<()> {
+        self.pause_goal(
+            owner,
+            "The server restarted; inspect the current state before resuming",
+        )
+    }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the audit snapshot and stale-response guard are kept in one operation"
+    )]
+    pub(crate) fn after_turn(&self, cancel: &AtomicBool) {
+        let (goal, events, turn, revision) = {
+            let mut owner = lock(&self.inner);
+            if owner.state.turn.is_some()
+                || !owner.state.queue.is_empty()
+                || owner
+                    .state
+                    .view
+                    .delegations
+                    .iter()
+                    .any(|d| !d.paused && (!d.terminal() || !d.delivered))
+                || owner.stopping
+                || owner.broken.is_some()
+            {
+                return;
+            }
+            let Some(goal) = owner
+                .state
+                .view
+                .goal
+                .as_ref()
+                .filter(|g| g.status == "working")
+                .cloned()
+            else {
+                return;
+            };
+            let Some(end) = owner.state.ended.clone() else {
+                return;
+            };
+            match text(&end, "status") {
+                "interrupted" => {
+                    let _ = self.pause_goal(&mut owner, "The turn was stopped");
+                    return;
+                }
+                "error" => {
+                    let _ = self.pause_goal(
+                        &mut owner,
+                        &format!("The turn failed: {}", text(&end, "error")),
+                    );
+                    return;
+                }
+                _ => {}
+            }
+            owner.auditing = true;
+            (
+                goal,
+                owner.journal.records.clone(),
+                text(&end, "id").to_owned(),
+                goal_revision(&owner),
+            )
+        };
+        let factory = &self.config.provider;
+        if self.config.auditor.is_none() {
+            let policy = ev_provider::config::Store::new(
+                factory.home.clone(),
+                factory.codex_home.clone(),
+                factory.environment.clone(),
+            )
+            .resolve("decisions");
+            let available = policy
+                .is_ok_and(|(_, assignment)| self.config.audit_budget.claim(assignment.budget));
+            if !available {
+                let mut owner = lock(&self.inner);
+                owner.auditing = false;
+                let _ = self.pause_goal(
+                    &mut owner,
+                    "The completion auditor is disabled or its hourly budget is exhausted",
+                );
+                return;
+            }
+        }
+        let result = if let Some(auditor) = &self.config.auditor {
+            auditor.audit(&events, &goal, cancel)
+        } else {
+            ev_provider::audit::audit(&self.config.provider, &events, &goal, cancel)
+                .map_err(|e| SessionError::new("unavailable", e.to_string()))
+        };
+        let mut owner = lock(&self.inner);
+        owner.auditing = false;
+        self.changed.notify_all();
+        if owner.stopping
+            || owner.broken.is_some()
+            || owner.state.turn.is_some()
+            || !owner.state.queue.is_empty()
+            || owner
+                .state
+                .view
+                .goal
+                .as_ref()
+                .is_none_or(|g| g.id != goal.id || g.status != "working")
+            || owner
+                .state
+                .ended
+                .as_ref()
+                .is_none_or(|e| text(e, "id") != turn)
+        {
+            return;
+        }
+        if goal_revision(&owner) != revision {
+            let objective = owner
+                .state
+                .view
+                .goal
+                .as_ref()
+                .map(|goal| goal.objective.clone())
+                .unwrap_or_default();
+            let _=self.queue_goal(&mut owner,format!("The goal changed while its earlier work was being reviewed. Work toward the current goal: {objective}. Inspect current state first and verify completion."));
+            return;
+        }
+        let mut verdict = match result {
+            Ok(verdict) => verdict,
+            Err(error) => {
+                let _ = self.pause_goal(
+                    &mut owner,
+                    &format!("The completion auditor could not judge the turn: {error}"),
+                );
+                return;
+            }
+        };
+        verdict.turn = turn;
+        if let Err(error) = self.append(
+            &mut owner,
+            "goal",
+            "goal",
+            json!({"id":goal.id,"action":"audit","verdict":verdict}),
+            false,
+        ) {
+            let _ = self.pause_goal(
+                &mut owner,
+                &format!("Could not record completion audit: {error}"),
+            );
+            return;
+        }
+        if owner
+            .state
+            .view
+            .goal
+            .as_ref()
+            .is_some_and(|g| g.status == "working")
+        {
+            let objective = owner
+                .state
+                .view
+                .goal
+                .as_ref()
+                .expect("working goal")
+                .objective
+                .clone();
+            let prompt = format!(
+                "An independent completion auditor reviewed your last turn: {}. Keep working toward the goal: {objective}\n\nInspect the current state and complete the remaining work the goal asks for. Keep its scope and permission rules. Do not repeat tool effects without checking their outcome. If you are blocked, report the concrete blocker. Verify completion before your final response.",
+                verdict.reason
+            );
+            let _ = self.queue_goal(&mut owner, prompt);
+        }
+    }
+}
+
+fn goal_revision(owner: &Inner) -> u64 {
+    owner
+        .journal
+        .records
+        .iter()
+        .rev()
+        .find(|e| text(e, "type") == "goal" && text(&e["goal"], "action") != "audit")
+        .and_then(|e| e["seq"].as_u64())
+        .unwrap_or(0)
+}
