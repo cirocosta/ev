@@ -171,6 +171,7 @@ pub struct SessionView {
     /// Tool card contents by entry, item, and whether the result arrived,
     /// so that a frame does not parse results again.
     tool_views: ToolCache,
+    terminal_surfaces: terminal::Surfaces,
     /// Whether the timeline panel shows, and what it draws.
     strip: Strip,
     /// Where the reader is in the timeline panel.
@@ -437,6 +438,7 @@ impl SessionView {
             summary: summary::Summary::default(),
             summary_memo: summary::Memo::default(),
             tool_views: ToolCache::default(),
+            terminal_surfaces: terminal::Surfaces::default(),
             strip: Strip::default(),
             panel: timeline::Panel::default(),
             client,
@@ -756,6 +758,7 @@ mod steering;
 mod strip;
 #[cfg(test)]
 mod submission_tests;
+mod terminal;
 mod voicing;
 
 use composing::{Confirm, PLACEHOLDER, Slash};

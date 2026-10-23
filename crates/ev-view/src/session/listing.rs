@@ -8,8 +8,8 @@ use gpui::{Context, ListOffset, Pixels, px};
 #[cfg(test)]
 use super::rows::shape;
 use super::rows::{
-    Folds, Row, Step, TestRow, ToolCache, find_run_with, row_entry, rows_with, shape_with,
-    stream_rows, voice_rows,
+    Folds, Row, Step, TestRow, ToolCache, find_run_with, row_entry, rows_with_originals,
+    shape_with, stream_rows, voice_rows,
 };
 use super::{Connection, Key, SessionView, flip};
 use crate::tools;
@@ -61,12 +61,13 @@ impl SessionView {
                 from,
             );
         }
-        let mut rows: Vec<(Row, u64)> = rows_with(
+        let mut rows: Vec<(Row, u64)> = rows_with_originals(
             &self.transcript,
             &self.folds,
             &self.children,
             &self.tool_views,
             from,
+            self.feed_search.is_some(),
         )
         .into_iter()
         .map(|row| {
@@ -80,7 +81,8 @@ impl SessionView {
                 ^ self.comment_shape(row)
                 ^ self.verdict_shape(row)
                 ^ self.voice_shape(row)
-                ^ self.search_row_shape(row);
+                ^ self.search_row_shape(row)
+                ^ self.terminal_shape(row);
             (row, shape)
         })
         .collect();
@@ -141,7 +143,7 @@ impl SessionView {
     /// on a row that stays, though it changed, or inside the streaming
     /// rows, whose text only grew or became its message, stays where they
     /// were.
-    fn splice(&self, range: std::ops::Range<usize>, new: &[(Row, u64)]) {
+    pub(super) fn splice(&self, range: std::ops::Range<usize>, new: &[(Row, u64)]) {
         let top = self.list.logical_scroll_top();
         let keep = match self.rows.get(top.item_ix) {
             _ if !range.contains(&top.item_ix) => None,
@@ -336,6 +338,14 @@ impl SessionView {
 
     /// Scrolls the transcript to an item, such as a clicked timeline bar.
     pub fn reveal(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
+        if let Some(process) = self.transcript.shells.process(key)
+            && process.origin != key
+        {
+            self.folds
+                .shells
+                .insert(Key::top(process.origin.0, process.origin.1));
+            self.folds.calls.insert(Key::top(key.0, key.1));
+        }
         self.folds.open.insert(key.0);
         if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.0)
             && let Some((start, _)) =

@@ -21,6 +21,7 @@ use crate::feed::Followed;
 use crate::{flame, summary, tools};
 
 pub const CASES: &[Case] = &[
+    Case::new("terminal.append", 8_333, terminal_append),
     // real cards, including a result larger than the inspection budget.
     Case::new("mcp.collapsed", 8_333, |cx| mcp_frames(cx, false, false)),
     Case::new("mcp.expanded", 16_667, |cx| mcp_frames(cx, true, false)),
@@ -2277,6 +2278,35 @@ fn mcp_frames(cx: &mut App, expanded: bool, pending: bool) -> Vec<Sample> {
             .unwrap();
         frames.push(bench::draw(cx, window));
     }
+    bench::close(cx, window);
+    frames
+}
+
+/// Appends many durable observations while the real terminal tail stays bounded.
+fn terminal_append(cx: &mut App) -> Vec<Sample> {
+    let events: Vec<Event> =
+        include_str!("../../../ev-protocol/tests/fixtures/continuous-shell.jsonl")
+            .lines()
+            .take(6)
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+    let window = open(cx, &events);
+    bench::draw(cx, window);
+    let output = "synthetic output line for bounded terminal replay\n".repeat(40);
+    let frames = (0..150).map(|i| {
+        let seq = 7 + i * 2;
+        let call = format!("poll-{i}");
+        let values = [
+            json!({"seq":seq,"time":"2026-10-20T12:00:00Z","type":"message","message":{
+                "role":"assistant","tool_calls":[{"id":call,"name":"shell","arguments":{"action":"poll","id":"sh-demo"}}]}}),
+            json!({"seq":seq+1,"time":"2026-10-20T12:00:00Z","type":"message","message":{
+                "role":"tool","tool_call_id":call,"text":json!({"id":"sh-demo","running":true,"exit_code":null,"output":output}).to_string()}}),
+        ];
+        let batch = values.into_iter().map(|v| Followed::Signal(Signal::Event(Box::new(serde_json::from_value(v).unwrap())))).collect();
+        let start = Timer::start();
+        window.update(cx, |view, _, cx| view.apply(batch, cx)).unwrap();
+        start.stop() + bench::draw(cx, window)
+    }).collect();
     bench::close(cx, window);
     frames
 }

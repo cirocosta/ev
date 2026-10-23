@@ -146,6 +146,7 @@ impl SessionView {
         });
         self.search_follow.set(true);
         self.at_tail.set(false);
+        self.relayout(false);
         self.sync_search_sources(0, true, cx);
         editor.read(cx).focus_handle(cx).focus(window);
         self.panes.box_changed();
@@ -360,6 +361,7 @@ impl SessionView {
             self.search_restore = Some(state.original);
             self.refocus = super::naming::Refocus::Box;
         }
+        self.relayout(false);
         self.panes.box_changed();
         cx.notify();
     }
@@ -378,6 +380,7 @@ impl SessionView {
         self.at_tail.set(false);
         self.shift.set(None);
         self.refocus = super::naming::Refocus::Box;
+        self.relayout(false);
         self.panes.box_changed();
         cx.notify();
     }

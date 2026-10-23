@@ -16,6 +16,7 @@ use crate::state::{FoldError, State};
 #[derive(Debug, Clone, Default)]
 pub struct Transcript {
     pub state: State,
+    pub shells: crate::Shells,
     pub entries: Vec<Entry>,
     /// Captured prompts in log order, separate from visible conversation items.
     pub prompts: Vec<(u64, Time, crate::Prompt)>,
@@ -818,7 +819,15 @@ impl Transcript {
                 input: m.input,
                 attachments: m.attachments,
             }),
-            ROLE_TOOL => source_item = attach_result(turn, time, m),
+            ROLE_TOOL => {
+                source_item = attach_result(turn, time, m);
+                if let Some(item) = source_item
+                    && let Item::Tool(tool) = &turn.items[item]
+                    && let Some(result) = &tool.result
+                {
+                    self.shells.result((entry, item), seq, &tool.call, result);
+                }
+            }
             ROLE_ASSISTANT => {
                 let first =
                     (!m.text.is_empty() || !m.tool_calls.is_empty()).then_some(turn.items.len());
@@ -850,6 +859,7 @@ impl Transcript {
                         .and_then(|identities| identities.remove(&call.id))
                         .filter(|_| call.name.starts_with("mcp__"))
                         .map(Box::new);
+                    self.shells.register((entry, turn.items.len()), &call);
                     turn.items.push(Item::Tool(ToolCallItem {
                         time,
                         child: child(parent, &call),

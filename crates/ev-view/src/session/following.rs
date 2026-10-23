@@ -130,7 +130,8 @@ impl SessionView {
         let _trace = crate::perf::span(c"apply");
         let mut reset = false;
         let was_replayed = self.replayed;
-        // events change only the last entry or add entries.
+        // ordinary rows change only at the current end of history.
+        let mut terminal_entries = std::collections::HashSet::new();
         let last = self.transcript.entries.len().saturating_sub(1);
         // a child's lifecycle can change any earlier spawn card; without
         // children, approvals stay as cheap as before.
@@ -191,7 +192,12 @@ impl SessionView {
                 }
                 // the feed keeps keep-alives to itself.
                 Followed::Signal(Signal::KeepAlive) => {}
-                Followed::Signal(Signal::Event(e)) => self.event(e),
+                Followed::Signal(Signal::Event(e)) => {
+                    let entry = self.event_entry(e);
+                    if entry != usize::MAX {
+                        terminal_entries.insert(entry);
+                    }
+                }
                 Followed::Ended(why) => self.ended(why),
             }
         }
@@ -234,7 +240,7 @@ impl SessionView {
             }
             return;
         }
-        self.refresh_after_events(reset, from, only_activity, cx);
+        self.refresh_after_events(reset, from, only_activity, &terminal_entries, cx);
         self.apply_restored_anchor(cx);
     }
 
@@ -245,6 +251,7 @@ impl SessionView {
         reset: bool,
         from: usize,
         mut only_activity: bool,
+        terminal_entries: &std::collections::HashSet<usize>,
         cx: &mut Context<Self>,
     ) {
         self.sync_compaction_clock(cx);
@@ -259,6 +266,11 @@ impl SessionView {
             from
         };
         self.relayout_from(reset, from);
+        for &entry in terminal_entries {
+            if entry < from && !reset {
+                self.refresh_terminal_entry(entry);
+            }
+        }
         self.strip.drop_model();
         self.summary = {
             let _trace = crate::perf::span(c"summarize");
@@ -306,6 +318,7 @@ impl SessionView {
         self.answer_texts.borrow_mut().clear();
         self.refs.borrow_mut().clear();
         self.tool_views.clear();
+        self.terminal_surfaces.clear();
         self.children.clear();
         self.panel = timeline::Panel::default();
         self.reviewing.placed_for = None;
@@ -324,6 +337,20 @@ impl SessionView {
         self.steering.deciding = None;
         if let Some(draft) = self.asking.draft.as_mut() {
             draft.sending = false;
+        }
+    }
+
+    /// An observation can invalidate its original command in an earlier turn.
+    fn event_entry(&mut self, e: Box<ev_protocol::Event>) -> usize {
+        let revision = self.transcript.shells.revision();
+        self.event(e);
+        if self.transcript.shells.revision() == revision {
+            usize::MAX
+        } else {
+            self.transcript
+                .shells
+                .last_changed_entry()
+                .unwrap_or(usize::MAX)
         }
     }
 
@@ -460,6 +487,7 @@ impl SessionView {
         let shown = |key: &Key| key.call.is_none_or(|c| wanted.iter().any(|(w, _)| *w == c));
         self.markdown.borrow_mut().retain(|key, _| shown(key));
         self.tool_views.retain(shown);
+        self.terminal_surfaces.retain(shown);
         for (call, link) in wanted {
             let machine = if link.machine.is_empty() {
                 self.machine.clone()
@@ -482,6 +510,7 @@ impl SessionView {
                     .borrow_mut()
                     .retain(|key, _| key.call != Some(call));
                 self.tool_views.retain(|key| key.call != Some(call));
+                self.terminal_surfaces.retain(|key| key.call != Some(call));
                 child.start(call, client, cx);
                 changed = true;
             }
@@ -519,6 +548,7 @@ impl SessionView {
             let theirs = |key: &Key| key.call == Some(call);
             self.markdown.borrow_mut().retain(|key, _| !theirs(key));
             self.tool_views.retain(|key| !theirs(key));
+            self.terminal_surfaces.retain(|key| !theirs(key));
         }
         if self.folds.calls.iter().any(|key| key.call == Some(call)) {
             self.want_tool_thumbs();
