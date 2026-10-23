@@ -627,3 +627,59 @@ fn activity_short_host_stays_readable_before_a_long_preview(cx: &mut TestAppCont
     assert!(host.right() <= title.right());
     assert!(title.right() <= status.left());
 }
+
+struct AskPreview(Entity<SessionView>, bool);
+impl Render for AskPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut ask = call("ask", "");
+        ask.call.arguments = json!({"questions":[{"question":"Which layout?","hint":"A long context wraps naturally. ".repeat(100),"options":[{"title":"Quiet"}]},{"question":"When?"}]});
+        ask.result.as_mut().unwrap().text = "Skipped for new input".into();
+        ask.result.as_mut().unwrap().skipped = true;
+        let body = tools::body(&ask.call, ask.result.as_ref());
+        div()
+            .w(px(420.))
+            .debug_selector(|| "ask-preview".into())
+            .child(super::tool(
+                0,
+                key(0),
+                &ask,
+                (
+                    &Status::Skipped,
+                    &body,
+                    None,
+                    None,
+                    Shown {
+                        expanded: true,
+                        full: self.1,
+                        inline: false,
+                        live: None,
+                    },
+                ),
+                ("test", "/work"),
+                &self.0,
+            ))
+    }
+}
+
+#[gpui::test]
+fn ask_prose_preview_wraps_and_respects_expansion_limit(cx: &mut TestAppContext) {
+    let view = session(cx);
+    let mut heights = Vec::new();
+    for full in [false, true] {
+        let (_, cx) = cx.add_window_view(|_, _| AskPreview(view.clone(), full));
+        cx.simulate_resize(gpui::size(px(460.), px(2400.)));
+        draw(cx);
+        heights.push(cx.debug_bounds("ask-preview").unwrap().size.height);
+        let title = cx.debug_bounds("activity-title").unwrap();
+        let status = cx.debug_bounds("activity-status").unwrap();
+        assert!(title.right() <= status.left(), "question yields to status");
+    }
+    assert!(
+        heights[0] < px(450.),
+        "compact prose stays bounded: {heights:?}"
+    );
+    assert!(
+        heights[1] > heights[0] + px(400.),
+        "full prose expands: {heights:?}"
+    );
+}

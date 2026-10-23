@@ -630,6 +630,29 @@ fn activity_text(
     outcome: Option<&Outcome>,
     color: gpui::Rgba,
 ) -> Div {
+    if tool.call.name == "ask" {
+        return div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .text_color(color)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(tools::display_hint_in(tool, cwd)),
+            )
+            .when(tools::ask_count(&tool.call) > 1, |row| {
+                row.child(
+                    div()
+                        .ml_2()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme::faint())
+                        .child(format!("+{}", tools::ask_count(&tool.call) - 1)),
+                )
+            });
+    }
     if tool.call.name == "shell" {
         return div()
             .flex()
@@ -845,7 +868,12 @@ pub fn tool(
         .debug_selector(move || format!("activity-tool-{}-{}", key.entry, key.item))
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
         .child(chevron(expanded))
-        .child(mark(status, call_icon(tool)))
+        .when(tool.call.name != "ask", |line| {
+            line.child(mark(status, call_icon(tool)))
+        })
+        .when(tool.call.name == "ask", |line| {
+            line.child(div().w(px(MARK_WIDTH)).flex_none())
+        })
         .child(activity_label(
             key,
             tool,
@@ -874,7 +902,19 @@ pub fn tool(
         );
     }
     line = tool_child_link(line, row, tool, machine, view);
-    line = tool_status(line, status);
+    if tool.call.name == "ask" && *status == Status::Skipped {
+        line = line.child(
+            div()
+                .ml_3()
+                .flex_none()
+                .text_xs()
+                .text_color(theme::faint())
+                .debug_selector(|| "activity-status".into())
+                .child("Skipped · new message"),
+        );
+    } else {
+        line = tool_status(line, status);
+    }
     // the card's id keeps its output's selection to this call. a folded
     // card holds only its line: a block lays that out cheaper than a
     // flex column.
@@ -1642,6 +1682,7 @@ fn expanded_body(
             show_all,
         ));
     }
+    let prose = matches!(body, Body::Question { .. });
     let sections = expanded_output(body);
     let footer = output_footer(row, full, show_all);
     div()
@@ -1655,10 +1696,11 @@ fn expanded_body(
                 .py_1()
                 .border_l_1()
                 .border_color(theme::border())
-                .font_family(theme::MONO)
+                .font_family(if prose { theme::SANS } else { theme::MONO })
                 .text_xs()
+                .when(prose, |panel| panel.text_size(px(theme::ACTIVITY_TEXT)))
                 .line_height(relative(1.5))
-                .child(output::preview(sections, footer, full)),
+                .child(output::preview(sections, footer, full).prose(prose)),
         ))
 }
 
@@ -1713,6 +1755,17 @@ fn expanded_output(body: &Body) -> Vec<output::Section> {
     };
     let blocks = match body {
         Body::Text(value) => vec![("output", output(value), theme::code())],
+        Body::Question {
+            text,
+            output: result,
+        } => {
+            let mut blocks = vec![("question", cap(text), theme::muted())];
+            if !result.trim().is_empty() {
+                blocks.push(("question-result-label", "Result".into(), theme::faint()));
+                blocks.push(("question-result", cap(result), theme::muted()));
+            }
+            blocks
+        }
         Body::Command {
             command,
             output: value,

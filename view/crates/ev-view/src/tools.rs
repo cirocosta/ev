@@ -46,6 +46,8 @@ impl Status {
 pub enum Body {
     /// Plain output, such as a file's lines or a search result.
     Text(String),
+    /// An ask that has not produced a question event yet.
+    Question { text: String, output: String },
     Mcp {
         callable: String,
         arguments: String,
@@ -383,6 +385,7 @@ fn full_hint(call: &ToolCall, home: bool, cwd: &str) -> String {
     };
     match call.name.as_str() {
         _ if is_mcp(call) => "MCP call".into(),
+        "ask" => ask_hint(call),
         "shell" => match argument(call, "action") {
             "run" | "" => argument(call, "command").to_string(),
             action => format!("{action} {}", argument(call, "id"))
@@ -483,6 +486,100 @@ fn computer_verb(action: &str) -> &'static str {
         "bounds" => "Resized window",
         _ => "Used computer",
     }
+}
+
+/// Questions stay readable even when a skipped call never opens a form.
+pub fn ask_count(call: &ToolCall) -> usize {
+    call.arguments
+        .get("questions")
+        .and_then(serde_json::Value::as_array)
+        .map_or(0, Vec::len)
+}
+
+fn ask_hint(call: &ToolCall) -> String {
+    let question = call
+        .arguments
+        .get("questions")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|qs| qs.first())
+        .and_then(|q| q.get("question"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .unwrap_or("Question");
+    question.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn ask_text(call: &ToolCall) -> String {
+    let Some(questions) = call
+        .arguments
+        .get("questions")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return "Question".into();
+    };
+    if questions.is_empty() {
+        return "Question".into();
+    }
+    questions
+        .iter()
+        .map(ask_query_text)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn question_field<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .trim()
+}
+
+fn ask_query_text(value: &serde_json::Value) -> String {
+    let question = question_field(value, "question");
+    let mut lines = vec![
+        if question.is_empty() {
+            "Question"
+        } else {
+            question
+        }
+        .to_string(),
+    ];
+    let hint = question_field(value, "hint");
+    if !hint.is_empty() {
+        lines.push(hint.to_string());
+    }
+    if value.get("multiple").and_then(serde_json::Value::as_bool) == Some(true) {
+        lines.push("Choose one or more options".into());
+    }
+    if let Some(options) = value.get("options").and_then(serde_json::Value::as_array) {
+        lines.extend(options.iter().filter_map(ask_option_text));
+    }
+    lines.join("\n")
+}
+
+fn ask_option_text(value: &serde_json::Value) -> Option<String> {
+    let title = question_field(value, "title");
+    if title.is_empty() {
+        return None;
+    }
+    let recommended = if value
+        .get("recommended")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        " (recommended)"
+    } else {
+        ""
+    };
+    let description = question_field(value, "description");
+    let suffix = if description.is_empty() {
+        String::new()
+    } else {
+        format!(" — {description}")
+    };
+    Some(format!("• {title}{recommended}{suffix}"))
 }
 
 /// What a browser call acted on: its page, element, key or tab. Typed
@@ -649,6 +746,10 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
     }
     let text = result.map(|r| r.text.clone()).unwrap_or_default();
     match call.name.as_str() {
+        "ask" => Body::Question {
+            text: ask_text(call),
+            output: text,
+        },
         "shell" => {
             let output = result.and_then(observation).map_or(text, |o| o.output);
             Body::Command {
@@ -1054,6 +1155,65 @@ mod tests {
     use super::activity_view::activity_tally;
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn ask_preview_uses_question_and_safe_fallback() {
+        let ask = call(
+            "ask",
+            json!({"questions":[{"question":"  Which\nlayout? 日本語 "},{"question":"When?"},{"question":"Why?"}]}),
+        );
+        assert_eq!(hint(&ask), "Which layout? 日本語");
+        assert_eq!(ask_count(&ask), 3);
+        for args in [
+            json!(null),
+            json!({}),
+            json!({"questions":[]}),
+            json!({"questions":"broken"}),
+            json!({"questions":[{"question":42}]}),
+            json!({"questions":[{"question":" "}]}),
+        ] {
+            let ask = call("ask", args);
+            assert_eq!(hint(&ask), "Question");
+            assert!(matches!(body(&ask, None), Body::Question { .. }));
+        }
+    }
+
+    #[test]
+    fn ask_expanded_preserves_questions_options_and_result() {
+        let ask = call(
+            "ask",
+            json!({"questions":[{"question":"Which layout?","hint":"Pick one","multiple":true,
+            "options":[{"title":"Quiet","description":"Inline","recommended":true}]}, {"question":"When?"}]}),
+        );
+        assert_eq!(body(&ask, Some(&result("Selected Quiet", false))), Body::Question {
+            text: "Which layout?\nPick one\nChoose one or more options\n• Quiet (recommended) — Inline\n\nWhen?".into(),
+            output: "Selected Quiet".into(),
+        });
+        assert_eq!(ask.arguments["questions"][0]["question"], "Which layout?");
+    }
+
+    #[test]
+    fn ask_expanded_keeps_readable_fields_in_malformed_questions() {
+        for (args, expected) in [
+            (
+                json!({"questions":[{"question":"Which layout?","options":[{}]}]}),
+                "Which layout?",
+            ),
+            (json!({"questions":[{"question":" "}]}), "Question"),
+            (
+                json!({"questions":[{"question":"First?","hint":42},{"question":false}]}),
+                "First?\n\nQuestion",
+            ),
+        ] {
+            assert_eq!(
+                body(&call("ask", args), None),
+                Body::Question {
+                    text: expected.into(),
+                    output: String::new()
+                }
+            );
+        }
+    }
 
     fn call(name: &str, arguments: serde_json::Value) -> ToolCall {
         ToolCall {

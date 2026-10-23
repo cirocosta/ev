@@ -1,6 +1,8 @@
 //! measure the selectable output at its real width before clipping wrapped rows.
 use std::{cell::RefCell, rc::Rc};
 
+use gpui::prelude::FluentBuilder;
+
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Rgba,
@@ -14,6 +16,7 @@ pub(super) struct Section {
 }
 
 pub struct Preview {
+    prose: bool,
     footer: Option<AnyElement>,
     full: bool,
     sections: Vec<Section>,
@@ -37,10 +40,18 @@ pub struct Layout {
 
 pub fn preview(sections: Vec<Section>, footer: impl IntoElement, full: bool) -> Preview {
     Preview {
+        prose: false,
         footer: Some(footer.into_any_element()),
         full,
         sections,
         quiet: false,
+    }
+}
+
+impl Preview {
+    pub(super) fn prose(mut self, prose: bool) -> Self {
+        self.prose = prose;
+        self
     }
 }
 
@@ -122,10 +133,9 @@ impl Element for Preview {
         cx: &mut App,
     ) {
         let mut state = state.borrow_mut();
-        let mut child = div().w_full();
-        if !self.quiet {
-            child = child.bg(crate::theme::code_bg());
-        }
+        let mut child = div()
+            .w_full()
+            .when(!self.prose && !self.quiet, |child| child.bg(crate::theme::code_bg()));
         for section in &state.sections {
             child = child.child(div().id(section.id).text_color(section.color).child(
                 if section.id.ends_with("-label") {

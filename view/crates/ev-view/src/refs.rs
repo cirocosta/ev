@@ -90,7 +90,7 @@ fn tip(run: &ToolCallItem, latest: &ToolCallItem) -> RefTip {
     let output = match tools::body(&latest.call, result) {
         tools::Body::Command { output, .. } | tools::Body::Text(output) => output,
         // a file change's output is its result text.
-        tools::Body::Diff(_) | tools::Body::Mcp { .. } => {
+        tools::Body::Diff(_) | tools::Body::Mcp { .. } | tools::Body::Question { .. } => {
             result.map(|r| r.text.clone()).unwrap_or_default()
         }
     };
