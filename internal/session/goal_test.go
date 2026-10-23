@@ -36,8 +36,8 @@ func (a *auditor) audit(
 	return &event.Verdict{Verdict: next, Reason: "reason " + next}, nil
 }
 
-// awaitGoal waits for a goal event of action and returns the goal as
-// the session holds it after it.
+// awaitGoal folds through the matching event, not the live state: the
+// session may have already completed another turn before we read it.
 func awaitGoal(t *testing.T, s *Session, sub *Subscription, action string) event.GoalState {
 	t.Helper()
 	for {
@@ -45,7 +45,7 @@ func awaitGoal(t *testing.T, s *Session, sub *Subscription, action string) event
 		if e.Goal.Action == action {
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			return *s.state.Goal
+			return *event.FoldGoal(s.events[:e.Seq])
 		}
 	}
 }
