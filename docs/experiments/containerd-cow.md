@@ -124,13 +124,147 @@ the reference sequential comparison. The parallel lane ran after that race
 process exited. Final shared-daemon inventory contained only its pre-existing
 `default` namespace; the separately owned daemon root was removed.
 
-The experiment gate remains open for high-entry-count parallel workloads,
-large real repositories and builds/dependency installs, many active containers,
-active background writers across restart, syscall/I/O failure injection,
+The initial extension left high-entry-count parallel work and real source
+builds to the workload slice below. The experiment gate remains open for many
+active containers, active background writers across restart, syscall/I/O failure injection,
 unclean daemon termination and physical-reclamation latency. The subprocess
 cutpoints establish process-failure windows, not storage-device fault handling
 or a production intent/reconciliation protocol. No session binding, event fold,
 execution policy or automatic collection is implemented by these tests.
+
+## Pinned-source workload extension
+
+The workload slice imports a `git archive` of ev commit
+`8a2f7aed79f064bbd30e207d4547acc10f8ab75f` into the fixture repository. The source
+archive SHA-256 is
+`75478cd4f47303df32754c3d7bbdfa414d5204c79c91b30c8b28904f65b8b0e0`.
+The archive hash identifies the tested bytes; the commit is operator-supplied
+provenance that the commands below reproduce. The fixture has private Git
+administration and the complete history of that imported source snapshot,
+not the upstream repository's full ancestral history.
+
+A private copy of Go 1.27.1 runs inside the dedicated VM. Setup downloads the
+pinned module graph and checks `go mod verify`. Both counterparts share the
+verified module-download cache and use separate compiler caches. Cold compiler
+population, counterpart cache warmup, module download and source import happen
+outside all samples. Timed commands set `GOPROXY=off`, `GOSUMDB=off` and
+`GOTOOLCHAIN=local`; this disables module/toolchain downloads, not arbitrary
+network access from test processes.
+
+The repeated build command is `go build -trimpath -mod=readonly -o <output>
+./cmd/ev`. These are unchanged-source warm builds: they exercise source scanning
+and Go's cache reuse, not repeated cold compilation or edit-triggered linking.
+The test command is `go test -trimpath -mod=readonly -count=1 ./internal/project
+./internal/event`; `-count=1` executes the tests every time. Counterpart order
+alternates by sample. Both build outputs must match byte for byte, both package
+test commands must pass, and the worktrees must remain clean. A staged file,
+further dirty contents and an untracked file then survive COW remount without
+appearing in the private directory counterpart.
+
+The high-entry parallel workload repeats the four-way creation/resume lane with
+10,000 additional tracked files, twenty children and synchronous GC running
+throughout. Its timing includes private-directory materialization and durability
+barriers for that full tree; COW creation writes only per-child Git metadata.
+It does not run four builds concurrently or measure application admission queues.
+
+The authoritative workload run passed with twenty samples per group:
+
+| Phase | Directory median ms | COW median ms | Directory p95 ms | COW p95 ms |
+| --- | --- | --- | --- | --- |
+| Unchanged-source warm build | 130.14 | 131.82 | 146.87 | 193.04 |
+| Forced package tests | 5,402.03 | 5,388.66 | 5,933.82 | 5,592.34 |
+| Four-way creation, 10,000 additional files | 5,419.20 | 66.84 | 6,151.57 | 190.92 |
+
+COW remount/read in the high-entry lane had a 3.25-ms median and 4.01-ms
+observed p95. The collector completed 1,164 synchronous GC cycles while all
+children remained retained. Creation benefits persisted under this bounded
+load; cached builds and package-test times were similar between counterparts.
+The binary outputs matched within the run (39,975,566 bytes). Import-commit
+metadata varies between runs, so this is counterpart equality, not a claim of
+bit-for-bit reproducibility across independently imported fixture histories.
+Compiler caches and binary outputs reside in private test-owned ext4 directories
+outside the workspace trees; the module-download cache is shared. The package
+tests also create ordinary temporary fixtures outside those trees. These are
+read-mostly source/build cases, separate from the large copy-up write workload.
+
+Evidence: [raw workload output](containerd-cow/2026-10-22-workload/raw.log),
+[aggregate JSON](containerd-cow/2026-10-22-workload/summary.json),
+[environment and artifact identity](containerd-cow/2026-10-22-workload/environment.txt),
+[measured source hashes](containerd-cow/2026-10-22-workload/source-sha256.txt), and
+[space after cleanup](containerd-cow/2026-10-22-workload/space-after.txt).
+No race or other benchmark job overlapped this workload run.
+
+The separately labeled incremental lane overwrites one fixed Go source file
+with a distinct unused constant value before every sample. It then runs
+`go build -x -trimpath -mod=readonly -o <output> ./cmd/ev` and requires the
+actual main-package compiler invocation and linker invocation in Go's trace.
+The source edit and proof checks are outside timing; the build subprocess and
+`-x` trace capture are included. Both counterparts receive identical edits and
+alternate order. This is main-package compilation and linking after a trivial
+source edit, not a cold dependency build or a large semantic change. Forced
+package tests run after the incremental samples. The generated source is then
+removed before clean-worktree and retained-state checks.
+
+The source-edit run passed twenty samples per counterpart. Directory builds had
+a 936.09-ms median and 1,026.57-ms observed p95; COW builds had a 942.40-ms
+median and 1,049.44-ms observed p95. All forty samples proved actual main-package
+compilation and linking. Final binaries matched (39,973,838 bytes), and the
+post-build package tests passed for both counterparts. This workload did not
+show a material build-time advantage from COW storage; its measured benefit
+remains avoiding full-tree provisioning.
+
+Evidence: [raw incremental output](containerd-cow/2026-10-22-incremental/raw.log),
+[aggregate JSON](containerd-cow/2026-10-22-incremental/summary.json),
+[environment and artifact identity](containerd-cow/2026-10-22-incremental/environment.txt),
+[measured source hashes](containerd-cow/2026-10-22-incremental/source-sha256.txt), and
+[space after cleanup](containerd-cow/2026-10-22-incremental/space-after.txt).
+The incremental benchmark ran after the warm/high-entry benchmark finished.
+
+A later combined [live race run](containerd-cow/2026-10-22-incremental/race.log)
+passed both source-workload modes with two samples each and the full twenty-child
+high-entry lane. Its [binary metadata](containerd-cow/2026-10-22-incremental/race-environment.txt)
+records the race build. It started after both benchmarks finished. The harness
+is race-instrumented; its invoked compiler and package-test commands keep their
+ordinary build flags. No race timings enter the aggregate performance tables.
+Final containerd inventory contained only the pre-existing `default` namespace.
+Independent review passed after fixing the observed `GOROOT=''` prefix on Go's
+linker trace command; the parser requires the actual tool executable after any
+leading environment assignments.
+
+Build and copy the operator-owned fixtures without installing host tools:
+
+```sh
+source_commit=8a2f7aed79f064bbd30e207d4547acc10f8ab75f
+git archive --format=tar "$source_commit" -o /tmp/ev-cow-source.tar
+tar -C "$(go env GOROOT)" -czf /tmp/ev-cow-go.tar.gz .
+go test -tags cowexperiment -c -o /tmp/project-cow-workload.test ./internal/project
+incus file push /tmp/ev-cow-source.tar /tmp/ev-cow-go.tar.gz \
+  /tmp/project-cow-workload.test scripts/cow-workload.sh ev-sandbox-396/root/
+incus exec ev-sandbox-396 -- sh -c \
+  'mkdir -p /root/cow-build-tools/go; tar -xzf /root/ev-cow-go.tar.gz -C /root/cow-build-tools/go'
+incus exec ev-sandbox-396 -- sh /root/cow-workload.sh \
+  /root/project-cow-workload.test /root/ev-cow-source.tar \
+  /root/cow-build-tools/go/bin/go "$source_commit" /root/cow-workload-evidence
+```
+
+The workload script's default `warm` mode runs the unchanged-source build and
+high-entry parallel tests. Set `EV_COW_WORKLOAD_MODE=incremental` inside the guest
+to select only the source-edit compilation test, with a fresh output directory.
+
+```sh
+incus exec ev-sandbox-396 -- env EV_COW_WORKLOAD_MODE=incremental \
+  sh /root/cow-workload.sh /root/project-cow-workload.test /root/ev-cow-source.tar \
+  /root/cow-build-tools/go/bin/go "$source_commit" /root/cow-incremental-evidence
+```
+
+Both modes default to twenty build samples per counterpart. `EV_COW_SAMPLES`
+changes the build sample count; the parallel lane always uses five batches of
+four. Use a fresh output directory.
+The ordinary experiment script does not require build fixtures; it skips the
+opt-in real-source test when they are absent. Run benchmarks and race checks
+separately, and never use race-instrumented timings for performance claims.
+The workload checks use the existing five-minute storage-lab deadline; network
+and cold compilation setup has its own ten-minute deadline.
 
 ## Run
 

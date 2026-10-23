@@ -1,0 +1,90 @@
+[
+  {
+    "phase": "ev_build/cow/package_tests",
+    "count": 20,
+    "min_ms": 5289.936494,
+    "median_ms": 5388.655677999999,
+    "p95_ms": 5592.340905999999,
+    "max_ms": 6549.433911
+  },
+  {
+    "phase": "ev_build/cow/warm_build",
+    "count": 20,
+    "min_ms": 113.78672399999999,
+    "median_ms": 131.824348,
+    "p95_ms": 193.037694,
+    "max_ms": 212.495837
+  },
+  {
+    "phase": "ev_build/directory/package_tests",
+    "count": 20,
+    "min_ms": 5298.032346,
+    "median_ms": 5402.0320895,
+    "p95_ms": 5933.821991,
+    "max_ms": 6266.764432
+  },
+  {
+    "phase": "ev_build/directory/warm_build",
+    "count": 20,
+    "min_ms": 113.041173,
+    "median_ms": 130.14038299999999,
+    "p95_ms": 146.872222,
+    "max_ms": 155.102265
+  },
+  {
+    "phase": "parallel4/10000/cow_create",
+    "count": 20,
+    "min_ms": 60.997631999999996,
+    "median_ms": 66.838968,
+    "p95_ms": 190.91942799999998,
+    "max_ms": 190.926086
+  },
+  {
+    "phase": "parallel4/10000/cow_create/batch",
+    "count": 5,
+    "min_ms": 61.591161,
+    "median_ms": 66.88397599999999,
+    "p95_ms": null,
+    "max_ms": 190.958565
+  },
+  {
+    "phase": "parallel4/10000/cow_resume",
+    "count": 20,
+    "min_ms": 2.420124,
+    "median_ms": 3.2547029999999997,
+    "p95_ms": 4.012504,
+    "max_ms": 4.043601
+  },
+  {
+    "phase": "parallel4/10000/cow_resume/batch",
+    "count": 5,
+    "min_ms": 2.480838,
+    "median_ms": 3.359336,
+    "p95_ms": null,
+    "max_ms": 4.050184
+  },
+  {
+    "phase": "parallel4/10000/directory_create",
+    "count": 20,
+    "min_ms": 5038.0988609999995,
+    "median_ms": 5419.1993485,
+    "p95_ms": 6151.573727,
+    "max_ms": 6153.151621
+  },
+  {
+    "phase": "parallel4/10000/directory_create/batch",
+    "count": 5,
+    "min_ms": 5122.700025,
+    "median_ms": 5433.083627999999,
+    "p95_ms": null,
+    "max_ms": 6153.252965
+  },
+  {
+    "phase": "parallel4/10000/logical_snapshot_remove",
+    "count": 20,
+    "min_ms": 1.521844,
+    "median_ms": 2.0143269999999998,
+    "p95_ms": 12.689473999999999,
+    "max_ms": 17.852953
+  }
+]
