@@ -98,7 +98,12 @@ func TestAuthIsolationLogoutAndRedaction(t *testing.T) {
 		t.Fatal("custom used built-in auth")
 	}
 	for _, source := range []string{"key", "logged-out", "auto"} {
-		if err := s.SetAuth(providerRevision(t, s), "ai-model-router", source, "secret-saved"); err != nil {
+		if err := s.SetAuth(
+			providerRevision(t, s),
+			"ai-model-router",
+			source,
+			"secret-saved",
+		); err != nil {
 			t.Fatal(err)
 		}
 		key, err := s.Key("ai-model-router")
