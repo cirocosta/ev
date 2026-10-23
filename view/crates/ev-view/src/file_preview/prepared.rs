@@ -58,22 +58,23 @@ impl Prepared {
         }
     }
 
-    pub(super) fn highlights(&self, out: &mut super::syntax::Highlights) {
+    /// transfers worker-owned spans once, immediately before restoring the blocks.
+    pub(super) fn highlights(&mut self, out: &mut super::syntax::Highlights) {
         match self {
             Self::Frontmatter(metadata, spans) => {
                 out.insert(
                     crate::markdown::code_hash(Some("yaml"), &metadata.source),
-                    spans.clone(),
+                    std::mem::take(spans),
                 );
             }
             Self::Code(language, text, spans) => {
                 out.insert(
                     crate::markdown::code_hash(Some(language.as_str()), text),
-                    spans.clone(),
+                    std::mem::take(spans),
                 );
             }
-            Self::List(_, items) => items.iter().flatten().for_each(|b| b.highlights(out)),
-            Self::Quote(blocks) => blocks.iter().for_each(|b| b.highlights(out)),
+            Self::List(_, items) => items.iter_mut().flatten().for_each(|b| b.highlights(out)),
+            Self::Quote(blocks) => blocks.iter_mut().for_each(|b| b.highlights(out)),
             _ => {}
         }
     }
