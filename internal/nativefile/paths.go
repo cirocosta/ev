@@ -44,16 +44,17 @@ func gitPaths(root string) (Paths, bool) {
 	}
 	var paths Paths
 	seen := make(map[string]bool)
-	for _, name := range bytes.Split(out, []byte{0}) {
-		if len(name) == 0 || seen[string(name)] {
+	for raw := range bytes.SplitSeq(out, []byte{0}) {
+		if len(raw) == 0 || seen[string(raw)] {
 			continue
 		}
 		if len(paths.Files) == MaxPaths {
 			paths.Truncated = true
 			break
 		}
-		seen[string(name)] = true
-		paths.Files = append(paths.Files, string(name))
+		name := string(raw)
+		seen[name] = true
+		paths.Files = append(paths.Files, name)
 	}
 	return paths, true
 }
