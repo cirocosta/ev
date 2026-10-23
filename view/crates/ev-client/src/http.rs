@@ -562,7 +562,8 @@ fn read_line(reader: &mut impl BufRead) -> io::Result<String> {
     if n == 0 {
         return Err(invalid("connection closed before the response ended"));
     }
-    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+    line.truncate(line.trim_end_matches(['\r', '\n']).len());
+    Ok(line)
 }
 
 fn read_status(reader: &mut impl BufRead) -> io::Result<u16> {
@@ -1064,3 +1065,7 @@ mod gzip_tests {
 #[cfg(test)]
 #[path = "http_perf.rs"]
 mod workload_perf;
+
+#[cfg(test)]
+#[path = "http_line_tests.rs"]
+mod line_tests;
