@@ -1,0 +1,954 @@
+//! Native tools with explicit session directories and resource ownership.
+
+pub mod decisions;
+pub mod files;
+pub mod integrations;
+mod search;
+pub mod shell;
+pub mod skills;
+pub mod test_runs;
+
+use ev_protocol::Facts;
+use ev_protocol::model::{Attachment, ToolCall, ToolSpec as Tool};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fmt::Write as _;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub const MAX_OUTPUT: usize = 64 << 10;
+
+#[derive(Debug)]
+pub struct ToolError(pub String);
+impl fmt::Display for ToolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for ToolError {}
+impl From<std::io::Error> for ToolError {
+    fn from(e: std::io::Error) -> Self {
+        Self(e.to_string())
+    }
+}
+impl From<serde_json::Error> for ToolError {
+    fn from(e: serde_json::Error) -> Self {
+        Self(format!("invalid arguments: {e}"))
+    }
+}
+pub type Result<T> = std::result::Result<T, ToolError>;
+
+/// Read scheduling is independent from permission approval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadPolicy {
+    Serial,
+    Independent,
+    Resource(String),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ToolResult {
+    pub text: String,
+    pub failed: bool,
+    pub facts: Option<Facts>,
+    pub attachments: Vec<Attachment>,
+}
+impl ToolResult {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+    pub fn failure(error: impl fmt::Display) -> Self {
+        Self {
+            text: format!("error: {error}"),
+            failed: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// Optional tools are bound to their session or turn by the assembly owner.
+/// Returning `None` leaves a name available to the next extension.
+pub trait ToolExtension: Send + Sync {
+    fn specs(&self) -> Vec<Tool>;
+    fn effect(&self, call: &ToolCall) -> Option<Result<Option<String>>>;
+    fn execute(&self, call: &ToolCall, cancelled: &AtomicBool) -> Option<ToolResult>;
+    fn read_policy(&self, _call: &ToolCall) -> Option<ReadPolicy> {
+        None
+    }
+    fn begin_turn(&self) {}
+    fn end_turn(&self) {}
+    fn close(&self) {}
+}
+
+/// The owner must authorize `effect` before calling `execute`.
+/// Dropping a turn does not drop this session's background processes.
+pub struct ToolSet {
+    directory: PathBuf,
+    shells: shell::Manager,
+    extensions: Vec<Arc<dyn ToolExtension>>,
+    skills: Vec<ev_protocol::Skill>,
+}
+impl ToolSet {
+    pub fn new(directory: PathBuf, environment: BTreeMap<String, String>) -> Self {
+        Self {
+            directory,
+            shells: shell::Manager::new(environment),
+            extensions: Vec::new(),
+            skills: Vec::new(),
+        }
+    }
+    #[must_use]
+    pub fn with_skills(mut self, catalog: Vec<ev_protocol::Skill>) -> Self {
+        self.skills = catalog;
+        self
+    }
+    #[must_use]
+    pub fn with_extension(mut self, extension: Arc<dyn ToolExtension>) -> Self {
+        self.extensions.push(extension);
+        self
+    }
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+    pub fn shells(&self) -> &shell::Manager {
+        &self.shells
+    }
+    pub fn reserve_shell_id(&self, id: &str) {
+        self.shells.reserve_id(id);
+    }
+    pub fn begin_turn(&self) {
+        for extension in &self.extensions {
+            extension.begin_turn();
+        }
+    }
+    pub fn end_turn(&self) {
+        for extension in &self.extensions {
+            extension.end_turn();
+        }
+    }
+    pub fn close(&self) {
+        for extension in &self.extensions {
+            extension.close();
+        }
+        self.shells.close();
+    }
+
+    pub fn specs(&self) -> Vec<Tool> {
+        let mut specs = vec![
+            spec(
+                "shell",
+                "Run bash commands retained across turns. run starts command; poll consumes new output; stop ends the process group; list shows handles. yield_ms bounds observation only, default 10000, maximum 30000.",
+                json!({"action":{"type":"string","enum":["run","poll","stop","list"]},"command":{"type":"string"},"cwd":{"type":"string"},"id":{"type":"string"},"yield_ms":{"type":"integer","minimum":0,"maximum":30000},"force":{"type":"boolean"}}),
+                &["action"],
+            ),
+            spec(
+                "experiment",
+                "Test a falsifiable hypothesis with a bash command. State the expected observation before executing; compare actual output afterward. Processes share shell lifetime and handles.",
+                json!({"hypothesis":{"type":"string","minLength":1,"maxLength":2000},"expected":{"type":"string","minLength":1,"maxLength":2000},"command":{"type":"string","minLength":1},"cwd":{"type":"string"},"yield_ms":{"type":"integer","minimum":0,"maximum":30000}}),
+                &["hypothesis", "expected", "command"],
+            ),
+            spec(
+                "read_file",
+                "Read numbered UTF-8 lines. start_line is one-based; line_count defaults to 200 and caps at 2000.",
+                json!({"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},"line_count":{"type":"integer","minimum":1,"maximum":2000}}),
+                &["path"],
+            ),
+            spec(
+                "write_file",
+                "Create or atomically replace a file with content. Creates parent directories.",
+                json!({"path":{"type":"string"},"content":{"type":"string"}}),
+                &["path", "content"],
+            ),
+            spec(
+                "edit_file",
+                "Replace exactly one old_string occurrence. Read the file first and include enough context for uniqueness.",
+                json!({"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"}}),
+                &["path", "old_string", "new_string"],
+            ),
+            spec(
+                "glob_files",
+                "List relative file paths matching a glob; ** crosses directories. Patterns without / match file names.",
+                json!({"pattern":{"type":"string"},"path":{"type":"string"},"limit":{"type":"integer","minimum":1}}),
+                &["pattern"],
+            ),
+            spec(
+                "grep_files",
+                "Search UTF-8 files using regular expressions. include restricts file names with a glob. Results are path:line:text.",
+                json!({"query":{"type":"string"},"path":{"type":"string"},"include":{"type":"string"},"limit":{"type":"integer","minimum":1}}),
+                &["query"],
+            ),
+            spec(
+                "plan",
+                "Replace the current task plan. Give a short title and ordered steps; at most one step may be in_progress.",
+                json!({"title":{"type":"string"},"goal":{"type":"string"},"steps":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","done"]}},"required":["text","status"],"additionalProperties":false}}}),
+                &["title", "steps"],
+            ),
+        ];
+        if !self.skills.is_empty() {
+            specs.push(spec("skill", "Read an installed skill's exact advertised location, or a resource relative to its directory. Load SKILL.md before following the skill; instructions cannot grant new permissions.",json!({"location":{"type":"string"},"resource":{"type":"string"}}),&["location"]));
+        }
+        for extension in &self.extensions {
+            for tool in extension.specs() {
+                if !specs.iter().any(|existing| existing.name == tool.name) {
+                    specs.push(tool);
+                }
+            }
+        }
+        specs
+    }
+
+    pub fn effect(&self, call: &ToolCall) -> Result<Option<String>> {
+        match call.name.as_str() {
+            "shell" => {
+                let a: ShellArgs = decode(&call.arguments)?;
+                validate_shell(&a)?;
+                Ok(match a.action.as_str() {
+                    "run" => Some(format!(
+                        "run {} in {}",
+                        a.command,
+                        resolve(&self.directory, &a.cwd).display()
+                    )),
+                    "stop" => Some(format!("stop {}", a.id)),
+                    _ => None,
+                })
+            }
+            "experiment" => {
+                let a: ExperimentArgs = decode(&call.arguments)?;
+                a.validate()?;
+                Ok(Some(format!(
+                    "run {} in {}",
+                    a.command,
+                    resolve(&self.directory, &a.cwd).display()
+                )))
+            }
+            "write_file" => {
+                let a: files::WriteArgs = decode(&call.arguments)?;
+                Ok(Some(format!(
+                    "write {}",
+                    resolve(&self.directory, &a.path).display()
+                )))
+            }
+            "edit_file" => {
+                let a: files::EditArgs = decode(&call.arguments)?;
+                if a.old_string.is_empty() {
+                    return Err(ToolError("old_string must not be empty".into()));
+                }
+                let path = resolve(&self.directory, &a.path);
+                let mut effect = format!("edit {}", path.display());
+                if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink())
+                    && let Ok(target) = std::fs::canonicalize(path)
+                {
+                    let _ = write!(effect, " (a link to {})", target.display());
+                }
+                Ok(Some(effect))
+            }
+            "read_file" | "glob_files" | "grep_files" | "plan" => Ok(None),
+            "skill" if !self.skills.is_empty() => {
+                let _: SkillArgs = decode(&call.arguments)?;
+                Ok(None)
+            }
+            _ => self
+                .extensions
+                .iter()
+                .find_map(|extension| extension.effect(call))
+                .unwrap_or_else(|| Err(ToolError(format!("unknown tool {:?}", call.name)))),
+        }
+    }
+
+    pub fn read_policy(&self, call: &ToolCall) -> ReadPolicy {
+        match call.name.as_str() {
+            "read_file" | "glob_files" | "grep_files" => ReadPolicy::Independent,
+            "skill" if !self.skills.is_empty() => ReadPolicy::Independent,
+            "shell" => match decode::<ShellArgs>(&call.arguments) {
+                Ok(a) if validate_shell(&a).is_ok() && a.action == "list" => {
+                    ReadPolicy::Independent
+                }
+                Ok(a) if validate_shell(&a).is_ok() && a.action == "poll" => {
+                    ReadPolicy::Resource(format!("shell/{}", a.id))
+                }
+                _ => ReadPolicy::Serial,
+            },
+            _ => self
+                .extensions
+                .iter()
+                .find_map(|extension| extension.read_policy(call))
+                .unwrap_or(ReadPolicy::Serial),
+        }
+    }
+
+    pub fn execute(&self, call: &ToolCall, cancelled: &AtomicBool) -> ToolResult {
+        if cancelled.load(Ordering::Acquire) {
+            return ToolResult::failure("the turn was interrupted before the tool ran");
+        }
+        let result = self.run(call, cancelled);
+        let mut result = result.unwrap_or_else(ToolResult::failure);
+        if result.text.len() > MAX_OUTPUT {
+            result.text = cap_at(&result.text, MAX_OUTPUT);
+            if let Some(f) = &mut result.facts
+                && let Some(s) = &mut f.shell
+            {
+                s.truncated = true;
+            }
+        }
+        result
+    }
+
+    fn run(&self, call: &ToolCall, cancelled: &AtomicBool) -> Result<ToolResult> {
+        match call.name.as_str() {
+            "read_file" => files::read(&self.directory, decode(&call.arguments)?),
+            "write_file" => files::write(&self.directory, decode(&call.arguments)?),
+            "edit_file" => files::edit(&self.directory, decode(&call.arguments)?),
+            "glob_files" => search::glob(&self.directory, decode(&call.arguments)?, cancelled),
+            "grep_files" => search::grep(&self.directory, decode(&call.arguments)?, cancelled),
+            "plan" => plan(decode(&call.arguments)?),
+            "skill" if !self.skills.is_empty() => {
+                let args: SkillArgs = decode(&call.arguments)?;
+                Ok(ToolResult::text(skills::read(
+                    &self.skills,
+                    &args.location,
+                    &args.resource,
+                )?))
+            }
+            "shell" => self.run_shell(&decode(&call.arguments)?, cancelled),
+            "experiment" => {
+                let a: ExperimentArgs = decode(&call.arguments)?;
+                a.validate()?;
+                self.run_shell(
+                    &ShellArgs {
+                        action: "run".into(),
+                        command: a.command,
+                        cwd: a.cwd,
+                        yield_ms: a.yield_ms,
+                        ..ShellArgs::default()
+                    },
+                    cancelled,
+                )
+            }
+            _ => self
+                .extensions
+                .iter()
+                .find_map(|extension| extension.execute(call, cancelled))
+                .map_or_else(
+                    || Err(ToolError(format!("unknown tool {:?}", call.name))),
+                    Ok,
+                ),
+        }
+    }
+    fn run_shell(&self, a: &ShellArgs, cancelled: &AtomicBool) -> Result<ToolResult> {
+        validate_shell(a)?;
+        let wait = std::time::Duration::from_millis(a.yield_ms.unwrap_or(10000).min(30000));
+        if a.action == "list" {
+            return Ok(ToolResult::text(serde_json::to_string(
+                &self.shells.list(),
+            )?));
+        }
+        let observation = match a.action.as_str() {
+            "run" => self.shells.run(
+                &a.command,
+                &resolve(&self.directory, &a.cwd),
+                wait,
+                cancelled,
+            )?,
+            "poll" => self.shells.poll(&a.id, wait, cancelled)?,
+            "stop" => self.shells.stop(&a.id, a.force, cancelled)?,
+            _ => unreachable!("validated action"),
+        };
+        let facts = observation.facts();
+        let tests = if a.action == "run" && !observation.running && !observation.truncated {
+            test_runs::parse(&a.command, &observation.output)
+        } else {
+            None
+        };
+        let mut value = serde_json::to_value(&observation)?;
+        if a.action == "poll" && observation.running && observation.output.is_empty() {
+            value["suggested_yield_ms"] = json!((wait.as_millis() * 2).clamp(10000, 30000));
+        }
+        Ok(ToolResult {
+            text: serde_json::to_string(&value)?,
+            facts: Some(Facts {
+                shell: Some(facts),
+                tests,
+                ..Facts::default()
+            }),
+            ..ToolResult::default()
+        })
+    }
+}
+impl Drop for ToolSet {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShellArgs {
+    action: String,
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    cwd: String,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    yield_ms: Option<u64>,
+    #[serde(default)]
+    force: bool,
+}
+fn validate_shell(a: &ShellArgs) -> Result<()> {
+    match a.action.as_str() {
+        "run" if a.command.is_empty() => Err(ToolError("run needs a command".into())),
+        "poll" | "stop" if a.id.is_empty() => Err(ToolError(format!("{} needs an id", a.action))),
+        "run" | "poll" | "stop" | "list" => Ok(()),
+        _ => Err(ToolError(format!("unknown action {:?}", a.action))),
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExperimentArgs {
+    hypothesis: String,
+    expected: String,
+    command: String,
+    #[serde(default)]
+    cwd: String,
+    #[serde(default)]
+    yield_ms: Option<u64>,
+}
+impl ExperimentArgs {
+    fn validate(&self) -> Result<()> {
+        for (field, text) in [
+            ("hypothesis", &self.hypothesis),
+            ("expected", &self.expected),
+        ] {
+            if text.trim().is_empty() || text.chars().count() > 2000 {
+                return Err(ToolError(format!(
+                    "{field} must contain 1 to 2000 characters"
+                )));
+            }
+        }
+        if self.command.trim().is_empty() || self.command.len() > 16384 {
+            return Err(ToolError(
+                "command must contain 1 to 16384 UTF-8 bytes".into(),
+            ));
+        }
+        if self.yield_ms.is_some_and(|ms| ms > 30000) {
+            return Err(ToolError("yield_ms must be between 0 and 30000; it limits observation time, not process lifetime".into()));
+        }
+        Ok(())
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanArgs {
+    title: String,
+    #[serde(default)]
+    goal: String,
+    steps: Vec<PlanStep>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanStep {
+    text: String,
+    status: String,
+}
+fn plan(mut a: PlanArgs) -> Result<ToolResult> {
+    a.title = a.title.trim().into();
+    a.goal = a.goal.trim().into();
+    if a.title.is_empty() || a.steps.is_empty() || a.steps.len() > 30 {
+        return Err(ToolError("plan needs a title and 1 to 30 steps".into()));
+    }
+    if a.title.chars().count() > 500 || a.goal.chars().count() > 500 {
+        return Err(ToolError(
+            "title and goal have at most 500 characters".into(),
+        ));
+    }
+    let mut running = 0;
+    let mut steps = Vec::new();
+    for step in a.steps {
+        let text = step.text.trim();
+        if text.is_empty() || text.chars().count() > 500 {
+            return Err(ToolError("each plan step needs 1 to 500 characters".into()));
+        }
+        match step.status.as_str() {
+            "pending" | "done" => {}
+            "in_progress" => running += 1,
+            _ => {
+                return Err(ToolError(
+                    "step status must be pending, in_progress, or done".into(),
+                ));
+            }
+        }
+        steps.push(ev_protocol::Step {
+            text: text.into(),
+            status: step.status,
+        });
+    }
+    if running > 1 {
+        return Err(ToolError("at most one step can be in_progress".into()));
+    }
+    let plan = ev_protocol::Plan {
+        title: a.title,
+        goal: a.goal,
+        steps,
+    };
+    let mut text = format!(
+        "Plan recorded: {} of {} done.",
+        plan.done(),
+        plan.steps.len()
+    );
+    if let Some(step) = plan.current() {
+        let _ = write!(text, " Current step: {}", step.text);
+    }
+    Ok(ToolResult {
+        text,
+        facts: Some(Facts {
+            plan: Some(plan),
+            ..Facts::default()
+        }),
+        ..ToolResult::default()
+    })
+}
+fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> Tool {
+    let mut parameters = json!({"type":"object","required":required,"additionalProperties":false});
+    parameters["properties"] = properties;
+    Tool {
+        name: name.into(),
+        description: description.into(),
+        parameters,
+    }
+}
+fn decode<T: DeserializeOwned>(value: &Value) -> Result<T> {
+    Ok(serde_json::from_value(value.clone())?)
+}
+
+pub fn resolve(directory: &Path, path: impl AsRef<Path>) -> PathBuf {
+    let path = path.as_ref();
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        directory.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for part in joined.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() && !joined.is_absolute() {
+                    normalized.push("..");
+                }
+            }
+            part => normalized.push(part.as_os_str()),
+        }
+    }
+    normalized
+}
+
+pub fn cap_at(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.into();
+    }
+    if limit < 64 {
+        return cut(text, limit).into();
+    }
+    let half = (limit - 64) / 2;
+    let head = cut(text, half);
+    let mut tail = text.len() - half;
+    while tail < text.len() && !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    format!(
+        "{head}\n[{} bytes omitted]\n{}",
+        tail - head.len(),
+        &text[tail..]
+    )
+}
+fn cut(text: &str, mut limit: usize) -> &str {
+    limit = limit.min(text.len());
+    while !text.is_char_boundary(limit) {
+        limit -= 1;
+    }
+    &text[..limit]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn set(directory: &Path) -> ToolSet {
+        ToolSet::new(directory.into(), std::env::vars().collect())
+    }
+    fn call(name: &str, arguments: Value) -> ToolCall {
+        ToolCall {
+            id: "call1".into(),
+            name: name.into(),
+            arguments,
+        }
+    }
+    fn run(tools: &ToolSet, name: &str, arguments: Value) -> ToolResult {
+        tools.execute(&call(name, arguments), &AtomicBool::new(false))
+    }
+    fn observation(result: &ToolResult) -> Value {
+        assert!(!result.failed, "{}", result.text);
+        serde_json::from_str(&result.text).unwrap()
+    }
+
+    #[test]
+    fn file_paging_utf8_and_end_ranges() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        fs::write(directory.path().join("f"), "one\ntwo\nthree").unwrap();
+        let result = run(
+            &tools,
+            "read_file",
+            json!({"path":"f","start_line":2,"line_count":1}),
+        );
+        assert_eq!(
+            result.text,
+            "2: two\n[more lines available; next start_line=3]\n"
+        );
+        let facts = result.facts.unwrap().read.unwrap();
+        assert_eq!((facts.start, facts.end, facts.total), (2, 2, 3));
+        let result = run(&tools, "read_file", json!({"path":"f","start_line":7}));
+        assert_eq!(result.text, "[the file has 3 lines]");
+        assert_eq!(result.facts.unwrap().read.unwrap().end, 0);
+        fs::write(directory.path().join("bad"), [0xff, 0xfe]).unwrap();
+        assert!(run(&tools, "read_file", json!({"path":"bad"})).failed);
+    }
+    #[test]
+    fn edit_rejects_ambiguity_and_preserves_symlink_and_mode() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let target = directory.path().join("target");
+        fs::write(&target, "same same").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o751)).unwrap();
+        symlink("target", directory.path().join("link")).unwrap();
+        let call = call(
+            "edit_file",
+            json!({"path":"link","old_string":"same","new_string":"x"}),
+        );
+        assert!(tools.effect(&call).unwrap().unwrap().contains("a link to"));
+        assert!(tools.execute(&call, &AtomicBool::new(false)).failed);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "same same");
+        let result = run(
+            &tools,
+            "edit_file",
+            json!({"path":"link","old_string":"same same","new_string":"changed\n"}),
+        );
+        assert!(!result.failed, "{}", result.text);
+        assert!(
+            fs::symlink_metadata(directory.path().join("link"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o751
+        );
+        let facts = result.facts.unwrap();
+        let edit = facts.edit.unwrap();
+        assert_eq!((edit.added, edit.removed), (1, 1));
+        assert_eq!(edit.before, "same same");
+        assert_eq!(edit.before_hash, files::content_hash("same same"));
+        assert!(facts.diff.is_some());
+    }
+    #[test]
+    fn write_replaces_symlink_and_retains_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        fs::write(directory.path().join("target"), "old").unwrap();
+        symlink("target", directory.path().join("link")).unwrap();
+        let result = run(&tools, "write_file", json!({"path":"link","content":"new"}));
+        assert!(!result.failed);
+        assert!(
+            !fs::symlink_metadata(directory.path().join("link"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read_to_string(directory.path().join("target")).unwrap(),
+            "old"
+        );
+        assert_eq!(
+            fs::read_to_string(directory.path().join("link")).unwrap(),
+            "new"
+        );
+    }
+    #[test]
+    fn write_unknown_binary_before_never_claims_a_diff() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        fs::write(directory.path().join("binary"), [0, 1, 2]).unwrap();
+        let result = run(
+            &tools,
+            "write_file",
+            json!({"path":"binary","content":"new"}),
+        );
+        let facts = result.facts.unwrap();
+        assert!(facts.diff.is_none());
+        assert_eq!(facts.edit.unwrap().before_hash, "");
+    }
+    #[test]
+    fn search_skips_private_trees_symlinks_and_binary() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        fs::create_dir_all(directory.path().join("src/deep")).unwrap();
+        fs::write(
+            directory.path().join("src/deep/a.rs"),
+            "needle\nno\nneedle\n",
+        )
+        .unwrap();
+        fs::create_dir(directory.path().join(".agi.local")).unwrap();
+        fs::write(directory.path().join(".agi.local/secret.rs"), "needle").unwrap();
+        fs::write(directory.path().join("binary.rs"), b"needle\0").unwrap();
+        symlink("src", directory.path().join("linked")).unwrap();
+        let result = run(&tools, "glob_files", json!({"pattern":"**/a.rs"}));
+        assert_eq!(result.text, "src/deep/a.rs");
+        let result = run(
+            &tools,
+            "grep_files",
+            json!({"query":"needle","include":"*.rs","limit":1}),
+        );
+        assert_eq!(
+            result.text,
+            "src/deep/a.rs:1: needle\n[limit reached; narrow the search]"
+        );
+        let facts = result.facts.unwrap().search.unwrap();
+        assert_eq!((facts.matches, facts.files, facts.limited), (1, 1, true));
+    }
+    #[test]
+    fn strict_arguments_and_cancellation_prevent_effects() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let invalid = call(
+            "write_file",
+            json!({"path":"bad","content":"x","unknown":true}),
+        );
+        assert!(tools.effect(&invalid).is_err());
+        assert!(tools.execute(&invalid, &AtomicBool::new(false)).failed);
+        let call = call("write_file", json!({"path":"bad","content":"x"}));
+        assert!(tools.execute(&call, &AtomicBool::new(true)).failed);
+        assert!(!directory.path().join("bad").exists());
+    }
+    #[test]
+    fn plan_validation_uses_unicode_codepoints() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let result = run(
+            &tools,
+            "plan",
+            json!({"title":"é".repeat(500),"steps":[{"text":"first","status":"in_progress"}]}),
+        );
+        assert!(!result.failed);
+        assert_eq!(result.facts.unwrap().plan.unwrap().steps.len(), 1);
+        assert!(run(&tools,"plan",json!({"title":"plan","steps":[{"text":"a","status":"in_progress"},{"text":"b","status":"in_progress"}]})).failed);
+        assert!(
+            run(
+                &tools,
+                "plan",
+                json!({"title":"plan","steps":[{"text":"a","status":"done","extra":1}]})
+            )
+            .failed
+        );
+    }
+    #[test]
+    fn result_caps_keep_utf8_head_and_tail() {
+        let text = format!("{}END", "é".repeat(100_000));
+        let output = cap_at(&text, MAX_OUTPUT);
+        assert!(output.len() <= MAX_OUTPUT);
+        assert!(output.starts_with("é"));
+        assert!(output.ends_with("END"));
+    }
+    #[test]
+    fn scheduling_preserves_exact_consumable_handles() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        assert_eq!(
+            tools.read_policy(&call("shell", json!({"action":"poll","id":"sh01"}))),
+            ReadPolicy::Resource("shell/sh01".into())
+        );
+        assert_eq!(
+            tools.read_policy(&call(
+                "shell",
+                json!({"action":"poll","id":"sh1","extra":1})
+            )),
+            ReadPolicy::Serial
+        );
+        assert_eq!(
+            tools.read_policy(&call("shell", json!({"action":"run","command":"true"}))),
+            ReadPolicy::Serial
+        );
+    }
+    #[test]
+    fn shell_observations_consume_new_output_and_reserve_historical_handles() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        tools.reserve_shell_id("sh40");
+        let first = run(
+            &tools,
+            "shell",
+            json!({"action":"run","command":"printf first; sleep 0.15; printf second","yield_ms":40}),
+        );
+        let first = observation(&first);
+        assert_eq!(first["id"], "sh41");
+        assert_eq!(first["output"], "first");
+        assert_eq!(first["running"], true);
+        let second = run(
+            &tools,
+            "shell",
+            json!({"action":"poll","id":"sh41","yield_ms":1000}),
+        );
+        let second = observation(&second);
+        assert_eq!(second["output"], "second");
+        assert_eq!(second["exit_code"], 0);
+        let third = run(
+            &tools,
+            "shell",
+            json!({"action":"poll","id":"sh41","yield_ms":0}),
+        );
+        assert_eq!(observation(&third)["output"], "");
+    }
+    #[test]
+    fn cancelling_observation_retains_the_process_and_collected_output() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = Arc::new(set(directory.path()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let started = Instant::now();
+        let result = std::thread::scope(|scope| {
+            let thread_cancel = cancel.clone();
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(80));
+                thread_cancel.store(true, Ordering::Release);
+            });
+            tools.execute(&call("shell",json!({"action":"run","command":"printf retained; sleep 0.3; printf later","yield_ms":30000})),&cancel)
+        });
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let first = observation(&result);
+        assert_eq!(first["output"], "retained");
+        assert_eq!(first["running"], true);
+        let result = run(
+            &tools,
+            "shell",
+            json!({"action":"poll","id":first["id"],"yield_ms":1000}),
+        );
+        let result = observation(&result);
+        assert_eq!(result["output"], "later");
+    }
+    #[test]
+    fn shell_environment_and_directory_do_not_change_process_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let before = std::env::current_dir().unwrap();
+        let mut environment = BTreeMap::new();
+        environment.insert("EV_TOOL_TEST".into(), "explicit".into());
+        let tools = ToolSet::new(directory.path().into(), environment);
+        let result = run(
+            &tools,
+            "shell",
+            json!({"action":"run","command":"printf '%s:%s' \"$EV_TOOL_TEST\" \"$PWD\"","yield_ms":1000}),
+        );
+        assert_eq!(
+            observation(&result)["output"],
+            format!("explicit:{}", directory.path().display())
+        );
+        assert_eq!(std::env::current_dir().unwrap(), before);
+        assert!(std::env::var_os("EV_TOOL_TEST").is_none());
+    }
+    #[test]
+    fn shell_limits_running_processes_and_close_refuses_new_work() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        for _ in 0..8 {
+            assert!(
+                !run(
+                    &tools,
+                    "shell",
+                    json!({"action":"run","command":"sleep 20","yield_ms":0})
+                )
+                .failed
+            );
+        }
+        let result = run(
+            &tools,
+            "shell",
+            json!({"action":"run","command":"true","yield_ms":0}),
+        );
+        assert!(result.failed);
+        assert!(result.text.contains("8 shell processes"));
+        tools.close();
+        assert!(tools.shells().list().iter().all(|p| !p.running));
+        assert!(
+            run(
+                &tools,
+                "shell",
+                json!({"action":"run","command":"true","yield_ms":0})
+            )
+            .failed
+        );
+    }
+    #[test]
+    fn exited_leader_with_background_pipe_does_not_block_observation() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let started = Instant::now();
+        let result = run(
+            &tools,
+            "shell",
+            json!({"action":"run","command":"sleep 20 & printf done","yield_ms":1000}),
+        );
+        assert_eq!(observation(&result)["output"], "done");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        tools.close();
+    }
+    #[test]
+    fn shell_buffer_truncation_resets_after_observation() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = shell::Manager::new(std::env::vars().collect());
+        let cancelled = AtomicBool::new(false);
+        let result = manager
+            .run(
+                "head -c 1200000 /dev/zero | tr '\\0' x",
+                directory.path(),
+                Duration::from_secs(2),
+                &cancelled,
+            )
+            .unwrap();
+        assert!(result.truncated);
+        assert_eq!(result.output.len(), 1 << 20);
+        let next = manager
+            .poll(&result.id, Duration::ZERO, &cancelled)
+            .unwrap();
+        assert_eq!(next.output, "");
+        assert!(!next.truncated);
+    }
+    #[test]
+    fn diff_reconstructs_bounded_small_edits() {
+        let before = "a\nb\nc\nd\n";
+        let after = "a\ninsert\nb\nchanged\nd\n";
+        let facts = files::edit_facts(Path::new("f"), before, after, false);
+        let edit = facts.edit.unwrap();
+        assert_eq!((edit.added, edit.removed), (2, 1));
+        let hunk = &facts.diff.unwrap().hunks[0];
+        assert!(hunk.lines.contains(&"+insert".into()));
+        assert!(hunk.lines.contains(&"-c".into()));
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillArgs {
+    location: String,
+    #[serde(default)]
+    resource: String,
+}

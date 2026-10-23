@@ -1,0 +1,26 @@
+[package]
+name = "ev-tools"
+version = "0.1.0"
+description = "Session-owned native tools and background processes"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ev-protocol.workspace = true
+ev-browser = { path = "../ev-browser" }
+ev-computer = { path = "../ev-computer" }
+ev-mcp = { path = "../ev-mcp" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+chrono.workspace = true
+regex = "1"
+cap-std = "3"
+serde_yaml = "0.9"
+nix = { version = "0.30", features = ["signal", "process", "poll", "fs"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

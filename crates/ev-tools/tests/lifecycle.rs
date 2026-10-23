@@ -1,0 +1,165 @@
+use ev_protocol::model::ToolCall;
+use ev_tools::{Result, ToolExtension, ToolResult, ToolSet};
+use serde_json::{Value, json};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+use std::time::{Duration, Instant};
+
+fn call(name: &str, arguments: Value) -> ToolCall {
+    ToolCall {
+        id: "test".into(),
+        name: name.into(),
+        arguments,
+    }
+}
+fn tools(path: &std::path::Path) -> ToolSet {
+    ToolSet::new(path.into(), std::env::vars().collect())
+}
+#[test]
+fn missing_path_hints_sample_names_without_contents_and_bound_ancestors() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    let cancelled = AtomicBool::new(false);
+    std::fs::write(directory.path().join("near\n\"by"), "SECRET CONTENT").unwrap();
+    let result = tools.execute(
+        &call("read_file", json!({"path":"missing/parents/file"})),
+        &cancelled,
+    );
+    assert!(result.failed);
+    assert!(result.text.contains("discovery hint:"));
+    assert!(result.text.contains("near\\n\\\"by"));
+    assert!(!result.text.contains("SECRET CONTENT"));
+    assert!(
+        result.text.split("discovery hint:").nth(1).unwrap().len() + "discovery hint:".len()
+            <= 1024
+    );
+    let result = tools.execute(
+        &call("read_file", json!({"path":"absent/".repeat(7)+"file"})),
+        &cancelled,
+    );
+    assert!(result.failed);
+    assert!(!result.text.contains("discovery hint:"));
+}
+#[test]
+fn non_utf8_shell_facts_count_original_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    let result = tools.execute(
+        &call(
+            "shell",
+            json!({"action":"run","command":"printf '\\377'","yield_ms":1000}),
+        ),
+        &AtomicBool::new(false),
+    );
+    assert!(!result.failed, "{}", result.text);
+    assert_eq!(result.facts.unwrap().shell.unwrap().output_bytes, 1);
+}
+#[test]
+fn stop_retains_final_process_output() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    let cancelled = AtomicBool::new(false);
+    let result=tools.execute(&call("shell",json!({"action":"run","command":"trap 'printf final; exit 0' TERM; printf ready; while :; do sleep 0.02; done","yield_ms":40})),&cancelled);
+    assert!(!result.failed);
+    let observation: Value = serde_json::from_str(&result.text).unwrap();
+    let result = tools.execute(
+        &call("shell", json!({"action":"stop","id":observation["id"]})),
+        &cancelled,
+    );
+    assert!(!result.failed, "{}", result.text);
+    let observation: Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(observation["running"], false);
+    assert!(observation["output"].as_str().unwrap().contains("final"));
+}
+#[test]
+#[cfg(target_os = "linux")]
+fn escaped_descendant_pipe_does_not_block_owner_close() {
+    let directory = tempfile::tempdir().unwrap();
+    let tools = tools(directory.path());
+    let result=tools.execute(&call("shell",json!({"action":"run","command":"setsid sleep 20 & printf '%s' \"$!\"","yield_ms":1000})),&AtomicBool::new(false));
+    assert!(!result.failed, "{}", result.text);
+    let observation: Value = serde_json::from_str(&result.text).unwrap();
+    let pid = observation["output"]
+        .as_str()
+        .unwrap()
+        .parse::<i32>()
+        .unwrap();
+    let start = Instant::now();
+    tools.close();
+    let elapsed = start.elapsed();
+    let _ = nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid),
+        nix::sys::signal::Signal::SIGKILL,
+    );
+    assert!(elapsed < Duration::from_secs(2), "close took {elapsed:?}");
+}
+struct Extension {
+    begun: AtomicUsize,
+    ended: AtomicUsize,
+    calls: Mutex<Vec<String>>,
+}
+impl ToolExtension for Extension {
+    fn specs(&self) -> Vec<ev_protocol::model::ToolSpec> {
+        vec![ev_protocol::model::ToolSpec {
+            name: "custom".into(),
+            description: "fixture".into(),
+            parameters: json!({"type":"object"}),
+        }]
+    }
+    fn effect(&self, call: &ToolCall) -> Option<Result<Option<String>>> {
+        (call.name == "custom").then(|| Ok(Some("fixture effect".into())))
+    }
+    fn execute(&self, call: &ToolCall, _: &AtomicBool) -> Option<ToolResult> {
+        (call.name == "custom").then(|| {
+            self.calls.lock().unwrap().push(call.id.clone());
+            ToolResult::text("done")
+        })
+    }
+    fn begin_turn(&self) {
+        self.begun.fetch_add(1, Ordering::Relaxed);
+    }
+    fn end_turn(&self) {
+        self.ended.fetch_add(1, Ordering::Relaxed);
+    }
+}
+#[test]
+fn extensions_obey_cancellation_and_turn_lifecycle() {
+    let directory = tempfile::tempdir().unwrap();
+    let extension = Arc::new(Extension {
+        begun: AtomicUsize::new(0),
+        ended: AtomicUsize::new(0),
+        calls: Mutex::new(vec![]),
+    });
+    let tools = tools(directory.path()).with_extension(extension.clone());
+    let call = call("custom", json!({}));
+    tools.begin_turn();
+    assert_eq!(tools.effect(&call).unwrap(), Some("fixture effect".into()));
+    assert!(tools.execute(&call, &AtomicBool::new(true)).failed);
+    assert_eq!(extension.calls.lock().unwrap().len(), 0);
+    assert_eq!(tools.execute(&call, &AtomicBool::new(false)).text, "done");
+    tools.end_turn();
+    assert_eq!(extension.begun.load(Ordering::Relaxed), 1);
+    assert_eq!(extension.ended.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn native_file_reads_reject_fifo_without_blocking_and_reject_oversized_descriptors() {
+    let directory = tempfile::tempdir().unwrap();
+    let fifo = directory.path().join("fifo");
+    nix::unistd::mkfifo(
+        &fifo,
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+    )
+    .unwrap();
+    let started = Instant::now();
+    assert!(ev_tools::files::read_text(&fifo).is_err());
+    assert!(started.elapsed() < Duration::from_secs(1));
+    let oversized = directory.path().join("oversized");
+    std::fs::File::create(&oversized)
+        .unwrap()
+        .set_len((16 << 20) + 1)
+        .unwrap();
+    assert!(ev_tools::files::read_text(&oversized).is_err());
+}
