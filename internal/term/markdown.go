@@ -107,6 +107,9 @@ func Unmark(text string, marks []event.Mark) string {
 		b.WriteString(text[m.Text[0]:m.Text[1]])
 		at = end
 	}
+	if at == 0 {
+		return text
+	}
 	b.WriteString(text[at:])
 	return b.String()
 }
