@@ -46,7 +46,14 @@ impl Patch {
         let mut end = start;
         let mut removed = 0;
         let mut inserted = 0;
-        let mut replacement = String::new();
+        let last = self.edits.last().unwrap();
+        let mut capacity = last.at + last.removed.len() - start;
+        if !undo {
+            let removed: usize = self.edits.iter().map(|edit| edit.removed.len()).sum();
+            let inserted: usize = self.edits.iter().map(|edit| edit.inserted.len()).sum();
+            capacity = capacity - removed + inserted;
+        }
+        let mut replacement = String::with_capacity(capacity);
         for edit in &self.edits {
             let at = if undo {
                 edit.at - removed + inserted
