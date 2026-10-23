@@ -29,11 +29,11 @@ func TestMachinesPrintsHostFacts(t *testing.T) {
 	if err := printMachines(&out, machines); err != nil {
 		t.Fatal(err)
 	}
-	want := `MACHINE  OS     CPUS  LOAD  FREE   RUNNING  EV
-mac      macOS  8     2.3   -      0        yes
-phone    iOS    -     -     -      -        -
-tokyo    linux  -     -     -      -        offline
-xps      linux  16    0.4   13.5G  2        yes
+	want := `MACHINE  OS     CPUS  LOAD  FREE   RUNNING  EV       BUILD
+mac      macOS  8     2.3   -      0        yes      unknown
+phone    iOS    -     -     -      -        -        unknown
+tokyo    linux  -     -     -      -        offline  unknown
+xps      linux  16    0.4   13.5G  2        yes      unknown
 `
 	if out.String() != want {
 		t.Fatalf("output:\n%s\nwant:\n%s", out.String(), want)
