@@ -56,7 +56,8 @@ tools, or send instructions to the working agent.
 
 Configure **Settings > Defaults > Background** on the executing machine.
 The initial assignment is Codex with `gpt-6-luna`, enabled, with a budget of
-60 model calls per hour. Memory consolidation shares these settings.
+120 model calls per hour. Memory consolidation shares these settings.
+Existing explicitly configured budgets are unchanged.
 External CLI providers cannot run the tool-free background role.
 
 `EV_ROUTINE_MODEL` overrides the Background model. `EV_ROUTINES=off` disables

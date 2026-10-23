@@ -42,6 +42,20 @@ func saveServices(t *testing.T, s *providerconfig.Store, edit func(*providerconf
 	}
 }
 
+func TestServiceSeedDefaultBackgroundBudget(t *testing.T) {
+	_, s := serviceApp(t)
+	got, err := s.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Defaults.Background.Budget != 120 {
+		t.Fatalf("background budget = %d, want 120", got.Defaults.Background.Budget)
+	}
+	if got.Defaults.Decisions.Budget != 20 {
+		t.Fatalf("decisions budget = %d, want 20", got.Defaults.Decisions.Budget)
+	}
+}
+
 func TestServiceSeedPreservesLegacyDefaults(t *testing.T) {
 	a, _ := serviceApp(t)
 	if err := os.WriteFile(
@@ -61,6 +75,7 @@ func TestServiceSeedPreservesLegacyDefaults(t *testing.T) {
 	}
 	if got.Defaults.Work.Connection != "openrouter" || got.Defaults.Work.Model != "mine" ||
 		got.Defaults.Background.Model != "cheap" || got.Defaults.Background.Connection != "openrouter" ||
+		got.Defaults.Background.Budget != 7 ||
 		got.Defaults.Decisions.Budget != 3 ||
 		!got.Defaults.Decisions.Enabled {
 		t.Fatalf("seed = %+v", got.Defaults)
