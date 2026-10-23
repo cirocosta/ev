@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::SessionView;
-use crate::{cards, selection, theme};
+use crate::{selection, theme};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
@@ -242,7 +242,8 @@ impl SessionView {
     }
 
     fn prompt_tabs(inspector: &Inspector, view: &Entity<Self>) -> AnyElement {
-        let mut tabs = div().flex().items_center().gap_2();
+        // let GPUI focus controls on mouse-down; the panel contains propagation.
+        let mut tabs = div().flex().flex_wrap().items_center().gap_2();
         for (index, (page, label)) in [
             (Page::Instructions, "Instructions"),
             (Page::Sources, "Sources"),
@@ -253,8 +254,12 @@ impl SessionView {
         {
             let owner = view.clone();
             tabs = tabs.child(
-                cards::clickable(label)
+                div()
+                    .id(label)
+                    .debug_selector(move || label.into())
+                    .cursor_pointer()
                     .track_focus(&inspector.controls[index])
+                    .flex_shrink_0()
                     .border_1()
                     .border_color(theme::panel())
                     .focus(|s| s.border_color(theme::muted()))
@@ -272,13 +277,17 @@ impl SessionView {
                     .child(label),
             );
         }
-        tabs = tabs.child(div().flex_1());
+        let mut navigation = div().flex().flex_wrap().items_center().gap_2();
         if inspector.records.len() > 1 {
             for (next, label) in [(false, "Previous"), (true, "Next")] {
                 let owner = view.clone();
-                tabs = tabs.child(
-                    cards::clickable(label)
+                navigation = navigation.child(
+                    div()
+                        .id(label)
+                        .debug_selector(move || label.into())
+                        .cursor_pointer()
                         .track_focus(&inspector.controls[if next { 4 } else { 3 }])
+                        .flex_shrink_0()
                         .rounded_md()
                         .border_1()
                         .border_color(theme::panel())
@@ -292,13 +301,19 @@ impl SessionView {
                         .child(label),
                 );
             }
-            tabs = tabs.child(format!(
+            navigation = navigation.child(format!(
                 "{} / {}",
                 inspector.selected + 1,
                 inspector.records.len()
             ));
         }
-        tabs.into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(tabs)
+            .when(inspector.records.len() > 1, |s| s.child(navigation))
+            .into_any_element()
     }
 
     fn prompt_body(inspector: &Inspector) -> AnyElement {
@@ -357,17 +372,24 @@ impl SessionView {
                     .flex()
                     .items_start()
                     .child(
-                        div().flex_1().child(div().text_base().child(title)).child(
-                            div()
-                                .mt_1()
-                                .text_xs()
-                                .text_color(theme::muted())
-                                .child(detail),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_base().child(title))
+                            .child(
+                                div()
+                                    .mt_1()
+                                    .text_xs()
+                                    .text_color(theme::muted())
+                                    .child(detail),
+                            ),
                     )
                     .child(
-                        cards::clickable("copy-prompt")
+                        div()
+                            .id("copy-prompt")
+                            .cursor_pointer()
                             .track_focus(&inspector.controls[5])
+                            .flex_shrink_0()
                             .rounded_md()
                             .border_1()
                             .border_color(theme::panel())
@@ -381,8 +403,11 @@ impl SessionView {
                             .child("Copy"),
                     )
                     .child(
-                        cards::clickable("close-prompt")
+                        div()
+                            .id("close-prompt")
+                            .cursor_pointer()
                             .track_focus(&inspector.controls[6])
+                            .flex_shrink_0()
                             .rounded_md()
                             .border_1()
                             .border_color(theme::panel())
@@ -500,6 +525,16 @@ mod tests {
 
     struct Host(Entity<SessionView>);
 
+    fn keys(cx: &mut gpui::VisualTestContext, chords: &str) {
+        // GPUI activates focused controls on release, not just key-down.
+        for chord in chords.split_whitespace() {
+            cx.simulate_keystrokes(chord);
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(chord).unwrap(),
+            });
+        }
+    }
+
     impl gpui::Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(self.0.clone())
@@ -518,7 +553,7 @@ mod tests {
                 json!({"type":"session", "session":{"id":"session", "cwd":"/w",
                     "settings":{"model":"m", "permissions":"full-access"}}}),
                 json!({"type":"turn.start", "turn_start":{"id":"old"}}),
-                json!({"type":"prompt", "prompt":{"turn":"old", "scope":"system", "instructions":exact}}),
+                json!({"type":"prompt", "prompt":{"turn":"old", "scope":"system", "instructions":"first captured instructions"}}),
                 json!({"type":"prompt", "prompt":{"turn":"old", "scope":"system", "instructions":exact}}),
                 json!({"type":"turn.end", "turn_end":{"id":"old", "status":"completed"}}),
                 json!({"type":"turn.start", "turn_start":{"id":"new"}}),
@@ -564,11 +599,11 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
         // wrap backward to close, then forward to the first tab.
-        cx.simulate_keystrokes("shift-tab tab tab space");
+        keys(cx, "shift-tab tab tab space");
         view.read_with(cx, |view, _| {
             assert!(view.prompt_inspector.as_ref().unwrap().page == Page::Sources);
         });
-        cx.simulate_keystrokes("tab tab tab tab enter");
+        keys(cx, "tab tab tab tab enter");
         let sources = view.read_with(cx, |view, _| {
             view.prompt_inspector.as_ref().unwrap().text.clone()
         });
@@ -578,7 +613,8 @@ mod tests {
                 Some(sources.clone())
             );
         });
-        cx.simulate_keystrokes(
+        keys(
+            cx,
             "shift-tab shift-tab shift-tab shift-tab shift-tab enter tab tab tab tab tab enter",
         );
         cx.update(|_, cx| {
@@ -588,7 +624,7 @@ mod tests {
             );
         });
         view.read_with(cx, |view, _| assert!(view.prompt_inspector.is_some()));
-        cx.simulate_keystrokes("escape");
+        keys(cx, "escape");
         cx.update(|window, cx| {
             view.read_with(cx, |view, cx| {
                 assert!(view.prompt_inspector.is_none());
@@ -596,6 +632,123 @@ mod tests {
                 assert_eq!(view.editor.read(cx).text(), "retained draft");
             });
         });
+    }
+
+    fn open_old_prompt(view: &Entity<SessionView>, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let entry = view
+                    .transcript
+                    .entries
+                    .iter()
+                    .position(|entry| matches!(entry, Entry::Turn(turn) if turn.id == "old"))
+                    .unwrap();
+                view.inspect_prompt(Some(entry), Page::Instructions, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+
+    #[gpui::test]
+    fn mouse_focus_handoff_drives_inspector_keyboard_actions(cx: &mut gpui::TestAppContext) {
+        let view = fixture(cx, "exact recorded instructions");
+        let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
+        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        open_old_prompt(&view, cx);
+        for (selector, index) in [
+            ("Sources", 1),
+            ("Tools", 2),
+            ("Previous", 3),
+            ("Next", 4),
+            ("copy-prompt", 5),
+            ("Instructions", 0),
+        ] {
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.update(|window, cx| {
+                view.read_with(cx, |view, cx| {
+                    let inspector = view.prompt_inspector.as_ref().unwrap();
+                    assert!(inspector.controls[index].is_focused(window), "{selector}");
+                    assert!(inspector.focus.contains_focused(window, cx));
+                    assert!(!view.box_focused(window, cx));
+                });
+            });
+        }
+        // a mouse-selected tab must be the starting point for keyboard traversal.
+        let bounds = cx.debug_bounds("Sources").unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        keys(cx, "tab enter");
+        view.read_with(cx, |view, _| {
+            assert!(view.prompt_inspector.as_ref().unwrap().page == Page::Tools);
+        });
+        let bounds = cx.debug_bounds("copy-prompt").unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        keys(cx, "tab enter");
+        view.read_with(cx, |view, _| assert!(view.prompt_inspector.is_none()));
+    }
+
+    #[gpui::test]
+    fn narrow_multi_revision_inspector_keeps_controls_visible_and_clickable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let view = fixture(cx, "exact recorded instructions");
+        let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
+        cx.simulate_resize(gpui::size(px(320.), px(800.)));
+        open_old_prompt(&view, cx);
+        let panel = cx.debug_bounds("prompt-inspector").unwrap();
+        for selector in [
+            "Instructions",
+            "Sources",
+            "Tools",
+            "Previous",
+            "Next",
+            "copy-prompt",
+            "close-prompt",
+        ] {
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            assert!(
+                bounds.size.width > px(0.) && bounds.size.height > px(0.),
+                "{selector}"
+            );
+            assert!(
+                bounds.left() >= panel.left() && bounds.right() <= panel.right(),
+                "{selector}"
+            );
+            assert!(
+                bounds.top() >= panel.top() && bounds.bottom() <= panel.bottom(),
+                "{selector}"
+            );
+        }
+        for (selector, selected, text) in [
+            ("Previous", 0, "first captured instructions"),
+            ("Next", 1, "exact recorded instructions"),
+        ] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.prompt_inspector.as_ref().unwrap().selected, selected);
+            });
+            let copy = cx.debug_bounds("copy-prompt").unwrap();
+            cx.simulate_click(copy.center(), gpui::Modifiers::default());
+            cx.update(|_, cx| {
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some(text.into())
+                );
+            });
+        }
+        let bounds = cx.debug_bounds("copy-prompt").unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("exact recorded instructions".into())
+            );
+        });
+        let bounds = cx.debug_bounds("close-prompt").unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        view.read_with(cx, |view, _| assert!(view.prompt_inspector.is_none()));
     }
 
     #[test]

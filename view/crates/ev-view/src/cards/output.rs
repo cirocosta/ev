@@ -133,9 +133,9 @@ impl Element for Preview {
         cx: &mut App,
     ) {
         let mut state = state.borrow_mut();
-        let mut child = div()
-            .w_full()
-            .when(!self.prose && !self.quiet, |child| child.bg(crate::theme::code_bg()));
+        let mut child = div().w_full().when(!self.prose && !self.quiet, |child| {
+            child.bg(crate::theme::code_bg())
+        });
         for section in &state.sections {
             child = child.child(div().id(section.id).text_color(section.color).child(
                 if section.id.ends_with("-label") {
