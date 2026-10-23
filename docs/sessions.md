@@ -132,3 +132,9 @@ Native context compaction reduces what the model receives while retaining the
 recorded transcript. The journal has a 64 MiB limit; when it is full, start a
 new session. Logs can contain prompts, file contents, tool output, and private
 provider replay data. See [configuration](configuration.md#stored-data).
+
+## Report an ev bug
+
+Native agents can use [`report_bug`](bug-reports.md) to queue a transcript-based
+investigation of unexpected ev behavior. Accepted reports can publish a public
+issue in `cirocosta/ev`; status queries return progress and the issue URL.

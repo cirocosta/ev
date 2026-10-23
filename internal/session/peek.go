@@ -295,7 +295,7 @@ func (tail *logTail) readArchive(kind string, line []byte) {
 }
 
 func (tail *logTail) readObservationKind(kind string) {
-	if kind == event.TypeObservation {
+	if kind == event.TypeObservation || kind == event.TypeBugReport {
 		tail.observation = true
 	}
 }
@@ -333,7 +333,7 @@ func readState(r io.Reader) (event.State, error) {
 }
 
 func (tail *logTail) operationalLine(kind string, line []byte) bool {
-	if kind == event.TypeObservation {
+	if kind == event.TypeObservation || kind == event.TypeBugReport {
 		return false
 	}
 	if kind != event.TypeMeta {

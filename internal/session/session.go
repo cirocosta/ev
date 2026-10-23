@@ -862,6 +862,8 @@ func notable(kind string) bool {
 
 func durable(kind string) bool {
 	switch kind {
+	case event.TypeBugReport:
+		return true
 	case event.TypeObservation:
 		return true
 	case event.TypeAsideClose, event.TypeArchiveReview, event.TypeArchive,
@@ -1034,6 +1036,9 @@ func (s *Session) makeTools(
 	deps *Deps,
 ) (*tool.Set, string) {
 	tools := tool.New(cwd, shells, subagents).Deciding(deps.Decide)
+	if deps.BugReportWake != nil {
+		tools = tools.Reporting(s.reportBug)
+	}
 	// a child session has no reader to answer questions.
 	if parent == nil {
 		tools = tools.Asking()
