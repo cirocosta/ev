@@ -27,28 +27,42 @@ struct Lane<'a> {
 /// updated first), each followed by the subagents it started.
 fn lanes(activity: &Activity) -> Vec<Lane<'_>> {
     let sessions = &activity.sessions;
-    let listed = |id: &str| sessions.iter().any(|s| s.info.id == id);
-    let parent_of = |s: &SessionActivity| {
-        s.info
+    if sessions.iter().all(|s| s.info.parent.is_none()) {
+        return sessions
+            .iter()
+            .map(|session| Lane {
+                session,
+                nested: false,
+            })
+            .collect();
+    }
+    let ids: rustc_hash::FxHashSet<&str> = sessions.iter().map(|s| s.info.id.as_str()).collect();
+    let mut children: rustc_hash::FxHashMap<&str, Vec<&SessionActivity>> =
+        rustc_hash::FxHashMap::default();
+    let mut roots = Vec::new();
+    for session in sessions {
+        match session
+            .info
             .parent
             .as_ref()
-            .map(|p| p.session.clone())
-            .filter(|p| listed(p))
-    };
-    let mut lanes = Vec::new();
-    for s in sessions.iter().filter(|s| parent_of(s).is_none()) {
+            .map(|p| p.session.as_str())
+            .filter(|parent| ids.contains(parent))
+        {
+            Some(parent) => children.entry(parent).or_default().push(session),
+            None => roots.push(session),
+        }
+    }
+    let mut lanes = Vec::with_capacity(sessions.len());
+    for session in roots {
         lanes.push(Lane {
-            session: s,
+            session,
             nested: false,
         });
-        for child in sessions
-            .iter()
-            .filter(|c| parent_of(c).as_deref() == Some(s.info.id.as_str()))
-        {
-            lanes.push(Lane {
-                session: child,
+        if let Some(children) = children.get(session.info.id.as_str()) {
+            lanes.extend(children.iter().map(|&session| Lane {
+                session,
                 nested: true,
-            });
+            }));
         }
     }
     lanes
@@ -430,6 +444,148 @@ mod workload_perf {
                         (timer.stop(), 1)
                     },
                 );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn lanes_preserve_duplicate_roots_cycles_and_report_order() {
+        let since: Time = "2026-01-02T03:00:00Z".parse().unwrap();
+        let relations = [
+            ("kid", Some("top")),
+            ("top", None),
+            ("orphan", Some("missing")),
+            ("grand", Some("kid")),
+            ("cycle-a", Some("cycle-b")),
+            ("cycle-b", Some("cycle-a")),
+            ("self", Some("self")),
+            ("top", None),
+            ("kid", Some("top")),
+        ];
+        let sessions = relations
+            .iter()
+            .enumerate()
+            .map(|(i, &(id, parent))| {
+                let mut info = crate::root::fixture::session(i);
+                info.id = id.into();
+                info.parent = parent.map(|parent| {
+                    serde_json::from_value(serde_json::json!({"session":parent,"call":"c"}))
+                        .unwrap()
+                });
+                SessionActivity {
+                    info,
+                    spans: Vec::new(),
+                }
+            })
+            .collect();
+        let activity = Activity {
+            since,
+            now: since + chrono::Duration::hours(1),
+            sessions,
+        };
+        let got: Vec<_> = lanes(&activity)
+            .iter()
+            .map(|lane| {
+                (
+                    activity
+                        .sessions
+                        .iter()
+                        .position(|session| std::ptr::eq(session, lane.session))
+                        .unwrap(),
+                    lane.nested,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (1, false),
+                (0, true),
+                (8, true),
+                (2, false),
+                (7, false),
+                (0, true),
+                (8, true)
+            ]
+        );
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn reference_busy(activity: &Activity, buckets: i32) -> Vec<f32> {
+        let (since, now) = (activity.since, activity.now);
+        let mut turns: Vec<_> = activity
+            .sessions
+            .iter()
+            .flat_map(|s| &s.spans)
+            .filter(|s| s.kind == "turn")
+            .map(|s| (s.start.max(since), span_end(s, now)))
+            .filter(|(start, end)| start < end)
+            .collect();
+        turns.sort();
+        let mut merged: Vec<(Time, Time)> = Vec::new();
+        for (start, end) in turns {
+            match merged.last_mut() {
+                Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                _ => merged.push((start, end)),
+            }
+        }
+        let step = (now - since) / buckets.max(1);
+        (0..buckets)
+            .map(|i| {
+                let from = since + step * i;
+                let to = from + step;
+                let covered: i64 = merged
+                    .iter()
+                    .map(|(start, end)| ((*end).min(to) - (*start).max(from)).num_milliseconds())
+                    .filter(|ms| *ms > 0)
+                    .sum();
+                covered as f32 / step.num_milliseconds().max(1) as f32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn busy_sweep_matches_clipped_open_and_submillisecond_windows() {
+        let since: Time = "2026-01-02T03:00:00Z".parse().unwrap();
+        for width in [0, 1, 3600, 3_600_000] {
+            for count in [0, 1, 8, 60, 128] {
+                let spans = (0..count)
+                    .map(|i| {
+                        let start = since
+                            + chrono::Duration::microseconds((i * 137_977) % 9_000_000 - 1_000_000);
+                        Span {
+                            kind: if i % 7 == 0 { "tool" } else { "turn" }.into(),
+                            start,
+                            end: (i % 11 != 0).then_some(
+                                start
+                                    + chrono::Duration::microseconds(
+                                        (i * 83_333) % 1_400_000 - 200_000,
+                                    ),
+                            ),
+                            name: String::new(),
+                        }
+                    })
+                    .collect();
+                let activity = Activity {
+                    since,
+                    now: since + chrono::Duration::milliseconds(width),
+                    sessions: vec![SessionActivity {
+                        info: crate::root::fixture::session(0),
+                        spans,
+                    }],
+                };
+                for buckets in [-1, 0, 1, 4, 60] {
+                    assert_eq!(
+                        busy(&activity, buckets),
+                        reference_busy(&activity, buckets),
+                        "width={width}, count={count}, buckets={buckets}"
+                    );
+                }
             }
         }
     }
