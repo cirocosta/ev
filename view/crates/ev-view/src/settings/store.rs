@@ -233,6 +233,67 @@ pub fn validate_changes(original: &Form, form: &Form) -> Result<()> {
 pub fn save(snapshot: &Snapshot, form: &Form) -> Result<Snapshot> {
     save_with(snapshot, form, atomic)
 }
+
+/// Adds only a verified connection; unrelated settings stay as read from disk.
+pub fn add_worker(worker: SSHWorker) -> Result<SSHWorker> {
+    add_worker_at(path()?, worker)
+}
+
+fn add_worker_at(path: PathBuf, mut worker: SSHWorker) -> Result<SSHWorker> {
+    let snapshot = load(path)?;
+    if snapshot.form.ssh_invalid.is_some() {
+        return Err("Fix SSH workers in Settings before adding a connection.".into());
+    }
+    validate_workers(&snapshot.form.ssh_workers)?;
+    if let Some(existing) =
+        snapshot.form.ssh_workers.iter().find(|w| {
+            w.host == worker.host && w.config == worker.config && w.socket == worker.socket
+        })
+    {
+        return Ok(existing.clone());
+    }
+    if worker.name.is_empty() {
+        worker.name = suggested_name(&worker.host);
+    }
+    validate_workers(std::slice::from_ref(&worker))?;
+    let base = worker.name.clone();
+    let mut suffix = 2;
+    while snapshot
+        .form
+        .ssh_workers
+        .iter()
+        .any(|w| w.name == worker.name)
+    {
+        worker.name = format!("{}-{suffix}", &base[..base.len().min(60)]);
+        suffix += 1;
+    }
+    let mut form = snapshot.form.clone();
+    form.ssh_workers.push(worker.clone());
+    save(&snapshot, &form)?;
+    Ok(worker)
+}
+
+fn suggested_name(host: &str) -> String {
+    let host = host.rsplit('@').next().unwrap_or(host);
+    let name: String = host
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(54)
+        .collect();
+    let name = name.trim_matches(['-', '_']);
+    if name.is_empty() || name == "local" {
+        "ssh-machine".into()
+    } else {
+        name.into()
+    }
+}
 fn save_with(
     snapshot: &Snapshot,
     form: &Form,
@@ -366,6 +427,47 @@ mod tests {
         form.ssh_workers.clear();
         assert_eq!(save(&saved, &form).unwrap().form.ssh_workers.len(), 0);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn onboarding_add_preserves_settings_and_uses_unique_names() {
+        let path = fixture();
+        fs::write(&path, br#"{"future":42,"model":"custom","ssh_workers":[{"name":"dev-box","host":"other","socket":"/s"}]}"#).unwrap();
+        let worker = SSHWorker {
+            host: "me@Dev.Box".into(),
+            socket: "/remote/ev.sock".into(),
+            ..SSHWorker::default()
+        };
+        let saved = add_worker_at(path.clone(), worker.clone()).unwrap();
+        assert_eq!(saved.name, "dev-box-2");
+        assert_eq!(add_worker_at(path.clone(), worker).unwrap(), saved);
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["future"], 42);
+        assert_eq!(value["model"], "custom");
+        assert_eq!(value["ssh_workers"].as_array().unwrap().len(), 2);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn onboarding_refuses_invalid_workers_without_replacing_them() {
+        for bytes in [
+            br#"{"ssh_workers":null}"#.as_slice(),
+            br#"{"ssh_workers":[{"name":"local","host":"x","socket":"/s"}]}"#,
+        ] {
+            let path = fixture();
+            fs::write(&path, bytes).unwrap();
+            assert!(
+                add_worker_at(
+                    path.clone(),
+                    SSHWorker {
+                        host: "new".into(),
+                        socket: "/s".into(),
+                        ..SSHWorker::default()
+                    }
+                )
+                .is_err()
+            );
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
     }
     #[test]
     fn unchanged_malformed_ssh_value_survives_unrelated_save() {

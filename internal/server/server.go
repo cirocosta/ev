@@ -45,6 +45,9 @@ const (
 
 // Config configures a handler.
 type Config struct {
+	// SSHBundleID identifies the immutable local worker payload.
+	SSHBundleID   string
+	sshOnboarding *sshOnboarding
 	// Workers returns host-local SSH discovery; never used for peer routing or memory sync.
 	Workers         func() []Machine
 	MCPDir          string
@@ -293,6 +296,10 @@ func routes(config Config, trusted bool) http.Handler {
 		}
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/ssh/aliases", h.sshAliases)
+	mux.HandleFunc("POST /v1/ssh/operations", h.sshOperations)
+	mux.HandleFunc("GET /v1/ssh/operations/{id}", h.sshOperations)
+	mux.HandleFunc("DELETE /v1/ssh/operations/{id}", h.sshOperations)
 	mux.HandleFunc("GET /v1/info", h.info)
 	mux.HandleFunc("GET /v1/machine", h.report)
 	mux.HandleFunc("GET /v1/projects", h.projects)

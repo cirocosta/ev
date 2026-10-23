@@ -18,7 +18,7 @@ INSTALL_VIEW ?= $(if $(filter Darwin,$(shell uname -s)),$(if $(shell command -v 
 INSTALL_VALIDATE ?= $(if $(shell command -v cargo),validate-install,validate-skip)
 
 install: $(INSTALL_VIEW) $(INSTALL_VALIDATE)
-	go install $(GOFLAGS) ./cmd/ev
+	GOOS="$$(go env GOHOSTOS)" GOARCH="$$(go env GOHOSTARCH)" go run ./cmd/ev-install -version "$(VERSION)"
 
 validate:
 	cd view && cargo build --release -p ev-validate
@@ -104,7 +104,7 @@ view-perf-baseline:
 # local ad-hoc signed packaging; no publication or notarization.
 MACOS_VERSION ?= 0.1.0
 MACOS_BUILD ?= 1
-macos-app: build view
+macos-app: view
 	MACOS_VERSION="$(MACOS_VERSION)" MACOS_BUILD="$(MACOS_BUILD)" VIEW_BIN="$(VIEW_BIN)" packaging/macos/bundle.sh
 
 macos-icon:

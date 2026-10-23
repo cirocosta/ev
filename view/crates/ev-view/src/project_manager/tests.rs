@@ -474,3 +474,61 @@ fn catalog_unsupported_empty_offers_upgrade_not_creation(cx: &mut TestAppContext
 fn catalog_unsupported_populated_offers_upgrade_not_creation(cx: &mut TestAppContext) {
     catalog_state_fixture(cx, Catalog::Unsupported, true);
 }
+
+#[gpui::test]
+fn refreshed_target_invalidates_catalog(cx: &mut TestAppContext) {
+    let place = Place {
+        machine: "old".into(),
+        client: Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test"),
+        local: true,
+    };
+    let (view, cx) = fixture(cx, place.clone());
+    view.update(cx, |this, cx| {
+        this.cancel(cx);
+        this.projects = vec![serde_json::from_str(PROJECT).unwrap()];
+        let generation = this.generation;
+        let mut replacement = place;
+        replacement.machine = "new".into();
+        this.refresh_places(vec![replacement], cx);
+        assert_eq!(this.projects.len(), 0);
+        assert!(this.generation > generation);
+        assert!(this.catalog == Catalog::Loading);
+    });
+}
+
+#[gpui::test]
+fn first_reachable_place_loads_catalog(cx: &mut TestAppContext) {
+    let view = cx.new(|cx| ProjectManager::new(Vec::new(), cx));
+    view.update(cx, |this, cx| {
+        this.refresh_places(
+            vec![Place {
+                machine: "new".into(),
+                client: Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test"),
+                local: false,
+            }],
+            cx,
+        );
+        assert!(this.catalog == Catalog::Loading);
+    });
+}
+
+#[gpui::test]
+fn endpoint_refresh_reloads_but_reordering_does_not(cx: &mut TestAppContext) {
+    let place = Place {
+        machine: "old".into(),
+        client: Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test"),
+        local: true,
+    };
+    let (view, cx) = fixture(cx, place.clone());
+    view.update(cx, |this, cx| {
+        this.cancel(cx);
+        let generation = this.generation;
+        this.refresh_places(vec![place.clone()], cx);
+        assert_eq!(this.generation, generation);
+        let mut replacement = place;
+        replacement.client = Client::new(ev_client::Endpoint::Tcp("127.0.0.1:2".into()), "test");
+        this.refresh_places(vec![replacement], cx);
+        assert!(this.generation > generation);
+        assert!(this.catalog == Catalog::Loading);
+    });
+}

@@ -74,4 +74,9 @@ reject 'mismatched bundle version' packaging/macos/cask.sh "$zip" 0.1.0 arm64 ht
 rm "$zip"
 ditto -c -k --keepParent "$work/archive/ev.app" "$zip"
 reject 'mismatched bundle OS floor' packaging/macos/cask.sh "$zip" 0.1.0 arm64 https://example.com/ev.zip
-echo 'PASS all local packaging tests (no real bundle build or GUI launch in this suite)'
+if [ -n "${EV_TEST_MACOS_APP-}" ]; then
+    codesign --verify --deep --strict --verbose=2 "$EV_TEST_MACOS_APP"
+    EV_TEST_WORKER_BIN="$EV_TEST_MACOS_APP/Contents/MacOS" GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go test -v ./internal/workerbundle -run '^TestInstalledBundle$'
+    pass 'signed app CLI resolves all four immutable portable workers'
+fi
+echo 'PASS all local packaging tests (no GUI launch in this suite)'

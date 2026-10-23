@@ -30,7 +30,11 @@ pub fn open(cx: &mut gpui::App) -> bool {
 }
 
 impl Root {
-    fn request_settings(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn request_settings(&mut self, cx: &mut Context<Self>) {
+        if self.connection.is_some() {
+            return;
+        }
+        self.connection_selection = None;
         if let Some(session) = &self.session {
             session.update(cx, crate::session::SessionView::cancel_dictation);
         }

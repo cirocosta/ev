@@ -19,8 +19,10 @@ mod notify;
 mod projects;
 pub mod provider_settings;
 mod routines;
+mod ssh;
 mod voice;
 pub use projects::{ConfiguredProject, ProjectCreate};
+pub use ssh::{SSHAlias, SSHAliases, SSHOperation, SSHRequest};
 
 use std::fmt;
 use std::io::{BufRead, Read};
@@ -1092,6 +1094,10 @@ impl Client {
 
 /// The body of a response of status 200, else the refusal it carries.
 fn answer(response: http::Response, path: &str) -> Result<Vec<u8>, Error> {
+    answer_status(response, path, 200)
+}
+
+fn answer_status(response: http::Response, path: &str, expected: u16) -> Result<Vec<u8>, Error> {
     let mut body = Vec::new();
     response
         .body
@@ -1100,7 +1106,7 @@ fn answer(response: http::Response, path: &str) -> Result<Vec<u8>, Error> {
     if body.len() as u64 > MAX_RESPONSE {
         return Err(Error::Decode(format!("{path}: response too large")));
     }
-    if response.status != 200 {
+    if response.status != expected {
         return Err(refusal(response.status, &body));
     }
     Ok(body)

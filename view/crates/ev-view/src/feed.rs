@@ -206,6 +206,26 @@ fn run_machines(
     }
 }
 
+/// Waits for the daemon to reload a newly saved SSH worker, outside the UI owner.
+pub(crate) fn wait_for_worker(name: &str) -> Option<MachineSessions> {
+    let local = Client::new(
+        Endpoint::Socket(ev_client::default_socket()),
+        ev_client::new_client_id(),
+    );
+    for _ in 0..15 {
+        if let Ok(servers) = ev_client::discover_fresh(&local)
+            && let Some(server) = servers.iter().find(|s| s.machine == name)
+        {
+            let machine = list_one(server, &mut Listed::default());
+            if machine.sessions.is_ok() {
+                return Some(machine);
+            }
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+    None
+}
+
 /// Lists every server at once, so a slow machine costs the time of the
 /// slowest request, not the sum of all of them. `listed` keeps what each
 /// machine answered last, which an unchanged listing reuses.

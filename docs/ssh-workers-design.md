@@ -1,8 +1,8 @@
 # Explicit SSH workers
 
-Status: implemented; independent design and implementation reviews complete.
-Go checks, native macOS lint/tests, performance checks, scratch installation,
-and Lima lifecycle verification passed.
+Status: transport implemented; connection onboarding is under verification.
+The verification sections below retain the results of the original transport
+implementation. They do not establish the status of the onboarding changes.
 
 ## Review decisions
 
@@ -26,9 +26,71 @@ and Lima lifecycle verification passed.
 ## Scope
 
 Add explicitly configured, host-local SSH workers alongside Tailscale discovery.
-The local daemon owns tunnels; clients use forwarded Unix sockets. No remote
-listener, installation, enrollment, credential copying, or transitive discovery.
-Session state remains exclusively events and the existing fold.
+The local daemon owns tunnels; clients use forwarded Unix sockets. Onboarding
+adds local SSH-alias suggestions, explicit selected-host checks, and separately
+confirmed installation/startup. It adds no network-facing trusted listener,
+automatic enrollment, credential copying, or transitive discovery. Session state
+remains exclusively events and the existing fold.
+
+## Connection onboarding
+
+The machine selectors and Cluster header expose Find SSH hosts and Add machine
+manually. Scan reads literal aliases and bounded Include files; it does not run
+SSH or evaluate Match conditions. Selecting Connect performs a read-only check
+and verifies a compatible API through a private Unix forward. Advanced fields
+provide name, SSH config and socket overrides. The viewer saves only a verified
+worker through the existing settings store, preserving unrelated JSON and
+reporting conflicting edits.
+
+Trusted-local operations have client-generated IDs, explicit status polling,
+bounded lifetime/history, and cancellation. Only one operation runs at a time.
+Setup requires a matching completed check, a separate confirmation, and a
+single-use previous-operation reference. Neither a retry nor a lost HTTP response
+implicitly repeats a mutation. Cancellation may leave setup effects remotely;
+the interface must report that uncertainty.
+
+`make install` locally cross-compiles CGO-disabled Linux/macOS arm64/amd64
+workers. The daemon embeds an immutable bundle identity, derived from the exact
+manifest bytes; each installation has a fresh nonce. The manifest binds target
+names to SHA-256 digests. A new bundle is published before the local executable
+is replaced, so retained daemons can still use their original bundles.
+
+After confirmation, setup chooses the target OS/architecture and transfers the
+matching verified artifact over SSH. A remote digest check precedes execution.
+Installation uses a content-addressed user-owned executable and dedicated state,
+never the existing PATH binary or an unrelated running server. Startup invokes
+`ev serve --tailscale=false` directly, not a session command that could upgrade
+an existing daemon. There is no remote compiler, toolchain installation, sudo,
+TCP listener, or credential transfer. Setup does not submit a prompt; the started
+server retains the remote account's existing provider and routine configuration.
+
+## Native desktop walkthrough
+
+These screenshots show the native macOS app connected to disposable SSH fixtures,
+not production machines. The setup screen shows the detected target platform.
+The same local bundle contains Linux and macOS workers for arm64 and amd64.
+
+Find SSH hosts lists aliases without contacting them. Select a host and Connect;
+the plus action opens manual entry instead.
+
+![SSH aliases found locally, with the selected host named in the Connect action](images/ev-view-ssh-find.png)
+
+The normal flow needs only an SSH host. Advanced keeps custom configuration and
+socket paths available without putting them in the main setup path.
+
+![Advanced connection fields, including the disposable fixture's custom SSH config](images/ev-view-ssh-advanced.png)
+
+Installation needs a separate confirmation. Enter on the host field does not
+authorize it. Ev transfers the matching local worker rather than building or
+downloading one remotely.
+
+![Separate confirmation to install and start a darwin arm64 worker on buildbox](images/ev-view-ssh-setup.png)
+
+After verification and save, the machine appears in Cluster and becomes the
+selected execution target. The directory draft remains available; no chat or
+provider turn starts automatically.
+
+![The connected SSH worker selected in the new-session form](images/ev-view-ssh-connected.png)
 
 ## Configuration
 
@@ -95,7 +157,8 @@ sshd with inherited forwards and quoted identity/known-host paths.
 User SSH configuration is trusted local executable configuration (e.g. ProxyCommand); it is not supplied
 by remote machines. Do not disable host-key checks, prompt, allocate a terminal,
 forward an agent, or inherit an unrelated master connection. Authentication uses
-existing local identities/agent/config. No remote command is needed.
+existing local identities/agent/config. Retained tunnels need no remote command;
+explicit onboarding checks and confirmed setup use fixed bounded commands.
 
 Each worker gets a short fresh 0700 temporary directory, with a 0600 local Unix
 socket. The directory and endpoint survive SSH-process retries so retained CLI

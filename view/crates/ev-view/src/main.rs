@@ -13,6 +13,7 @@ mod cli;
 mod commands;
 mod comments;
 mod composer;
+mod connect_machine;
 mod crumbs;
 mod diagram;
 mod dictation;

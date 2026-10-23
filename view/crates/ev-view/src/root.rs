@@ -15,6 +15,8 @@ use std::time::Duration;
 mod archive_review;
 mod archives;
 mod card;
+pub(crate) mod connect;
+pub use connect::Request as ConnectRequest;
 mod delete;
 mod directory;
 mod empty;
@@ -153,6 +155,10 @@ pub struct Root {
     page: Option<Page>,
     page_events: Vec<Subscription>,
     settings: settings::Surface,
+    connection: Option<connect::Surface>,
+    connection_return: Option<FocusHandle>,
+    connection_wanted: Option<bool>,
+    connection_selection: Option<(gpui::EntityId, String)>,
     /// What the reader opened of the Routines section, and the editor
     /// of a routine, while it shows.
     routine_folds: routines::Folds,
@@ -313,6 +319,11 @@ impl Root {
         self.refresh_machine_page(cx);
         self.refresh_archive_page(cx);
         self.refresh_directory_places(cx);
+        if let Some(page) = &self.project_manager {
+            let places = self.directory_places();
+            page.update(cx, |page, cx| page.refresh_places(places, cx));
+        }
+        self.select_connected_directory(cx);
         self.open_requested(cx);
         self.rebind_workbench(cx);
         self.reconcile_aside_closes(cx);
@@ -433,6 +444,10 @@ impl Root {
             page: None,
             page_events: Vec::new(),
             settings: settings::Surface::default(),
+            connection: None,
+            connection_return: None,
+            connection_wanted: None,
+            connection_selection: None,
             routine_folds: routines::Folds::default(),
             editing: None,
             projects_folded: false,

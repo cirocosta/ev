@@ -114,6 +114,9 @@ impl Root {
             .child(div().flex_1())
             // the rows' dots say it while the section is open.
             .children((needing > 0 && !open).then(|| div().mr_1().child(attention::badge(needing))))
+            .when(label == "Cluster", |row| {
+                row.child(super::connect::controls(cx, Self::open_connection))
+            })
             .child(chevron(open))
             .into_any_element()
     }

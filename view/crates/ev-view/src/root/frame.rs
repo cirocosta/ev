@@ -15,12 +15,7 @@ impl Render for Root {
         crate::perf::frame_start();
         let _trace = crate::perf::span(c"root");
         theme::set_appearance(window.appearance());
-        self.prepare_settings(window, cx);
-        // the confirmation keeps the focus that lets Escape cancel it.
-        self.open_wanted_palette(window, cx);
-        if self.deletion.is_none() && self.archive_review.is_none() && !self.palette.is_open() {
-            self.focus_pending_composer(window, cx);
-        }
+        self.prepare_overlays(window, cx);
         let main = self.conversation_pane(window, cx);
         let recovery = self.recovery_panel(cx);
         let width = crate::layout::Panes::sidebar_width(cx);
@@ -35,7 +30,7 @@ impl Render for Root {
         let context = self.question_context(cx).map(crate::question::ContextPanel);
         let bell = crate::notify::center::bell_bounds(width);
         self.show_meter(cx);
-        div()
+        self.connection_actions(div(), cx)
             .track_focus(&self.focus)
             .when(self.deletion.is_some(), |frame| {
                 frame.capture_key_down(cx.listener(Self::delete_key))
@@ -112,11 +107,68 @@ impl Render for Root {
             .children(recovery)
             .children(self.archive_review.clone())
             .children(self.palette_overlay())
+            .children(self.connection_overlay(cx))
             .when(crate::perf::tracing(), |root| root.child(phase_mark(false)))
     }
 }
 
 impl Root {
+    fn connection_actions(&self, frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        if self.connection.is_none() && self.connection_selection.is_none() {
+            return frame;
+        }
+        let frame = frame.when(self.connection.is_none(), |frame| {
+            frame
+                .capture_key_down(cx.listener(|root, _, _, _| {
+                    root.connection_selection = None;
+                }))
+                .capture_any_mouse_down(cx.listener(|root, _, _, _| {
+                    root.connection_selection = None;
+                }))
+        });
+        macro_rules! capture {
+            ($frame:expr; $($action:ty),+ $(,)?) => {
+                $frame$(.capture_action(cx.listener(|root, _: &$action, _, cx| {
+                    if root.connection.is_none() {
+                        root.connection_selection = None;
+                        cx.propagate();
+                    } else {
+                        cx.stop_propagation();
+                    }
+                })))+
+            };
+        }
+        capture!(frame;
+            crate::settings::OpenSettings,
+            super::NewSession, super::NewDirectorySession, super::CloseTab,
+            super::ReopenClosedTab, super::NextTab, super::PreviousTab,
+            super::SelectTab1, super::SelectTab2, super::SelectTab3, super::SelectTab4,
+            super::SelectTab5, super::SelectTab6, super::SelectTab7, super::SelectTab8,
+            super::SelectLastTab, super::Back, super::FocusComposer,
+            super::TogglePalette, super::OpenFilePicker, super::NextNeedingYou,
+            crate::session::ToggleChanges, crate::voice::ToggleVoice,
+        )
+    }
+
+    fn prepare_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_settings(window, cx);
+        if let Some(scan) = self.connection_wanted.take() {
+            self.open_connection(scan, window, cx);
+        }
+        if let Some(focus) = self.connection_return.take() {
+            window.focus(&focus);
+        }
+        // a modal keeps focus until its explicit action or dismissal.
+        self.open_wanted_palette(window, cx);
+        if self.deletion.is_none()
+            && self.archive_review.is_none()
+            && !self.palette.is_open()
+            && self.connection.is_none()
+        {
+            self.focus_pending_composer(window, cx);
+        }
+    }
+
     fn conversation_pane(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.persistence.loading() {
             return div()
@@ -155,6 +207,9 @@ impl Root {
     /// the project catalog, closes it.
     fn page_escape(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keys = &event.keystroke;
+        if self.connection.is_some() {
+            return;
+        }
         if matches!(&self.page, Some(super::Page::Starting(view)) if view.read(cx).editing_draft())
         {
             return;
