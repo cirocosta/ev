@@ -1,0 +1,106 @@
+[
+  {
+    "phase": "100/base_prepare_sync_commit",
+    "count": 1,
+    "min_ms": 153.485977,
+    "median_ms": 153.485977,
+    "p95_ms": null,
+    "max_ms": 153.485977
+  },
+  {
+    "phase": "100/cow_create",
+    "count": 30,
+    "min_ms": 20.023059,
+    "median_ms": 23.605050999999996,
+    "p95_ms": 36.074138,
+    "max_ms": 58.880590999999995
+  },
+  {
+    "phase": "100/cow_resume",
+    "count": 30,
+    "min_ms": 2.593794,
+    "median_ms": 3.0593765,
+    "p95_ms": 6.237616,
+    "max_ms": 6.3398639999999995
+  },
+  {
+    "phase": "100/directory_create",
+    "count": 30,
+    "min_ms": 60.645168,
+    "median_ms": 78.57052999999999,
+    "p95_ms": 144.46325099999999,
+    "max_ms": 152.85763
+  },
+  {
+    "phase": "100/source_acquisition",
+    "count": 1,
+    "min_ms": 67.341844,
+    "median_ms": 67.341844,
+    "p95_ms": null,
+    "max_ms": 67.341844
+  },
+  {
+    "phase": "10000/base_prepare_sync_commit",
+    "count": 1,
+    "min_ms": 3933.1119989999997,
+    "median_ms": 3933.1119989999997,
+    "p95_ms": null,
+    "max_ms": 3933.1119989999997
+  },
+  {
+    "phase": "10000/cow_create",
+    "count": 30,
+    "min_ms": 28.066233999999998,
+    "median_ms": 33.172022,
+    "p95_ms": 59.013242999999996,
+    "max_ms": 214.31323
+  },
+  {
+    "phase": "10000/cow_resume",
+    "count": 30,
+    "min_ms": 2.549754,
+    "median_ms": 3.6311834999999997,
+    "p95_ms": 5.353782,
+    "max_ms": 8.451298
+  },
+  {
+    "phase": "10000/directory_create",
+    "count": 30,
+    "min_ms": 3725.360758,
+    "median_ms": 4144.9189855,
+    "p95_ms": 5512.435111,
+    "max_ms": 5526.223008999999
+  },
+  {
+    "phase": "10000/source_acquisition",
+    "count": 1,
+    "min_ms": 286.70698,
+    "median_ms": 286.70698,
+    "p95_ms": null,
+    "max_ms": 286.70698
+  },
+  {
+    "phase": "image_acquire_unpack",
+    "count": 1,
+    "min_ms": 361.904608,
+    "median_ms": 361.904608,
+    "p95_ms": null,
+    "max_ms": 361.904608
+  },
+  {
+    "phase": "runtime_first_write_retire",
+    "count": 1,
+    "min_ms": 111.58334599999999,
+    "median_ms": 111.58334599999999,
+    "p95_ms": null,
+    "max_ms": 111.58334599999999
+  },
+  {
+    "phase": "runtime_recreate_retire",
+    "count": 1,
+    "min_ms": 62.282612,
+    "median_ms": 62.282612,
+    "p95_ms": null,
+    "max_ms": 62.282612
+  }
+]
