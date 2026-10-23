@@ -71,6 +71,9 @@ impl SessionView {
     }
 
     pub(super) fn start_feed_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.attaching.markup.is_some() {
+            return;
+        }
         if self.files.visible
             || self.draft.is_some()
             || self.changing.open

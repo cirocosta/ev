@@ -124,6 +124,9 @@ impl SessionView {
     /// Shows or hides the Changes view; showing it asks every session's
     /// server for its net changes.
     pub fn toggle_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.attaching.markup.is_some() {
+            return;
+        }
         self.files.visible = false;
         self.changing.open = !self.changing.open;
         self.changing.forget();
