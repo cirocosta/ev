@@ -855,9 +855,10 @@ pub(super) fn stream_rows(
                 .fold(0, |shape, hash| shape ^ hash)
         })
     };
-    let mut rows: Vec<(Row, u64)> = (0..kept.len())
-        .map(|part| (Row::Stream(entry, part), sources(&kept[part..=part])))
-        .collect();
+    let mut rows = Vec::with_capacity(kept.len() + 1);
+    rows.extend(
+        (0..kept.len()).map(|part| (Row::Stream(entry, part), sources(&kept[part..=part]))),
+    );
     if !tail.is_empty() || rows.is_empty() {
         let shape = streamed.text.len() as u64 ^ sources(tail);
         rows.push((Row::Stream(entry, kept.len()), shape));
