@@ -212,11 +212,7 @@ fn lane_row(
         machine: machine.to_string(),
         session: s.id.clone(),
     };
-    let title = if s.title.is_empty() {
-        short(&s.id).to_string()
-    } else {
-        s.title.lines().next().unwrap_or_default().to_string()
-    };
+    let title = activity_title(s);
     let live = matches!(
         s.status.as_str(),
         SESSION_RUNNING | SESSION_APPROVAL | SESSION_QUESTION
@@ -284,6 +280,15 @@ fn lane_row(
         .into_any_element()
 }
 
+fn activity_title(session: &ev_client::SessionInfo) -> String {
+    let title = session.display_title();
+    if title.is_empty() {
+        short(&session.id).to_string()
+    } else {
+        title.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,6 +303,23 @@ mod tests {
             {"id":"orphan","cwd":"/w","status":"idle","updated":"2026-01-02T03:30:00Z","parent":{"session":"gone","call":"c"},
              "spans":[{"kind":"tool","start":"2026-01-02T03:30:00Z","end":"2026-01-02T03:31:00Z"}]}]}"#;
         serde_json::from_str(raw).unwrap()
+    }
+
+    #[test]
+    fn activity_titles_use_session_display_title() {
+        let mut session = report().sessions.remove(0).info;
+        session.title = "first\nsecond".into();
+        session.label = Some(
+            serde_json::from_value(serde_json::json!({
+                "title":"Generated 雪", "description":"", "summary":"", "state":"done"
+            }))
+            .unwrap(),
+        );
+        assert_eq!(activity_title(&session), "Generated 雪");
+        session.label = None;
+        assert_eq!(activity_title(&session), "first");
+        session.title.clear();
+        assert_eq!(activity_title(&session), short(&session.id));
     }
 
     #[test]
