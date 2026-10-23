@@ -18,6 +18,24 @@ pub struct MCPMutation {
 }
 
 impl Client {
+    /// Records a voice lifecycle event on the session's executing server.
+    pub fn record_voice(&self, session: &str, event: &ev_protocol::Voice) -> Result<(), Error> {
+        self.post(&format!("/v1/sessions/{}/voice", escape(session)), event)
+    }
+
+    /// Opens lossless NDJSON replay followed by live frames. The consumer owns
+    /// sequence validation and reconnects from its last delivered durable event.
+    pub fn event_stream(
+        &self,
+        session: &str,
+        after: u64,
+    ) -> Result<Box<dyn std::io::BufRead + Send>, Error> {
+        if session.is_empty() || !session.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return Err(Error::Invalid("invalid session ID".into()));
+        }
+        self.stream(&format!("/v1/sessions/{session}/events?after={after}"))
+    }
+
     /// Stops a server reached through its trusted local socket.
     pub fn shutdown(&self) -> Result<(), Error> {
         self.post("/v1/shutdown", &serde_json::json!({}))

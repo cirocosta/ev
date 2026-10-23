@@ -6,6 +6,7 @@
 //! Calls block, so the viewer runs them on threads of their own.
 
 mod catalog;
+mod children;
 #[cfg(test)]
 mod general_tests;
 pub use catalog::ProjectDefinition;
