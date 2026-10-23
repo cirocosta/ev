@@ -37,6 +37,7 @@ Usage:
                                archive history and release its managed workspace
   ev serve [--listen ADDR]      run the server in the foreground
   ev stop                       stop the local server
+  ev restart                    stop the local server and start this build
   ev remote add NAME --url URL [--token-stdin] [--default]
   ev remote list | remove NAME
   ev version | --version | -v
@@ -172,6 +173,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		"close":    a.close,
 		"serve":    a.serve,
 		"stop":     a.stop,
+		"restart":  a.restart,
 		"remote":   a.remote,
 		"view":     a.view,
 		"dictate":  a.dictate,
