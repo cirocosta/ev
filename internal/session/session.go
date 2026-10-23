@@ -187,13 +187,14 @@ type PendingApproval struct {
 	Hint string `json:"hint,omitzero"`
 }
 
-// PlanProgress summarizes a plan for listings: how many steps are done,
-// and the step in progress, or else the next one.
+// PlanProgress carries the ordered plan steps for listings, with summary
+// fields retained for clients that do not display detailed steps.
 type PlanProgress struct {
-	Title   string `json:"title"`
-	Done    int    `json:"done"`
-	Total   int    `json:"total"`
-	Current string `json:"current,omitzero"`
+	Title   string       `json:"title"`
+	Done    int          `json:"done"`
+	Total   int          `json:"total"`
+	Current string       `json:"current,omitzero"`
+	Steps   []event.Step `json:"steps,omitzero"`
 }
 
 func planProgress(plan *event.Plan) *PlanProgress {
@@ -201,7 +202,13 @@ func planProgress(plan *event.Plan) *PlanProgress {
 		return nil
 	}
 	done, total, current := plan.Progress()
-	return &PlanProgress{Title: plan.Title, Done: done, Total: total, Current: current}
+	return &PlanProgress{
+		Title:   plan.Title,
+		Done:    done,
+		Total:   total,
+		Current: current,
+		Steps:   slices.Clone(plan.Steps),
+	}
 }
 
 // Session statuses.

@@ -22,6 +22,7 @@ pub const CASES: &[Case] = &[
     // view: about 1 ms.
     Case::new("sidebar.open", 4_000, |cx| changes(cx, true)),
     Case::new("sidebar.card", 4_000, card),
+    Case::new("sidebar.plan", 4_000, |cx| card_for(cx, 3)),
     // the open sidebar over 1000 sessions: each frame lays its rows out
     // again from the listing.
     Case::new("sidebar.thousand", 4_000, thousand),
@@ -348,8 +349,12 @@ fn palette_type(cx: &mut App) -> Vec<Sample> {
 
 /// Frames with a hover card that opens and closes.
 fn card(cx: &mut App) -> Vec<Sample> {
+    card_for(cx, 0)
+}
+
+fn card_for(cx: &mut App, session: usize) -> Vec<Sample> {
     let window = open(cx, true);
-    let key = Hover::Session(("mac".into(), format!("{:032x}", 0)));
+    let key = Hover::Session(("mac".into(), format!("{session:032x}")));
     frames(cx, window, |root, i| {
         root.card = (i % 2 == 0).then(|| key.clone());
     })

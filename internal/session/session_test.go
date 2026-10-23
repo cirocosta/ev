@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -833,8 +834,62 @@ func TestInfoCarriesPlanProgress(t *testing.T) {
 	sub := subscribe(t, s)
 	submit(t, s, "a", event.Queue, "ship it")
 	await(t, sub, event.TypeTurnEnd)
-	want := PlanProgress{Title: "Ship", Done: 1, Total: 3, Current: "test"}
-	if got := s.Info().Plan; got == nil || *got != want {
+	want := PlanProgress{Title: "Ship", Done: 1, Total: 3, Current: "test", Steps: []event.Step{
+		{Text: "build", Status: event.StepDone},
+		{Text: "test", Status: event.StepInProgress},
+		{Text: "tag", Status: event.StepPending},
+	}}
+	if got := s.Info().Plan; got == nil || !reflect.DeepEqual(*got, want) {
 		t.Fatalf("plan = %+v", got)
+	}
+	data, err := json.Marshal(s.Info())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listing struct {
+		Plan struct {
+			Steps []event.Step `json:"steps"`
+		} `json:"plan"`
+	}
+	if err := json.Unmarshal(data, &listing); err != nil {
+		t.Fatal(err)
+	}
+	if len(listing.Plan.Steps) != 3 {
+		t.Fatalf("listing steps = %+v, want three folded steps", listing.Plan.Steps)
+	}
+}
+
+func TestInfoPlanStepsAreIsolated(t *testing.T) {
+	h := newHarness(
+		t,
+		call(
+			tool.PlanTool,
+			`{"title":"First","steps":[{"text":"original","status":"in_progress"}]}`,
+		),
+		say("ready"),
+		call(
+			tool.PlanTool,
+			`{"title":"Second","steps":[{"text":"replacement","status":"done"}]}`,
+		),
+		say("done"),
+	)
+	s := h.create(event.FullAccess)
+	sub := subscribe(t, s)
+	submit(t, s, "a", event.Queue, "start")
+	await(t, sub, event.TypeTurnEnd)
+	earlier := s.Info().Plan
+	returned := s.Info().Plan
+	returned.Steps[0] = event.Step{Text: "mutated", Status: event.StepDone}
+	if got := s.Info().Plan.Steps[0]; got.Text != "original" || got.Status != event.StepInProgress {
+		t.Fatalf("returned steps mutated folded plan: %+v", got)
+	}
+	submit(t, s, "a", event.Queue, "replace")
+	await(t, sub, event.TypeTurnEnd)
+	if got := s.Info().Plan; got.Title != "Second" || got.Steps[0].Text != "replacement" {
+		t.Fatalf("replacement plan = %+v", got)
+	}
+	if earlier.Title != "First" || earlier.Steps[0].Text != "original" ||
+		earlier.Steps[0].Status != event.StepInProgress {
+		t.Fatalf("earlier listing changed: %+v", earlier)
 	}
 }

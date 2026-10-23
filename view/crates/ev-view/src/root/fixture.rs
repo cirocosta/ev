@@ -38,7 +38,13 @@ pub fn session(i: usize) -> SessionInfo {
         "controller": if i.is_multiple_of(7) { "ev-term-1" } else { "" },
         "model": "gpt-6", "effort": "high",
         "ended": {"time": at(ended), "status": if i.is_multiple_of(11) { "failed" } else { "done" }},
-        "plan": {"title": "Ship", "done": 2, "total": 5, "current": "test"},
+        "plan": {"title": "Ship", "done": 2, "total": 5, "current": "test", "steps": [
+            {"text": "Inspect existing layout", "status": "done"},
+            {"text": "Build split-screen shell", "status": "done"},
+            {"text": "test", "status": "in_progress"},
+            {"text": "Capture native screenshots", "status": "pending"},
+            {"text": "Review and merge", "status": "pending"},
+        ]},
     });
     if status == "approval" {
         value["approval"] = serde_json::json!({
