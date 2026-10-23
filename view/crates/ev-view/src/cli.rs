@@ -52,10 +52,51 @@ pub fn sessions() -> Result<(), String> {
     Ok(())
 }
 
+pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.";
+
+#[derive(Debug, PartialEq)]
+pub struct DumpArgs<'a> {
+    pub target: &'a str,
+    pub live: bool,
+    pub full: bool,
+}
+
+/// Only dump's two switches; help and invalid input never contact a server.
+pub fn parse_dump<'a>(args: &[&'a str]) -> Result<Option<DumpArgs<'a>>, String> {
+    if matches!(args, ["--help" | "-h"]) {
+        return Ok(None);
+    }
+    let mut parsed = DumpArgs {
+        target: "",
+        live: false,
+        full: false,
+    };
+    for arg in args {
+        match *arg {
+            "--full" if !parsed.full => parsed.full = true,
+            "--live" if !parsed.live => parsed.live = true,
+            flag if flag.starts_with('-') => {
+                return Err(format!("unexpected dump option {flag:?}"));
+            }
+            target if parsed.target.is_empty() && !target.is_empty() => parsed.target = target,
+            _ => return Err("dump requires exactly one file or session".into()),
+        }
+    }
+    if parsed.target.is_empty() {
+        return Err("dump requires a file or session".into());
+    }
+    Ok(Some(parsed))
+}
+
 /// Prints a log file, or with `live`, a session as its server has it now.
-pub fn dump(target: &str, live: bool) -> Result<(), String> {
+pub fn dump(target: &str, live: bool, full: bool) -> Result<(), String> {
     let transcript = if live { fetch(target)? } else { read(target)? };
-    print!("{}", dump::render(&transcript));
+    let text = if full {
+        dump::render_full(&transcript)
+    } else {
+        dump::render(&transcript)
+    };
+    print!("{text}");
     Ok(())
 }
 
@@ -122,5 +163,115 @@ fn fetch(prefix: &str) -> Result<Transcript, String> {
     match lost {
         Some(why) => Err(format!("{}: connection lost: {why}", server.machine)),
         None => Ok(transcript),
+    }
+}
+
+#[cfg(test)]
+mod dump_args_tests {
+    use super::*;
+
+    #[test]
+    fn full_dump_args_accept_file_and_live_in_either_order() {
+        for args in [vec!["--full", "log"], vec!["log", "--full"]] {
+            assert_eq!(
+                parse_dump(&args),
+                Ok(Some(DumpArgs {
+                    target: "log",
+                    live: false,
+                    full: true
+                }))
+            );
+        }
+        for args in [
+            vec!["--full", "--live", "abc"],
+            vec!["--live", "abc", "--full"],
+        ] {
+            assert_eq!(
+                parse_dump(&args),
+                Ok(Some(DumpArgs {
+                    target: "abc",
+                    live: true,
+                    full: true
+                }))
+            );
+        }
+        assert!(!parse_dump(&["log"]).unwrap().unwrap().full);
+        assert!(parse_dump(&["--live", "abc"]).unwrap().unwrap().live);
+    }
+
+    #[test]
+    fn full_dump_args_help_and_invalid_combinations() {
+        for help in ["-h", "--help"] {
+            assert_eq!(parse_dump(&[help]), Ok(None));
+        }
+        for args in [
+            vec![],
+            vec!["--full"],
+            vec!["--live"],
+            vec!["--unknown"],
+            vec!["--full", "--full", "log"],
+            vec!["--live", "--live", "id"],
+            vec!["one", "two"],
+            vec!["--help", "log"],
+            vec![""],
+        ] {
+            assert!(parse_dump(&args).is_err(), "{args:?}");
+        }
+        assert!(DUMP_USAGE.contains("--full"));
+        assert!(DUMP_USAGE.contains("--live SESSION"));
+    }
+
+    #[test]
+    fn full_dump_file_and_replay_fold_omit_private_context() {
+        use serde_json::json;
+        let text = format!("  first\n\n{}\nlast  ", "界🙂".repeat(180));
+        let values = [
+            json!({"type":"session","session":{"id":"s","cwd":"", "instructions":"PRIVATE_INSTRUCTIONS_SECRET"}}),
+            json!({"type":"turn.start","turn_start":{"id":"t"}}),
+            json!({"type":"message","message":{"role":"user","text":text}}),
+            json!({"type":"message","message":{"role":"user","text":"RECALL_BODY_SECRET",
+                "memory":{"facts":[{"id":"secret","text":"RECALLED_FACT_SECRET"}]}}}),
+            json!({"type":"message","message":{"role":"assistant","text":text,
+                "reasoning":"PRIVATE_REASONING_SECRET","replay":"PRIVATE_REPLAY_SECRET"}}),
+            json!({"type":"compact","compact":{"summary":"PRIVATE_SUMMARY_SECRET", "start":0}}),
+            json!({"type":"turn.end","turn_end":{"id":"t","status":"completed"}}),
+        ];
+        let lines: Vec<String> = values
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut value)| {
+                value["seq"] = json!(i + 1);
+                value["time"] = json!("2026-06-01T12:00:00Z");
+                value.to_string()
+            })
+            .collect();
+        let events: Vec<Event> = lines
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        // fetch uses the same owned fold as file reading, up to the live marker.
+        let mut replay = Transcript::default();
+        for event in &events {
+            replay.push(event);
+        }
+        let path = std::env::temp_dir().join(format!(
+            "ev-dump-{}-{}.jsonl",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let file = read(path.to_str().unwrap());
+        std::fs::remove_file(path).unwrap();
+        let file = file.unwrap();
+        assert_eq!(dump::render_full(&file), dump::render_full(&replay));
+        for transcript in [&file, &replay] {
+            let out = dump::render_full(transcript);
+            assert_eq!(out.matches(&text).count(), 2);
+            assert!(out.contains("recalled 1 facts"));
+            assert!(!out.contains("SECRET"), "{out}");
+        }
     }
 }
