@@ -98,6 +98,24 @@ func preparedMachine(t *testing.T) MachineState {
 	return s
 }
 
+func TestMachineRejectsPathsThatJSONCannotPreserve(t *testing.T) {
+	for _, disk := range []string{"root", "data"} {
+		t.Run(disk, func(t *testing.T) {
+			c := machineCreation()
+			if disk == "root" {
+				c.RootDisk = "/owned/\xffroot"
+			} else {
+				c.DataDisk = "/owned/\xffdata"
+			}
+			rejectMachineTest(t, MachineState{}, MachineEvent{Type: TypeMachineCreate, Create: &c})
+		})
+	}
+	s := preparedMachine(t)
+	start := machineStartFor(s)
+	start.Directory = filepath.Join("/owned/\xffruntime", start.Run.ID)
+	rejectMachineTest(t, s, MachineEvent{Type: TypeMachineStart, Start: &start})
+}
+
 func TestMachineBootstrapRetainsRequestBeforeStorage(t *testing.T) {
 	c := machineCreation()
 	creation := machineEventFor(MachineState{}, MachineEvent{Type: TypeMachineCreate, Create: &c})

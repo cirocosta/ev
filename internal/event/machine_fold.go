@@ -240,7 +240,9 @@ func (p MachineProcess) valid() bool {
 }
 
 func machinePath(path string) bool {
-	return filepath.IsAbs(path) && filepath.Clean(path) == path && !strings.ContainsRune(path, 0)
+	// JSON replaces invalid UTF-8; replay must preserve the exact owned path.
+	return utf8.ValidString(path) && filepath.IsAbs(path) && filepath.Clean(path) == path &&
+		!strings.ContainsRune(path, 0)
 }
 
 func machineName(name string) bool {
