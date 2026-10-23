@@ -104,14 +104,14 @@ type Session struct {
 
 // Info summarizes a session for listings.
 type Info struct {
-	Aside        *event.Aside         `json:"aside,omitzero"`
-	AsideClosing bool                 `json:"aside_closing,omitzero"`
-	Review       *event.ArchiveReview `json:"review,omitzero"`
+	Aside  *event.Aside         `json:"aside,omitzero"`
+	Review *event.ArchiveReview `json:"review,omitzero"`
 	// SourceSeq is derived progress for scheduling, never a client-owned cursor.
-	SourceSeq uint64         `json:"-"`
-	Archive   *event.Archive `json:"archive,omitzero"`
-	General   bool           `json:"general,omitzero"`
-	Fork      *event.Fork    `json:"fork,omitzero"`
+	SourceSeq    uint64         `json:"-"`
+	Archive      *event.Archive `json:"archive,omitzero"`
+	General      bool           `json:"general,omitzero"`
+	AsideClosing bool           `json:"aside_closing,omitzero"`
+	Fork         *event.Fork    `json:"fork,omitzero"`
 	// Workspace is the immutable managed intent; Provisioning is folded progress.
 	Discovery    *event.DiscoveryContext `json:"discovery,omitzero"`
 	Workspace    *event.WorkspaceIntent  `json:"workspace,omitzero"`
