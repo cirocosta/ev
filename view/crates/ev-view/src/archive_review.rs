@@ -11,11 +11,20 @@ use gpui::{
     KeyDownEvent, ParentElement, Render, Styled, Window, div, prelude::*, px,
 };
 
+const CANCEL: usize = 0;
+const REFRESH: usize = 1;
+const LEARNING: usize = 2;
+const SUBMIT: usize = 3;
+const RECORD: usize = 4;
+const TIMELINE: usize = 5;
+const CONTROL_COUNT: usize = 6;
+
 #[derive(Clone)]
 pub(crate) enum ReviewEvent {
     Cancel,
     Submit { review: ArchiveReview, force: bool },
     Refresh,
+    Open { timeline: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,8 +50,11 @@ pub(crate) struct Review {
     pub dirty_keys: Vec<(String, String)>,
     scope: usize,
     focus: FocusHandle,
-    controls: Vec<FocusHandle>,
+    controls: [FocusHandle; CONTROL_COUNT],
+    chip_focus: Vec<(String, FocusHandle)>,
+    pending_focus: Option<FocusHandle>,
     pub needs_focus: bool,
+    scroll: gpui::ScrollHandle,
 }
 impl EventEmitter<ReviewEvent> for Review {}
 impl Review {
@@ -77,7 +89,12 @@ impl Review {
             approved,
             draft: suggestion.into(),
             pending: None,
-            title: title.into(),
+            title: if title.trim().is_empty() {
+                "Untitled session"
+            } else {
+                title
+            }
+            .into(),
             activity: Activity::Idle,
             error: None,
             dirty: false,
@@ -85,8 +102,11 @@ impl Review {
             dirty_keys: Vec::new(),
             scope,
             focus: cx.focus_handle(),
-            controls: (0..4).map(|_| cx.focus_handle().tab_stop(true)).collect(),
+            controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            chip_focus: Vec::new(),
+            pending_focus: None,
             needs_focus: true,
+            scroll: gpui::ScrollHandle::new(),
         }
     }
     pub(crate) fn working(&self) -> bool {
@@ -153,13 +173,19 @@ impl Review {
         }
     }
     fn add_labels(&mut self, cx: &mut Context<Self>) {
+        if !self.editable() || self.working() {
+            return;
+        }
         self.label_chips = normalized_labels(&self.label_chips, self.labels.read(cx).text());
+        self.sync_chips(cx);
         self.labels.update(cx, |e, cx| e.set_text("", cx));
         cx.notify();
     }
     fn remove_label(&mut self, label: &str, cx: &mut Context<Self>) {
         if self.editable() && !self.working() {
             self.label_chips.retain(|item| item != label);
+            self.sync_chips(cx);
+            self.pending_focus = Some(self.labels.focus_handle(cx));
             cx.notify();
         }
     }
@@ -217,101 +243,204 @@ impl Review {
         cx.notify();
     }
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = event.keystroke.key.as_str();
-        if key == "escape" {
-            if !self.working() && !event.is_held {
-                cx.emit(ReviewEvent::Cancel);
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                if !event.is_held {
+                    self.activate(CANCEL, cx);
+                }
             }
-            cx.stop_propagation();
-            return;
-        }
-        if key == "tab" {
-            if self.working() {
-                cx.stop_propagation();
+            "tab" => self.cycle_focus(event.keystroke.modifiers.shift, window, cx),
+            "backspace" if self.remove_last_label(event, window, cx) => {}
+            "enter" | "space" => {
+                self.activation_key(event, window, cx);
                 return;
             }
-            self.cycle_focus(event.keystroke.modifiers.shift, window, cx);
-            cx.stop_propagation();
-            return;
+            _ => return,
         }
-        if self.editable()
-            && self.labels.focus_handle(cx).is_focused(window)
-            && key == "backspace"
-            && self.labels.read(cx).text().is_empty()
-            && !event.is_held
-        {
-            if let Some(label) = self.label_chips.last().cloned() {
-                self.remove_label(&label, cx);
-            }
-            cx.stop_propagation();
-            return;
-        }
-        if key == "space" && self.controls[2].is_focused(window) && !event.is_held {
-            self.toggle_learning(cx);
-            cx.stop_propagation();
-            return;
-        }
-        if key != "enter" {
-            return;
-        }
-        if event.is_held || self.working() {
-            cx.stop_propagation();
-            return;
-        }
-        self.enter(event.keystroke.modifiers.platform, window, cx);
         cx.stop_propagation();
     }
 
-    fn cycle_focus(&self, reverse: bool, window: &mut Window, cx: &Context<Self>) {
-        if self.working() {
+    fn remove_last_label(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.editable()
+            || self.working()
+            || event.is_held
+            || !self.labels.focus_handle(cx).is_focused(window)
+            || !self.labels.read(cx).text().is_empty()
+        {
+            return false;
+        }
+        if let Some(label) = self.label_chips.last().cloned() {
+            self.remove_label(&label, cx);
+        }
+        true
+    }
+
+    fn activation_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // space remains text in either editor, including while a draft refreshes.
+        if event.keystroke.key == "space"
+            && (self.summary.focus_handle(cx).is_focused(window)
+                || self.labels.focus_handle(cx).is_focused(window))
+        {
             return;
+        }
+        let editor_focused = self.summary.focus_handle(cx).is_focused(window)
+            || self.labels.focus_handle(cx).is_focused(window);
+        if !event.is_held
+            && !self.working()
+            && !event.keystroke.modifiers.platform
+            && (editor_focused || !event.keystroke.modifiers.modified())
+        {
+            self.enter(window, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    fn sync_chips(&mut self, cx: &mut Context<Self>) {
+        self.chip_focus
+            .retain(|(label, _)| self.label_chips.contains(label));
+        for label in &self.label_chips {
+            if !self.chip_focus.iter().any(|(item, _)| item == label) {
+                self.chip_focus
+                    .push((label.clone(), cx.focus_handle().tab_stop(true)));
+            }
+        }
+    }
+
+    fn enabled(&self, index: usize) -> bool {
+        !self.working()
+            && match index {
+                REFRESH => self.editable() && !self.refreshing(),
+                LEARNING => self.editable(),
+                _ => true,
+            }
+    }
+
+    fn focus_order(&self, cx: &App) -> Vec<FocusHandle> {
+        if self.working() {
+            return Vec::new();
         }
         let mut handles = Vec::new();
         if self.editable() {
-            handles.push(self.controls[2].clone());
-            handles.push(self.labels.focus_handle(cx));
             handles.push(self.summary.focus_handle(cx));
+            if !self.refreshing() {
+                handles.push(self.controls[REFRESH].clone());
+            }
+            handles.extend(self.chip_focus.iter().map(|(_, handle)| handle.clone()));
+            handles.push(self.labels.focus_handle(cx));
+            handles.push(self.controls[LEARNING].clone());
         }
-        if self.editable() && !self.refreshing() {
-            handles.push(self.controls[1].clone());
+        for index in [RECORD, TIMELINE, CANCEL, SUBMIT] {
+            handles.push(self.controls[index].clone());
         }
-        handles.push(self.controls[0].clone());
-        handles.push(self.controls[3].clone());
-        let current = handles
-            .iter()
-            .position(|h| h.is_focused(window))
-            .unwrap_or(0);
-        let next = if reverse {
-            (current + handles.len() - 1) % handles.len()
-        } else {
-            (current + 1) % handles.len()
-        };
-        window.focus(&handles[next]);
+        handles
     }
 
-    fn enter(&mut self, command: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn cycle_focus(&self, reverse: bool, window: &mut Window, cx: &Context<Self>) {
+        let handles = self.focus_order(cx);
+        if handles.is_empty() {
+            return;
+        }
+        let current = handles.iter().position(|h| h.is_focused(window));
+        let next = match (current, reverse) {
+            (Some(i), true) => (i + handles.len() - 1) % handles.len(),
+            (Some(i), false) => (i + 1) % handles.len(),
+            (None, true) => handles.len() - 1,
+            (None, false) => 0,
+        };
+        window.focus(&handles[next]);
+        self.reveal_focus(window, cx);
+    }
+
+    fn reveal_focus(&self, window: &Window, cx: &App) {
+        let section = if self.summary.focus_handle(cx).is_focused(window)
+            || self.controls[REFRESH].is_focused(window)
+        {
+            1 // summary and its draft action
+        } else if self.labels.focus_handle(cx).is_focused(window)
+            || self
+                .chip_focus
+                .iter()
+                .any(|(_, handle)| handle.is_focused(window))
+        {
+            2 // labels
+        } else if self.controls[LEARNING].is_focused(window) {
+            3
+        } else if self.controls[RECORD].is_focused(window)
+            || self.controls[TIMELINE].is_focused(window)
+        {
+            4
+        } else {
+            6 + usize::from(self.error.is_some()) // footer follows the optional error
+        };
+        if section == 1 {
+            self.scroll.scroll_to_top_of_item(section);
+        } else {
+            self.scroll.scroll_to_item(section);
+        }
+    }
+
+    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.working() {
             return;
         }
-        if command {
-            self.submit(cx);
-        } else if self.editable() && self.labels.focus_handle(cx).is_focused(window) {
-            self.add_labels(cx);
-        } else if self.summary.focus_handle(cx).is_focused(window) && self.editable() {
-            self.summary.update(cx, |editor, cx| {
-                editor.newline(&crate::editor::Newline, window, cx);
-            });
-        } else if self.controls[0].is_focused(window) {
-            cx.emit(ReviewEvent::Cancel);
-        } else if self.controls[1].is_focused(window) && !self.dirty {
-            self.refresh(cx);
-        } else if self.controls[2].is_focused(window) && self.editable() {
-            self.toggle_learning(cx);
-        } else {
-            self.submit(cx);
+        if self.editor_enter(window, cx) {
+            return;
         }
-        cx.stop_propagation();
+        if let Some(label) = self
+            .chip_focus
+            .iter()
+            .find(|(_, handle)| handle.is_focused(window))
+            .map(|(label, _)| label.clone())
+        {
+            self.remove_label(&label, cx);
+        } else if let Some(index) = self.controls.iter().position(|h| h.is_focused(window)) {
+            self.activate(index, cx);
+        }
     }
+
+    fn editor_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.editable() {
+            return false;
+        }
+        if self.labels.focus_handle(cx).is_focused(window) {
+            self.add_labels(cx);
+            return true;
+        }
+        if !self.summary.focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        self.summary.update(cx, |editor, cx| {
+            editor.newline(&crate::editor::Newline, window, cx);
+        });
+        true
+    }
+
+    fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.enabled(index) {
+            return;
+        }
+        match index {
+            CANCEL => cx.emit(ReviewEvent::Cancel),
+            REFRESH => self.refresh(cx),
+            LEARNING => self.toggle_learning(cx),
+            SUBMIT => self.submit(cx),
+            RECORD | TIMELINE => cx.emit(ReviewEvent::Open {
+                timeline: index == TIMELINE,
+            }),
+            _ => {}
+        }
+    }
+
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.working() || self.refreshing() || !self.editable() {
             return;
@@ -326,76 +455,254 @@ impl Focusable for Review {
         self.focus.clone()
     }
 }
+impl Review {
+    fn action(
+        &self,
+        id: &'static str,
+        index: usize,
+        label: &'static str,
+        window: &Window,
+    ) -> gpui::Stateful<gpui::Div> {
+        button(id, index == SUBMIT)
+            .debug_selector(move || id.into())
+            .track_focus(&self.controls[index])
+            .border_1()
+            .border_color(if self.controls[index].is_focused(window) {
+                theme::attention()
+            } else {
+                theme::border()
+            })
+            .when(!self.enabled(index), |d| d.opacity(0.45))
+            .child(label)
+    }
+
+    fn summary_section(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .debug_selector(|| "archive-summary".into())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(field(
+                if self.approved.is_some() {
+                    "APPROVED SUMMARY"
+                } else if self.pending.is_some() {
+                    "PENDING APPROVAL"
+                } else {
+                    "SUMMARY"
+                },
+                div()
+                    .when(self.editable(), |d| {
+                        d.child(input(&self.summary, 180.).border_color(
+                            if self.summary.focus_handle(cx).is_focused(window) {
+                                theme::attention()
+                            } else {
+                                theme::border()
+                            },
+                        ))
+                    })
+                    .when(!self.editable(), |d| {
+                        d.child(
+                            div()
+                                .p_4()
+                                .rounded(px(7.))
+                                .bg(theme::raised())
+                                .text_sm()
+                                .child(self.value(cx).summary),
+                        )
+                    }),
+            ))
+            .when(self.editable(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(div().text_xs().text_color(theme::muted()).child(
+                            "An editable draft. Keep the decisions and context worth returning to.",
+                        ))
+                        .child(
+                            self.action(
+                                "archive-refresh",
+                                REFRESH,
+                                if self.refreshing() {
+                                    "Refreshing…"
+                                } else {
+                                    "Refresh draft"
+                                },
+                                window,
+                            )
+                            .ml_auto()
+                            .on_click(cx.listener(|s, _, _, cx| s.activate(REFRESH, cx))),
+                        ),
+                )
+            })
+    }
+
+    fn labels_section(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let editable = self.editable() && !self.working();
+        field(
+            "LABELS",
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .children(
+                    (if self.editable() {
+                        self.label_chips.clone()
+                    } else {
+                        self.value(cx).labels
+                    })
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, label)| {
+                        let handle = self
+                            .chip_focus
+                            .iter()
+                            .find(|(item, _)| item == &label)
+                            .map(|(_, h)| h.clone());
+                        let remove = label.clone();
+                        div()
+                            .rounded(px(6.))
+                            .px_3()
+                            .py_1()
+                            .bg(theme::raised())
+                            .border_1()
+                            .border_color(theme::border())
+                            .text_sm()
+                            .child(label)
+                            .when(editable, |d| {
+                                d.child(
+                                    button(("remove-label", index), false)
+                                        .ml_2()
+                                        .border_1()
+                                        .when_some(handle, |d, h| {
+                                            d.border_color(if h.is_focused(window) {
+                                                theme::attention()
+                                            } else {
+                                                theme::border()
+                                            })
+                                            .track_focus(&h)
+                                        })
+                                        .child("×")
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            s.remove_label(&remove, cx);
+                                        })),
+                                )
+                            })
+                    }),
+                )
+                .when(editable, |d| {
+                    d.child(
+                        div()
+                            .w(px(180.))
+                            .child(input(&self.labels, 32.).border_color(
+                                if self.labels.focus_handle(cx).is_focused(window) {
+                                    theme::attention()
+                                } else {
+                                    theme::border()
+                                },
+                            )),
+                    )
+                }),
+        )
+    }
+
+    fn workspace_section(&self) -> gpui::Div {
+        div().flex().flex_col().gap_2().p_4().rounded(px(7.)).bg(theme::raised()).border_1()
+            .border_color(if self.dirty { theme::danger() } else { theme::border() })
+            .child(div().text_sm().child(if self.dirty { "Discard workspace changes?" } else { "Workspace removal" }))
+            .child(div().text_sm().text_color(theme::muted()).child(if self.dirty {
+                "Your approved review is kept. Uncommitted files and unpushed commits will be permanently discarded. This cannot be undone. Choose Discard permanently below only if you intend to lose these changes."
+            } else {
+                "Archiving removes only the ev-managed workspace. The full session record and approved summary are retained."
+            }))
+            .child(div().text_xs().text_color(theme::muted()).child(if self.approved.is_some() || self.pending.is_some() || !self.completed.is_empty() {
+                "Going back stops further cleanup; it does not undo approval or workspaces already removed."
+            } else {
+                "Nothing changes until you confirm. Archiving stops active work and may take control from another client."
+            }))
+            .when(self.scope > 1, |d| d.child(div().text_sm().text_color(theme::muted()).child(format!("Captured scope: {} descendant sessions. Active work stops on each machine.", self.scope - 1))))
+            .children(self.completed.iter().map(|(name, detail)| div().text_xs().text_color(theme::muted()).child(format!("Removed: {name} — {detail}"))))
+            .children(self.dirty_keys.iter().map(|(name, detail)| div().text_xs().text_color(theme::muted()).child(format!("Changes remain: {name} — {detail}"))))
+    }
+}
+
 impl Render for Review {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_chips(cx);
         if self.needs_focus {
-            window.focus(&self.controls[3]);
+            let handle = if self.editable() && !self.working() {
+                self.summary.focus_handle(cx)
+            } else {
+                self.controls[CANCEL].clone()
+            };
+            window.focus(&handle);
+            if self.editable() {
+                self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            } else {
+                self.reveal_focus(window, cx);
+            }
             self.needs_focus = false;
         }
-        let dirty = self.dirty;
-        let editable = self.editable();
-        let busy = self.working();
-        let refreshing = self.refreshing();
-        for (index, handle) in self.controls.iter_mut().enumerate() {
-            let enabled =
-                !busy && (matches!(index, 0 | 3) || editable) && (index != 1 || !refreshing);
-            *handle = handle.clone().tab_stop(enabled);
+        if let Some(handle) = self.pending_focus.take()
+            && self.editable()
+            && !self.working()
+        {
+            window.focus(&handle);
+            self.reveal_focus(window, cx);
         }
-        div().absolute().inset_0().occlude().flex().items_center().justify_center().bg(theme::fade(theme::ground(), 0.85))
-            .child(div().id("archive-review").debug_selector(|| "archive-review".into()).track_focus(&self.focus).capture_key_down(cx.listener(Self::key))
-                .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    if event.button == gpui::MouseButton::Left {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        if !this.working() { cx.emit(ReviewEvent::Cancel); }
-                    }
-                }))
-                .capture_action(cx.listener(|this, _: &crate::editor::Send, window, cx| { this.enter(false, window, cx); cx.stop_propagation(); }))
-                .capture_action(cx.listener(|this, _: &crate::editor::Queue, window, cx| { this.enter(true, window, cx); cx.stop_propagation(); }))
-                .capture_action(cx.listener(|this, _: &crate::editor::Interrupt, _, cx| { if !this.working() { cx.emit(ReviewEvent::Cancel); } cx.stop_propagation(); }))
-                .capture_action(cx.listener(|this, _: &crate::editor::Complete, window, cx| { this.cycle_focus(false, window, cx); cx.stop_propagation(); }))
-                .w(px(600.)).max_h(window.viewport_size().height-px(40.)).overflow_y_scroll().p_6().rounded(px(10.)).bg(theme::raised()).border_1().border_color(theme::border()).flex().flex_col().gap_5().text_color(theme::text())
-                .child(div().flex().flex_col().gap_2()
-                    .child(div().text_lg().child(if dirty { "Discard workspace changes?" } else if self.approved.is_some() { "Retry archive cleanup" } else { "Archive session" }))
-                    .child(div().text_sm().text_color(theme::muted()).child(self.title.clone())))
-                .when(dirty, |d| d.child(div().text_sm().text_color(theme::muted()).child("Your approved review is kept. Permanently remove uncommitted files and unpushed commits? This cannot be undone.")))
-                .when(!dirty, |d| d.child(div().flex().items_start().gap_3()
-                    .child(button("archive-learning", false).track_focus(&self.controls[2]).border_1()
-                        .border_color(if self.controls[2].is_focused(window) { theme::attention() } else { theme::border() })
-                        .child(div().w(px(14.)).h(px(14.)).rounded(px(2.)).border_1().border_color(theme::muted())
-                            .when(self.learning, |d| d.bg(theme::attention()).child(div().m(px(3.)).w(px(6.)).h(px(6.)).bg(theme::ground()))))
-                        .when(editable && !busy, |d| d.on_click(cx.listener(|s,_,_,cx| s.toggle_learning(cx)))))
-                    .child(div().flex_1().flex().flex_col().gap_1()
+        for index in 0..self.controls.len() {
+            self.controls[index] = self.controls[index].clone().tab_stop(self.enabled(index));
+        }
+        for (_, handle) in &mut self.chip_focus {
+            *handle = handle.clone().tab_stop(
+                self.approved.is_none()
+                    && self.pending.is_none()
+                    && !self.dirty
+                    && self.activity != Activity::Archiving,
+            );
+        }
+        let learning = self.value(cx).learning;
+        div().id("archive-review").debug_selector(|| "archive-review".into())
+            .size_full().min_h_0().overflow_y_scroll().bg(theme::ground()).text_color(theme::text())
+            .track_focus(&self.focus).capture_key_down(cx.listener(Self::key))
+            .capture_key_up(|event, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            })
+            .capture_action(cx.listener(|s, _: &crate::editor::Send, window, cx| { s.enter(window, cx); cx.stop_propagation(); }))
+            .capture_action(|_: &crate::editor::Queue, _, cx| cx.stop_propagation())
+            .capture_action(cx.listener(|s, _: &crate::editor::Interrupt, _, cx| { s.activate(CANCEL, cx); cx.stop_propagation(); }))
+            .capture_action(cx.listener(|s, _: &crate::editor::Complete, window, cx| { s.cycle_focus(false, window, cx); cx.stop_propagation(); }))
+            .max_w(px(920.)).mx_auto().p_6().flex().flex_col().gap_5().track_scroll(&self.scroll)
+                .child(div().pb_4().border_b_1().border_color(theme::border()).flex().flex_col().gap_2()
+                    .child(div().text_xs().text_color(theme::muted()).child("ARCHIVE REVIEW"))
+                    .child(div().text_2xl().child(self.title.clone()))
+                    .child(div().text_sm().text_color(theme::muted()).child("Keep the context. Close the workspace.")))
+                .child(self.summary_section(window, cx))
+                .child(self.labels_section(window, cx))
+                .child(div().flex().items_start().gap_3()
+                    .child(self.action("archive-learning", LEARNING, if learning { "✓" } else { "○" }, window)
+                        .debug_selector(move || format!("archive-learning/{learning}"))
+                         .on_click(cx.listener(|s, _, _, cx| s.activate(LEARNING, cx))))
+                    .child(div().flex().flex_col().gap_1()
                         .child(div().text_sm().child("Keep for learning"))
-                        .child(div().text_xs().text_color(theme::muted()).child("Allow future learning routines to use this approved summary.")))))
-                .when(!dirty, |d| d.child(field("LABELS", div().flex().flex_wrap().items_center().gap_2()
-                    .children((if editable { self.label_chips.clone() } else { self.value(cx).labels }).into_iter().enumerate().map(|(index, label)| {
-                        let remove = label.clone();
-                        div().rounded(px(12.)).px_3().py_1().bg(theme::ground()).border_1().border_color(theme::border()).text_xs()
-                            .child(label)
-                            .when(editable, |d| d.child(button(("remove-label", index), false).ml_2().child("x")
-                                .on_click(cx.listener(move |s,_,_,cx| s.remove_label(&remove, cx)))))
-                    }))
-                    .when(editable, |d| d.child(div().w(px(160.)).child(input(&self.labels, 32.))))
-                )))
-                .when(editable, |d| d.child(div().flex().flex_col().gap_2()
-                    .child(field("SUMMARY", input(&self.summary, 140.).border_color(if self.summary.focus_handle(cx).is_focused(window) { theme::attention() } else { theme::border() }).hover(|d| d.border_color(theme::muted()))))
-                    .child(div().flex().items_center().gap_2().text_xs().text_color(theme::faint())
-                        .child("AI draft / Edit directly")
-                        .child(button("archive-refresh", false).ml_auto().track_focus(&self.controls[1]).border_1()
-                            .border_color(if self.controls[1].is_focused(window) { theme::attention() } else { theme::border() })
-                            .child(if self.refreshing() { "Refreshing..." } else { "Refresh draft" })
-                            .on_click(cx.listener(|s,_,_,cx| s.refresh(cx)))))))
-                .when(!editable && !dirty, |d| d.child(field(if self.approved.is_some() { "APPROVED SUMMARY" } else { "PENDING SUMMARY" }, div().p_3().rounded(px(7.)).bg(theme::ground()).text_sm().child(self.value(cx).summary))))
-                .child(div().flex().flex_col().gap_1().text_xs().text_color(theme::muted())
-                    .child("Session record and approved summary retained.")
-                    .child("Only the ev-managed workspace is deleted.")
-                    .when(self.scope > 1, |d| d.child(format!("Includes {} descendant sessions. Active work stops on each machine.", self.scope - 1))))
-                .children(self.error.clone().map(|e| div().p_3().rounded(px(7.)).bg(theme::ground()).border_1().border_color(theme::border()).text_sm().text_color(theme::muted()).child(e)))
-                .child(div().pt_3().border_t_1().border_color(theme::border()).flex().gap_2().flex_wrap()
-                    .child(button("archive-cancel", false).track_focus(&self.controls[0]).border_1().border_color(if self.controls[0].is_focused(window) { theme::attention() } else { theme::border() }).child("Cancel").on_click(cx.listener(|s,_,_,cx| { if !s.working() { cx.emit(ReviewEvent::Cancel); } })))
-                    .child(button("archive-submit", true).ml_auto().track_focus(&self.controls[3]).border_1().border_color(if self.controls[3].is_focused(window) { theme::attention() } else { theme::border() }).when(dirty, |b| b.bg(theme::danger()).text_color(theme::ground())).child(if busy { "Archiving..." } else if dirty { "Discard permanently" } else if self.approved.is_some() { "Retry cleanup" } else if self.pending.is_some() { "Retry archive" } else { "Approve and archive" }).on_click(cx.listener(|s,_,_,cx| s.submit(cx)))))
-                .child(div().text_xs().text_color(theme::faint()).child("Tab moves focus. Enter activates the focused action; in Summary it adds a line. In Add label, Enter adds and Backspace removes the last chip. Cmd-Enter archives. Esc cancels.")))
+                        .child(div().text_xs().text_color(theme::muted()).child("Allow future learning routines to use this approved summary."))))
+                .child(div().flex().items_center().flex_wrap().gap_2()
+                    .child(self.action("archive-record", RECORD, "Full record", window).on_click(cx.listener(|s, _, _, cx| s.activate(RECORD, cx))))
+                    .child(self.action("archive-timeline", TIMELINE, "Execution timeline", window).on_click(cx.listener(|s, _, _, cx| s.activate(TIMELINE, cx))))
+                    .child(div().text_xs().text_color(theme::muted()).child("Inspect without losing your review.")))
+                .child(self.workspace_section())
+                .children(self.error.clone().map(|error| div().p_4().rounded(px(7.)).bg(theme::raised()).border_1().border_color(theme::attention()).text_sm().child(error)))
+                .child(div().pt_4().border_t_1().border_color(theme::border()).flex().flex_wrap().gap_2()
+                    .child(self.action("archive-cancel", CANCEL, "Back to chat", window).on_click(cx.listener(|s, _, _, cx| s.activate(CANCEL, cx))))
+                    .child(self.action("archive-submit", SUBMIT, if self.working() { "Archiving…" } else if self.dirty { "Discard permanently" } else if self.approved.is_some() { "Retry cleanup" } else if self.pending.is_some() { "Retry archive" } else { "Archive & remove workspace" }, window)
+                        .ml_auto().when(self.dirty, |d| d.bg(theme::danger()).text_color(theme::ground()))
+                        .on_click(cx.listener(|s, _, _, cx| s.activate(SUBMIT, cx)))))
+                .child(div().text_xs().text_color(theme::faint()).child("Tab / Shift-Tab moves focus. Enter or Space activates a focused button. Enter in Summary adds a line. Escape returns to chat."))
     }
 }
 
@@ -415,7 +722,135 @@ mod tests {
     use gpui::{Keystroke, TestAppContext};
 
     #[gpui::test]
-    fn outside_click_cancels_unless_archiving(cx: &mut TestAppContext) {
+    fn learning_indicator_uses_immutable_review(cx: &mut TestAppContext) {
+        for approved in [false, true] {
+            for learning in [false, true] {
+                let (view, cx) =
+                    cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+                view.update(cx, |view, cx| {
+                    let stored = ArchiveReview {
+                        summary: "Stored".into(),
+                        learning,
+                        ..Default::default()
+                    };
+                    view.learning = !learning;
+                    view.approved = approved.then_some(stored.clone());
+                    view.pending = (!approved).then_some(stored);
+                    cx.notify();
+                });
+                cx.update(|window, cx| {
+                    window.draw(cx).clear();
+                });
+                assert!(
+                    cx.debug_bounds(if learning {
+                        "archive-learning/true"
+                    } else {
+                        "archive-learning/false"
+                    })
+                    .is_some()
+                );
+                assert_eq!(
+                    view.read_with(cx, |view, cx| view.value(cx).learning),
+                    learning
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn keyboard_focus_scrolls_footer_into_small_viewport(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+        cx.simulate_resize(gpui::size(px(500.), px(400.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        for _ in 0..7 {
+            cx.simulate_keystrokes("tab");
+        }
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+            assert!(view.read(cx).controls[SUBMIT].is_focused(window));
+        });
+        let bounds = cx.debug_bounds("archive-submit").unwrap();
+        assert!(
+            bounds.top() >= px(0.) && bounds.bottom() <= px(400.),
+            "focused footer must be visible: {bounds:?}"
+        );
+        for _ in 0..7 {
+            cx.simulate_keystrokes("shift-tab");
+        }
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+            assert!(view.read(cx).summary.focus_handle(cx).is_focused(window));
+        });
+        let summary = cx.debug_bounds("archive-summary").unwrap();
+        assert!(
+            summary.top() >= px(0.) && summary.top() < px(200.),
+            "reverse navigation reveals summary: {summary:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn learning_key_release_does_not_activate_twice(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.focus(&view.read(cx).controls[LEARNING]);
+            window.draw(cx).clear();
+        });
+        cx.simulate_keystrokes("space");
+        assert!(view.read_with(cx, |view, _| view.learning));
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: Keystroke::parse("space").unwrap(),
+        });
+        assert!(
+            view.read_with(cx, |view, _| view.learning),
+            "release must not toggle again"
+        );
+    }
+
+    #[gpui::test]
+    fn modified_activation_cannot_discard(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+        cx.update(|window, cx| {
+            cx.bind_keys(crate::editor::bindings());
+            window.draw(cx).clear();
+        });
+        view.update(cx, |view, cx| {
+            view.dirty = true;
+            view.needs_focus = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.focus(&view.read(cx).controls[SUBMIT]);
+            window.draw(cx).clear();
+        });
+        for key in [
+            "cmd-enter",
+            "ctrl-enter",
+            "alt-enter",
+            "shift-enter",
+            "cmd-space",
+            "shift-space",
+        ] {
+            cx.simulate_keystrokes(key);
+            assert!(
+                !view.read_with(cx, |view, _| view.working()),
+                "{key} must not discard"
+            );
+        }
+        cx.dispatch_action(crate::editor::Queue);
+        assert!(
+            !view.read_with(cx, |view, _| view.working()),
+            "captured Queue must not discard"
+        );
+        cx.simulate_keystrokes("enter");
+        assert!(view.read_with(cx, |view, _| view.working()));
+    }
+
+    #[gpui::test]
+    fn pane_background_never_cancels(cx: &mut TestAppContext) {
         struct Host(Entity<Review>);
         impl Render for Host {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -441,20 +876,20 @@ mod tests {
         assert_eq!(cancellations.get(), 0, "inside clicks keep the review open");
         let outside = gpui::point(px(1.), px(1.));
         cx.simulate_click(outside, gpui::Modifiers::default());
-        assert_eq!(cancellations.get(), 1);
+        assert_eq!(cancellations.get(), 0);
         view.update(cx, |v, cx| {
             v.dirty = true;
             cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear());
         cx.simulate_click(outside, gpui::Modifiers::default());
-        assert_eq!(cancellations.get(), 2, "discard confirmation cancels too");
+        assert_eq!(cancellations.get(), 0, "pane background is not dismissal");
         view.update(cx, Review::submit);
         cx.update(|window, cx| window.draw(cx).clear());
         cx.simulate_click(outside, gpui::Modifiers::default());
         assert_eq!(
             cancellations.get(),
-            2,
+            0,
             "in-flight archive cannot be dismissed"
         );
     }
@@ -484,40 +919,221 @@ mod tests {
     }
 
     #[gpui::test]
-    fn default_enter_submits_without_force_and_repeat_cannot_discard(cx: &mut TestAppContext) {
-        let (view, cx) =
-            cx.add_window_view(|_, cx| Review::new("Test chat", "Ready suggestion", None, 2, cx));
+    fn initial_focus_is_summary_and_dirty_focus_is_safe(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         cx.update(|window, cx| {
-            let _ = window.draw(cx);
+            window.draw(cx).clear();
+            assert!(view.read(cx).summary.focus_handle(cx).is_focused(window));
         });
-        assert!(!view.read_with(cx, |v, _| v.dirty));
         cx.simulate_keystrokes("enter");
-        assert!(view.read_with(cx, |v, _| v.working()));
+        assert!(!view.read_with(cx, |v, _| v.working()));
         view.update(cx, |v, cx| {
-            v.activity = Activity::Idle;
             v.dirty = true;
             v.needs_focus = true;
             cx.notify();
         });
         cx.update(|window, cx| {
-            let _ = window.draw(cx);
+            window.draw(cx).clear();
+            assert!(view.read(cx).controls[CANCEL].is_focused(window));
+        });
+        cx.simulate_keystrokes("enter");
+        assert!(!view.read_with(cx, |v, _| v.working()));
+    }
+
+    #[gpui::test]
+    fn unknown_focus_never_submits(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.focus(&view.read(cx).focus);
+        });
+        cx.simulate_keystrokes("enter space cmd-enter");
+        assert!(!view.read_with(cx, |v, _| v.working()));
+    }
+
+    #[gpui::test]
+    fn space_activates_focused_archive_but_held_key_does_not(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.focus(&view.read(cx).controls[SUBMIT]);
         });
         cx.simulate_event(KeyDownEvent {
-            keystroke: Keystroke::parse("enter").unwrap(),
+            keystroke: Keystroke::parse("space").unwrap(),
             is_held: true,
         });
         assert!(!view.read_with(cx, |v, _| v.working()));
-        assert!(view.read_with(cx, |v, _| v.dirty));
-        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("space");
         assert!(view.read_with(cx, |v, _| v.working()));
-        assert!(
-            !view.read_with(cx, |v, _| v.dirty),
-            "force consent is consumed once"
+    }
+
+    #[gpui::test]
+    fn tab_from_summary_follows_visual_order(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.focus(&view.read(cx).summary.focus_handle(cx));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| assert!(view.read(cx).controls[REFRESH].is_focused(window)));
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| assert!(view.read(cx).labels.focus_handle(cx).is_focused(window)));
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        cx.update(|window, cx| assert!(view.read(cx).summary.focus_handle(cx).is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn dynamic_chips_refresh_and_reverse_navigation(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+        view.update(cx, |v, cx| {
+            v.labels.update(cx, |e, cx| e.set_text("one,two", cx));
+            v.add_labels(cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+        });
+        cx.simulate_keystrokes("tab tab");
+        cx.update(|window, cx| assert!(view.read(cx).chip_focus[0].1.is_focused(window)));
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| assert!(view.read(cx).chip_focus[1].1.is_focused(window)));
+        cx.simulate_keystrokes("space");
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            assert_eq!(view.read(cx).label_chips, vec!["one"]);
+            assert!(view.read(cx).labels.focus_handle(cx).is_focused(window));
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, cx| assert!(view.read(cx).chip_focus[0].1.is_focused(window)));
+        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            assert_eq!(view.read(cx).label_chips, Vec::<String>::new());
+        });
+        view.update(cx, Review::refresh);
+        cx.update(|window, cx| {
+            window.focus(&view.read(cx).summary.focus_handle(cx));
+            window.draw(cx).clear();
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| assert!(view.read(cx).labels.focus_handle(cx).is_focused(window)));
+        view.update(cx, |v, cx| v.refreshed("Draft", Ok("New draft".into()), cx));
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, cx| assert!(view.read(cx).controls[REFRESH].is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn navigation_buttons_emit_and_busy_controls_do_nothing(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let cancellations = std::rc::Rc::new(std::cell::Cell::new(0));
+        let observed = opened.clone();
+        let cancelled = cancellations.clone();
+        cx.update(|window, cx| {
+            cx.subscribe(&view, move |_, event, _| match event {
+                ReviewEvent::Open { timeline } => observed.borrow_mut().push(*timeline),
+                ReviewEvent::Cancel => cancelled.set(cancelled.get() + 1),
+                _ => {}
+            })
+            .detach();
+            window.draw(cx).clear();
+        });
+        // Reverse wraps from the first field to the final action.
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, cx| assert!(view.read(cx).controls[SUBMIT].is_focused(window)));
+        cx.simulate_keystrokes("shift-tab shift-tab enter shift-tab space");
+        assert_eq!(*opened.borrow(), vec![true, false]);
+        assert!(!view.read_with(cx, |v, _| v.working()));
+        view.update(cx, Review::submit);
+        cx.simulate_keystrokes("enter space escape tab shift-tab");
+        assert_eq!(*opened.borrow(), vec![true, false]);
+        assert_eq!(cancellations.get(), 0);
+        assert!(view.read_with(cx, |v, _| v.working()));
+    }
+
+    #[gpui::test]
+    fn dirty_consent_requires_focused_nonrepeated_activation(cx: &mut TestAppContext) {
+        let approved = ArchiveReview {
+            summary: "Approved".into(),
+            ..Default::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Review::new("Chat", "Draft", Some(approved), 1, cx));
+        let forces = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = forces.clone();
+        view.update(cx, |v, cx| {
+            v.dirty = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if let ReviewEvent::Submit { force, .. } = event {
+                    observed.borrow_mut().push(*force);
+                }
+            })
+            .detach();
+            window.draw(cx).clear();
+            assert!(view.read(cx).controls[CANCEL].is_focused(window));
+        });
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+        cx.update(|window, cx| assert!(view.read(cx).controls[SUBMIT].is_focused(window)));
+        for key in ["enter", "space"] {
+            cx.simulate_event(KeyDownEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+                is_held: true,
+            });
+        }
+        assert!(forces.borrow().is_empty());
+        cx.simulate_keystrokes("space enter");
+        assert_eq!(*forces.borrow(), vec![true]);
+        assert!(!view.read_with(cx, |v, _| v.dirty));
+    }
+
+    #[gpui::test]
+    fn uncertain_retry_is_read_only_and_starts_on_back(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+        view.update(cx, |v, cx| {
+            let request = v.value(cx);
+            v.submit(cx);
+            v.failed(request, true, "Offline".into(), cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            assert!(view.read(cx).controls[CANCEL].is_focused(window));
+            assert!(!view.read(cx).editable());
+        });
+        cx.simulate_keystrokes("tab tab tab tab");
+        cx.update(|window, cx| assert!(view.read(cx).controls[CANCEL].is_focused(window)));
+        cx.simulate_keystrokes("tab space");
+        assert!(view.read_with(cx, |v, _| v.working()));
+        assert_eq!(view.read_with(cx, |v, cx| v.value(cx).summary), "Draft");
+    }
+
+    #[gpui::test]
+    fn learning_and_editor_space_only_affect_the_focused_control(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.focus(&view.read(cx).controls[LEARNING]);
+        });
+        cx.simulate_keystrokes("space");
+        assert!(view.read_with(cx, |v, _| v.learning));
+        cx.simulate_keystrokes("enter");
+        assert!(!view.read_with(cx, |v, _| v.learning));
+        cx.update(|window, cx| {
+            window.focus(&view.read(cx).labels.focus_handle(cx));
+            window.draw(cx).clear();
+        });
+        cx.simulate_keystrokes("space");
+        assert!(!view.read_with(cx, |v, _| v.working()));
+        assert!(!view.read_with(cx, |v, _| v.learning));
+        assert_eq!(
+            view.read_with(cx, |v, cx| v.labels.read(cx).text().to_owned()),
+            " "
         );
     }
 
     #[gpui::test]
-    fn multiline_enter_edits_but_command_enter_submits(cx: &mut TestAppContext) {
+    fn multiline_enter_edits_and_command_enter_does_not_submit(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|_, cx| Review::new("Test chat", "Summary", None, 1, cx));
         cx.update(|window, cx| {
@@ -530,7 +1146,7 @@ mod tests {
         assert!(!view.read_with(cx, |v, _| v.working()));
         assert!(view.read_with(cx, |v, cx| v.summary.read(cx).text().contains('\n')));
         cx.simulate_keystrokes("cmd-enter");
-        assert!(view.read_with(cx, |v, _| v.working()));
+        assert!(!view.read_with(cx, |v, _| v.working()));
     }
 
     #[gpui::test]

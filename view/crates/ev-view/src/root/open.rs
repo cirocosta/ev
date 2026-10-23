@@ -147,6 +147,7 @@ impl Root {
         client: &Client,
         cx: &mut Context<Self>,
     ) {
+        self.archive_presentation = super::archive_review::Presentation::Suspended;
         if self.selected.as_ref() == Some(&(machine.clone(), id.clone())) {
             self.show_tab(&(machine, id));
             self.reveal_focused_column();
@@ -218,6 +219,14 @@ impl Root {
         }
         let mut events = Self::companion_events(&session, cx);
         events.extend(Self::navigation_events(&session, cx));
+        events.push(cx.subscribe(
+            &session,
+            |root, view, _: &crate::session::RequestArchive, cx| {
+                let view = view.read(cx);
+                let key = (view.machine.clone(), view.id.clone());
+                root.begin_archive_review(&key, cx);
+            },
+        ));
         self.session_events.insert(key, events);
         session
     }
@@ -527,6 +536,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.connection_selection = None;
+        self.archive_presentation = super::archive_review::Presentation::Suspended;
         self.hide_settings(cx);
         if let Some(session) = &self.session {
             session.update(cx, |view, cx| {

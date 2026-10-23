@@ -8,7 +8,7 @@ use crate::session::Here;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     New,
-    Close,
+    Archive,
     Stop,
     Model,
     Effort,
@@ -63,7 +63,11 @@ const COMMANDS: [(Command, &str, &str); 17] = [
         "/btw",
         "Ask aside from recorded context; the task goes on undisturbed",
     ),
-    (Command::Close, "/close", "End this session"),
+    (
+        Command::Archive,
+        "/archive",
+        "Review changes before removing the workspace",
+    ),
     (Command::Help, "/help", "List the commands"),
 ];
 
@@ -469,6 +473,14 @@ mod tests {
     }
 
     #[test]
+    fn archive_replaces_close_and_explains_review() {
+        assert_eq!(labels("/archive").unwrap(), ["/archive"]);
+        assert_eq!(labels("/close").unwrap(), Vec::<String>::new());
+        let (_, detail) = catalog().find(|(name, _)| *name == "/archive").unwrap();
+        assert_eq!(detail, "Review changes before removing the workspace");
+    }
+
+    #[test]
     fn a_slash_lists_every_command() {
         assert_eq!(labels("/").unwrap().len(), COMMANDS.len());
         assert_eq!(labels("hello"), None);
@@ -519,7 +531,7 @@ mod tests {
                 "/changes",
                 "/files",
                 "/rename",
-                "/close",
+                "/archive",
                 "/help"
             ]
         );
@@ -648,7 +660,7 @@ mod tests {
     fn picks_say_what_runs() {
         let s = suggest("/mod", &choices(&[], &[])).unwrap();
         assert_eq!(s[0].pick, Pick::Choose(Command::Model));
-        let s = suggest("/clo", &choices(&[], &[])).unwrap();
-        assert_eq!(s[0].pick, Pick::Run(Command::Close));
+        let s = suggest("/arc", &choices(&[], &[])).unwrap();
+        assert_eq!(s[0].pick, Pick::Run(Command::Archive));
     }
 }

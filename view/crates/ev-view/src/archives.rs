@@ -10,6 +10,15 @@ use crate::cards::{button, clickable, window_bar};
 use crate::editor::Editor;
 use crate::{routines, theme};
 
+const ALL: usize = 0;
+const LEARNING: usize = 1;
+const LIST: usize = 2;
+const RECORD: usize = 3;
+const TIMELINE: usize = 4;
+const CONTEXT: usize = 5;
+const REVIEW: usize = 6;
+const CONTROL_COUNT: usize = 7;
+
 #[derive(Clone)]
 pub(crate) struct Record {
     pub machine: String,
@@ -88,10 +97,17 @@ pub(crate) struct Library {
     list: ListState,
     focus: gpui::FocusHandle,
     needs_focus: bool,
+    controls: [gpui::FocusHandle; CONTROL_COUNT],
     _search: Subscription,
 }
 
 impl EventEmitter<Action> for Library {}
+
+impl Focusable for Library {
+    fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
+        self.search.focus_handle(cx)
+    }
+}
 
 impl Library {
     pub(crate) fn new(
@@ -117,6 +133,7 @@ impl Library {
             list: ListState::new(0, ListAlignment::Top, px(240.)),
             focus: cx.focus_handle(),
             needs_focus: true,
+            controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             _search: subscription,
         };
         this.filter(true, cx);
@@ -189,19 +206,106 @@ impl Library {
         if key == "f" && event.keystroke.modifiers.platform {
             window.focus(&self.search.focus_handle(cx));
             cx.stop_propagation();
-        } else if matches!(key, "up" | "down") && !event.keystroke.modifiers.modified() {
+        } else if key == "tab" {
+            self.cycle_focus(event.keystroke.modifiers.shift, window, cx);
+            cx.stop_propagation();
+        } else if matches!(key, "up" | "down")
+            && self.list_focused(window, cx)
+            && !event.keystroke.modifiers.modified()
+        {
             self.move_selection(key == "down", cx);
             cx.stop_propagation();
-        } else if key == "enter" && !event.is_held && !event.keystroke.modifiers.modified() {
-            if let Some((machine, id)) = self.selected.clone() {
-                cx.emit(Action::Open {
-                    machine,
-                    id,
-                    timeline: false,
-                });
+        } else if matches!(key, "enter" | "space")
+            && !event.keystroke.modifiers.modified()
+            && !(key == "space" && self.search.focus_handle(cx).is_focused(window))
+        {
+            if !event.is_held {
+                self.activate(window, cx);
             }
             cx.stop_propagation();
         }
+    }
+
+    fn list_focused(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.search.focus_handle(cx).is_focused(window) || self.controls[LIST].is_focused(window)
+    }
+
+    fn cycle_focus(&self, reverse: bool, window: &mut Window, cx: &Context<Self>) {
+        let mut handles = vec![self.search.focus_handle(cx)];
+        handles.extend(self.controls[ALL..=LIST].iter().cloned());
+        if let Some(record) = self.records.iter().find(|r| Some(r.key()) == self.selected) {
+            handles.extend(self.controls[RECORD..=TIMELINE].iter().cloned());
+            if record.session.review.is_some() {
+                handles.push(self.controls[CONTEXT].clone());
+            }
+            if reviewable(&record.session) {
+                handles.push(self.controls[REVIEW].clone());
+            }
+        }
+        let current = handles.iter().position(|h| h.is_focused(window));
+        let next = current.map_or(0, |i| {
+            if reverse {
+                (i + handles.len() - 1) % handles.len()
+            } else {
+                (i + 1) % handles.len()
+            }
+        });
+        window.focus(&handles[next]);
+    }
+
+    fn activate(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.controls.iter().position(|h| h.is_focused(window)) {
+            if matches!(index, ALL | LEARNING) {
+                self.learning = index == LEARNING;
+                self.filter(true, cx);
+                return;
+            }
+            let Some(record) = self.records.iter().find(|r| Some(r.key()) == self.selected) else {
+                return;
+            };
+            match index {
+                CONTEXT if record.session.review.is_some() => {
+                    cx.emit(Action::Context(record.context()));
+                    return;
+                }
+                REVIEW if reviewable(&record.session) => {
+                    cx.emit(Action::Review {
+                        machine: record.machine.clone(),
+                        id: record.session.id.clone(),
+                    });
+                    return;
+                }
+                LIST | RECORD | TIMELINE => {}
+                _ => return,
+            }
+        } else if !self.search.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        if let Some((machine, id)) = self.selected.clone() {
+            cx.emit(Action::Open {
+                machine,
+                id,
+                timeline: self.controls[TIMELINE].is_focused(window),
+            });
+        }
+    }
+
+    fn control(
+        &self,
+        index: usize,
+        id: &'static str,
+        primary: bool,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        button(id, primary)
+            .track_focus(&self.controls[index])
+            .border_1()
+            .border_color(theme::border())
+            .focus(|d| d.border_color(theme::attention()))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, window, _| window.focus(&this.controls[index])),
+            )
     }
 
     fn move_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -242,7 +346,8 @@ impl Library {
         .border_color(theme::border())
         .when(selected, |row| row.bg(theme::selected()))
         .when(!selected, |row| row.hover(|row| row.bg(theme::hover())))
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_click(cx.listener(move |this, _, window, cx| {
+            window.focus(&this.controls[LIST]);
             this.selected = Some(key.clone());
             cx.notify();
         }))
@@ -264,36 +369,40 @@ impl Library {
         .into_any_element()
     }
 
-    fn filters(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn filters(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .px_4()
             .py_3()
             .flex()
             .flex_col()
             .gap_3()
-            .child(routines::input(&self.search, 32.))
+            .child(routines::input(&self.search, 32.).border_color(
+                if self.search.focus_handle(cx).is_focused(window) {
+                    theme::attention()
+                } else {
+                    theme::border()
+                },
+            ))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(
-                        routines::chip("archive-all".into(), "All sessions", !self.learning)
+                        self.control(ALL, "archive-all", !self.learning, cx)
+                            .child("All sessions")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.learning = false;
                                 this.filter(true, cx);
                             })),
                     )
                     .child(
-                        routines::chip(
-                            "archive-learning".into(),
-                            "Kept for learning",
-                            self.learning,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.learning = true;
-                            this.filter(true, cx);
-                        })),
+                        self.control(LEARNING, "archive-learning", self.learning, cx)
+                            .child("Kept for learning")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.learning = true;
+                                this.filter(true, cx);
+                            })),
                     ),
             )
             .child(
@@ -323,9 +432,9 @@ impl Library {
             .items_center()
             .flex_wrap()
             .gap_2()
-            .child(routines::chip("archive-summary".into(), "Summary", true))
+            .child(div().text_sm().text_color(theme::muted()).child("Summary"))
             .child(
-                button("archive-full-record", false)
+                self.control(RECORD, "archive-full-record", false, cx)
                     .child("Full record")
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(Action::Open {
@@ -336,7 +445,7 @@ impl Library {
                     })),
             )
             .child(
-                button("archive-timeline", false)
+                self.control(TIMELINE, "archive-timeline", false, cx)
                     .child("Execution timeline")
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(Action::Open {
@@ -352,7 +461,7 @@ impl Library {
             .gap_2()
             .when(approved, |d| {
                 d.child(
-                    button("archive-context", true)
+                    self.control(CONTEXT, "archive-context", true, cx)
                         .child("Start from context")
                         .on_click(
                             cx.listener(move |_, _, _, cx| cx.emit(Action::Context(seed.clone()))),
@@ -361,7 +470,7 @@ impl Library {
             })
             .when(reviewable(session), |d| {
                 d.child(
-                    button("archive-review", false)
+                    self.control(REVIEW, "archive-review", false, cx)
                         .child(if approved {
                             "Finish archive cleanup"
                         } else {
@@ -377,7 +486,9 @@ impl Library {
             });
         div().id("archive-detail").flex_1().min_w_0().overflow_y_scroll().px_8().py_6()
             .child(div().max_w(px(theme::MEASURE)).flex().flex_col().gap_6()
-                .child(header).child(tabs)
+                .child(header)
+                .when(workspace_removed(session), |d| d.child(note("Workspace removed · Full session record retained")))
+                .child(tabs)
                 .child(div().text_sm().line_height(px(23.)).child(record.summary().to_string()))
                 .child(note(if approved { "Approved by you. Background summary refreshes do not change this record." } else { "This older session has not been reviewed. Its full record is still available." }))
                 .when(cleanup_pending(session), |d| d.child(div().text_sm().text_color(theme::danger()).child("Workspace cleanup is incomplete. Finish cleanup before learning workflows can use this session.")))
@@ -402,24 +513,34 @@ impl Render for Library {
         div()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
-            .capture_action(cx.listener(|this, _: &crate::editor::Up, _, cx| {
-                this.move_selection(false, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &crate::editor::Down, _, cx| {
-                this.move_selection(true, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &crate::editor::Send, _, cx| {
-                if let Some((machine, id)) = this.selected.clone() {
-                    cx.emit(Action::Open {
-                        machine,
-                        id,
-                        timeline: false,
-                    });
+            .capture_key_up(|event, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    window.prevent_default();
+                    cx.stop_propagation();
                 }
+            })
+            .capture_action(cx.listener(|this, _: &crate::editor::Up, window, cx| {
+                if this.list_focused(window, cx) {
+                    this.move_selection(false, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &crate::editor::Down, window, cx| {
+                if this.list_focused(window, cx) {
+                    this.move_selection(true, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &crate::editor::Send, window, cx| {
+                this.activate(window, cx);
                 cx.stop_propagation();
             }))
+            .capture_action(
+                cx.listener(|this, _: &crate::editor::Complete, window, cx| {
+                    this.cycle_focus(false, window, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .size_full()
             .flex()
             .flex_col()
@@ -447,8 +568,18 @@ impl Render for Library {
                             .flex_col()
                             .border_r_1()
                             .border_color(theme::border())
-                            .child(self.filters(cx))
-                            .child(rows),
+                            .child(self.filters(window, cx))
+                            .child(
+                                div()
+                                    .id("archive-list")
+                                    .track_focus(&self.controls[LIST])
+                                    .flex_1()
+                                    .min_h_0()
+                                    .border_1()
+                                    .border_color(theme::border())
+                                    .focus(|d| d.border_color(theme::attention()))
+                                    .child(rows),
+                            ),
                     )
                     .child(self.detail(cx)),
             )
@@ -491,6 +622,13 @@ fn title(session: &SessionInfo) -> String {
 
 fn reviewable(session: &SessionInfo) -> bool {
     !retained_legacy(session) && (session.review.is_none() || cleanup_pending(session))
+}
+
+fn workspace_removed(session: &SessionInfo) -> bool {
+    session
+        .archive
+        .as_ref()
+        .is_some_and(|a| a.complete && !a.keep_workspace)
 }
 
 fn retained_legacy(session: &SessionInfo) -> bool {
@@ -559,6 +697,88 @@ mod tests {
             machine: "remote".into(),
             offline: false,
             session,
+        }
+    }
+
+    #[gpui::test]
+    fn library_buttons_do_not_open_the_selected_record(cx: &mut gpui::TestAppContext) {
+        let (library, cx) = cx.add_window_view(|_, cx| Library::new(vec![record()], None, cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = opened.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&library, move |_, action, _| {
+                if matches!(action, Action::Open { .. }) {
+                    count.set(count.get() + 1);
+                }
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!(opened.get(), 0, "filter activation must not open a record");
+    }
+
+    #[gpui::test]
+    fn tab_order_and_activation_use_actual_editor_bindings(cx: &mut gpui::TestAppContext) {
+        let (library, cx) = cx.add_window_view(|_, cx| Library::new(vec![record()], None, cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let output = events.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&library, move |_, action, _| {
+                output.borrow_mut().push(match action {
+                    Action::Open { timeline: true, .. } => "timeline",
+                    Action::Open { .. } => "record",
+                    Action::Context(_) => "context",
+                    Action::Review { .. } => "review",
+                });
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(&*events.borrow(), &["record"]);
+        for index in ALL..=REVIEW {
+            cx.simulate_keystrokes("tab");
+            cx.update(|window, cx| {
+                library.read_with(cx, |library, _| {
+                    assert!(
+                        library.controls[index].is_focused(window),
+                        "control {index}"
+                    );
+                });
+            });
+            if index != LIST {
+                cx.simulate_keystrokes("space");
+            }
+        }
+        assert_eq!(
+            &*events.borrow(),
+            &["record", "record", "timeline", "context", "review"]
+        );
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, cx| {
+            library.read_with(cx, |library, _| {
+                assert!(library.controls[CONTEXT].is_focused(window));
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        assert_eq!(events.borrow().last(), Some(&"context"));
+    }
+
+    #[test]
+    fn removal_receipt_requires_completed_cleanup_without_retention() {
+        let mut record = record();
+        assert!(!workspace_removed(&record.session));
+        for (complete, keep_workspace, expected) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            record.session.archive = Some(ev_client::Archive {
+                complete,
+                keep_workspace,
+            });
+            assert_eq!(workspace_removed(&record.session), expected);
         }
     }
 

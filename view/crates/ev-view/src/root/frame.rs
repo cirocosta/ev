@@ -30,7 +30,7 @@ impl Render for Root {
         let context = self.question_context(cx).map(crate::question::ContextPanel);
         let bell = crate::notify::center::bell_bounds(width);
         self.show_meter(cx);
-        self.connection_actions(div(), cx)
+        self.frame_actions(div(), cx)
             .track_focus(&self.focus)
             .when(self.deletion.is_some(), |frame| {
                 frame.capture_key_down(cx.listener(Self::delete_key))
@@ -105,7 +105,6 @@ impl Render for Root {
             .children(placing)
             .children(deletion)
             .children(recovery)
-            .children(self.archive_review.clone())
             .children(self.palette_overlay())
             .children(self.connection_overlay(cx))
             .when(crate::perf::tracing(), |root| root.child(phase_mark(false)))
@@ -113,6 +112,25 @@ impl Render for Root {
 }
 
 impl Root {
+    fn frame_actions(&self, frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        let inspecting = self.archive_presentation
+            == super::archive_review::Presentation::Inspecting
+            && self.selected == self.archive_review_key
+            && self.page.is_none()
+            && !self.settings.visible;
+        let frame = frame.when(inspecting, |frame| {
+            frame.capture_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                    if !event.is_held {
+                        root.resume_archive_review(cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }))
+        });
+        self.connection_actions(frame, cx)
+    }
+
     fn connection_actions(&self, frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         if self.connection.is_none() && self.connection_selection.is_none() {
             return frame;
@@ -161,7 +179,7 @@ impl Root {
         // a modal keeps focus until its explicit action or dismissal.
         self.open_wanted_palette(window, cx);
         if self.deletion.is_none()
-            && self.archive_review.is_none()
+            && !self.archive_review_visible()
             && !self.palette.is_open()
             && self.connection.is_none()
         {
@@ -170,6 +188,66 @@ impl Root {
     }
 
     fn conversation_pane(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.archive_review_visible() {
+            return main_pane(self.archive_review.clone().unwrap().into_any_element())
+                .h_full()
+                .into_any_element();
+        }
+        let pane = self.conversation_content(window, cx);
+        if self.archive_review.is_none() {
+            return pane;
+        }
+        let focus = self.archive_return_focus.clone();
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .px_4()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .child(
+                        crate::cards::button("return-archive-review", false)
+                            .track_focus(&focus)
+                            .border_1()
+                            .border_color(if focus.is_focused(window) {
+                                theme::attention()
+                            } else {
+                                theme::border()
+                            })
+                            .child("Return to archive review")
+                            .on_key_down(cx.listener(
+                                |root, event: &gpui::KeyDownEvent, window, cx| {
+                                    if event.keystroke.key == "tab" {
+                                        if event.keystroke.modifiers.shift {
+                                            window.focus_prev();
+                                        } else {
+                                            window.focus_next();
+                                        }
+                                        cx.stop_propagation();
+                                    }
+                                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                        && !event.is_held
+                                    {
+                                        root.resume_archive_review(cx);
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
+                            .on_click(cx.listener(|root, _, _, cx| root.resume_archive_review(cx))),
+                    ),
+            )
+            .child(pane)
+            .into_any_element()
+    }
+
+    fn conversation_content(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.persistence.loading() {
             return div()
                 .flex_1()
