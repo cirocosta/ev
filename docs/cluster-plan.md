@@ -169,13 +169,20 @@ network probes and process joins run outside that owner and report generation
 and incarnation back. Reject stale completions. Serialize start/stop/remove and
 hold an exclusive data-disk lock across every running incarnation.
 
-Initial creation uses a temporary writer to sync the machine and start intent,
-including the journal's directory entry. It closes that writer before spawning
-the detached supervisor. Only the supervisor that acquires the journal lock may
-perform effects. A crash in this handoff leaves pending intent. Record the exact
-runtime directory before launch; `microvm.Start` creates that directory
-exclusively and refuses an existing incarnation. Status reads never trigger
-restart, process termination or path deletion.
+Initial creation durably publishes one creation event with its operation,
+allocation, image recipe, requested resources and expected guest build/API.
+This event requests preparation and the initial boot. A temporary writer syncs
+the event before publishing the journal without replacement, then syncs its
+directory entry. It closes before spawning the detached supervisor. Only the
+supervisor that acquires the journal lock may perform effects. A crash in this
+handoff leaves the original pending request.
+
+After preparation, record verified storage inodes before writing the actual
+start intent and its configuration identity. Record the exact runtime directory
+before launch; `microvm.Start` creates it exclusively and refuses an existing
+incarnation. Status reads never trigger restart, process termination or path
+deletion. Runtime readiness must match the recorded machine, store, guest build
+and API; replay alone does not establish present liveness.
 
 A small per-machine supervisor owns the Firecracker child and data lock. Its
 private control socket carries machine ID and incarnation. A CLI disconnect or
