@@ -144,3 +144,17 @@ func TestEditScriptGivesUpOnLargeChanges(t *testing.T) {
 		t.Fatalf("+%d -%d", added, removed)
 	}
 }
+
+func TestDiffFactsCountsDiscardedMixedLines(t *testing.T) {
+	before := splitLines(strings.Repeat("old\n", 501) + "tail one\ntail two\ntail three\n")
+	after := splitLines(strings.Repeat("new\n", 501) + "tail one\ntail two\ntail three\n")
+	script := append(replace(501, 501), same, same, same)
+	facts := diffFacts("source", before, after, script)
+	if len(facts.Hunks) != 1 || facts.More != 505 {
+		t.Fatalf("hunks=%d more=%d", len(facts.Hunks), facts.More)
+	}
+	hunk := facts.Hunks[0]
+	if hunk.OldLines != 504 || hunk.NewLines != 504 || len(hunk.Lines) != maxDiffLines {
+		t.Fatalf("wrong bounded ranges: %+v", hunk)
+	}
+}
