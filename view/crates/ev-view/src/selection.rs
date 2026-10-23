@@ -1002,6 +1002,39 @@ mod tests {
         cx.read_from_clipboard().and_then(|item| item.text())
     }
 
+    #[cfg(feature = "perf")]
+    #[gpui::test]
+    #[ignore = "manual headless performance comparison"]
+    fn bench_agave_selection_rectangles(cx: &mut TestAppContext) {
+        use crate::bench::{Timer, headless};
+        use std::hint::black_box;
+        for (name, text) in [
+            ("small", "hello 世界".to_owned()),
+            ("wrapped", "hello 世界 😀 ".repeat(1024)),
+            ("lines", "hello 世界 😀\n".repeat(1024)),
+        ] {
+            let bytes = text.len();
+            let (view, cx) = cx.add_window_view(|_, cx| Output {
+                text,
+                align: gpui::TextAlign::Left,
+                selection: None,
+                focus: cx.focus_handle(),
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            let selection = selection(&view, cx);
+            let mut frame = selection.0.borrow_mut();
+            let leaf = &mut frame.texts[0];
+            assert_eq!(leaf.text.len(), bytes);
+            headless::measure(&format!("selection.rectangles.{name}"), bytes, || {
+                let timer = Timer::start();
+                for _ in 0..4 {
+                    black_box(leaf.rectangles(black_box(0..bytes)));
+                }
+                (timer.stop(), 4)
+            });
+        }
+    }
+
     #[gpui::test]
     fn dragging_output_copies_display_text_across_leaves(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
@@ -1349,5 +1382,63 @@ mod tests {
             2,
             "the first click on the other reference must open it"
         );
+    }
+}
+
+#[cfg(all(test, feature = "perf"))]
+mod agave_perf {
+    use super::*;
+    use crate::bench::{Timer, headless};
+    use std::hint::black_box;
+
+    #[test]
+    #[ignore = "manual headless performance comparison"]
+    fn bench_agave_selection_boundary() {
+        for (name, text) in [
+            ("small", "a😀e\u{301}".to_owned()),
+            (
+                "large",
+                "a😀e\u{301}👩\u{200d}👩🇺🇸\u{600}a\r\n".repeat(8192),
+            ),
+        ] {
+            headless::measure(&format!("selection.boundary.{name}"), text.len(), || {
+                let timer = Timer::start();
+                for _ in 0..32 {
+                    black_box(boundary(black_box(&text), black_box(text.len() * 3 / 4)));
+                }
+                (timer.stop(), 32)
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod agave_tests {
+    use super::*;
+
+    #[test]
+    fn snapping_matches_complete_grapheme_boundaries() {
+        for text in [
+            "",
+            "a😀e\u{301}",
+            "🇺🇸🇫🇷🇩",
+            "👩\u{200d}👩\u{200d}👧",
+            "\u{600}a\u{301}b",
+            "क्षि",
+            "\r\n\r\r\n",
+        ] {
+            for byte in 0..=text.len() + 1 {
+                let expected = if byte >= text.len() {
+                    text.len()
+                } else {
+                    text.grapheme_indices(true)
+                        .map(|(i, _)| i)
+                        .take_while(|&i| i <= byte)
+                        .last()
+                        .unwrap_or(0)
+                };
+                assert_eq!(boundary(text, byte), expected, "{text:?}/{byte}");
+            }
+        }
     }
 }

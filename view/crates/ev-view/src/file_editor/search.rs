@@ -632,3 +632,27 @@ mod tests {
         assert_eq!(calls.get(), 2);
     }
 }
+
+#[cfg(all(test, feature = "perf"))]
+mod agave_perf {
+    use super::*;
+    use crate::bench::{Timer, headless};
+    use std::hint::black_box;
+
+    #[test]
+    #[ignore = "manual headless performance comparison"]
+    fn bench_agave_editor_search() {
+        for (name, source, query) in [
+            ("small", "hello needle end".to_owned(), "needle"),
+            ("dense", "x needle ".repeat(1 << 16), "needle"),
+            ("absent", "x needle ".repeat(1 << 16), "absent"),
+            ("unicode", "é😀needle🇺🇸 ".repeat(1 << 14), "😀needle"),
+        ] {
+            headless::measure(&format!("editor.search.{name}"), source.len(), || {
+                let timer = Timer::start();
+                black_box(scan(black_box(&source), black_box(query), || false));
+                (timer.stop(), 1)
+            });
+        }
+    }
+}

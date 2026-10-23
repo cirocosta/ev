@@ -1321,3 +1321,11 @@ mod tests {
 }
 
 mod dictating;
+
+#[cfg(all(test, feature = "perf"))]
+#[path = "editor/agave_perf.rs"]
+mod agave_perf;
+
+#[cfg(test)]
+#[path = "editor/agave_tests.rs"]
+mod agave_tests;
