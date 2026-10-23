@@ -29,6 +29,7 @@ pub fn sessions() -> Result<(), String> {
                 for s in infos {
                     let parent = s
                         .parent
+                        .as_ref()
                         .map(|p| format!("  child of {}", crate::session::short(&p.session)));
                     let _ = writeln!(
                         out,
@@ -38,7 +39,7 @@ pub fn sessions() -> Result<(), String> {
                         s.status,
                         crate::theme::local(s.updated, "%m-%d %H:%M"),
                         s.cwd,
-                        s.title,
+                        s.display_title(),
                         parent.unwrap_or_default(),
                     );
                 }
