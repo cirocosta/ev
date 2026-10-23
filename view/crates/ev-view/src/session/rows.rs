@@ -839,9 +839,14 @@ pub(super) fn stream_rows(
     };
     growing.update(&streamed.text);
     let [kept, tail] = growing.parts();
-    // a part's diagrams shown as source change its height.
+    // only source toggles can change a settled diagram's height.
+    let source_key = if folds.sources.is_empty() {
+        None
+    } else {
+        stream_key(t)
+    };
     let sources = |blocks: &[Block]| {
-        stream_key(t).map_or(0, |key| {
+        source_key.map_or(0, |key| {
             markdown::diagram_hashes(blocks)
                 .into_iter()
                 .filter(|&hash| folds.sources.contains(&(key, hash)))
@@ -1133,6 +1138,138 @@ mod tests {
 
     fn transcript(name: &str) -> Transcript {
         Transcript::from_events(&events(name))
+    }
+
+    fn streaming_transcript() -> (Transcript, Folds, usize) {
+        let mut events = events("plan");
+        events.pop();
+        let transcript = Transcript::from_events(&events);
+        let entry = transcript.entries.len() - 1;
+        let mut folds = Folds::default();
+        folds.open.insert(entry);
+        (transcript, folds, entry)
+    }
+
+    fn stream_text(blocks: usize, nested: bool, diagram_at: Option<usize>) -> String {
+        use std::fmt::Write as _;
+
+        let mut text = String::with_capacity(blocks * 80 + 32);
+        for block in 0..blocks {
+            if nested {
+                let _ = writeln!(text, "> - section {block}");
+                let _ = writeln!(text, ">   - nested {block}");
+                if diagram_at == Some(block) {
+                    text.push_str(">     ```mermaid\n>     graph TD\n>       A --> B\n>     ```\n");
+                }
+                text.push_str(">\n\n");
+            } else {
+                let _ = writeln!(text, "plain paragraph {block}\n");
+            }
+        }
+        text.push_str("streaming tail");
+        text
+    }
+
+    #[test]
+    fn stream_rows_preserve_shapes_for_nested_diagram_toggles() {
+        let (transcript, mut folds, entry) = streaming_transcript();
+        let text = stream_text(12, true, Some(6));
+        let streamed = Streamed { text, gap: false };
+        let blocks = markdown::parse(&streamed.text);
+        let hashes = markdown::diagram_hashes(&blocks);
+        assert_eq!(hashes.len(), 1, "nested fixture has one valid diagram");
+        let hash = hashes[0];
+        let mut unrelated = Growing::default();
+        folds.sources.insert((Key::top(entry, usize::MAX), hash));
+        let unrelated_rows = super::stream_rows(&transcript, &folds, &streamed, &mut unrelated);
+
+        folds.sources.clear();
+        let mut ordinary = Growing::default();
+        let ordinary_rows = super::stream_rows(&transcript, &folds, &streamed, &mut ordinary);
+        assert_eq!(
+            unrelated_rows, ordinary_rows,
+            "unrelated toggles have no effect"
+        );
+        let diagram_part = blocks
+            .iter()
+            .position(|block| markdown::diagram_hashes(std::slice::from_ref(block)).contains(&hash))
+            .expect("diagram belongs to a top-level block");
+        assert_ne!(
+            ordinary_rows[diagram_part].1, hash,
+            "ordinary text shape differs"
+        );
+
+        folds
+            .sources
+            .insert((super::stream_key(&transcript).unwrap(), hash));
+        let mut shown = Growing::default();
+        let shown_rows = super::stream_rows(&transcript, &folds, &streamed, &mut shown);
+        assert_eq!(shown_rows[diagram_part].1, hash);
+    }
+
+    #[cfg(feature = "perf")]
+    #[test]
+    #[ignore = "manual headless performance comparison"]
+    fn bench_swarm_stream_rows() {
+        use crate::bench::{Timer, headless};
+        use std::hint::black_box;
+
+        const CHUNKS: u32 = 16;
+
+        fn measure(name: &str, transcript: &Transcript, folds: &Folds, frames: &[Streamed]) {
+            headless::measure(name, frames[0].text.len(), || {
+                let mut growing = Growing::default();
+                growing.update(&frames[0].text);
+                let timer = Timer::start();
+                for streamed in &frames[1..] {
+                    black_box(super::stream_rows(
+                        transcript,
+                        folds,
+                        streamed,
+                        &mut growing,
+                    ));
+                }
+                (timer.stop(), CHUNKS)
+            });
+        }
+
+        for count in [10, 1000] {
+            for nested in [true, false] {
+                let modes: &[&str] = if nested {
+                    &["none", "unrelated", "current"]
+                } else {
+                    &["none"]
+                };
+                for &mode in modes {
+                    let diagram_at = (mode == "current").then_some(count / 2);
+                    let (transcript, mut folds, entry) = streaming_transcript();
+                    let base = stream_text(count, nested, diagram_at);
+                    if mode == "unrelated" {
+                        folds.sources.insert((Key::top(entry, usize::MAX), 123));
+                    }
+                    if mode == "current" {
+                        let blocks = markdown::parse(&base);
+                        for hash in markdown::diagram_hashes(&blocks) {
+                            folds
+                                .sources
+                                .insert((super::stream_key(&transcript).unwrap(), hash));
+                        }
+                    }
+                    let mut texts = Vec::with_capacity(CHUNKS as usize + 1);
+                    texts.push(base.clone());
+                    for chunk in 1..=CHUNKS {
+                        texts.push(format!("{base} {}", "x".repeat(chunk as usize * 3)));
+                    }
+                    let frames: Vec<Streamed> = texts
+                        .into_iter()
+                        .map(|text| Streamed { text, gap: false })
+                        .collect();
+                    let style = if nested { "nested" } else { "plain" };
+                    let label = format!("stream_rows.{style}{count}.{mode}");
+                    measure(&label, &transcript, &folds, &frames);
+                }
+            }
+        }
     }
 
     fn open_all(t: &Transcript, folds: &mut Folds) {
