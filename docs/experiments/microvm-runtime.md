@@ -5,6 +5,11 @@ independent writable disks across a restart, and kept an exclusive disk lock
 after supervisor death. The guest continued writing after that death. A second
 writer could acquire the disk only after Firecracker exited.
 
+The host vsock dialer also exchanged 57,344 bytes with a real guest. It bounds
+setup to two seconds, checks the assigned host port acknowledgement and leaves
+all subsequent guest bytes for the caller. No additional dependency is needed
+for the host transport.
+
 This verifies the process and file ownership layer of the
 [managed worker plan](../cluster-plan.md). It does not provide an `ev cluster`
 command, ev guest readiness, machine journals, network enrollment, graceful
@@ -72,6 +77,8 @@ Without both environment variables, the real KVM tests skip. The ordinary
 package tests still exercise bounded HTTP responses, cancellation, process
 failure, concurrent close, inherited file handles and disk contention. The
 runtime refuses missing files, symlinks, FIFOs and aliased writable disks.
+The fixture build includes a static, blocking vsock echo program for the live
+transport assertion. That program is test data, not the worker's guest service.
 
 ## Observed assertions
 
@@ -84,9 +91,22 @@ runtime refuses missing files, symlinks, FIFOs and aliased writable disks.
   successfully acquired the lock.
 - `TestLiveTimeoutBeforeReadiness`: a helper stalled after `InstanceStart`.
   The deadline killed its owned process group and the data lock became free.
+- `TestLiveVsockRoundTrip`: the guest's immediate greeting and 57,344 echo
+  bytes arrived unchanged through a real virtio-vsock connection.
 
 The timeout harness waits for the group leader without reaping it, kills the
 entire group, then reaps the leader. This prevents PID reuse during teardown.
 Logs use regular files so a surviving descendant cannot hold a pipe open and
 block the test runner. Ordinary failure paths also kill and join the directly
 owned runtime before removing its endpoints.
+
+## Transport constraint
+
+Do not delimit requests by closing the host write side. An initial real guest
+test did that before reading the echo; it received zero response bytes, and the
+guest reported a broken pipe. Firecracker 1.17.0 maps host read EOF to a guest
+shutdown with both send and receive flags, as its
+[connection implementation and local-close test](https://github.com/firecracker-microvm/firecracker/blob/v1.17.0/src/vmm/src/devices/virtio/vsock/csm/connection.rs)
+confirm. The successful test reads a known-length response before closing.
+Production consumers must use framing such as ev's HTTP and WebSocket protocols.
+Returning a connection does not promise TCP half-close semantics across the VMM.

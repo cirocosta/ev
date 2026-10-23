@@ -4,6 +4,7 @@ package microvm
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -104,6 +105,11 @@ func copyImage(t *testing.T, source, dest string) {
 
 func awaitGuest(t *testing.T, c Config, runtime *Runtime, boots int) {
 	t.Helper()
+	awaitSerial(t, c, runtime, fmt.Sprintf("EV_MICROVM_READY %d", boots))
+}
+
+func awaitSerial(t *testing.T, c Config, runtime *Runtime, marker string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	for {
@@ -111,7 +117,7 @@ func awaitGuest(t *testing.T, c Config, runtime *Runtime, boots int) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(data), fmt.Sprintf("EV_MICROVM_READY %d", boots)) {
+		if strings.Contains(string(data), marker) {
 			return
 		}
 		select {
@@ -121,6 +127,42 @@ func awaitGuest(t *testing.T, c Config, runtime *Runtime, boots int) {
 			t.Fatalf("guest not ready: %v\n%s", ctx.Err(), data)
 		case <-time.After(20 * time.Millisecond):
 		}
+	}
+}
+
+func TestLiveVsockRoundTrip(t *testing.T) {
+	c := liveConfig(t)
+	r := startLive(t, c)
+	awaitSerial(t, c, r, "EV_VSOCK_READY")
+	conn, err := r.Dial(t.Context(), 8000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	hello := make([]byte, len("guest-vsock\n"))
+	if _, err := io.ReadFull(conn, hello); err != nil || string(hello) != "guest-vsock\n" {
+		t.Fatalf("guest greeting: %q %v", hello, err)
+	}
+	payload := bytes.Repeat([]byte("vsock payload\n"), 4096)
+	if _, err := conn.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	// Firecracker closes both guest directions on host write EOF. Consume
+	// the framed response before closing, as HTTP and WebSocket clients do.
+	data := make([]byte, len(payload))
+	n, err := io.ReadFull(conn, data)
+	if err != nil || !bytes.Equal(data, payload) {
+		serial, _ := os.ReadFile(c.Log.Name())
+		t.Fatalf(
+			"vsock round trip: got %d, want %d bytes: %v\n%s",
+			n,
+			len(payload),
+			err,
+			serial,
+		)
 	}
 }
 

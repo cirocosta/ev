@@ -14,12 +14,15 @@ mkdir "$2"
 output=$(readlink -f "$2")
 mkdir "$output/root"
 tar --no-same-owner -xzf "$assets/alpine.tar.gz" -C "$output/root"
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+    -o "$output/root/vsock-echo" ./internal/microvm/testdata/vsock-echo
 cat > "$output/root/init" <<'GUEST'
 #!/bin/sh
 set -eu
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 if ! mountpoint -q /dev; then mount -t devtmpfs devtmpfs /dev; fi
+/vsock-echo &
 mkdir -p /data
 mount /dev/vdb /data
 count=0
