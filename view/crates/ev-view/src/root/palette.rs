@@ -171,10 +171,18 @@ impl Palette {
         } else {
             narrow(&self.items, 0..self.items.len(), &query)
         };
-        let mut scored = self.matched.clone();
-        // stable: equal scores keep the order sessions, commands, actions, machines.
-        scored.sort_by_key(|&(s, i)| (s, i));
-        self.shown = scored.into_iter().take(SHOWN).map(|(_, i)| i).collect();
+        self.shown = if query.is_empty() {
+            self.matched.iter().take(SHOWN).map(|&(_, i)| i).collect()
+        } else {
+            let mut scored = self.matched.clone();
+            if scored.len() > SHOWN {
+                scored.select_nth_unstable(SHOWN);
+                scored.truncate(SHOWN);
+            }
+            // the index keeps equal scores in sessions, commands, actions, machines order.
+            scored.sort_unstable();
+            scored.into_iter().map(|(_, i)| i).collect()
+        };
         self.last = Some(query);
         self.selected = 0;
     }
@@ -625,5 +633,64 @@ mod workload_perf {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn selected_matches_preserve_ties_and_query_narrowing(cx: &mut gpui::TestAppContext) {
+        let items = (0..64)
+            .map(|i| {
+                let labels = [
+                    "needle beginning",
+                    "prefix needle",
+                    "prefixneedle",
+                    "n_e_e_d_l_e",
+                    "界 needle",
+                ];
+                Item::new(
+                    "Session",
+                    format!("{} {i}", labels[i % labels.len()]),
+                    String::new(),
+                    Target::Machine(String::new()),
+                )
+            })
+            .collect();
+        let (palette, view_cx) =
+            cx.add_window_view(|window, cx| Palette::new(items, Mode::Everything, window, cx));
+        palette.update(view_cx, |palette, _| {
+            for query in [
+                "",
+                "n",
+                "ne",
+                "need",
+                "needle",
+                "   NEEDLE  ",
+                "needle x",
+                "absent",
+                "界",
+                "",
+            ] {
+                palette.selected = 3;
+                palette.filter(query);
+                let query = query.trim().to_lowercase();
+                let mut expected = narrow(&palette.items, 0..palette.items.len(), &query);
+                assert_eq!(palette.matched, expected, "item order for {query:?}");
+                expected.sort_unstable();
+                expected.truncate(SHOWN);
+                assert_eq!(
+                    palette.shown,
+                    expected
+                        .into_iter()
+                        .map(|(_, index)| index)
+                        .collect::<Vec<_>>(),
+                    "rank order for {query:?}"
+                );
+                assert_eq!(palette.selected, 0);
+            }
+        });
     }
 }
