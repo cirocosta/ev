@@ -137,10 +137,15 @@ func rank(facts []event.Fact, seen map[string]event.Fact, query string) []candid
 // queryWords numbers the first 64 words of query, so that a score can
 // count the distinct ones a fact holds in a bit set.
 func queryWords(query string) map[string]int {
-	ws := words(query)
-	q := make(map[string]int, min(len(ws), 64))
-	for i, w := range ws[:min(len(ws), 64)] {
-		q[w] = i
+	q := make(map[string]int)
+	var buf [maxWord]byte
+	for i := 0; i < len(query) && len(q) < 64; {
+		var w []byte
+		if w, i = nextWord(query, i, &buf); w != nil {
+			if _, exists := q[string(w)]; !exists {
+				q[string(w)] = len(q)
+			}
+		}
 	}
 	return q
 }
