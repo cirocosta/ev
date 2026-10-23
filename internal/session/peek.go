@@ -82,7 +82,7 @@ func (m *Manager) describe(id string) (Info, error) {
 	if err := peekPrefix(file, &info); err != nil {
 		return Info{}, err
 	}
-	if err := m.describeAside(id, &info); err != nil {
+	if err := describeAside(file, &info); err != nil {
 		return Info{}, err
 	}
 	info.Label, err = peekObservation(file, tail.observation)
@@ -307,18 +307,27 @@ func peekObservation(file *os.File, present bool) (*event.Label, error) {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
+	state, err := readState(file)
+	if err != nil {
+		return nil, err
+	}
+	return cloneCompanionLabel(state.Label), nil
+}
+
+// readState uses the replay fold without retaining a second copy of the log.
+func readState(r io.Reader) (event.State, error) {
 	var state event.State
-	reader := eventReader{reader: bufio.NewReader(file)}
+	reader := eventReader{reader: bufio.NewReader(r)}
 	for {
 		e, err := reader.next()
 		if errors.Is(err, io.EOF) {
-			return cloneCompanionLabel(state.Label), nil
+			return state, nil
 		}
 		if err != nil {
-			return nil, err
+			return event.State{}, err
 		}
 		if err := state.Apply(*e); err != nil {
-			return nil, err
+			return event.State{}, err
 		}
 	}
 }
@@ -370,19 +379,23 @@ func (tail *logTail) readWorkflow(kind string, line []byte) {
 	}
 }
 
-func (m *Manager) describeAside(id string, info *Info) error {
+func describeAside(file *os.File, info *Info) error {
 	if info.Aside == nil {
 		return nil
 	}
-	events, err := m.forkCapture(id)
+	stat, err := file.Stat()
 	if err != nil {
 		return err
 	}
-	var state event.State
-	for _, e := range events {
-		if err := state.Apply(e); err != nil {
-			return err
-		}
+	if stat.Size() > maxLogBytes+endingHeadroom {
+		return errors.New("source log must be a bounded regular file")
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	state, err := readState(io.LimitReader(file, maxLogBytes+endingHeadroom+1))
+	if err != nil {
+		return err
 	}
 	info.AsideClosing = state.AsideClosing
 	return nil
