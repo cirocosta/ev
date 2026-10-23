@@ -872,7 +872,12 @@ impl SessionView {
     }
 
     /// The box and what sits around it.
-    pub(super) fn composer(&self, view: &Entity<Self>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn composer(
+        &self,
+        view: &Entity<Self>,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (model, effort) = self.picked();
         let empty = self.editor.read(cx).text().trim().is_empty()
             && self.draft_count() == 0
@@ -889,6 +894,11 @@ impl SessionView {
         } else {
             self.voice_bar(view, cx)
         };
+        let surface_height = f32::from(
+            self.surface_height
+                .get()
+                .unwrap_or(window.viewport_size().height),
+        );
         Composer {
             editor: &self.editor,
             choice: Choice {
@@ -912,6 +922,8 @@ impl SessionView {
                 self.notice.clone()
             },
             aside: self.aside_card(view, cx),
+            context: self.context_dock(view, surface_height, cx),
+            surface_height,
             closed: self.transcript.state.closed || self.transcript.state.aside_closing,
             empty: empty
                 || self.dictation.is_some()

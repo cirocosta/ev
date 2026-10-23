@@ -6,6 +6,7 @@ use gpui::{
 };
 impl Root {
     pub(super) fn workbench_pane(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        self.bind_context_docks(cx);
         let mounted = self.mounted_surfaces();
         let legacy_owner = (self.workbench.columns.len() == 1)
             .then(|| self.workbench.columns[0].active.clone())
@@ -521,7 +522,10 @@ impl Root {
             .text_color(theme::muted())
             .border_t_1()
             .border_color(theme::border());
-        if children.is_empty() && group.is_none_or(|g| g.companions.is_empty()) {
+        if children.is_empty()
+            && group.is_none_or(|g| g.companions.iter().all(|key| g.dock.as_ref() == Some(key)))
+            && group.is_none_or(|g| g.mode == Auxiliary::Hidden)
+        {
             return div().into_any_element();
         }
         shell
@@ -566,7 +570,11 @@ impl Root {
             );
         }
         if let Some(group) = group {
-            for companion in &group.companions {
+            for companion in group
+                .companions
+                .iter()
+                .filter(|key| group.dock.as_ref() != Some(key))
+            {
                 let (owner, target) = (owner.clone(), companion.clone());
                 bar = bar.child(
                     div()

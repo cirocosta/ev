@@ -107,7 +107,7 @@ impl SessionView {
                     Ok(info) => {
                         view.aside_attempts.retain(|attempt| attempt.target != target);
                         view.aside = None;
-                        cx.emit(CompanionCreated(OpenSession { machine: view.machine.clone(), session: info.id }));
+                        cx.emit(CompanionCreated { session: OpenSession { machine: view.machine.clone(), session: info.id }, dock: true });
                     }
                     Err(error) => {
                         if let Some(aside) = &mut view.aside { aside.pending = false; aside.error = Some(error.clone()); }

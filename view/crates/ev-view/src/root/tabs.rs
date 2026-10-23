@@ -340,6 +340,7 @@ impl Root {
     /// work, while more than [`MAX_TABS`] are open.
     pub(super) fn trim_tabs(&mut self, keep: &Key, cx: &mut Context<Self>) {
         while self.tabs.len() > MAX_TABS {
+            let references = self.workbench.references();
             let idle = |key: &Key| {
                 self.retained.get(key).is_none_or(|view| {
                     let view = view.read(cx);
@@ -347,15 +348,19 @@ impl Root {
                 })
             };
             let unused = self.tabs.iter().filter(|tab| !self.tab_used.contains(tab));
-            let Some(oldest) = unused
-                .chain(&self.tab_used)
-                .find(|tab| {
-                    *tab != keep
-                        && Some(*tab) != self.selected.as_ref()
-                        && !self.workbench.visible(tab)
-                        && idle(tab)
-                })
-                .cloned()
+            let Some(oldest) =
+                unused
+                    .chain(&self.tab_used)
+                    .find(|tab| {
+                        *tab != keep
+                            && Some(*tab) != self.selected.as_ref()
+                            && !self.workbench.visible(tab)
+                            && !self.workbench.groups.iter().any(|g| {
+                                references.contains(&g.owner) && g.dock.as_ref() == Some(tab)
+                            })
+                            && idle(tab)
+                    })
+                    .cloned()
             else {
                 return;
             };
@@ -384,6 +389,8 @@ impl Root {
     }
 
     pub(super) fn close_tab(&mut self, key: &Key, cx: &mut Context<Self>) {
+        self.workbench.clear_dock(key);
+        self.bind_context_docks(cx);
         let Some(index) = self.tabs.iter().position(|tab| tab == key) else {
             return;
         };

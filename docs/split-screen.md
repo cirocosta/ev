@@ -62,10 +62,28 @@ The new conversation opens beside its source. Both conversations can run
 normal tools, and their files remain shared; forking does not copy or roll
 back a workspace.
 
-`/btw QUESTION` opens a recorded, tool-free side conversation. Ask a follow-up
-in its message box without interrupting the main task. Its inherited context
-stays fixed at creation. Later messages in the source are not synchronized,
-and the source never receives the aside's questions or answers automatically.
+`/btw QUESTION` starts a recorded, tool-free side conversation. Its question
+and reply appear in a context dock above the main conversation's message box.
+The main conversation keeps keyboard focus, and its message box still steers
+the main task. Code fences and other Markdown render inside the preview.
+
+Select **Open** in the dock to read the full conversation or ask a follow-up
+in its own message box. Select the dock's **Hide preview** control to dismiss
+only the preview; this does not stop or archive the conversation. You can
+reopen it from the companion link. Long replies have a bounded preview; small
+session surfaces show the question and controls without the reply body.
+
+The aside's inherited context stays fixed at creation. Later messages in the
+source are not synchronized, and the source never receives the aside's
+questions or answers automatically.
+
+These native macOS captures use synthetic conversations in a private scratch
+install. The dock shares one outline with the main input:
+
+![Context dock with a rendered answer above the main input](images/context-dock-light.png)
+
+[Dark appearance](images/context-dock-dark.png) and
+[a narrow window](images/context-dock-narrow.png).
 
 A side conversation cannot inspect files, run tools, delegate work, or
 continue an inherited goal. Unread skill files are not available to it. It

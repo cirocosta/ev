@@ -209,10 +209,13 @@ impl SessionView {
         match result {
             Ok(session) => {
                 self.forking.targets.remove(&seq);
-                cx.emit(CompanionCreated(OpenSession {
-                    machine: self.machine.clone(),
-                    session,
-                }));
+                cx.emit(CompanionCreated {
+                    session: OpenSession {
+                        machine: self.machine.clone(),
+                        session,
+                    },
+                    dock: false,
+                });
             }
             Err(ForkError::NotSaved(error)) => {
                 self.notice = Some(format!(
@@ -413,7 +416,8 @@ mod tests {
             cx.subscribe(
                 &view,
                 |opened: &mut Vec<OpenSession>, _, event: &CompanionCreated, _| {
-                    opened.push(event.0.clone());
+                    assert!(!event.dock, "forks still open beside their source");
+                    opened.push(event.session.clone());
                 },
             )
             .detach();

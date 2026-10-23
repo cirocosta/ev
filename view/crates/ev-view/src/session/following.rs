@@ -212,6 +212,10 @@ impl SessionView {
         if self.streamed.text.is_empty() {
             self.stream_markdown = Growing::default();
         }
+        if self.is_recorded_aside() {
+            // dock owners redraw only their composer, including on text-only frames.
+            cx.emit(super::context_dock::Updated);
+        }
         if only_meta && !reset {
             // an edit of the title or description changes no row.
             self.tell_named(cx);

@@ -251,7 +251,10 @@ impl Root {
                 |root, source, created: &crate::session::CompanionCreated, cx| {
                     let source = source.read(cx);
                     let owner = (source.machine.clone(), source.id.clone());
-                    let target = (created.0.machine.clone(), created.0.session.clone());
+                    let target = (
+                        created.session.machine.clone(),
+                        created.session.session.clone(),
+                    );
                     if let Some(client) = root.client_for(&target.0) {
                         root.ensure_tab(target.clone(), &client, cx);
                         if root
@@ -261,12 +264,46 @@ impl Root {
                             .any(|column| column.tabs.contains(&owner))
                             || root.workbench.owner_of(&owner).is_some()
                         {
-                            root.workbench.companion(&owner, &target);
+                            if created.dock {
+                                root.workbench.dock(&owner, &target);
+                            } else {
+                                root.workbench.companion(&owner, &target);
+                            }
+                            root.bind_context_docks(cx);
                         }
                         root.reveal_focused_column();
                         // completion changes presentation, never the reader's focus.
                         cx.notify();
                     }
+                },
+            ),
+            cx.subscribe(
+                session,
+                |root, source, _: &crate::session::OpenContextDock, cx| {
+                    let source = source.read(cx);
+                    let owner = (source.machine.clone(), source.id.clone());
+                    let target = root
+                        .workbench
+                        .groups
+                        .iter()
+                        .find(|group| group.owner == owner)
+                        .and_then(|group| group.dock.clone());
+                    if let Some(target) = target {
+                        root.workbench.companion(&owner, &target);
+                        root.select_tab(&target, cx);
+                        root.focus_composer(cx);
+                        root.reveal_focused_column();
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe(
+                session,
+                |root, source, _: &crate::session::HideContextDock, cx| {
+                    let source = source.read(cx);
+                    let owner = (source.machine.clone(), source.id.clone());
+                    root.workbench.group(&owner).dock = None;
+                    root.bind_context_docks(cx);
                 },
             ),
             cx.subscribe(
@@ -509,13 +546,16 @@ impl Root {
 
     /// Releases closed views without local work, never open tabs.
     pub(super) fn drop_hidden(&mut self, keep: Option<&Key>, cx: &mut Context<Self>) {
+        let references = self.workbench.references();
         self.retained.retain(|k, view| {
-            self.tabs.contains(k)
+            references.contains(k)
+                || self.tabs.contains(k)
                 || Some(k) == keep
                 || (view.read(cx).has_local_work(cx) || view.read(cx).has_fork_work())
         });
         self.session_events.retain(|key, _| {
             self.tabs.contains(key)
+                || references.contains(key)
                 || self
                     .retained
                     .get(key)
@@ -557,6 +597,82 @@ impl Root {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn context_dock_creation_hide_and_fork_route_independently(cx: &mut TestAppContext) {
+        use super::super::{Seen, fixture, workbench::Auxiliary};
+        let key = |id| (String::from("mac"), format!("{id:032x}"));
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
+            root.select_tab(&key(5), cx);
+            root
+        });
+        let source = root.read_with(cx, |root, _| root.retained[&key(5)].clone());
+        source.update(cx, |_, cx| {
+            cx.emit(crate::session::CompanionCreated {
+                session: OpenSession {
+                    machine: "mac".into(),
+                    session: key(6).1,
+                },
+                dock: true,
+            });
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            assert_eq!(root.selected, Some(key(5)));
+            assert_eq!(root.workbench.focused, Some(key(5)));
+            assert_eq!(root.workbench.columns.len(), 1);
+            assert_eq!(root.workbench.group(&key(5)).dock, Some(key(6)));
+            assert_eq!(root.workbench.group(&key(5)).mode, Auxiliary::Hidden);
+            assert!(!root.workbench.visible(&key(6)));
+            root.tabs.retain(|tab| tab != &key(6));
+            root.drop_hidden(None, cx);
+            assert!(root.retained.contains_key(&key(6)));
+            assert!(root.session_events.contains_key(&key(6)));
+            root.tabs.push(key(6));
+        });
+        source.update(cx, |_, cx| cx.emit(crate::session::HideContextDock));
+        cx.run_until_parked();
+        root.update(cx, |root, _| {
+            assert_eq!(root.workbench.group(&key(5)).dock, None);
+            assert_eq!(
+                root.workbench.pending_closes,
+                [] as [(std::string::String, std::string::String); 0]
+            );
+            assert!(root.tabs.contains(&key(6)));
+            assert!(root.retained.contains_key(&key(6)));
+        });
+        source.update(cx, |_, cx| {
+            cx.emit(crate::session::CompanionCreated {
+                session: OpenSession {
+                    machine: "mac".into(),
+                    session: key(7).1,
+                },
+                dock: false,
+            });
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, _| {
+            assert_eq!(root.workbench.group(&key(5)).mode, Auxiliary::Companion);
+            assert_eq!(root.workbench.owner_of(&key(7)), Some(key(5)));
+            assert_eq!(root.selected, Some(key(5)));
+            root.workbench.dock(&key(5), &key(6));
+        });
+        source.update(cx, |_, cx| cx.emit(crate::session::OpenContextDock));
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            assert_eq!(root.selected, Some(key(6)));
+            assert_eq!(root.workbench.owner_of(&key(6)), Some(key(5)));
+            assert_eq!(
+                root.composer_focus,
+                Some(root.retained[&key(6)].entity_id())
+            );
+            root.close_tab(&key(6), cx);
+            assert_eq!(root.workbench.group(&key(5)).dock, None);
+        });
+    }
 
     #[gpui::test]
     fn listing_reconnects_remote_inline_child_of_local_parent(cx: &mut TestAppContext) {
