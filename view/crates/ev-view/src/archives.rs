@@ -573,6 +573,8 @@ impl Render for Library {
                                 div()
                                     .id("archive-list")
                                     .track_focus(&self.controls[LIST])
+                                    .flex()
+                                    .flex_col()
                                     .flex_1()
                                     .min_h_0()
                                     .border_1()
@@ -699,6 +701,16 @@ mod tests {
             offline: false,
             session,
         }
+    }
+
+    #[gpui::test]
+    fn focusable_list_lays_out_its_records(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, cx| Library::new(vec![record()], None, cx));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let row = cx
+            .debug_bounds("archive-record/source")
+            .expect("the list must lay out its records");
+        assert!(row.size.height > px(20.));
     }
 
     #[gpui::test]
