@@ -1,0 +1,9 @@
+{"type":"ready","text":"","source":"microphone"}
+{"type":"preview","text":""}
+{"type":"preview","text":"say \"hello\"\n世界"}
+{"type":"level","text":"","level":0}
+{"type":"level","text":"","level":0.5}
+{"type":"finishing","text":""}
+{"type":"final","text":"say \"hello\"\n世界"}
+{"type":"final","text":""}
+{"type":"error","text":"","error":"Microphone unavailable. Try again."}
