@@ -45,6 +45,26 @@ Closing a tab removes it from the workspace. To finish a session and review its
 workspace cleanup, use `/archive`; read the review before confirming removal.
 See [Sessions](sessions.md) and [Projects](projects.md) for those effects.
 
+## Shell output
+
+Each shell process has one terminal surface. Its original command appears once;
+recorded `run`, `poll`, and `stop` observations append output there, including
+observations in later turns. The viewer does not poll or execute commands on its
+own. Output arrives at recorded observation boundaries, not as a live PTY.
+Independent processes keep separate terminals.
+
+The bounded preview follows new output only while you are at its bottom. Scroll
+up to read without being pulled back, or choose **Latest**. **Copy transcript**
+copies the command and all available recorded output, not just the preview.
+Truncated or unavailable output is explicitly marked; a running observation is
+labelled **Running when last observed**, not proof that it is still running.
+
+**Original observations** exposes the individual recorded tool calls and their
+results, with **Copy original result** for the exact result text. Errors,
+structured test results, and attachments remain visible as their own activity.
+Search temporarily exposes original calls; evidence links to a poll reveal that
+specific observation rather than silently redirecting to its command.
+
 ## Send, steer, and queue messages
 
 Click the message box and type a request. These are the default composer keys:

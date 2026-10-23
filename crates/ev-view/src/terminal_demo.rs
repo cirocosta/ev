@@ -1,0 +1,226 @@
+//! Synthetic events rendered by the production session view; no commands execute.
+
+use std::time::Duration;
+
+use async_channel::Sender;
+use ev_client::{Client, Endpoint, Signal};
+use ev_protocol::{Event, TYPE_LIVE, TYPE_TURN_START};
+use gpui::{
+    Application, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, Task,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
+};
+
+use crate::{
+    feed::Followed,
+    session::{FindFeed, SessionView},
+    theme,
+};
+
+const FIXTURE: &str = include_str!("../../ev-protocol/tests/fixtures/continuous-shell.jsonl");
+
+pub fn open() {
+    Application::new()
+        .with_assets(crate::icons::Assets)
+        .run(|cx| {
+            crate::setup(cx);
+            crate::layout::init(cx);
+            crate::shortcuts::init(cx);
+            cx.on_action(|_: &crate::Quit, cx| cx.quit());
+            cx.set_menus(vec![gpui::Menu {
+                name: "Synthetic session feed".into(),
+                items: vec![gpui::MenuItem::action("Quit", crate::Quit)],
+            }]);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        size(px(1120.), px(900.)),
+                        cx,
+                    ))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Synthetic session feed — commands are not executed".into()),
+                        appears_transparent: true,
+                        traffic_light_position: Some(point(px(16.), px(16.))),
+                    }),
+                    window_min_size: Some(size(px(580.), px(620.))),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    theme::set_appearance(window.appearance());
+                    window
+                        .observe_window_appearance(|window, _| {
+                            theme::set_appearance(window.appearance());
+                            window.refresh();
+                        })
+                        .detach();
+                    cx.new(Host::new)
+                },
+            )
+            .expect("open synthetic session feed");
+            cx.activate(true);
+        });
+}
+
+struct Host {
+    session: Entity<SessionView>,
+    sender: Sender<Followed>,
+    playback: Option<Task<()>>,
+}
+
+impl Host {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let (sender, receiver) = async_channel::unbounded();
+        let identity = ev_client::new_client_id();
+        // /dev/null is not a directory: even normal composer/service requests
+        // cannot reach a server, regardless of the user's configured endpoint.
+        let client = Client::new(
+            Endpoint::Socket(format!("/dev/null/ev-synthetic-{identity}.sock").into()),
+            identity,
+        );
+        let session = cx.new(|cx| {
+            SessionView::with_feed(
+                "synthetic".into(),
+                "synthetic-terminal".into(),
+                client,
+                std::rc::Rc::default(),
+                receiver,
+                cx,
+            )
+        });
+        Self {
+            session,
+            sender,
+            playback: None,
+        }
+    }
+
+    fn replay(&mut self, cx: &mut Context<Self>) {
+        // cancel the previous producer before queuing the reset.
+        self.playback = None;
+        let events: Vec<Event> = FIXTURE
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("valid synthetic session fixture"))
+            .collect();
+        let sender = self.sender.clone();
+        self.playback = Some(cx.spawn(async move |this, cx| {
+            if sender.send(Followed::Signal(Signal::Reset)).await.is_err() {
+                return;
+            }
+            if sender
+                .send(Followed::Signal(Signal::Connected))
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let mut live = false;
+            for event in events {
+                let first_turn = !live && event.kind == TYPE_TURN_START;
+                if sender
+                    .send(Followed::Signal(Signal::Event(Box::new(event))))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                // reveal the first turn before its messages arrive, so later
+                // results exercise live updates to earlier terminal surfaces.
+                if first_turn {
+                    if sender.send(live_frame()).await.is_err() {
+                        return;
+                    }
+                    live = true;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+            }
+            let _ = sender.send(live_frame()).await;
+            let _ = this.update(cx, |this, cx| {
+                this.playback = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}
+
+fn live_frame() -> Followed {
+    let event = serde_json::from_value(serde_json::json!({
+        "type": TYPE_LIVE,
+        "time": "2026-10-20T12:00:00Z",
+        "live": { "controller": "", "status": { "activity": "" } }
+    }))
+    .expect("valid synthetic live frame");
+    Followed::Signal(Signal::Event(Box::new(event)))
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme::ground())
+            .font_family(theme::SANS)
+            .text_color(theme::text())
+            .on_action(cx.listener(|host, action: &FindFeed, window, cx| {
+                host.session
+                    .update(cx, |session, cx| session.find_feed(action, window, cx));
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .pl(px(100.))
+                    .pr_4()
+                    .py_2()
+                    .text_size(px(12.))
+                    .text_color(theme::muted())
+                    .child("Synthetic session feed — commands are not executed")
+                    .child(
+                        div()
+                            .id("synthetic-feed-replay")
+                            .focusable()
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .hover(|style| style.bg(theme::hover()).text_color(theme::text()))
+                            .focus(|style| style.bg(theme::hover()).text_color(theme::text()))
+                            .on_click(cx.listener(|this, _, _, cx| this.replay(cx)))
+                            .child("Replay"),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(self.session.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_live_frame_decodes_and_never_changes_durable_replay() {
+        let events: Vec<Event> = FIXTURE
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let expected = ev_protocol::Transcript::from_events(&events);
+        let mut transcript = ev_protocol::Transcript::default();
+        for event in events {
+            transcript.push(&event);
+            let Followed::Signal(Signal::Event(frame)) = live_frame() else {
+                panic!("live event")
+            };
+            assert_eq!(frame.kind, TYPE_LIVE);
+            transcript.push(&frame);
+        }
+        assert_eq!(transcript.entries, expected.entries);
+        assert_eq!(transcript.shells, expected.shells);
+    }
+}

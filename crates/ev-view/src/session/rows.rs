@@ -116,6 +116,9 @@ pub(crate) struct Folds {
     pub(super) full: HashSet<Key>,
     /// Structured results shown as raw output, independently of the text cap.
     pub(super) raw: HashSet<Key>,
+    /// Process origins explicitly opened as their original tool observations.
+    #[serde(default)]
+    pub(super) shells: HashSet<Key>,
     /// Plans the reader opened or folded, by their first call: a plan is
     /// open while its turn runs, and folds once the turn ends.
     pub(super) plans: HashSet<Key>,
@@ -396,11 +399,11 @@ const TIMELINE_CHILDREN: usize = 32;
 /// Whether an item joins runs: a subagent call with a child stands on
 /// its own line, so that it can open in place, an ask call shows as its
 /// questions, and a test run that failed shows its failures.
-fn joins_runs(item: &Item, failed: impl FnOnce(&ev_protocol::ToolCallItem) -> bool) -> bool {
+fn joins_runs(item: &Item, _failed: impl FnOnce(&ev_protocol::ToolCallItem) -> bool) -> bool {
     matches!(item, Item::Tool(tool) if tool.child.is_none() && tool.call.name != ASK
+        && !matches!(tool.call.name.as_str(), "shell" | "experiment")
         && tool.result.as_ref().is_none_or(|r| r.attachments.is_none()
-            && !r.interrupted && (!r.failed || r.skipped))
-        && (tool.call.name != "shell" || !failed(tool)))
+            && !r.interrupted && (!r.failed || r.skipped)))
         && test_facts(Some(item)).is_none_or(|t| t.totals.failed == 0)
 }
 
@@ -597,8 +600,8 @@ fn steps_with(
 /// The steps a child shows under its call: what it did and said, without
 /// the task it was given, which the call already shows.
 #[cfg(test)]
-fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize)) -> Vec<Step> {
-    child_steps_with(t, folds, call, None)
+fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize), originals: bool) -> Vec<Step> {
+    child_steps_with(t, folds, call, None, originals)
 }
 
 fn child_steps_with(
@@ -606,6 +609,7 @@ fn child_steps_with(
     folds: &Folds,
     call: (usize, usize),
     views: Option<&ToolCache>,
+    originals: bool,
 ) -> Vec<Step> {
     let mut all = Vec::new();
     let mut scratch = Scratch::default();
@@ -619,9 +623,10 @@ fn child_steps_with(
             &mut scratch,
             views.map(|v| (v, Key::child(call, entry, 0))),
         );
-        all.extend(scratch.steps.iter().copied().filter(
-            |s| !matches!(s, Step::Item(_, i) if matches!(turn.items[*i], Item::User { .. })),
-        ));
+        all.extend(scratch.steps.iter().copied().filter(|s| {
+            !matches!(s, Step::Item(_, i) if matches!(turn.items[*i], Item::User { .. })
+                || super::terminal::consumed(t, folds, Key::child(call, entry, *i), originals))
+        }));
     }
     if all.is_empty() {
         all.push(Step::Empty);
@@ -670,12 +675,24 @@ pub(super) fn tool_view_with(
 }
 
 /// The rows of the entries from `from` on, with the diffs of `views`.
+#[cfg(any(test, feature = "perf"))]
 pub(super) fn rows_with(
     t: &Transcript,
     folds: &Folds,
     children: &HashMap<(usize, usize), Child>,
     views: &ToolCache,
     from: usize,
+) -> Vec<Row> {
+    rows_with_originals(t, folds, children, views, from, false)
+}
+
+pub(super) fn rows_with_originals(
+    t: &Transcript,
+    folds: &Folds,
+    children: &HashMap<(usize, usize), Child>,
+    views: &ToolCache,
+    from: usize,
+    originals: bool,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut scratch = Scratch::default();
@@ -724,12 +741,21 @@ pub(super) fn rows_with(
                 }
                 Step::Plan(e, i) => rows.push(Row::Plan(e, i)),
                 Step::Item(e, i) => {
+                    if super::terminal::consumed(t, folds, Key::top(e, i), originals) {
+                        continue;
+                    }
                     rows.push(Row::Item(e, i));
                     test_rows(turn, folds, (e, i), false, &mut rows);
                     diff_rows(turn, folds, views, (e, i), cwd, false, &mut rows);
                     let child = children.get(&(e, i));
                     if let Some(child) = child.filter(|_| folds.calls.contains(&Key::top(e, i))) {
-                        let steps = child_steps_with(&child.transcript, folds, (e, i), Some(views));
+                        let steps = child_steps_with(
+                            &child.transcript,
+                            folds,
+                            (e, i),
+                            Some(views),
+                            originals,
+                        );
                         rows.extend(steps.into_iter().map(|s| Row::Child((e, i), s)));
                     }
                 }
@@ -1204,51 +1230,38 @@ mod tests {
     }
 
     #[test]
-    fn legacy_large_output_grouping_reuses_failure_cache() {
-        let mut t = Transcript::from_events(&fixture::diff_session(1, 1));
-        let Entry::Turn(turn) = &mut t.entries[0] else {
-            panic!("turn")
-        };
-        let mut tool = failure_tool();
-        tool.result.as_mut().unwrap().text = serde_json::json!({
-            "id":"shell", "exit_code":0, "output":"large output\n".repeat(100_000)
-        })
-        .to_string();
-        turn.items = vec![Item::Tool(tool); 8];
-        let views = ToolCache::default();
-        let key = Key::top(0, 0);
-        assert_eq!(find_run_with(turn, &views, key, |_| true), Some((0, 8)));
-        assert_eq!(views.failures.borrow().len(), 8);
-        // completed results are immutable in production. corrupting this fixture
-        // proves all subsequent grouping paths use the cached classification.
-        for item in &mut turn.items {
-            let Item::Tool(tool) = item else {
-                unreachable!()
+    fn shell_and_experiment_never_join_runs_or_parse_output_for_grouping() {
+        for name in ["shell", "experiment"] {
+            let mut t = Transcript::from_events(&fixture::diff_session(1, 1));
+            let Entry::Turn(turn) = &mut t.entries[0] else {
+                panic!("turn")
             };
-            tool.result.as_mut().unwrap().text =
-                r#"{"id":"shell","exit_code":7,"output":""}"#.into();
+            let mut tool = failure_tool();
+            tool.call.name = name.into();
+            tool.result.as_mut().unwrap().text = serde_json::json!({
+                "id":"shell", "exit_code":0, "output":"large output\n".repeat(100_000)
+            })
+            .to_string();
+            turn.items = vec![Item::Tool(tool); 8];
+            let views = ToolCache::default();
+            let key = Key::top(0, 0);
+            assert_eq!(find_run_with(turn, &views, key, |_| true), None);
+            assert_eq!(run_end_with(turn, &views, key), 0);
+            assert!(views.failures.borrow().is_empty());
+            let mut folds = Folds::default();
+            folds.open.insert(0);
+            assert!(
+                !rows_with(&t, &folds, &no_children(), &views, 0)
+                    .iter()
+                    .any(|r| matches!(r, Row::Run(..)))
+            );
+            assert!(
+                child_steps_with(&t, &folds, (2, 3), Some(&views), false)
+                    .iter()
+                    .all(|s| !matches!(s, Step::Run(..)))
+            );
+            assert!(views.views.borrow().is_empty());
         }
-        assert_eq!(run_end_with(turn, &views, key), 8);
-        let mut folds = Folds::default();
-        folds.open.insert(0);
-        let shown = rows_with(&t, &folds, &no_children(), &views, 0);
-        assert!(shown.contains(&Row::Run(0, 0)));
-        assert_eq!(
-            shape_with(&t, &folds, &no_children(), Row::Run(0, 0), Some(&views)),
-            (8_u64 << 32) | (8 << 1)
-        );
-        assert!(
-            child_steps_with(&t, &folds, (2, 3), Some(&views))
-                .iter()
-                .all(|s| !matches!(s, Step::Run(..))),
-            "child keys cannot reuse parent classifications"
-        );
-        assert!(views.views.borrow().is_empty());
-        views.clear();
-        let Entry::Turn(turn) = &t.entries[0] else {
-            unreachable!()
-        };
-        assert_eq!(find_run_with(turn, &views, key, |_| true), None);
     }
 
     #[test]
@@ -1558,7 +1571,7 @@ mod tests {
             };
             turn.items = vec![call.clone(); count];
             let shown = rows(&t, &folds, &no_children(), 0);
-            let child = child_steps(&t, &folds, (2, 3));
+            let child = child_steps(&t, &folds, (2, 3), false);
             assert_eq!(shown.contains(&Row::Run(0, 0)), count >= 4);
             assert_eq!(child.contains(&Step::Run(0, 0)), count >= 4);
             if count >= 4 {
@@ -1668,7 +1681,7 @@ mod tests {
     }
 
     fn busy_child() -> Transcript {
-        let mut t = transcript("child");
+        let mut t = Transcript::from_events(&generic_child_events());
         let Entry::Turn(turn) = &mut t.entries[0] else {
             panic!("turn")
         };
@@ -1676,6 +1689,21 @@ mod tests {
             turn.items.insert(1, turn.items[1].clone());
         }
         t
+    }
+
+    // exercise ordinary grouped tools; shell commands now have dedicated terminals.
+    fn generic_child_events() -> Vec<ev_protocol::Event> {
+        let mut events = events("child");
+        for event in &mut events {
+            if let Some(message) = &mut event.message {
+                for call in &mut message.tool_calls {
+                    if call.name == "shell" {
+                        call.name = "read_file".into();
+                    }
+                }
+            }
+        }
+        events
     }
 
     fn no_children() -> HashMap<(usize, usize), Child> {
@@ -1748,29 +1776,23 @@ mod tests {
         command.call.arguments = serde_json::json!({"command":"pwd"});
         command.result = None;
         turn.items[2] = Item::Tool(command);
-        assert_eq!(runs(turn), [(1, 5)]);
+        assert_eq!(runs(turn), []);
         let mut scratch = Scratch::default();
         steps(turn, 0, |_| true, &mut scratch);
         assert_eq!(
-            &scratch.steps[1..6],
-            &[
-                Step::Run(0, 1),
-                Step::Nested(0, 1),
-                Step::Nested(0, 2),
-                Step::Nested(0, 3),
-                Step::Nested(0, 4)
-            ]
+            &scratch.steps[1..4],
+            &[Step::Item(0, 1), Step::Item(0, 2), Step::Item(0, 3)]
         );
         let Item::Tool(edit) = &mut turn.items[3] else {
             panic!("edit")
         };
         let result = edit.result.take();
-        assert_eq!(runs(turn), [(1, 5)]);
+        assert_eq!(runs(turn), []);
         let Item::Tool(edit) = &mut turn.items[3] else {
             panic!("edit")
         };
         edit.result = result;
-        assert_eq!(runs(turn), [(1, 5)]);
+        assert_eq!(runs(turn), []);
         let Item::Tool(edit) = &mut turn.items[3] else {
             panic!("edit")
         };
@@ -1819,11 +1841,11 @@ mod tests {
         let t = Transcript::from_events(&fixture::diff_session(4, 1));
         let call = (2, 3);
         let mut folds = Folds::default();
-        let collapsed = child_steps(&t, &folds, call);
+        let collapsed = child_steps(&t, &folds, call, false);
         assert!(collapsed.contains(&Step::Run(0, 1)));
         assert!(!collapsed.iter().any(|s| matches!(s, Step::Nested(..))));
         folds.runs.insert(Key::child(call, 0, 1));
-        let expanded = child_steps(&t, &folds, call);
+        let expanded = child_steps(&t, &folds, call, false);
         assert_eq!(
             expanded
                 .iter()
@@ -2253,7 +2275,7 @@ mod tests {
                 Row::Item(e, 7),
                 Row::TurnEnd(e)
             ],
-            "later plan calls neither show nor end the run"
+            "later plan calls stay hidden; shell commands keep their own surface"
         );
         folds.runs.insert(Key::top(e, 2));
         let nested: Vec<_> = rows(&t, &folds, &kids, 0)

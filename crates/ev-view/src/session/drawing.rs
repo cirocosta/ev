@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use ev_protocol::{Entry, Item, Turn};
 use gpui::{
-    AnyElement, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Styled,
-    Window, div, list, prelude::FluentBuilder, px,
+    AnyElement, App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Styled, Window, div, list, prelude::FluentBuilder, px,
 };
 
 use super::rows::{
@@ -36,13 +36,13 @@ impl SessionView {
         }
         let rows_view = view.clone();
         list(self.list.clone(), move |ix, _window, cx| {
-            rows_view.read(cx).render_row(ix, &rows_view)
+            rows_view.update(cx, |session, cx| session.render_row(ix, &rows_view, cx))
         })
         .flex_1()
         .pb(Pixels::from(24.))
     }
 
-    fn render_row(&self, ix: usize, view: &Entity<Self>) -> AnyElement {
+    fn render_row(&self, ix: usize, view: &Entity<Self>, cx: &mut App) -> AnyElement {
         let _trace = crate::perf::span(c"row");
         let empty = || div().into_any_element();
         let Some((row, _)) = self.rows.get(ix).copied() else {
@@ -108,13 +108,13 @@ impl SessionView {
                 return pad(header, top);
             }
             Row::TurnEnd(entry) => return pad(self.turn_end(entry, turn, view), 10.),
-            Row::Child(call, step) => return self.render_step(ix, call, step, previous, view),
+            Row::Child(call, step) => return self.render_step(ix, call, step, previous, view, cx),
             Row::Test(test) => return self.test_row(ix, turn, test, view),
             Row::Diff(row) => return self.diff_row(ix, turn, row, view),
             Row::Run(entry, start) => self.run_card(ix, turn, Key::top(entry, start), view),
             Row::Plan(entry, item) => self.plan_card(ix, turn, Key::top(entry, item), view),
             Row::Item(entry, item) | Row::Nested(entry, item) => {
-                self.item_card(ix, Key::top(entry, item), turn.items.get(item), view)
+                self.item_card(ix, Key::top(entry, item), turn.items.get(item), view, cx)
             }
             Row::Stream(_, part) => self.stream_card(ix, part, view),
             Row::Compacting(_) => self.compaction_card(),
@@ -266,6 +266,7 @@ impl SessionView {
         key: Key,
         item: Option<&Item>,
         view: &Entity<Self>,
+        cx: &mut App,
     ) -> AnyElement {
         let whole = review::Spot {
             entry: key.entry,
@@ -308,10 +309,10 @@ impl SessionView {
                 child_answer(card)
             }
             Some(Item::Tool(tool)) if top => {
-                let card = self.tool_card(ix, key, tool, view);
+                let card = self.tool_card(ix, key, tool, view, cx);
                 self.anchored(ix, whole, card, view)
             }
-            Some(Item::Tool(tool)) => self.tool_card(ix, key, tool, view),
+            Some(Item::Tool(tool)) => self.tool_card(ix, key, tool, view, cx),
             Some(Item::Approval {
                 approval, decision, ..
             }) => {
@@ -483,6 +484,39 @@ impl SessionView {
         key: Key,
         tool: &ev_protocol::ToolCallItem,
         view: &Entity<Self>,
+        cx: &mut App,
+    ) -> AnyElement {
+        if let Some(terminal) = self.terminal_card(key, view, cx) {
+            let metadata = tool.call.name == "experiment"
+                || tool.result.as_ref().is_some_and(|r| {
+                    r.failed
+                        || r.interrupted
+                        || r.skipped
+                        || r.attachments.as_ref().is_some_and(|a| !a.is_empty())
+                        || r.facts.as_ref().is_some_and(|f| f.tests.is_some())
+                });
+            return if metadata {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(terminal)
+                    .child(self.original_tool_card(ix, key, tool, view))
+                    .into_any_element()
+            } else {
+                terminal
+            };
+        }
+        let card = self.original_tool_card(ix, key, tool, view);
+        self.original_shell_header(key, card, view)
+    }
+
+    fn original_tool_card(
+        &self,
+        ix: usize,
+        key: Key,
+        tool: &ev_protocol::ToolCallItem,
+        view: &Entity<Self>,
     ) -> AnyElement {
         if let Some(card) = self.search_tool_card(ix, key, tool, view) {
             return card;
@@ -579,6 +613,7 @@ impl SessionView {
         step: Step,
         previous: Option<Row>,
         view: &Entity<Self>,
+        cx: &mut App,
     ) -> AnyElement {
         let Some(child) = self.children.get(&call) else {
             return div().into_any_element();
@@ -594,11 +629,23 @@ impl SessionView {
                 self.run_card(ix, t, Key::child(call, entry, start), view)
             }),
             Step::Item(entry, item) => turn(entry).map_or_else(empty, |t| {
-                self.item_card(ix, Key::child(call, entry, item), t.items.get(item), view)
+                self.item_card(
+                    ix,
+                    Key::child(call, entry, item),
+                    t.items.get(item),
+                    view,
+                    cx,
+                )
             }),
             Step::Nested(entry, item) => turn(entry).map_or_else(empty, |t| {
                 nest(
-                    self.item_card(ix, Key::child(call, entry, item), t.items.get(item), view),
+                    self.item_card(
+                        ix,
+                        Key::child(call, entry, item),
+                        t.items.get(item),
+                        view,
+                        cx,
+                    ),
                     2.,
                 )
             }),
@@ -992,34 +1039,35 @@ mod diff_preview_tests {
 
     impl Render for DiffPreview {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let view = self.0.read(cx);
-            div().w_full().min_w_0().flex().flex_col().children(
-                view.rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (row, _))| {
-                        matches!(
-                            row,
-                            Row::Item(_, 1)
-                                | Row::Nested(_, 1)
-                                | Row::Diff(DiffRow { item: 1, .. })
-                        )
-                    })
-                    .map(|(ix, (row, _))| {
-                        div()
-                            .when(
-                                matches!(
-                                    row,
-                                    Row::Diff(DiffRow {
-                                        line: DiffLine::Line(1),
-                                        ..
-                                    })
-                                ),
-                                |line| line.debug_selector(|| "diff-preview-code".into()),
+            self.0.update(cx, |view, cx| {
+                div().w_full().min_w_0().flex().flex_col().children(
+                    view.rows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (row, _))| {
+                            matches!(
+                                row,
+                                Row::Item(_, 1)
+                                    | Row::Nested(_, 1)
+                                    | Row::Diff(DiffRow { item: 1, .. })
                             )
-                            .child(view.render_row(ix, &self.0))
-                    }),
-            )
+                        })
+                        .map(|(ix, (row, _))| {
+                            div()
+                                .when(
+                                    matches!(
+                                        row,
+                                        Row::Diff(DiffRow {
+                                            line: DiffLine::Line(1),
+                                            ..
+                                        })
+                                    ),
+                                    |line| line.debug_selector(|| "diff-preview-code".into()),
+                                )
+                                .child(view.render_row(ix, &self.0, cx))
+                        }),
+                )
+            })
         }
     }
 
@@ -1059,18 +1107,21 @@ mod diff_preview_tests {
 
     impl Render for ChildPreview {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let view = self.0.read(cx);
-            div()
-                .flex()
-                .flex_col()
-                .debug_selector(|| "child-edit-preview".into())
-                .children(
-                    view.rows
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, (row, _))| matches!(row, Row::Child(_, Step::Nested(_, 1))))
-                        .map(|(ix, _)| view.render_row(ix, &self.0)),
-                )
+            self.0.update(cx, |view, cx| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .debug_selector(|| "child-edit-preview".into())
+                    .children(
+                        view.rows
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, (row, _))| {
+                                matches!(row, Row::Child(_, Step::Nested(_, 1)))
+                            })
+                            .map(|(ix, _)| view.render_row(ix, &self.0, cx)),
+                    )
+            })
         }
     }
 

@@ -57,6 +57,8 @@ mod sound;
 mod subagent;
 mod summary;
 mod svg;
+mod terminal;
+mod terminal_demo;
 mod theme;
 mod timeline;
 mod tools;
@@ -70,7 +72,7 @@ use gpui::{
 
 actions!(ev_view, [Quit]);
 
-const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test]";
+const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | terminal-demo [--feed]]";
 
 fn main() {
     perf::started();
@@ -92,6 +94,7 @@ fn main() {
         ["settings"] => open_window(None, true),
         ["sessions"] => exit_on_error(cli::sessions()),
         ["sound-test"] => exit_on_error(sound::demo()),
+        ["terminal-demo"] | ["terminal-demo", "--feed"] => terminal_demo::open(),
         ["dump", rest @ ..] => dump_command(rest),
         #[cfg(feature = "perf")]
         ["feed-preview"] => {

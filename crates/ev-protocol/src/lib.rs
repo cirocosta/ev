@@ -10,6 +10,7 @@ pub mod model;
 mod directory;
 mod event;
 mod goal;
+mod shells;
 mod state;
 mod steps;
 mod transcript;
@@ -18,6 +19,7 @@ pub use authority::{AuthoritativeState, AuthorityError};
 pub use directory::{DirectoryListing, DirectoryStatus, FileEntry};
 pub use event::*;
 pub use goal::*;
+pub use shells::{ShellLocation, ShellObservation, ShellProcess, Shells};
 pub use state::{FoldError, State, title};
 pub use steps::{Step as TurnStep, StepKind};
 pub use transcript::{

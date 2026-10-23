@@ -11,23 +11,24 @@ struct ReadabilityRows {
 
 impl Render for ReadabilityRows {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let session = self.session.read(cx);
-        div().w_full().flex().flex_col().children(
-            session
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, (row, _))| self.only.is_none_or(|only| only == *row))
-                .map(|(ix, _)| {
-                    div()
-                        .flex_none()
-                        .debug_selector(move || format!("readability-row-{ix}"))
-                        .when(self.only.is_some(), |row| {
-                            row.debug_selector(|| "readability-selected-row".into())
-                        })
-                        .child(session.render_row(ix, &self.session))
-                }),
-        )
+        self.session.update(cx, |session, cx| {
+            div().w_full().flex().flex_col().children(
+                session
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (row, _))| self.only.is_none_or(|only| only == *row))
+                    .map(|(ix, _)| {
+                        div()
+                            .flex_none()
+                            .debug_selector(move || format!("readability-row-{ix}"))
+                            .when(self.only.is_some(), |row| {
+                                row.debug_selector(|| "readability-selected-row".into())
+                            })
+                            .child(session.render_row(ix, &self.session, cx))
+                    }),
+            )
+        })
     }
 }
 
