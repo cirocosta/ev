@@ -467,3 +467,61 @@ func TestCompanionAcceptsCapturedPrefixWhenSourceAdvances(t *testing.T) {
 		t.Fatalf("later source not consumed: %+v %v", label, err)
 	}
 }
+
+func TestCompanionBriefingReplacesPriorEvidence(t *testing.T) {
+	h := newHarness(t)
+	s := h.create(event.FullAccess)
+	replies := []string{"Fixed the race. Review remains.", ""}
+	provider := &fake{}
+	for _, briefing := range replies {
+		provider.steps = append(
+			provider.steps,
+			func(_ context.Context, r llm.Request, _ llm.Stream) (llm.Response, error) {
+				if !strings.Contains(r.Instructions, "Replace any obsolete prior briefing") {
+					t.Fatal("missing briefing instructions")
+				}
+				text, _ := json.Marshal(
+					companionProposal{
+						Label: event.Label{
+							Title:    "Observed",
+							Summary:  "Recorded progress",
+							Briefing: briefing,
+							State:    event.LabelWorking,
+						},
+					},
+				)
+				return llm.Response{
+					Message: llm.Message{Role: llm.Assistant, Text: string(text)},
+				}, nil
+			},
+		)
+	}
+	for index, want := range replies {
+		companionSource(t, s, fmt.Sprintf("evidence %d", index))
+		label, err := h.manager.Observe(t.Context(), s.Info().ID, provider)
+		if err != nil || label.Briefing != want {
+			t.Fatalf("label=%+v err=%v", label, err)
+		}
+		peek, err := h.manager.peek(s.Info().ID)
+		if err != nil || peek.Label.Briefing != want {
+			t.Fatalf("peek=%+v err=%v", peek, err)
+		}
+		if _, err := h.manager.Observe(t.Context(), s.Info().ID, provider); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(provider.requests) != 2 {
+		t.Fatal("unchanged refresh generated another briefing")
+	}
+}
+
+func TestCompanionRejectsOversizedBriefing(t *testing.T) {
+	label := event.Label{
+		Title:    "Observed",
+		State:    event.LabelWorking,
+		Briefing: strings.Repeat("b", 1025),
+	}
+	if err := event.CheckObservationLabel(label); err == nil {
+		t.Fatal("oversized briefing accepted")
+	}
+}

@@ -766,6 +766,7 @@ fn check_observation_label(label: &crate::Label) -> Result<(), String> {
         || label.title.len() > 160
         || label.description.len() > 1024
         || label.summary.len() > 4096
+        || label.briefing.len() > 1024
         || label.next.len() > 1024
         || label.through != 0
         || !label.timeline.is_empty()

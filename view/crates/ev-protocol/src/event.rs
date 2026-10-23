@@ -1569,6 +1569,8 @@ pub struct Label {
     pub description: String,
     #[serde(default)]
     pub summary: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub briefing: String,
     /// One of `working`, `waiting`, `done`, `blocked`.
     #[serde(default)]
     pub state: String,

@@ -192,7 +192,7 @@ func (s *State) checkMilestone(o *Observation, m Milestone, seen map[string]bool
 // CheckObservationLabel bounds generated content and rejects model-owned projection fields.
 func CheckObservationLabel(l Label) error {
 	if strings.TrimSpace(l.Title) == "" || len(l.Title) > 160 || len(l.Description) > 1024 ||
-		len(l.Summary) > 4096 ||
+		len(l.Summary) > 4096 || len(l.Briefing) > 1024 ||
 		len(l.Next) > 1024 ||
 		l.Through != 0 ||
 		len(l.Timeline) > 0 {
