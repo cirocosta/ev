@@ -95,3 +95,38 @@ func BenchmarkMaintChatRequest(b *testing.B) {
 		})
 	}
 }
+
+// includes request projection and JSON encoding, without disk or network work.
+func BenchmarkMaintImageRequest(b *testing.B) {
+	for _, provider := range []struct {
+		name   string
+		encode func(Request) ([]byte, error)
+	}{
+		{"codex", (&Codex{model: "benchmark"}).body},
+		{"chat", (&Chat{model: "benchmark"}).body},
+	} {
+		b.Run(provider.name, func(b *testing.B) {
+			for _, size := range []int{3, 1 << 20} {
+				b.Run(fmt.Sprint(size), func(b *testing.B) {
+					data := make([]byte, size)
+					request := Request{
+						Messages: []Message{
+							{
+								Role:        User,
+								Text:        "inspect this image",
+								Attachments: []Attachment{{Mime: "image/png", Ref: "image"}},
+							},
+						},
+						Blob: func(string) ([]byte, error) { return data, nil },
+					}
+					b.ReportAllocs()
+					for b.Loop() {
+						if _, err := provider.encode(request); err != nil {
+							b.Fatal(err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
