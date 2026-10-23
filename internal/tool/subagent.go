@@ -55,8 +55,9 @@ func subagentTool(subagents Subagents) Tool {
 				"child starts with no context: make the task self-contained. Omit machine "+
 				"to stay on this machine; give a tailnet machine name (see the machines "+
 				"tool) for self-contained work there. Several subagent calls in one "+
-				"response run in parallel, at most %d. Pass session, without a task, to "+
-				"wait again on an earlier child that was unreachable or timed out. "+
+				"response run in parallel, at most %d. Results are delivered automatically at safe "+
+				"turn boundaries; continue independent work instead of repeatedly waiting. "+
+				"Optionally pass session, without a task, to wait on an earlier child. "+
 				"Use action=models with an optional machine to discover configured provider IDs, "+
 				"model suggestions, and reasoning efforts on the executing server. "+
 				"For new tasks, provider, model, and effort override that server's defaults, "+
@@ -65,13 +66,13 @@ func subagentTool(subagents Subagents) Tool {
 				MaxSubagents),
 			`{"action":{"type":"string","enum":["stop","models"],"description":"stop an owned child (requires session), or list providers, models, and efforts (optional machine; no task or session)"},"task":{"type":"string","maxLength":`+strconv.Itoa(
 				maxTask,
-			)+`},`+
+			)+`,"description":"self-contained task for a new child; omit session (not follow-up input)"},`+
 				`"machine":{"type":"string","description":"tailnet machine name; omit to stay on this machine"},`+
 				`"cwd":{"type":"string","description":"absolute on another machine; default: that server's directory"},`+
 				`"provider":{"type":"string","description":"configured provider ID on the executing server; new tasks only"},`+
 				`"model":{"type":"string","description":"model for the selected provider; new tasks only"},`+
 				`"effort":{"type":"string","enum":["minimal","low","medium","high"],"description":"reasoning effort; new tasks only, provider-dependent"},`+
-				`"session":{"type":"string","description":"id of an earlier child of this session to wait on"}}`,
+				`"session":{"type":"string","description":"existing owned child ID to wait on or stop; omit task (does not send input)"}}`,
 		),
 		Run: func(ctx context.Context, args json.RawMessage) (Result, error) {
 			var request SubagentRequest
@@ -91,6 +92,11 @@ func subagentTool(subagents Subagents) Tool {
 }
 
 func checkRequest(request SubagentRequest) error {
+	if request.Task != "" && request.Session != "" {
+		return errors.New(
+			"task and session are mutually exclusive; launch: {\"task\":\"...\"}; wait: {\"session\":\"child-id\"}; stop: {\"action\":\"stop\",\"session\":\"child-id\"}; session does not accept follow-up task input",
+		)
+	}
 	if err := checkSelection(request); err != nil {
 		return err
 	}
@@ -102,8 +108,6 @@ func checkRequest(request SubagentRequest) error {
 		return errors.New("unknown action; use stop or models")
 	case request.Action == "stop" && (request.Session == "" || request.Task != ""):
 		return errors.New("stop requires session without task")
-	case request.Task != "" && request.Session != "":
-		return errors.New("use task for a new child or session for an existing child, not both")
 	case request.Task == "" && request.Session == "":
 		return errors.New("task is required unless session is given")
 	case len(request.Task) > maxTask:

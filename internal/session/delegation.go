@@ -115,6 +115,14 @@ func (d *delegator) stop(
 func (d *delegator) wait(ctx context.Context, child string) tool.Result {
 	timer := time.NewTimer(time.Minute)
 	defer timer.Stop()
+	return d.waitUntil(ctx, child, timer.C)
+}
+
+func (d *delegator) waitUntil(
+	ctx context.Context,
+	child string,
+	timeout <-chan time.Time,
+) tool.Result {
 	for {
 		s := d.s
 		s.mu.Lock()
@@ -123,20 +131,56 @@ func (d *delegator) wait(ctx context.Context, child string) tool.Result {
 		yield := s.state.PendingSteer()
 		s.mu.Unlock()
 		if state.Terminal() {
-			return tool.Result{
-				Text: "subagent " + child + " completed; its result will be delivered separately",
-			}
+			return delegationWaitResult(state, "wait finished")
 		}
 		if yield {
-			return tool.Result{Text: "wait yielded to pending input; child continues running"}
+			return delegationWaitResult(state, "wait yielded to pending input")
 		}
 		select {
 		case <-changed:
 		case <-ctx.Done():
-			return tool.Result{Text: "wait canceled; child continues running"}
-		case <-timer.C:
-			return tool.Result{Text: "wait timed out; child continues running"}
+			return d.waitFeedback(child, "wait canceled")
+		case <-timeout:
+			return d.waitFeedback(child, "wait timed out")
 		}
+	}
+}
+
+// waitFeedback refreshes observations after the wait ends, not before it began.
+func (d *delegator) waitFeedback(child, outcome string) tool.Result {
+	d.s.mu.Lock()
+	state := *d.s.state.Delegation(child)
+	d.s.mu.Unlock()
+	return delegationWaitResult(state, outcome)
+}
+
+func delegationWaitResult(state event.DelegationState, outcome string) tool.Result {
+	text := fmt.Sprintf(
+		"subagent %s: %s; last observed status: %s",
+		state.Child,
+		outcome,
+		state.Status,
+	)
+	if state.Status == "unreachable" && state.Text != "" {
+		text += "; last recorded error: " + state.Text
+	}
+	switch {
+	case state.Delivered:
+		text += "; result already delivered"
+	case state.Paused:
+		text += "; delivery is paused; send new input to the parent session to resume delivery"
+	default:
+		text += "; results are delivered automatically at a safe turn boundary; you can continue independent work"
+	}
+	return tool.Result{
+		Text: text,
+		Facts: &event.Facts{
+			Subagent: &event.SubagentFacts{
+				Child:   state.Child,
+				Machine: state.Machine,
+				Status:  state.Status,
+			},
+		},
 	}
 }
 

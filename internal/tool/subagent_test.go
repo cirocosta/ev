@@ -177,3 +177,18 @@ func TestSubagentRejectsAmbiguousSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestSubagentMixedModeExplainsValidShapes(t *testing.T) {
+	runner := &fakeSubagents{}
+	out, failed := run(
+		t,
+		newSubagentSet(t, runner),
+		SubagentTool,
+		`{"task":"follow up","session":"child"}`,
+	)
+	for _, want := range []string{`{"task":"..."}`, `{"session":"child-id"}`, `{"action":"stop","session":"child-id"}`} {
+		if !failed || !strings.Contains(out, want) || len(runner.calls) != 0 {
+			t.Fatalf("feedback = %q, calls %d", out, len(runner.calls))
+		}
+	}
+}

@@ -27,6 +27,12 @@ type shellArgs struct {
 	Force   bool   `json:"force"`
 }
 
+// shellResponse adds advisory tool feedback without changing process observations.
+type shellResponse struct {
+	shell.Observation
+	SuggestedYieldMS int64 `json:"suggested_yield_ms,omitempty"`
+}
+
 func shellTool(dir string, shells *shell.Manager) Tool {
 	return Tool{
 		ReadKey: shellReadKey,
@@ -118,7 +124,19 @@ func runShell(
 	if err != nil {
 		return "", nil, err
 	}
-	text, err := marshal(observation)
+	return marshalShellObservation(observation, a, yield)
+}
+
+func marshalShellObservation(
+	observation shell.Observation,
+	a shellArgs,
+	yield time.Duration,
+) (string, *event.Facts, error) {
+	response := shellResponse{Observation: observation}
+	if a.Action == "poll" && observation.Running && observation.Output == "" {
+		response.SuggestedYieldMS = max(defaultYield, min(maxYield, yield*2)).Milliseconds()
+	}
+	text, err := marshal(response)
 	facts := shellFacts(observation, len(text) > maxOutput)
 	if a.Action == "run" && !observation.Running && !observation.Truncated {
 		facts.Tests = testrun.Parse(a.Command, observation.Output)

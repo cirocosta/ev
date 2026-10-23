@@ -50,7 +50,7 @@ func (f files) read() Tool {
 			path := Resolve(f.dir, a.Path)
 			text, err := readText(path)
 			if err != nil {
-				return Result{}, err
+				return Result{}, readPathError(path, err)
 			}
 			read := event.ReadFacts{Path: path, Start: max(a.StartLine, 1)}
 			out := numberLines(text, &read, a.LineCount)

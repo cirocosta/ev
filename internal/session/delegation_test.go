@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -291,5 +292,152 @@ func TestStoppingAnUnreachableChildAbandonsIt(t *testing.T) {
 	defer s.mu.Unlock()
 	if got := s.state.Delegation(child).Status; got != event.Interrupted {
 		t.Fatalf("status = %q, want interrupted", got)
+	}
+}
+
+func TestDelegationWaitFeedback(t *testing.T) {
+	for _, status := range []string{"starting", "running", "unreachable", event.Done, event.Failed, event.Interrupted} {
+		for _, mode := range []string{"timeout", "cancel", "yield", "paused", "delivered"} {
+			t.Run(status+"/"+mode, func(t *testing.T) {
+				state := event.DelegationState{
+					Child:     "child",
+					Machine:   "host",
+					Status:    status,
+					Text:      "recorded detail",
+					Paused:    mode == "paused",
+					Delivered: mode == "delivered",
+				}
+				s := &Session{
+					state:   event.State{Delegations: []event.DelegationState{state}},
+					changed: make(chan struct{}),
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				timeout := make(chan time.Time, 1)
+				if mode == "cancel" {
+					cancel()
+				} else {
+					timeout <- time.Now()
+				}
+				if mode == "yield" {
+					s.state = newHarness(t).create(event.FullAccess).snapshot()
+					s.state.Delegations = []event.DelegationState{state}
+					// steer is folded through the same public event path as real input.
+					if err := s.state.Apply(
+						event.Event{
+							Seq:   s.state.LastSeq + 1,
+							Type:  event.TypeInput,
+							Input: &event.Input{ID: "steer", Mode: event.Steer, Text: "change"},
+						},
+					); err != nil {
+						t.Fatal(err)
+					}
+				}
+				result := (&delegator{s: s}).waitUntil(ctx, "child", timeout)
+				if !state.Terminal() {
+					outcome := "wait timed out"
+					if mode == "yield" {
+						outcome = "wait yielded"
+					}
+					if mode == "cancel" {
+						outcome = "wait canceled"
+					}
+					if !strings.Contains(result.Text, outcome) {
+						t.Fatalf("outcome = %s", result.Text)
+					}
+				}
+				if result.Failed || !strings.Contains(result.Text, "child") ||
+					!strings.Contains(result.Text, "last observed status: "+status) {
+					t.Fatalf("feedback = %+v", result)
+				}
+				if result.Facts == nil || result.Facts.Subagent == nil ||
+					*result.Facts.Subagent != (event.SubagentFacts{Child: "child", Machine: "host", Status: status}) {
+					t.Fatalf("facts = %+v", result.Facts)
+				}
+				if strings.Contains(result.Text, "recorded detail") != (status == "unreachable") {
+					t.Fatalf("error evidence = %s", result.Text)
+				}
+				switch mode {
+				case "delivered":
+					if !strings.Contains(result.Text, "already delivered") ||
+						strings.Contains(result.Text, "will be delivered") {
+						t.Fatal(result.Text)
+					}
+				case "paused":
+					if !strings.Contains(
+						result.Text,
+						"send new input to the parent session to resume delivery",
+					) {
+						t.Fatal(result.Text)
+					}
+				default:
+					if !strings.Contains(result.Text, "automatically") {
+						t.Fatal(result.Text)
+					}
+				}
+				if s.state.Delegations[0] != state {
+					t.Fatal("wait mutated delegation")
+				}
+			})
+		}
+	}
+}
+
+func TestDelegationWaitRejectsUnowned(t *testing.T) {
+	s := &Session{}
+	result := (&delegator{s: s}).existing(
+		t.Context(),
+		tool.Call{},
+		tool.SubagentRequest{Session: "other"},
+	)
+	if !result.Failed || !strings.Contains(result.Text, "owned") {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+// observedWaitContext changes the observation exactly when select evaluates Done.
+type observedWaitContext struct {
+	context.Context
+	observe func()
+	done    <-chan struct{}
+}
+
+func (c observedWaitContext) Done() <-chan struct{} { c.observe(); return c.done }
+
+func TestDelegationWaitRefreshesAfterWake(t *testing.T) {
+	for _, reason := range []string{"timeout", "cancel"} {
+		t.Run(reason, func(t *testing.T) {
+			s := &Session{
+				state: event.State{
+					Delegations: []event.DelegationState{{Child: "child", Status: "running"}},
+				},
+				changed: make(chan struct{}),
+			}
+			timeout := make(chan time.Time, 1)
+			canceled := make(chan struct{})
+			var done <-chan struct{}
+			if reason == "cancel" {
+				close(canceled)
+				done = canceled
+			} else {
+				timeout <- time.Now()
+			}
+			ctx := observedWaitContext{Context: t.Context(), done: done, observe: func() {
+				s.mu.Lock()
+				s.state.Delegations[0] = event.DelegationState{
+					Child:   "child",
+					Machine: "new-host",
+					Status:  "unreachable",
+					Text:    "connection lost",
+				}
+				s.mu.Unlock()
+			}}
+			result := (&delegator{s: s}).waitUntil(ctx, "child", timeout)
+			if !strings.Contains(result.Text, "last observed status: unreachable") ||
+				!strings.Contains(result.Text, "last recorded error: connection lost") ||
+				result.Facts.Subagent.Machine != "new-host" {
+				t.Fatalf("stale result: %+v", result)
+			}
+		})
 	}
 }
