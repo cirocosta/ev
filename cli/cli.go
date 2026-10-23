@@ -119,7 +119,8 @@ func (o *options) validate() error {
 	return fmt.Errorf("--permissions must be %s or %s", event.FullAccess, event.Ask)
 }
 
-// Run runs ev with args and returns its exit code.
+// Run runs ev with args and returns its exit code. It uses existing servers;
+// starting or replacing a local server requires RunWithHost and a Serve hook.
 func Run(ctx context.Context, args []string, streams IO, version string) int {
 	return RunWithBundle(ctx, args, streams, version, "")
 }

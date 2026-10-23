@@ -235,7 +235,7 @@ func saveProjectRequest(
 	request evapi.ProjectCreateRequest,
 	endpoint ...string,
 ) error {
-	// persist immutable retry input before any request can reach the evapi.
+	// persist immutable retry input before any request can reach the server.
 	request.Env = nil
 	saved := savedProject{Remote: remote, Request: request}
 	if len(endpoint) > 0 {
