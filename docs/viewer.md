@@ -98,6 +98,8 @@ editor drafts, which remain in memory only.
 
 ## Mark up a screenshot
 
+![Native arrow and rectangle tools on a fixture image](images/ev-view-image-annotation.png)
+
 Paste an image or drop an image file into the composer. Click its attachment
 chip to preview it, then choose **Annotate**. Drag to draw a straight **Arrow**
 (`A`) or an outline **Rectangle** (`R`), and choose red, blue, or yellow.
