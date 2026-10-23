@@ -786,7 +786,7 @@ Ev does not install, deploy, start, or configure the remote service. Enroll its
 host key and verify noninteractive authentication outside Ev first (`ssh ALIAS`).
 Ev never prompts or accepts unknown host keys automatically.
 
-Add workers in ev-view **Settings → SSH workers**, or edit the local
+Add workers in ev-view **Settings > General > SSH workers**, or edit the local
 `$EV_HOME/settings.json` (`~/.ev/settings.json` by default):
 
 ```json
