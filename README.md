@@ -1677,10 +1677,17 @@ focus; the message box keeps its own bindings.
 | Mode | Key | Action |
 |---|---|---|
 | Normal | h, j, k, l | move left, down, up, right |
-| Normal | w, b; 0, $; gg, G | move by word; to line edges; to first or last line |
-| Normal | i, a | insert before or after the cursor |
+| Normal | w, b, e; 0, ^, $; gg, G | move by word or to a word end; to line start, first nonblank, or line end; to first or last line |
+| Normal | i, a; I, A | insert before or after the cursor; at the first nonblank or line end |
 | Normal | o, O | open a line below or above and enter Insert mode |
-| Normal | x, dd | delete a character or the current line |
+| Normal | r then a printable character | replace the character under the cursor without entering Insert mode |
+| Normal | d, c, y then a motion | delete, change, or copy the motion's text; for example, dw, ce, y$ |
+| Normal | dd, cc, yy | delete, change, or copy whole lines |
+| Normal | x, s; D, C; S | delete or change characters; delete or change to line end; change the whole line |
+| Normal | count then a motion or operator | repeat or extend the command: 3j, 2dw, d2w, 3dd; 3G goes to line 3 |
+| Normal | v, V, Ctrl-V | select characters, lines, or a rectangular block |
+| Visual | d, x, c, y | delete, change, or copy the selection |
+| Visual | r then a printable character | replace selected characters, preserving line endings |
 | Normal | u; Ctrl-R | undo; redo |
 | Normal | / then text | search the document as you type |
 | Normal | n, N | next or previous match, wrapping at the document edges |
