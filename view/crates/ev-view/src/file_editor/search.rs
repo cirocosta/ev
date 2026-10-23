@@ -88,14 +88,9 @@ fn scan(source: &str, query: &str, cancelled: impl Fn() -> bool) -> Vec<Range<us
         if cancelled() {
             return Vec::new();
         }
-        let mut end = (at + 65536).min(source.len());
-        while !source.is_char_boundary(end) {
-            end += 1;
-        }
-        let mut lookahead = end.saturating_add(query.len()).min(source.len());
-        while !source.is_char_boundary(lookahead) {
-            lookahead += 1;
-        }
+        let end = ceil_char_boundary(source, (at + 65536).min(source.len()));
+        let lookahead =
+            ceil_char_boundary(source, end.saturating_add(query.len()).min(source.len()));
         let mut next = end;
         for (found, _) in source[at..lookahead].match_indices(query) {
             let found = at + found;
@@ -108,6 +103,13 @@ fn scan(source: &str, query: &str, cancelled: impl Fn() -> bool) -> Vec<Range<us
         at = next;
     }
     ranges
+}
+
+fn ceil_char_boundary(source: &str, mut end: usize) -> usize {
+    while !source.is_char_boundary(end) {
+        end += 1;
+    }
+    end
 }
 
 pub(super) enum Focus {
