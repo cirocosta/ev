@@ -32,9 +32,15 @@ snapshots show their page title, URL, and accessibility rows. **Raw response**
 and **Copy original** retain access to the exact recorded output. Unsupported
 or malformed snapshots keep their plain-text presentation.
 
-Cmd-J opens a session needing attention. Answer approvals and questions in the
-session. You may need to take control before sending input or saving a file
-when another client owns control.
+Cmd-J opens a session needing attention. Approvals and question choices can also
+be answered from their notifications. Question cards grow with their content,
+within the window's available space. Select choices, continue through any
+remaining questions, then send the complete answer. **Context** reveals supporting
+explanations without moving the choices. Suggestions are never preselected.
+**Open session** opens the full form for an answer in your own words; choices
+made in a notification are separate from that session form. If another client
+owns control, the notification asks for confirmation before taking control and
+sending. You may also need to take control before sending input or saving a file.
 
 Enter sends a message and steers a running turn. Cmd-Enter queues it for a later
 turn. Shift-Enter inserts a newline. Esc interrupts the turn when no overlay or
