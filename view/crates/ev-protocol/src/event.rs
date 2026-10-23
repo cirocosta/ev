@@ -1628,12 +1628,21 @@ pub struct Observation {
 
 /// the host-derived observer identity matches Go's `CompanionID`.
 pub fn companion_id(root: &str) -> String {
+    derived_id(&[b"ev companion\0", root.as_bytes()])
+}
+
+pub(crate) fn derived_id(parts: &[&[u8]]) -> String {
     use sha2::{Digest as _, Sha256};
-    use std::fmt::Write as _;
-    let digest = Sha256::digest(format!("ev companion\0{root}"));
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update(part);
+    }
+    let digest = hash.finalize();
     let mut id = String::with_capacity(32);
-    for byte in &digest[..16] {
-        let _ = write!(id, "{byte:02x}");
+    for &byte in &digest[..16] {
+        id.push(char::from(HEX[usize::from(byte >> 4)]));
+        id.push(char::from(HEX[usize::from(byte & 0x0f)]));
     }
     id
 }

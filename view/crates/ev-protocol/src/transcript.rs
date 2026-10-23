@@ -1,7 +1,4 @@
 use std::collections::HashMap;
-use std::fmt::Write as _;
-
-use sha2::{Digest, Sha256};
 
 use crate::event::{
     Answer, Approval, Attachment, Decision, Event, Fact, Facts, Input, MEMORY_HEADER,
@@ -1103,12 +1100,7 @@ fn child(parent: &str, call: &ToolCall) -> Option<Child> {
 /// The id of the session that the parent's tool call starts, as
 /// `event.ChildID` derives it.
 pub fn child_id(parent: &str, call: &str) -> String {
-    let sum = Sha256::digest(format!("{parent}/{call}"));
-    let mut id = String::with_capacity(32);
-    for b in &sum[..16] {
-        let _ = write!(id, "{b:02x}");
-    }
-    id
+    crate::event::derived_id(&[parent.as_bytes(), b"/", call.as_bytes()])
 }
 
 #[cfg(test)]
