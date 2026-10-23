@@ -99,3 +99,18 @@ func TestResponseBounds(t *testing.T) {
 		t.Fatal("oversized source accepted")
 	}
 }
+
+func TestUnicodeDiagnosticWithInstalledHelper(t *testing.T) {
+	helper := os.Getenv("EV_VISUAL_TEST_HELPER")
+	if helper == "" {
+		t.Skip("set EV_VISUAL_TEST_HELPER to the scratch-installed ev-validate binary")
+	}
+	markdown := "```svg\n<svg xmlns='http://www.w3.org/2000/svg'><" + strings.Repeat(
+		"界",
+		2000,
+	) + "/></svg>\n```"
+	blocks, err := (Client{Executable: helper}).Validate(t.Context(), markdown)
+	if err != nil || len(blocks) != 1 || blocks[0].Error == "" {
+		t.Fatalf("Unicode content error became unavailable: blocks=%+v err=%v", blocks, err)
+	}
+}

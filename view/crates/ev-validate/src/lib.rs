@@ -124,12 +124,15 @@ fn validate(language: &str, source: &str) -> String {
     } else {
         ev_visuals::validate(source)
     };
-    result
-        .err()
-        .unwrap_or_default()
-        .chars()
-        .take(2048)
-        .collect()
+    let mut diagnostic = result.err().unwrap_or_default();
+    if diagnostic.len() > 4096 {
+        let mut end = 4096;
+        while !diagnostic.is_char_boundary(end) {
+            end -= 1;
+        }
+        diagnostic.truncate(end);
+    }
+    diagnostic
 }
 
 #[cfg(test)]
@@ -210,6 +213,32 @@ mod tests {
                 markdown: "```mermaid\nflowchart LR\nA --> B\n```\n".repeat(65)
             })
             .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_bounds_tests {
+    #[test]
+    fn unicode_diagnostics_fit_the_go_protocol_byte_limit() {
+        let source = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg'><{}/></svg>",
+            "界".repeat(2000)
+        );
+        let response = super::check(&super::Request {
+            version: super::VERSION,
+            markdown: format!("```svg\n{source}\n```"),
+        })
+        .unwrap();
+        let wire = serde_json::to_vec(&response).unwrap();
+        let decoded: super::Response = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(decoded.blocks.len(), 1);
+        let diagnostic = &decoded.blocks[0].error;
+        assert_ne!(diagnostic, "");
+        assert!(
+            diagnostic.len() <= 4096,
+            "diagnostic has {} bytes",
+            diagnostic.len()
         );
     }
 }
