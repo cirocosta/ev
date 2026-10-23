@@ -131,10 +131,13 @@ func readTail(r io.Reader) (logTail, error) {
 		if !tail.operationalLine(kind, line) {
 			return
 		}
-		recent = append(recent, line)
-		if len(recent) > recentLines {
-			recent = recent[1:]
+		var reuse []byte
+		if len(recent) == recentLines {
+			reuse = recent[0]
+			copy(recent, recent[1:])
+			recent = recent[:recentLines-1]
 		}
+		recent = append(recent, append(reuse[:0], line...))
 	})
 	if err != nil {
 		return logTail{}, err
@@ -159,11 +162,13 @@ func newest(lines [][]byte) (event.Event, bool) {
 }
 
 // completeLines calls f with each line of r that ends in a newline; a
-// torn last line, from a crash, is skipped as loading skips it.
+// torn last line, from a crash, is skipped as loading skips it. f must
+// copy any bytes it retains before returning.
 func completeLines(r io.Reader, f func(line []byte)) error {
 	reader := bufio.NewReader(r)
+	var scratch []byte
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, err := readEventLine(reader, &scratch)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}

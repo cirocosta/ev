@@ -203,3 +203,45 @@ func BenchmarkActivity(b *testing.B) {
 	}
 	_ = m.Shutdown()
 }
+
+// BenchmarkDescribe separates uncached journal metadata from cached listings.
+func BenchmarkDescribe(b *testing.B) {
+	for _, turns := range []int{10, 100} {
+		for _, observed := range []bool{false, true} {
+			b.Run(fmt.Sprintf("turns=%d/observed=%t", turns, observed), func(b *testing.B) {
+				m := benchManager(b)
+				id := event.NewID()
+				events := longLog(id, turns, 40)
+				if observed {
+					last := events[len(events)-1]
+					events = append(
+						events,
+						event.Event{
+							Seq:  last.Seq + 1,
+							Time: last.Time.Add(time.Second),
+							Type: event.TypeObservation,
+							Observation: &event.Observation{
+								Companion: event.CompanionID(id),
+								Exchange:  "benchmark",
+								Through:   last.Seq,
+								Label: event.Label{
+									Title:   "Observed",
+									Summary: "Finished work",
+									State:   event.LabelDone,
+								},
+							},
+						},
+					)
+				}
+				writeEvents(b, m.deps.Dir, id, events)
+				b.ReportAllocs()
+				for b.Loop() {
+					info, err := m.describe(id)
+					if err != nil || (observed && info.Label == nil) {
+						b.Fatalf("describe: %+v %v", info, err)
+					}
+				}
+			})
+		}
+	}
+}
