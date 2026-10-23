@@ -600,6 +600,13 @@ fn menu(which: Picker, current: &str, options: &[String], view: &Entity<SessionV
     }))
 }
 
+fn control_status(control: &Control) -> Option<String> {
+    match control {
+        Control::Other(client) => Some(format!("Control retained by {}", who(client))),
+        Control::Mine | Control::Free => None,
+    }
+}
+
 /// Who has control, the keys, and the send button.
 fn footer(
     control: &Control,
@@ -608,10 +615,7 @@ fn footer(
     pickers: gpui::Div,
     hint: SharedString,
 ) -> gpui::Div {
-    let status: Option<SharedString> = match control {
-        Control::Other(client) => Some(format!("Watching · {} has control", who(client)).into()),
-        Control::Mine | Control::Free => None,
-    };
+    let status = control_status(control).map(SharedString::from);
     let taking = matches!(*control, Control::Other(_));
     let arrow = if empty {
         theme::faint()
@@ -734,6 +738,18 @@ pub fn center(column: gpui::Div) -> AnyElement {
 mod tests {
     use super::*;
     use gpui::{Context, IntoElement, Render, TestAppContext, Window};
+
+    #[test]
+    fn retained_control_copy_does_not_claim_presence() {
+        assert_eq!(control_status(&Control::Free), None);
+        assert_eq!(control_status(&Control::Mine), None);
+        for client in ["terminal", "ev-view-peer", "?"] {
+            assert_eq!(
+                control_status(&Control::Other(client.into())),
+                Some(format!("Control retained by {}", who(client)))
+            );
+        }
+    }
 
     struct FooterFixture(Control);
 
