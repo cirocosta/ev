@@ -1,0 +1,159 @@
+# Viewer
+
+`ev-view` is the native desktop client. It shows sessions from connected
+machines and lets you send input, answer approvals, inspect changes, and edit
+files. Install it using [the installation guide](install.md).
+
+## Open work
+
+```sh
+ev view
+ev view .
+ev view open SESSION_ID
+ev view . --resume SESSION_ID
+```
+
+`ev view` opens the viewer and starts the local server if needed. `ev view DIR`
+creates a fresh session directly in that existing local directory. It does not
+create a Git workspace. `--resume` checks that the selected local session uses
+that directory and never creates a new session if the check fails.
+
+In the app, use **New directory session** to choose a machine and directory.
+Paths refer to that machine. Use **Projects** when you need a fresh managed
+workspace instead. The sidebar groups work by machine and project; Cmd-K opens
+the palette to find sessions, commands, and machines.
+
+## Conversations and attention
+
+The transcript follows live messages and tool activity. Expand a tool group for
+its calls and results. The inspector shows metadata, the plan, milestones, and
+files. Generated summaries are observations, not proof of completion.
+
+Cmd-J opens a session needing attention. Answer approvals and questions in the
+session. You may need to take control before sending input or saving a file
+when another client owns control.
+
+Enter sends a message and steers a running turn. Cmd-Enter queues it for a later
+turn. Shift-Enter inserts a newline. Esc interrupts the turn when no overlay or
+editor handles it. Use Ctrl-G to edit a long draft in the built-in editor.
+Saving that draft returns it to the composer; it does not send it.
+
+Use conversation tabs and peer columns to follow several sessions. `/btw`
+opens a recorded side question, and child sessions can appear beside their
+parent. Closing an ordinary tab hides it without archiving. Closing a recorded
+`/btw` tab requests archival after its current answer settles. Forking copies
+conversation context but shares the original directory's files.
+See [sessions](sessions.md) for lifecycle and [subagents](subagents-and-routines.md)
+for child delivery and cancellation.
+
+## Arrange conversations
+
+Use **Go > Move Session Beside** or Cmd-Alt-Right to move the focused session
+into a new column. Drag the right divider to resize it. **Focus Next Pane**
+and **Focus Previous Pane** change the active column; tab shortcuts act within
+that column. Check focus before sending a message.
+
+Use **Move Tab to Next Column** or **Move Tab to Previous Column** to transfer
+a conversation. **Close Column (Move Tabs)** moves its tabs into a neighbor
+without stopping them. When columns no longer fit, scroll the workbench
+horizontally; Cmd-B and Cmd-R can hide the sidebar and inspector.
+
+The viewer restores selected tabs, placement, reading positions, composer text,
+and uploaded attachment references from `$EV_STATE/view-workbench`. Restoration
+does not send a draft or restart a model turn. **File > Recovery Drafts** exposes
+saved text that needs explicit recovery. This is separate from unsaved file
+editor drafts, which remain in memory only.
+
+## Review changes
+
+Open **Changes** with Cmd-Shift-C. It shows edits recorded for the session and
+its children, grouped by machine and directory. **Net** shows the combined diff;
+**Steps** shows individual edits. Changes made by external commands or Claude
+Code are not a complete session-attributed change history.
+
+Add anchored comments to a diff line, tool call, answer, or plan step. Comments
+collect in a review draft. **Send review** sends them and your summary as one
+message to the session; it does not post a GitHub review.
+
+The **Files** pane shows current Git status, including staged, unstaged, and
+untracked changes from outside the session. Those badges describe the working
+tree, while **Changes** describes recorded edits. Use **Refresh** for a new
+listing; file browsing does not continuously poll Git.
+
+## Edit a file
+
+Open **Files**, a file reference, or **Edit** in Changes. Markdown opens in
+**Preview**; switch to **Edit** to change it. Files are read and saved on their
+originating session's machine, including references from children.
+
+The editor starts in Normal mode and supports a subset of Vim commands:
+
+| Key | Action |
+| --- | --- |
+| `h`, `j`, `k`, `l` | Move |
+| `w`, `b`, `gg`, `G` | Move by word or to document ends |
+| `i`, `a`, `o` | Enter Insert mode before, after, or on a new line |
+| Esc | Return to Normal mode |
+| `dd`, `dw`, `yy`, `v` | Delete line/word, copy line, select text |
+| `u`, Ctrl-R | Undo, redo |
+| `/`, `n`, `N` | Literal case-sensitive search, next/previous match |
+| `:w`, Cmd-S | Save |
+
+Saves are explicit; there is no autosave. Saving requires control of an open,
+idle session. If the server reports `busy`, wait for active work to finish.
+Drafts stay in memory while you switch views, but do not survive a crash or
+forced exit. Save or discard a dirty draft before opening another file in the
+same session. Window close is blocked while retained drafts are dirty or saving.
+
+If a file changed on disk, save returns a conflict and retains your draft.
+Use **Copy draft**, then **Reload from disk**, and reconcile the text. A lost
+connection or `saved_unrecorded` / `saved_uncertain` result can mean the write
+already happened. Inspect the file before retrying; saves do not retry themselves.
+
+The editor accepts existing UTF-8 regular files up to 1 MiB under the session
+directory. It refuses symlinks, `.git` paths, multiple hardlinks, and files with
+unsupported ownership or metadata. It is not a general editor for arbitrary
+paths. Ordinary permissions are preserved when replacing a saved file.
+
+## Settings and keys
+
+Open **Settings...** with Cmd-,. **Providers** manages connections;
+**Defaults** selects their roles. **General** holds notification and SSH worker
+settings. **Shortcuts** records custom bindings for supported actions.
+Recording a shortcut does not apply it until **Save**; **Clear** and **Reset**
+apply immediately. Conflicting or reserved bindings report an error.
+
+| Default key | Action |
+| --- | --- |
+| Cmd-N / Cmd-Shift-N | New session / choose a directory |
+| Cmd-W / Cmd-Shift-T | Close tab / reopen last closed tab |
+| Cmd-1 through Cmd-9 | Select a conversation tab |
+| Cmd-K | Open palette |
+| Cmd-P | Open a workspace file |
+| Cmd-E | Focus composer |
+| Cmd-B / Cmd-R | Toggle sidebar / inspector |
+| Cmd-[ | Go back from a page or pane |
+| Cmd-J | Next session needing attention |
+| Cmd-Shift-C | Toggle Changes |
+| Cmd-Shift-V | Start or end voice |
+| Hold left Option-Space | Dictate on macOS |
+
+These are the Command-key bindings. Shortcuts apply inside the viewer, not as
+system-wide hotkeys. Editor commands, tab navigation, and the dictation gesture
+have fixed bindings. Saved shortcuts are local to this viewer in
+`$EV_STATE/view-shortcuts.json`, even for remote sessions.
+
+## Export visible history
+
+```sh
+ev view dump --live SESSION_ID
+ev view dump --full --live SESSION_ID
+ev view dump --full session.jsonl
+```
+
+The default summary truncates long text. `--full` preserves visible message and
+tool-result text. It omits private model reasoning and attachment bytes, but it
+is not a secret redactor. Inspect exports before sharing.
+
+See [voice](voice.md) for audio controls and [diagrams](diagrams.md) for rendered
+Mermaid and SVG output.

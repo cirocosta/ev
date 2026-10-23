@@ -2,7 +2,7 @@
 """Loopback-only deterministic model and private ev companion verification.
 
 No external dependencies, real provider credentials, or fabricated tool outcomes.
-See docs/companion-demo.md. Requests and replies are deliberately retained.
+Run with --help for fixture options. Requests and replies are retained.
 """
 import argparse
 import hashlib
