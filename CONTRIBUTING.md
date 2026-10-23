@@ -78,7 +78,7 @@ as potentially incomplete, and preserve enough evidence for recovery.
 
 Install the prerequisites in [Install](docs/install.md#prerequisites): Go from
 `go.mod`, Git, Make, and a C compiler for race tests. Rust and Cargo build the
-viewer and visual helpers; `view/rust-toolchain.toml` selects their toolchain.
+viewer and visual helpers; `rust-toolchain.toml` selects their toolchain.
 Viewer builds also need the platform GUI libraries listed in that guide.
 
 Install `golangci-lint` v2, built with a Go version compatible with this module,
@@ -179,7 +179,7 @@ for ordinary tests and opt into real external services separately.
 ```sh
 make fmt check test          # required: formatting, vet, lint, race tests
 make test-short              # faster iteration; does not replace make test
-make view-check view-test    # required after changes under view/
+make view-check view-test    # required after changes under crates/
 go test -race ./internal/session -run TestName  # replace TestName
 ```
 
@@ -192,7 +192,7 @@ For integration changes, run the relevant opt-in check:
 | Component | Check |
 | --- | --- |
 | Diagram repair | `GOBIN=/tmp/ev-check/bin make validate-install`, then `EV_VISUAL_TEST_HELPER=/tmp/ev-check/bin/ev-validate go test -v ./internal/agent -run TestDiagramRepairWithInstalledHelper` |
-| Visual helpers | `cd view && cargo test -p ev-validate -p ev-visuals` |
+| Visual helpers | `cargo test -p ev-validate -p ev-visuals` |
 | Browser | `EV_BROWSER_TEST_CHROME=/absolute/path/to/chrome go test -v ./internal/browser` |
 | macOS computer | `EV_COMPUTER_TEST_LIVE=1 go test -v ./internal/computer -run '^TestComputerLiveFixture$'` |
 | macOS packaging | `make macos-app macos-test` |
@@ -212,12 +212,12 @@ Do not infer a speedup from fewer lines, a new abstraction, or one noisy run.
 
 ```sh
 go test ./internal/session -run '^$' -bench BenchmarkInfo -benchmem -count=5
-make view-perf              # required after changes under view/
+make view-perf              # required after changes under crates/
 ```
 
 Choose the Go benchmark that exercises the changed path. `make view-perf`
 builds the viewer with instrumentation, measures model work and real frames,
-and compares results against `view/perf-baseline.json`. Run frame benchmarks
+and compares results against `perf-baseline.json`. Run frame benchmarks
 on a quiet macOS machine with a working GUI session. Headless tests do not
 establish real font or frame performance. Include the performance table in the
 PR; an `UNVERIFIED` result needs a quiet rerun before claiming it passed.
@@ -225,7 +225,7 @@ PR; an `UNVERIFIED` result needs a quiet rerun before claiming it passed.
 `make view-perf-baseline` rewrites the baseline. Use it only for an intentional,
 explained change in expected performance, and commit the reason with the data.
 Do not raise budgets to hide a regression. See the [Makefile](Makefile) and
-[benchmark harness](view/crates/ev-view/src/bench.rs) for focused runs and profiling.
+[benchmark harness](crates/ev-view/src/bench.rs) for focused runs and profiling.
 
 ## Submit a contribution
 

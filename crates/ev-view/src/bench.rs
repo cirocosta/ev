@@ -1,6 +1,6 @@
 //! `ev-view perf`: times the viewer's cases in release and counts what
 //! they allocate and the instructions they retire, compares each to the
-//! baseline in view/perf-baseline.json, and fails when one got slower,
+//! baseline in perf-baseline.json, and fails when one got slower,
 //! allocates more or retires many more instructions. `make view-perf` runs it; `make view-perf-baseline` rewrites
 //! the baseline.
 //!
@@ -766,7 +766,7 @@ fn unverified(table: &str, load: f64) -> String {
     }
     let rule = "*".repeat(72);
     format!(
-        "\n{rule}\nUNVERIFIED: {} {} slower at load {load:.2}: {}\nrerun quietly: ./view/target/release/ev-view perf {}\n{rule}",
+        "\n{rule}\nUNVERIFIED: {} {} slower at load {load:.2}: {}\nrerun quietly: ./target/release/ev-view perf {}\n{rule}",
         slower.len(),
         if slower.len() == 1 { "case" } else { "cases" },
         slower.join(", "),

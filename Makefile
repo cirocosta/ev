@@ -22,7 +22,7 @@ install: $(INSTALL_VIEW) $(INSTALL_VALIDATE)
 	GOOS="$$(go env GOHOSTOS)" GOARCH="$$(go env GOHOSTARCH)" go run ./cmd/ev-install -version "$(VERSION)"
 
 validate:
-	cd view && cargo build --release -p ev-validate
+	cargo build --release -p ev-validate
 
 validate-install: validate
 	@bin="$$(go env GOBIN)"; bin="$${bin:-$$(go env GOPATH)/bin}"; \
@@ -59,17 +59,16 @@ fmt:
 		(cd "$$module" && GOWORK=off golangci-lint fmt --config "$(CURDIR)/.golangci.yml" ./...); \
 	done
 
-# ev-view, the native session viewer in view/ (rust). cargo runs in
-# view/, so a relative CARGO_TARGET_DIR is relative to it.
-VIEW_TARGET := $(if $(CARGO_TARGET_DIR),$(if $(filter /%,$(CARGO_TARGET_DIR)),,view/)$(CARGO_TARGET_DIR),view/target)
+# cargo runs at the repository root, including relative target paths.
+VIEW_TARGET := $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target)
 VIEW_BIN := $(VIEW_TARGET)/dist/ev-view
 VALIDATE_BIN := $(VIEW_TARGET)/release/ev-validate
 
 view:
-	cd view && cargo build --profile dist -p ev-view
+	cargo build --profile dist -p ev-view
 
 view-run:
-	cd view && cargo run --release -p ev-view
+	cargo run --release -p ev-view
 
 # install ev-view beside ev, where `ev view` looks for it.
 view-install: view
@@ -78,15 +77,15 @@ view-install: view
 	echo "installed $$bin/ev-view"
 
 view-check:
-	cd view && cargo fmt --check && cargo clippy --all-targets --all-features -- -D warnings
+	cargo fmt --check && cargo clippy --all-targets --all-features -- -D warnings
 
 view-test:
-	cd view && cargo test
+	cargo test
 
 # ev-mermaid uses only the parser/layout crate, not the native viewer.
 .PHONY: mermaid mermaid-install
 mermaid:
-	cd view && cargo build --release -p ev-mermaid --bin ev-mermaid
+	cargo build --release -p ev-mermaid --bin ev-mermaid
 
 mermaid-install: mermaid
 	@bin="$$(go env GOBIN)"; bin="$${bin:-$$(go env GOPATH)/bin}"; \
@@ -95,22 +94,22 @@ mermaid-install: mermaid
 
 # view-perf times the viewer in release (model work per event, and frames
 # of real views drawn in a hidden window) and counts allocations per
-# sample, compares each case with view/perf-baseline.json, prints a
+# sample, compares each case with perf-baseline.json, prints a
 # table, and fails when a case's p95 is 30% slower than the baseline or
 # over its budget, or when it allocates more than 1% more or retires
 # more than 10% more instructions. each run is kept in
 # ~/.local/state/ev-view/perf-history.jsonl (ev-view perf --history).
 # the perf feature installs the counting allocator; other builds keep
-# the system's. run it after every change under view/ and paste the
+# the system's. run it after every change under crates/ and paste the
 # table into the pr.
 view-perf:
-	cd view && cargo build --release -p ev-view --features perf
+	cargo build --release -p ev-view --features perf
 	"$(VIEW_TARGET)/release/ev-view" perf
 
-# view-perf-baseline rewrites view/perf-baseline.json from this machine;
+# view-perf-baseline rewrites perf-baseline.json from this machine;
 # commit it with the reason the numbers changed.
 view-perf-baseline:
-	cd view && cargo build --release -p ev-view --features perf
+	cargo build --release -p ev-view --features perf
 	"$(VIEW_TARGET)/release/ev-view" perf --write-baseline
 
 # local ad-hoc signed packaging; no publication or notarization.

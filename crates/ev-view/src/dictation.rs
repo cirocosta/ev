@@ -324,7 +324,7 @@ mod tests {
 
     const WIRE_FIXTURE: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../internal/dictate/testdata/stdio.ndjson"
+        "/../../internal/dictate/testdata/stdio.ndjson"
     ));
 
     #[test]

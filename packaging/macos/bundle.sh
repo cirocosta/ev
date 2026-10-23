@@ -13,7 +13,7 @@ arch=$(uname -m)
 case "$arch" in arm64|x86_64) ;; *) fail "unsupported native architecture: $arch" ;; esac
 root=$(CDPATH= cd -- "${0%/*}/../.." && pwd)
 cd "$root"
-viewer=${VIEW_BIN-view/target/dist/ev-view}
+viewer=${VIEW_BIN-target/dist/ev-view}
 mkdir -p dist
 work=$(mktemp -d "$root/dist/.macos.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM

@@ -8,7 +8,7 @@ the repository root. The CLI is Go; the viewer and visual helpers are Rust.
 - Go 1.27.1 or newer, as specified in [go.mod](../go.mod).
 - Git and Make. Configured projects also require Git on the executing server.
 - Rust and Cargo for the viewer, `ev-validate`, and `ev-mermaid`.
-  [rust-toolchain.toml](../view/rust-toolchain.toml) selects the Rust toolchain.
+  [rust-toolchain.toml](../rust-toolchain.toml) selects the Rust toolchain.
 - On macOS, the Xcode command line tools for native builds.
 
 On Debian or Ubuntu, the viewer needs these build packages:

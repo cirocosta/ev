@@ -105,10 +105,10 @@ session state.
 | `internal/browser`, `internal/computer` | Browser and desktop control |
 | `internal/voice`, `internal/dictate` | Spoken interaction and transcription |
 | `internal/visual` | Backend visual validation and repair |
-| `view/crates/ev-protocol` | Rust events, fold, transcript model |
-| `view/crates/ev-client` | Rust server client |
-| `view/crates/ev-view` | GPUI desktop app |
-| `view/crates/ev-mermaid` | Mermaid parser, layout, and CLI |
-| `view/crates/ev-visuals`, `view/crates/ev-validate` | SVG safety and headless validation |
+| `crates/ev-protocol` | Rust events, fold, transcript model |
+| `crates/ev-client` | Rust server client |
+| `crates/ev-view` | GPUI desktop app |
+| `crates/ev-mermaid` | Mermaid parser, layout, and CLI |
+| `crates/ev-visuals`, `crates/ev-validate` | SVG safety and headless validation |
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for checks and integration testing.
