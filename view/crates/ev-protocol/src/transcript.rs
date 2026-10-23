@@ -492,21 +492,26 @@ impl Transcript {
         if turn.end.is_some() {
             return;
         }
-        let mut met: Vec<MemoryUse> = Vec::new();
+        let recalled = (entry, turn.items.len().saturating_sub(1));
+        let facts = m
+            .facts
+            .as_ref()
+            .and_then(|f| f.memory.as_ref())
+            .filter(|_| !m.failed);
+        let written = facts.and_then(|_| {
+            turn.items
+                .iter()
+                .rposition(|it| matches!(it, Item::Tool(tool) if tool.call.id == m.tool_call_id))
+                .map(|item| (entry, item))
+        });
         if let Some(recall) = &m.memory {
-            let at = (entry, turn.items.len().saturating_sub(1));
-            met.extend(recall.facts.iter().map(|f| MemoryUse::recalled(f, at)));
+            for fact in &recall.facts {
+                self.met(MemoryUse::recalled(fact, recalled));
+            }
         }
-        let call = turn
-            .items
-            .iter()
-            .rposition(|it| matches!(it, Item::Tool(tool) if tool.call.id == m.tool_call_id));
-        if let (Some(item), Some(facts)) = (call, m.facts.as_ref().and_then(|f| f.memory.as_ref()))
-            && !m.failed
-        {
-            let at = (entry, item);
+        if let (Some(at), Some(facts)) = (written, facts) {
             for f in &facts.facts {
-                met.push(if facts.action == MEMORY_SEARCH {
+                self.met(if facts.action == MEMORY_SEARCH {
                     MemoryUse::recalled(f, at)
                 } else {
                     MemoryUse {
@@ -516,9 +521,6 @@ impl Transcript {
                     }
                 });
             }
-        }
-        for m in met {
-            self.met(m);
         }
     }
 
