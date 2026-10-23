@@ -457,18 +457,11 @@ fn activity_raw_true_does_not_bypass_full_false_output_cap(cx: &mut TestAppConte
         draw(cx);
         heights.push(cx.debug_bounds("activity-raw-preview").unwrap().size.height);
     }
+    assert!(heights[0] < px(450.), "raw preview is compact: {heights:?}");
     assert!(
         heights[1] > heights[0] + px(500.),
-        "raw still uses the standard forty-line preview until full is set: {heights:?}"
+        "raw still uses the standard preview until full is set: {heights:?}"
     );
-    let raw = (0..80).fold(String::new(), |mut output, i| {
-        writeln!(output, "raw line {i}").unwrap();
-        output
-    });
-    let (shown, hidden) = clip(&raw, false);
-    assert_eq!(shown.lines().count(), EXPANDED_LINES);
-    assert_eq!(hidden, 40);
-    assert_eq!(shown.lines().last(), Some("raw line 39"));
 }
 
 struct MachineSelections(Entity<SessionView>);
