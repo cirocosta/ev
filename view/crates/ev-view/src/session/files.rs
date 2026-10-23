@@ -232,6 +232,16 @@ impl SessionView {
         self.open_file_from(key, path, line, &OpenFrom::Workspace, cx);
     }
 
+    pub(crate) fn open_read_file(
+        &mut self,
+        key: Key,
+        path: &str,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file_from(key, path, line, &OpenFrom::Change, cx);
+    }
+
     pub(crate) fn open_changed_file(
         &mut self,
         key: Key,
@@ -963,6 +973,11 @@ impl SessionView {
         if !self.files.focus {
             return;
         }
+        self.focus_open_file(window, cx);
+        self.files.focus = false;
+    }
+
+    pub(super) fn focus_open_file(&self, window: &mut Window, cx: &gpui::App) {
         if self.files.preview {
             if let Some(preview) = &self.files.rendered {
                 preview.read(cx).focus(window, cx);
@@ -970,7 +985,6 @@ impl SessionView {
         } else if let Some(editor) = &self.files.editor {
             editor.read(cx).focus(window, cx);
         }
-        self.files.focus = false;
     }
 }
 
@@ -1078,6 +1092,33 @@ mod tests {
                 .update(cx, |editor, cx| editor.saved("original".into(), cx));
             view
         })
+    }
+
+    #[gpui::test]
+    fn loaded_read_file_location_navigates_again(cx: &mut gpui::TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            view.files.target.as_mut().unwrap().path = "README.md".into();
+            view.loaded_file(
+                FileContent {
+                    path: "README.md".into(),
+                    content: "one\ntwo\nthree\n".into(),
+                    version: "v1".into(),
+                },
+                1,
+                cx,
+            );
+            let editor = view.files.editor.clone().unwrap();
+            view.open_read_file(Key::top(0, 0), "README.md", 2, cx);
+            assert_eq!(view.files.target.as_ref().unwrap().line, 2);
+            assert_eq!(editor.read(cx).cursor_line(), 2);
+            view.files.visible = false;
+            view.open_read_file(Key::top(0, 0), "README.md", 3, cx);
+            assert_eq!(view.files.target.as_ref().unwrap().line, 3);
+            assert_eq!(editor.read(cx).cursor_line(), 3);
+            assert_eq!(view.files.editor.as_ref(), Some(&editor));
+            assert!(!view.files.preview);
+        });
     }
 
     #[gpui::test]

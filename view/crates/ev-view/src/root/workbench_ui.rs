@@ -271,10 +271,8 @@ impl Root {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .capture_any_mouse_down(cx.listener(move |root, _, _, cx| {
-                if root.selected.as_ref() != Some(&focus) {
-                    root.select_tab(&focus, cx);
-                }
+            .capture_any_mouse_down(cx.listener(move |root, _, window, cx| {
+                root.select_surface(&focus, window, cx);
             }))
             .child(AnyView::from(view.clone()))
             .when(self.workbench.pending_closes.contains(key), |surface| {
@@ -299,6 +297,21 @@ impl Root {
             });
         view.read(cx)
             .measured_surface(body.into_any_element(), view.downgrade())
+    }
+
+    fn select_surface(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.as_ref() == Some(key) {
+            return;
+        }
+        self.select_tab(key, cx);
+        // focus before the target handles the press, so editors and
+        // selectable text can keep their own pointer behavior. prevent
+        // the enclosing session's default focus from taking it back.
+        self.composer_focus = None;
+        window.prevent_default();
+        if let Some(view) = &self.session {
+            view.read(cx).focus_box(window, cx);
+        }
     }
 
     fn direct_children(&self, owner: &Key, cx: &gpui::App) -> Vec<Key> {
@@ -334,6 +347,10 @@ impl Root {
         let toolbar = self.auxiliary_bar(owner, &children, cx);
         let mut body = div()
             .id(crate::cards::hashed("owner-group", owner))
+            .debug_selector({
+                let owner = owner.clone();
+                move || format!("owner-group-{}", owner.1)
+            })
             .flex()
             .flex_col()
             .flex_1()
@@ -346,12 +363,13 @@ impl Root {
                     let ratio = (f32::from(event.bounds.bottom() - event.event.position.y)
                         / height)
                         .clamp(0., 0.9);
-                    let group = root.workbench.group(&owner);
                     if ratio < 0.1 {
-                        group.mode = Auxiliary::Hidden;
-                    } else {
-                        group.mode = Auxiliary::Children;
-                        group.child_height = ratio;
+                        root.workbench.group(&owner).mode = Auxiliary::Hidden;
+                        root.select_tab(&owner, cx);
+                        root.focus_composer(cx);
+                    } else if let Some(child) = root.workbench.group(&owner).child.clone() {
+                        root.open_child_deck(&owner, &child, cx);
+                        root.workbench.group(&owner).child_height = ratio;
                     }
                     cx.notify();
                 }),
@@ -484,10 +502,12 @@ impl Root {
         let focus = owner.clone();
         let shell = div()
             .id(crate::cards::hashed("auxiliary-bar", owner))
-            .capture_any_mouse_down(cx.listener(move |root, _, _, cx| {
-                if root.selected.as_ref() != Some(&focus) {
-                    root.select_tab(&focus, cx);
-                }
+            .debug_selector({
+                let owner = owner.clone();
+                move || format!("auxiliary-bar-{}", owner.1)
+            })
+            .capture_any_mouse_down(cx.listener(move |root, _, window, cx| {
+                root.select_surface(&focus, window, cx);
             }))
             .cursor_row_resize()
             .on_drag(DeckEdge(owner.clone()), |edge, _, _, cx| {
@@ -567,6 +587,7 @@ impl Root {
                         .on_click(cx.listener(move |root, _, _, cx| {
                             root.workbench.companion(&owner, &target);
                             root.select_tab(&target, cx);
+                            root.focus_composer(cx);
                             cx.notify();
                         })),
                 );
@@ -650,6 +671,7 @@ impl Root {
     fn open_child_deck(&mut self, owner: &Key, child: &Key, cx: &mut Context<Self>) {
         if self.workbench.visible(child) {
             self.select_tab(child, cx);
+            self.focus_composer(cx);
             return;
         }
         if let Some(client) = self.client_for(&child.0) {
@@ -662,6 +684,7 @@ impl Root {
         group.mode = Auxiliary::Children;
         group.swapped = false;
         self.select_tab(child, cx);
+        self.focus_composer(cx);
     }
 
     pub(super) fn resize_focused(&mut self, delta: f32, cx: &mut Context<Self>) {
@@ -685,6 +708,7 @@ impl Root {
         if let Some(owner) = self.focused_owner() {
             self.workbench.group(&owner).mode = Auxiliary::Hidden;
             self.select_tab(&owner, cx);
+            self.focus_composer(cx);
             cx.notify();
         }
     }
@@ -708,6 +732,7 @@ impl Root {
             if let Some(target) = target {
                 self.workbench.beside(&target);
                 self.select_tab(&target, cx);
+                self.focus_composer(cx);
                 cx.notify();
             }
         }
@@ -774,7 +799,10 @@ impl Root {
                         theme::muted()
                     })
                     .cursor_pointer()
-                    .on_click(cx.listener(move |root, _, _, cx| root.select_tab(&select, cx)))
+                    .on_click(cx.listener(move |root, _, _, cx| {
+                        root.select_tab(&select, cx);
+                        root.focus_composer(cx);
+                    }))
                     .when(mark != crate::attention::Mark::Quiet, |tab| {
                         tab.child(crate::attention::dot(mark, None))
                     })
@@ -787,6 +815,10 @@ impl Root {
                     .child(
                         div()
                             .id(crate::cards::hashed("peer-tab-close", key))
+                            .debug_selector({
+                                let key = key.clone();
+                                move || format!("peer-close-{}", key.1)
+                            })
                             .px_1()
                             .child("x")
                             .on_click(cx.listener(move |root, _, _, cx| {
@@ -1037,6 +1069,123 @@ mod tests {
     }
 
     #[gpui::test]
+    fn closing_owner_repairs_selected_auxiliary(cx: &mut TestAppContext) {
+        for companion in [false, true] {
+            let (_, rx) = async_channel::bounded(1);
+            let (root, cx) = cx.add_window_view(|_, cx| {
+                let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+                root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
+                root.select_tab(&key(5), cx);
+                root.select_tab(&key(7), cx);
+                root.workbench.beside(&key(7));
+                root.select_tab(&key(5), cx);
+                root.open_child_deck(&key(5), &key(6), cx);
+                if companion {
+                    root.workbench.detach(&key(6));
+                    root.workbench.companion(&key(5), &key(6));
+                }
+                root
+            });
+            cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+            cx.run_until_parked();
+            let child = root.read_with(cx, |root, _| root.retained[&key(6)].clone());
+            child.update(cx, |view, cx| view.prefill("retained draft", cx));
+            cx.update(|window, cx| child.read(cx).focus_box(window, cx));
+            let close = cx
+                .debug_bounds("peer-close-00000000000000000000000000000005")
+                .expect("owner close control");
+            cx.simulate_click(close.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            let visible = root.read_with(cx, |root, _| {
+                assert_eq!(root.selected.as_ref(), Some(&key(7)));
+                assert!(root.workbench.visible(&key(7)));
+                assert_eq!(root.retained[&key(6)], child);
+                root.retained[&key(7)].clone()
+            });
+            cx.update(|window, cx| assert!(visible.read(cx).box_focused(window, cx)));
+            child.read_with(cx, |view, cx| {
+                assert_eq!(view.box_text(cx), "retained draft");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn dragging_old_deck_does_not_duplicate_child(cx: &mut TestAppContext) {
+        for transfer in [false, true] {
+            let (_, rx) = async_channel::bounded(1);
+            let (root, cx) = cx.add_window_view(|_, cx| {
+                let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+                root.machines = Ok(fixture::listing((5..9).map(|id| {
+                    let mut session = fixture::session(id);
+                    if id == 6 {
+                        session.parent = Some(ev_protocol::Parent {
+                            session: key(5).1,
+                            machine: "mac".into(),
+                            call: "child".into(),
+                        });
+                    }
+                    session
+                })));
+                root.select_tab(&key(5), cx);
+                root.open_child_deck(&key(5), &key(6), cx);
+                if transfer {
+                    root.select_tab(&key(8), cx);
+                    root.workbench.beside(&key(8));
+                    root.select_tab(&key(5), cx);
+                    root.select_tab(&key(7), cx);
+                    root.open_child_deck(&key(8), &key(6), cx);
+                    root.select_tab(&key(5), cx);
+                } else {
+                    root.promote_surface(cx);
+                }
+                root
+            });
+            cx.simulate_resize(gpui::size(px(2200.), px(900.)));
+            cx.run_until_parked();
+            let group = cx
+                .debug_bounds("owner-group-00000000000000000000000000000005")
+                .unwrap();
+            let bar = cx
+                .debug_bounds("auxiliary-bar-00000000000000000000000000000005")
+                .unwrap();
+            let grip = gpui::point(bar.left() + px(5.), bar.top() + px(2.));
+            let target = gpui::point(grip.x, group.center().y);
+            cx.simulate_mouse_down(grip, gpui::MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_move(
+                grip - gpui::point(px(0.), px(10.)),
+                gpui::MouseButton::Left,
+                gpui::Modifiers::default(),
+            );
+            cx.run_until_parked();
+            cx.simulate_mouse_move(target, gpui::MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_up(target, gpui::MouseButton::Left, gpui::Modifiers::default());
+            cx.run_until_parked();
+            root.update(cx, |root, _| {
+                assert_eq!(
+                    root.workbench.group(&key(5)).mode,
+                    Auxiliary::Hidden,
+                    "transfer={transfer}"
+                );
+                let mounts = root
+                    .workbench
+                    .columns
+                    .iter()
+                    .filter(|c| c.active.as_ref() == Some(&key(6)))
+                    .count()
+                    + root
+                        .workbench
+                        .groups
+                        .iter()
+                        .filter(|g| {
+                            g.mode == Auxiliary::Children && g.child.as_ref() == Some(&key(6))
+                        })
+                        .count();
+                assert_eq!(mounts, 1);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn clicked_peer_routes_focus_and_typing_without_replacing_entities(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|window, cx| {
@@ -1085,12 +1234,13 @@ mod tests {
             .debug_bounds("surface-mac-00000000000000000000000000000006")
             .unwrap();
         assert!(bounds.size.width >= px(400.));
+        cx.update(|window, cx| left.read(cx).focus_box(window, cx));
         cx.simulate_click(bounds.center(), gpui::Modifiers::default());
         root.read_with(cx, |root, _| {
             assert_eq!(root.selected.as_ref(), Some(&key(6)));
             assert_eq!(root.session.as_ref(), Some(&right));
         });
-        cx.update(|window, cx| right.read(cx).focus_box(window, cx));
+        cx.update(|window, cx| assert!(right.read(cx).box_focused(window, cx)));
         cx.run_until_parked();
         for _ in 0..3 {
             cx.executor()
@@ -1100,6 +1250,7 @@ mod tests {
         }
         let before = left.read_with(cx, crate::session::SessionView::transcript_render_count);
         cx.simulate_input("typed in right");
+        cx.dispatch_action(crate::editor::Newline);
         cx.run_until_parked();
         assert_eq!(
             left.read_with(cx, crate::session::SessionView::transcript_render_count),
@@ -1108,7 +1259,7 @@ mod tests {
         );
         left.read_with(cx, |view, cx| assert_eq!(view.box_text(cx), "left draft"));
         right.read_with(cx, |view, cx| {
-            assert!(view.box_text(cx).contains("typed in right"));
+            assert!(view.box_text(cx).contains("typed in right\n"));
         });
         root.update(cx, |root, cx| {
             root.resize_focused(120., cx);
@@ -1121,6 +1272,20 @@ mod tests {
             assert_eq!(root.workbench.columns[1].width, 680.);
         });
         assert!(cx.debug_bounds("peer-column-1").unwrap().size.width >= px(400.));
+        right.update(cx, |view, cx| view.prefill("right draft", cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| left.read(cx).focus_box(window, cx));
+        let composer = cx.debug_bounds("session-composer").unwrap();
+        cx.simulate_click(
+            gpui::point(composer.left() + px(24.), composer.top() + px(20.)),
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(right.read(cx).box_focused(window, cx)));
+        cx.simulate_input("start ");
+        right.read_with(cx, |view, cx| {
+            assert_eq!(view.box_text(cx), "start right draft");
+        });
     }
 
     #[gpui::test]
