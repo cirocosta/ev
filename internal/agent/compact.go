@@ -91,6 +91,8 @@ func (l *Loop) compact(ctx context.Context, h Host, usage *llm.Usage, force bool
 type compaction struct {
 	native  llm.Compactor
 	request llm.Request
+	// transcript borrows the old prefix until a portable summary is needed.
+	transcript []llm.Message
 }
 
 // compactions prepares the operations that can replace old. A native request
@@ -104,8 +106,9 @@ func (l *Loop) compactions(
 ) (native, summary compaction) {
 	summary.request = llm.Request{
 		Session: request.Session, Instructions: summaryInstructions,
-		Messages: []llm.Message{{Role: llm.User, Text: transcript(old)}}, SingleAttempt: true,
+		SingleAttempt: true,
 	}
+	summary.transcript = old
 	compactor, ok := l.Provider.(llm.Compactor)
 	if !ok {
 		return native, summary
@@ -301,6 +304,9 @@ func (l *Loop) summarize(
 	op compaction,
 	started time.Time,
 ) (llm.Response, error) {
+	if op.transcript != nil {
+		op.request.Messages = []llm.Message{{Role: llm.User, Text: transcript(op.transcript)}}
+	}
 	budget, cancel := context.WithTimeout(ctx, compactTimeout)
 	defer cancel()
 	progress := event.CompactionProgress{Started: started, Implementation: "summary"}
