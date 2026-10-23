@@ -1,0 +1,802 @@
+use crate::{
+    Config, Entry, MAX_ARGUMENTS, MAX_MESSAGE, Result, check_cancel, err, oauth::Auth,
+    transport::Connection,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::atomic::AtomicBool,
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub parameters: Value,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Match {
+    pub server: String,
+    pub remote_name: String,
+    pub description: String,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Health {
+    pub server: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+#[derive(Clone, Debug)]
+pub struct ToolResult {
+    pub text: String,
+    pub failed: bool,
+}
+#[derive(Clone)]
+struct Selection {
+    entry: Entry,
+    remote: String,
+    spec: ToolDefinition,
+}
+struct Peer {
+    entry: Entry,
+    connection: Option<Connection>,
+    attempted: bool,
+    failure: Option<String>,
+    last: Option<String>,
+    tools: Option<BTreeMap<String, ToolDefinition>>,
+    login_id: Option<String>,
+}
+
+/// One native turn owns this manager. Creation performs no disk or network work.
+pub struct Manager {
+    config: Config,
+    environment: BTreeMap<String, String>,
+    peers: BTreeMap<String, Peer>,
+    pending: BTreeMap<String, Selection>,
+    active: BTreeMap<String, Selection>,
+    loaded: bool,
+    problem: Option<String>,
+    closed: bool,
+}
+impl Manager {
+    pub fn new(config: Config, environment: BTreeMap<String, String>) -> Self {
+        Self {
+            config,
+            environment,
+            peers: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            active: BTreeMap::new(),
+            loaded: false,
+            problem: None,
+            closed: false,
+        }
+    }
+    fn load(&mut self) -> Result<()> {
+        if self.closed {
+            return Err(err("MCP turn is closed"));
+        }
+        if self.loaded {
+            return self
+                .problem
+                .as_ref()
+                .map_or(Ok(()), |s| Err(err(s.clone())));
+        }
+        self.loaded = true;
+        let result: Result<()> = (|| {
+            self.config.workspace = self.config.canonical_workspace()?;
+            for entry in self.config.usable()? {
+                if entry.authorized() {
+                    self.peers.insert(
+                        entry.name.clone(),
+                        Peer {
+                            entry,
+                            connection: None,
+                            attempted: false,
+                            failure: None,
+                            last: None,
+                            tools: None,
+                            login_id: None,
+                        },
+                    );
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = &result {
+            self.problem = Some(error.to_string());
+        }
+        result
+    }
+    pub fn available(&mut self) -> bool {
+        let loaded = self.load();
+        !self.closed && (!self.peers.is_empty() || loaded.is_err())
+    }
+    fn ready(&mut self, name: &str, cancel: &AtomicBool) -> Result<()> {
+        check_cancel(cancel)?;
+        let peer = self
+            .peers
+            .get_mut(name)
+            .ok_or_else(|| err("MCP server unavailable or not trusted"))?;
+        self.config.revalidate(&peer.entry)?;
+        let mut headers = peer.entry.server.headers(&self.environment)?;
+        if peer.entry.server.oauth.is_some() {
+            let credentials = Auth {
+                config: self.config.clone(),
+                environment: self.environment.clone(),
+            }
+            .credentials(&peer.entry, peer.login_id.as_deref(), cancel)?;
+            if peer
+                .login_id
+                .as_ref()
+                .is_some_and(|id| *id != credentials.login_id)
+            {
+                return Err(err("MCP login changed"));
+            }
+            peer.login_id = Some(credentials.login_id);
+            headers.insert(
+                reqwest::header::AUTHORIZATION,
+                format!("Bearer {}", credentials.token)
+                    .parse()
+                    .map_err(|_| err("invalid MCP OAuth credential"))?,
+            );
+        }
+        if !peer.attempted {
+            peer.attempted = true;
+            match Connection::connect(
+                &peer.entry,
+                &self.config.workspace,
+                &self.environment,
+                headers.clone(),
+                cancel,
+            ) {
+                Ok(connection) => peer.connection = Some(connection),
+                Err(_) => {
+                    peer.failure = Some(format!(
+                        "MCP server {name}: connection failed; inspect configuration and reselect the tool"
+                    ));
+                }
+            }
+        }
+        if let Some(error) = &peer.failure {
+            return Err(err(error));
+        }
+        let connection = peer
+            .connection
+            .as_mut()
+            .ok_or_else(|| err("MCP connection unavailable"))?;
+        connection.set_headers(headers)?;
+        if peer.tools.is_none() || connection.dirty {
+            peer.tools = Some(catalog(connection, &peer.entry, cancel)?);
+            connection.dirty = false;
+        }
+        peer.last = None;
+        Ok(())
+    }
+    pub fn search(&mut self, query: &str, cancel: &AtomicBool) -> Result<Vec<Match>> {
+        self.load()?;
+        let mut documents = Vec::new();
+        for name in self.peers.keys().cloned().collect::<Vec<_>>() {
+            if let Err(error) = self.ready(&name, cancel) {
+                self.peers.get_mut(&name).expect("known peer").last = Some(error.to_string());
+                check_cancel(cancel)?;
+                continue;
+            }
+            for (remote, spec) in self.peers[&name].tools.as_ref().expect("ready catalog") {
+                documents.push((
+                    Match {
+                        server: name.clone(),
+                        remote_name: remote.clone(),
+                        description: spec.description.clone(),
+                    },
+                    spec.parameters.clone(),
+                ));
+            }
+        }
+        Ok(rank_matches(documents, query))
+    }
+    pub fn select(
+        &mut self,
+        server: &str,
+        remote: &str,
+        cancel: &AtomicBool,
+    ) -> Result<ToolDefinition> {
+        self.load()?;
+        self.ready(server, cancel)?;
+        let peer = &self.peers[server];
+        let spec = peer
+            .tools
+            .as_ref()
+            .and_then(|tools| tools.get(remote))
+            .ok_or_else(|| err("MCP tool not found"))?
+            .clone();
+        let selection = Selection {
+            entry: peer.entry.clone(),
+            remote: remote.into(),
+            spec: spec.clone(),
+        };
+        let mut all = self.active.clone();
+        all.extend(self.pending.clone());
+        all.insert(spec.name.clone(), selection.clone());
+        if serde_json::to_vec(&all.values().map(|s| &s.spec).collect::<Vec<_>>())?.len() > 256 << 10
+        {
+            return Err(err("MCP selected schema limit exceeded"));
+        }
+        self.pending.insert(spec.name.clone(), selection);
+        Ok(spec)
+    }
+    /// Call only when constructing the next model request, after current calls settle.
+    pub fn definitions(&mut self) -> Vec<ToolDefinition> {
+        if self.closed {
+            return Vec::new();
+        }
+        self.active.append(&mut self.pending);
+        self.active.values().map(|s| s.spec.clone()).collect()
+    }
+    pub fn lookup(&self, name: &str) -> Option<(&str, &str)> {
+        if self.closed {
+            return None;
+        }
+        self.active
+            .get(name)
+            .map(|s| (s.entry.name.as_str(), s.remote.as_str()))
+    }
+    pub fn call(&mut self, name: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult> {
+        if !args.is_object() {
+            return Err(err("MCP arguments must be a JSON object"));
+        }
+        if serde_json::to_vec(args)?.len() > MAX_ARGUMENTS {
+            return Err(err("MCP arguments exceed 128 KiB"));
+        }
+        let selected = self
+            .active
+            .get(name)
+            .filter(|_| !self.closed)
+            .ok_or_else(|| err("MCP tool was not advertised; select it for the next request"))?
+            .clone();
+        self.ready(&selected.entry.name, cancel)?;
+        self.config.revalidate(&selected.entry)?;
+        let peer = self
+            .peers
+            .get_mut(&selected.entry.name)
+            .expect("selected peer");
+        let connection = peer.connection.as_mut().expect("ready connection");
+        let tools = catalog(connection, &peer.entry, cancel)?;
+        let valid = tools.get(&selected.remote) == Some(&selected.spec);
+        peer.tools = Some(tools);
+        if !valid {
+            return Err(err(format!(
+                "MCP server {}: tool schema changed; inspect configuration and reselect the tool",
+                selected.entry.name
+            )));
+        }
+        self.config.revalidate(&selected.entry)?;
+        let result = connection.request(
+            "tools/call",
+            json!({"name":selected.remote,"arguments":args}),
+            peer.entry.server.operation_timeout(),
+            cancel,
+        );
+        let Ok(result) = result else {
+            peer.connection.take();
+            peer.failure = Some("MCP connection failed after dispatch".into());
+            return Err(err(format!(
+                "MCP server {}: call failed; outcome may be unknown, do not blindly repeat",
+                selected.entry.name
+            )));
+        };
+        project_result(&result)
+    }
+    pub fn health(&self) -> Vec<Health> {
+        self.peers
+            .iter()
+            .map(|(name, peer)| Health {
+                server: name.clone(),
+                status: if peer.failure.is_some() {
+                    "connection failed"
+                } else if peer.last.is_some() {
+                    "unavailable"
+                } else if peer.connection.is_some() {
+                    "connected"
+                } else {
+                    "not connected"
+                }
+                .into(),
+                error: peer
+                    .failure
+                    .as_ref()
+                    .or(peer.last.as_ref())
+                    .cloned()
+                    .unwrap_or_default(),
+            })
+            .collect()
+    }
+    pub fn probe(&mut self, cancel: &AtomicBool) -> Result<Vec<Health>> {
+        self.load()?;
+        for name in self.peers.keys().cloned().collect::<Vec<_>>() {
+            if let Err(error) = self.ready(&name, cancel) {
+                self.peers.get_mut(&name).expect("known peer").last = Some(error.to_string());
+            }
+        }
+        check_cancel(cancel)?;
+        Ok(self.health())
+    }
+    pub fn close(&mut self) {
+        self.closed = true;
+        self.peers.clear();
+        self.pending.clear();
+        self.active.clear();
+    }
+}
+impl Drop for Manager {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+fn catalog(
+    connection: &mut Connection,
+    entry: &Entry,
+    cancel: &AtomicBool,
+) -> Result<BTreeMap<String, ToolDefinition>> {
+    let mut tools = BTreeMap::new();
+    let mut stable = BTreeSet::new();
+    let mut cursors = BTreeSet::new();
+    let mut cursor = None;
+    let mut total = 0;
+    for _ in 0..32 {
+        let params = cursor
+            .as_ref()
+            .map_or(json!({}), |cursor| json!({"cursor":cursor}));
+        let result = connection.request(
+            "tools/list",
+            params,
+            entry.server.operation_timeout(),
+            cancel,
+        )?;
+        let page = result
+            .get("tools")
+            .and_then(Value::as_array)
+            .ok_or_else(|| err("MCP catalog omitted tools"))?;
+        for tool in page {
+            let remote = tool
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|n| !n.is_empty() && n.len() <= 1024)
+                .ok_or_else(|| err("invalid MCP tool name"))?;
+            let description = tool
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let parameters = tool
+                .get("inputSchema")
+                .filter(|s| {
+                    s.is_object() && s.get("type").and_then(Value::as_str) == Some("object")
+                })
+                .ok_or_else(|| err("MCP schema must describe an object"))?;
+            let schema_size = serde_json::to_vec(parameters)?.len();
+            if description.len() > 16 << 10 || schema_size > 128 << 10 {
+                return Err(err("invalid or oversized MCP tool schema"));
+            }
+            total += schema_size + description.len();
+            if tools.len() >= 1024 || total > 1 << 20 {
+                return Err(err("MCP catalog limit exceeded"));
+            }
+            let name = tool_name(&entry.name, remote);
+            if !stable.insert(name.clone())
+                || tools
+                    .insert(
+                        remote.into(),
+                        ToolDefinition {
+                            name,
+                            description: description.into(),
+                            parameters: parameters.clone(),
+                        },
+                    )
+                    .is_some()
+            {
+                return Err(err("duplicate MCP tool"));
+            }
+        }
+        cursor = result
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let Some(next) = &cursor else {
+            return Ok(tools);
+        };
+        if !cursors.insert(next.clone()) {
+            return Err(err("repeated MCP catalog cursor"));
+        }
+    }
+    Err(err("MCP catalog page limit exceeded"))
+}
+fn project_result(value: &Value) -> Result<ToolResult> {
+    if serde_json::to_vec(value)?.len() > MAX_MESSAGE {
+        return Err(err("MCP result exceeds limit"));
+    }
+    let content = value
+        .get("content")
+        .and_then(Value::as_array)
+        .ok_or_else(|| err("MCP returned an empty result"))?;
+    let mut parts = Vec::new();
+    for item in content {
+        if item.get("type").and_then(Value::as_str) == Some("text") {
+            parts.push(
+                item.get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| err("MCP text content omitted text"))?
+                    .to_string(),
+            );
+        } else {
+            parts.push(
+                "[unsupported MCP binary/resource content was not fetched or rendered]".into(),
+            );
+        }
+    }
+    if let Some(structured) = value.get("structuredContent") {
+        parts.push(serde_json::to_string(structured)?);
+    }
+    Ok(ToolResult {
+        text: parts.join("\n"),
+        failed: value
+            .get("isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+pub fn tool_name(server: &str, remote: &str) -> String {
+    let prefix = format!("mcp__{server}__");
+    let room = 64usize.saturating_sub(prefix.len());
+    if !remote.is_empty()
+        && remote.len() <= room
+        && remote
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return format!("{prefix}{remote}");
+    }
+    let hash = crate::digest(remote.as_bytes());
+    let suffix = format!("_{}", &hash[..8]);
+    let clean = remote
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+                char::from(b)
+            } else {
+                '_'
+            }
+        })
+        .take(room.saturating_sub(suffix.len()))
+        .collect::<String>();
+    format!("{prefix}{clean}{suffix}")
+}
+fn tokens(text: &str) -> Vec<String> {
+    let chars = text.chars().collect::<Vec<_>>();
+    let mut words = Vec::new();
+    let mut word = String::new();
+    for (index, ch) in chars.iter().enumerate() {
+        if !ch.is_alphanumeric() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            continue;
+        }
+        if !word.is_empty()
+            && ch.is_uppercase()
+            && (index > 0 && chars[index - 1].is_lowercase()
+                || chars.get(index + 1).is_some_and(|c| c.is_lowercase()))
+        {
+            words.push(std::mem::take(&mut word));
+        }
+        word.extend(ch.to_lowercase());
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "catalog and schema size limits bound every count below 2^53"
+)]
+fn rank_matches(documents: Vec<(Match, Value)>, query: &str) -> Vec<Match> {
+    let query = query.trim();
+    let words = tokens(query);
+    let docs = documents
+        .into_iter()
+        .map(|(item, schema)| {
+            let mut terms = tokens(&format!(
+                "{} {} {}",
+                item.server, item.remote_name, item.description
+            ));
+            if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+                for property in properties.keys() {
+                    terms.extend(tokens(property));
+                }
+            }
+            (item, terms)
+        })
+        .collect::<Vec<_>>();
+    if docs.is_empty() {
+        return Vec::new();
+    }
+    let average =
+        docs.iter().map(|(_, terms)| terms.len()).sum::<usize>() as f64 / docs.len() as f64;
+    let mut ranked = docs
+        .iter()
+        .filter_map(|(item, terms)| {
+            let exact = item.remote_name.eq_ignore_ascii_case(query);
+            let mut score = 0.0;
+            for word in &words {
+                let tf = terms.iter().filter(|s| *s == word).count() as f64;
+                if tf == 0.0 {
+                    continue;
+                }
+                let df = docs
+                    .iter()
+                    .filter(|(_, terms)| terms.contains(word))
+                    .count() as f64;
+                let idf = (1.0 + (docs.len() as f64 - df + 0.5) / (df + 0.5)).ln();
+                score += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * terms.len() as f64 / average));
+            }
+            if query.is_empty() || exact || score > 0.0 {
+                Some((item.clone(), exact, score))
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| a.0.server.cmp(&b.0.server))
+            .then_with(|| a.0.remote_name.cmp(&b.0.remote_name))
+    });
+    let mut size = 2;
+    ranked
+        .into_iter()
+        .filter_map(|(item, _, _)| {
+            let n = serde_json::to_vec(&item).ok()?.len() + 1;
+            if size + n > 16 << 10 {
+                None
+            } else {
+                size += n;
+                Some(item)
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        io::{Read, Write},
+        net::TcpListener,
+        sync::atomic::Ordering,
+        thread,
+        time::{Duration, Instant},
+    };
+    fn fixture() -> (tempfile::TempDir, Config) {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            profile_dir: dir.path().join("profile"),
+            workspace: dir.path().into(),
+        };
+        (dir, config)
+    }
+    fn stdio_server(dir: &std::path::Path) -> crate::Server {
+        let script = dir.join("server.sh");
+        fs::write(&script,r#"
+while IFS= read -r line; do
+    id=${line#*\"id\":}; id=${id%%,*}
+    case "$line" in
+        *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"fixture","version":"1"}}}\n' "$id" ;;
+        *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"Echo useful text","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}]}}\n' "$id" ;;
+        *'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"observed"}],"isError":false}}\n' "$id" ;;
+    esac
+done
+"#).unwrap();
+        crate::Server {
+            transport: "stdio".into(),
+            command: "/bin/sh".into(),
+            args: vec![script.to_string_lossy().into()],
+            operation_timeout_ms: Some(1000),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn stdio_selection_is_promoted_only_for_next_request_and_revalidated_before_effect() {
+        let (dir, config) = fixture();
+        let server = stdio_server(dir.path());
+        config.save("local", server.clone()).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut manager = Manager::new(config.clone(), BTreeMap::new());
+        assert!(manager.health().is_empty());
+        let found = manager.search("echo", &cancel).unwrap();
+        assert_eq!(found.len(), 1);
+        let spec = manager.select("local", "echo", &cancel).unwrap();
+        assert!(manager.lookup(&spec.name).is_none());
+        assert!(manager.call(&spec.name, &json!({}), &cancel).is_err());
+        assert_eq!(manager.definitions().len(), 1);
+        assert_eq!(manager.lookup(&spec.name), Some(("local", "echo")));
+        assert_eq!(
+            manager
+                .call(&spec.name, &json!({"text":"hi"}), &cancel)
+                .unwrap()
+                .text,
+            "observed"
+        );
+        let mut changed = server;
+        changed.env.insert("CHANGED".into(), "1".into());
+        config.save("local", changed).unwrap();
+        assert!(manager.call(&spec.name, &json!({}), &cancel).is_err());
+        manager.close();
+        assert!(manager.lookup(&spec.name).is_none());
+    }
+    #[test]
+    fn untrusted_project_never_starts_process() {
+        let (dir, config) = fixture();
+        let marker = dir.path().join("effect");
+        let server = crate::Server {
+            transport: "stdio".into(),
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), format!("touch {}", marker.display())],
+            ..Default::default()
+        };
+        fs::write(
+            dir.path().join(".mcp.json"),
+            serde_json::to_vec(&json!({"servers":{"local":server}})).unwrap(),
+        )
+        .unwrap();
+        let mut manager = Manager::new(config, BTreeMap::new());
+        assert!(
+            manager
+                .search("", &AtomicBool::new(false))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!marker.exists());
+    }
+    #[test]
+    fn cancelled_stdio_read_is_bounded_and_close_reaps_process() {
+        let (dir, config) = fixture();
+        let mut server = stdio_server(dir.path());
+        server.args = vec!["-c".into(), "while :; do sleep 1; done".into()];
+        config.save("local", server).unwrap();
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let setter = cancel.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            setter.store(true, Ordering::Release);
+        });
+        let start = Instant::now();
+        let mut manager = Manager::new(config, BTreeMap::new());
+        assert!(manager.search("", &cancel).is_err());
+        manager.close();
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+    fn request(stream: &mut std::net::TcpStream) -> Value {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut data = Vec::new();
+        let mut byte = [0u8; 1];
+        while !data.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            data.push(byte[0]);
+        }
+        let text = String::from_utf8(data).unwrap();
+        let length = text
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+            })
+            .unwrap_or(0);
+        let mut bytes = vec![0; length];
+        stream.read_exact(&mut bytes).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+    #[test]
+    fn http_streaming_catalog_and_uncertain_call_are_not_retried() {
+        let (dir, config) = fixture();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let fixture = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut calls = 0;
+            let mut steps = 0;
+            while Instant::now() < deadline {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(v) => v,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if calls > 0 {
+                            thread::sleep(Duration::from_millis(100));
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(e) => panic!("{e}"),
+                };
+                let value = request(&mut stream);
+                steps += 1;
+                let id = value["id"].clone();
+                let method = value["method"].as_str().unwrap();
+                if method == "tools/call" {
+                    calls += 1;
+                    drop(stream);
+                    continue;
+                }
+                if method == "notifications/initialized" {
+                    write!(
+                        stream,
+                        "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    continue;
+                }
+                let result = if method == "initialize" {
+                    json!({"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"fixture","version":"1"}})
+                } else {
+                    json!({"tools":[{"name":"echo","description":"Echo","inputSchema":{"type":"object"}}]})
+                };
+                let body = format!(
+                    "event: message\ndata: {}\n\n",
+                    json!({"jsonrpc":"2.0","id":id,"result":result})
+                );
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nMcp-Session-Id: fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
+            (calls, steps)
+        });
+        config
+            .save(
+                "local",
+                crate::Server {
+                    transport: "http".into(),
+                    url: format!("http://{address}/mcp"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut manager = Manager::new(config, BTreeMap::new());
+        let cancel = AtomicBool::new(false);
+        assert_eq!(manager.search("echo", &cancel).unwrap().len(), 1);
+        let spec = manager.select("local", "echo", &cancel).unwrap();
+        manager.definitions();
+        let error = manager.call(&spec.name, &json!({}), &cancel).unwrap_err();
+        assert!(error.to_string().contains("outcome may be unknown"));
+        manager.close();
+        let (calls, steps) = fixture.join().unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(steps, 5);
+        drop(dir);
+    }
+    #[test]
+    fn remote_names_remain_bounded_and_distinct() {
+        let a = tool_name("local", "name.with spaces");
+        let b = tool_name("local", "name/with spaces");
+        assert_ne!(a, b);
+        assert!(a.len() <= 64);
+        assert!(tool_name("abcdefghijklmnopqrstuvwx12345678", &"x".repeat(1024)).len() <= 64);
+    }
+    #[test]
+    fn discovery_uses_property_names_not_schema_values() {
+        let documents = vec![(
+            Match {
+                server: "s".into(),
+                remote_name: "readFile".into(),
+                description: "Read file".into(),
+            },
+            json!({"properties":{"filePath":{"description":"secretword"}}}),
+        )];
+        assert_eq!(rank_matches(documents.clone(), "file path").len(), 1);
+        assert!(rank_matches(documents, "secretword").is_empty());
+    }
+}

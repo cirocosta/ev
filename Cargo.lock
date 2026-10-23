@@ -648,6 +648,7 @@ dependencies = [
  "tower",
  "tower-layer",
  "tower-service",
+ "tracing",
 ]
 
 [[package]]
@@ -666,6 +667,7 @@ dependencies = [
  "sync_wrapper",
  "tower-layer",
  "tower-service",
+ "tracing",
 ]
 
 [[package]]
@@ -2327,12 +2329,14 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
+ "ev-client",
  "ev-mcp",
  "ev-protocol",
  "ev-provider",
  "ev-remote",
  "ev-session",
  "ev-store",
+ "ev-voice",
  "fs2",
  "rustix 1.1.5",
  "serde",
@@ -2353,11 +2357,13 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "ev-browser",
+ "ev-client",
  "ev-mcp",
  "ev-protocol",
  "ev-provider",
  "ev-store",
  "ev-tools",
+ "flume",
  "image",
  "libc",
  "reqwest",
@@ -2376,6 +2382,7 @@ dependencies = [
  "cap-std 4.0.3",
  "chrono",
  "ev-protocol",
+ "flume",
  "getrandom 0.3.4",
  "regex",
  "rustix 1.1.5",
@@ -2469,9 +2476,11 @@ dependencies = [
 name = "ev-voice"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "ev-protocol",
  "futures-util",
  "nix 0.31.3",
  "opus",
@@ -7430,6 +7439,7 @@ dependencies = [
  "tokio",
  "tower-layer",
  "tower-service",
+ "tracing",
 ]
 
 [[package]]
@@ -7473,6 +7483,7 @@ version = "0.1.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
 dependencies = [
+ "log",
  "pin-project-lite",
  "tracing-attributes",
  "tracing-core",
