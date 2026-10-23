@@ -12,15 +12,18 @@ import (
 const maxTask = 32768
 
 // MaxSubagents is how many consecutive subagent calls run at once.
-const MaxSubagents = 4
+const MaxSubagents = 10
 
 // SubagentRequest is the input of one subagent tool call.
 type SubagentRequest struct {
-	Action  string `json:"action"`
-	Task    string `json:"task"`
-	Machine string `json:"machine"`
-	Cwd     string `json:"cwd"`
-	Session string `json:"session"`
+	Action   string `json:"action"`
+	Task     string `json:"task"`
+	Machine  string `json:"machine"`
+	Cwd      string `json:"cwd"`
+	Session  string `json:"session"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Effort   string `json:"effort"`
 }
 
 // Subagents runs subagent tasks and lists the machines they can run on.
@@ -53,13 +56,21 @@ func subagentTool(subagents Subagents) Tool {
 				"to stay on this machine; give a tailnet machine name (see the machines "+
 				"tool) for self-contained work there. Several subagent calls in one "+
 				"response run in parallel, at most %d. Pass session, without a task, to "+
-				"wait again on an earlier child that was unreachable or timed out.",
+				"wait again on an earlier child that was unreachable or timed out. "+
+				"Use action=models with an optional machine to discover configured provider IDs, "+
+				"model suggestions, and reasoning efforts on the executing server. "+
+				"For new tasks, provider, model, and effort override that server's defaults, "+
+				"independently of the parent. Changing provider without a model selects its default. "+
+				"Effort support depends on the provider; Chat Completions providers choose their own.",
 				MaxSubagents),
-			`{"action":{"type":"string","enum":["stop"],"description":"stop an owned child; requires session"},"task":{"type":"string","maxLength":`+strconv.Itoa(
+			`{"action":{"type":"string","enum":["stop","models"],"description":"stop an owned child (requires session), or list providers, models, and efforts (optional machine; no task or session)"},"task":{"type":"string","maxLength":`+strconv.Itoa(
 				maxTask,
 			)+`},`+
 				`"machine":{"type":"string","description":"tailnet machine name; omit to stay on this machine"},`+
 				`"cwd":{"type":"string","description":"absolute on another machine; default: that server's directory"},`+
+				`"provider":{"type":"string","description":"configured provider ID on the executing server; new tasks only"},`+
+				`"model":{"type":"string","description":"model for the selected provider; new tasks only"},`+
+				`"effort":{"type":"string","enum":["minimal","low","medium","high"],"description":"reasoning effort; new tasks only, provider-dependent"},`+
 				`"session":{"type":"string","description":"id of an earlier child of this session to wait on"}}`,
 		),
 		Run: func(ctx context.Context, args json.RawMessage) (Result, error) {
@@ -80,17 +91,48 @@ func subagentTool(subagents Subagents) Tool {
 }
 
 func checkRequest(request SubagentRequest) error {
+	if err := checkSelection(request); err != nil {
+		return err
+	}
+	if request.Action == "models" {
+		return checkDiscovery(request)
+	}
 	switch {
 	case request.Action != "" && request.Action != "stop":
-		return errors.New("unknown action; use stop")
+		return errors.New("unknown action; use stop or models")
 	case request.Action == "stop" && (request.Session == "" || request.Task != ""):
 		return errors.New("stop requires session without task")
+	case request.Task != "" && request.Session != "":
+		return errors.New("use task for a new child or session for an existing child, not both")
 	case request.Task == "" && request.Session == "":
 		return errors.New("task is required unless session is given")
 	case len(request.Task) > maxTask:
 		return fmt.Errorf("task exceeds %d bytes", maxTask)
 	}
 	return nil
+}
+
+func checkDiscovery(r SubagentRequest) error {
+	if r.Task != "" || r.Session != "" || r.Cwd != "" {
+		return errors.New("models accepts only action and optional machine")
+	}
+	return nil
+}
+
+// checkSelection keeps launch overrides from silently changing meaning on other actions.
+func checkSelection(r SubagentRequest) error {
+	if r.Provider == "" && r.Model == "" && r.Effort == "" {
+		return nil
+	}
+	if r.Action != "" || r.Task == "" || r.Session != "" {
+		return errors.New("provider, model, and effort apply only to new tasks")
+	}
+	switch r.Effort {
+	case "", "minimal", "low", "medium", "high":
+		return nil
+	default:
+		return errors.New("unknown effort; use minimal, low, medium, or high")
+	}
 }
 
 func machinesTool(subagents Subagents) Tool {

@@ -88,7 +88,7 @@ independent reads in one response to use this concurrency. Results are recorded
 in call order as their preceding calls complete.
 Other tools, including writes, shell launches and stops, browser actions,
 and MCP calls, run in order and separate read groups. Subagents keep their separate
-[four-call limit](#subagents). These boundaries order tool invocations; they
+[ten-call limit](#subagents). These boundaries order tool invocations; they
 do not stop background commands, children, or other sessions from changing
 shared files.
 
@@ -953,7 +953,7 @@ an external editor can race the final comparison.
 The model can hand a self-contained task to a subagent: a child session on
 this machine or on another machine of your tailnet. Ask for it in plain
 words, such as "run the tests on xps and gcp-tokyo-01 in parallel". Up to
-4 subagents can be active per parent across turns. Starting a child returns
+10 subagents can be active per parent across turns. Starting a child returns
 its handle promptly, so the parent can continue other work. Results arrive
 at a safe boundary in the current turn, or start a continuation turn when
 the parent is idle.
@@ -968,6 +968,22 @@ ev resume 9c0d11aa2b3c         # watch or steer a child; its id is in the result
 availability. The native machine detail page also shows it and refreshes it
 with health updates; disconnected metadata is marked last-known. This is the
 server's build, not the version of the invoking CLI.
+
+Each new task can select `provider`, `model`, and reasoning `effort`
+independently of the parent. Ask for a configured provider and model in
+plain words, such as "use GLM workers through AI Model Router". The agent
+can call `subagent` with `action=models` and an optional `machine` to list
+that server's provider IDs, model suggestions, and effort choices without
+starting a child. Provider IDs, not display labels, go in `provider`.
+
+Omitted fields use the executing server's defaults when it creates the
+child. Selecting a different provider without a model chooses that
+provider's default model. Model suggestions are not an allowlist; explicit
+model IDs also pass through to the selected provider. Effort accepts
+`minimal`, `low`, `medium`, or `high`, but support depends on the provider:
+Chat Completions providers choose their own effort. Remote workers use
+the remote server's configuration and credentials. Selection applies only
+to new tasks, not waits or stops, and survives parent recovery.
 
 The model can wait on a child's full session ID for up to a minute; the
 wait yields to steering input and does not stop the child. Esc in the

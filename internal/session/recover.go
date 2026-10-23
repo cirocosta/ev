@@ -40,6 +40,9 @@ func (s *Session) closeCallsLocked(cause error) error {
 func (s *Session) childHint(call llm.ToolCall) string {
 	var request tool.SubagentRequest
 	_ = json.Unmarshal(call.Arguments, &request)
+	if request.Action == "models" {
+		return "model discovery was interrupted; call subagent with action=models to retry"
+	}
 	child := request.Session
 	if child == "" {
 		child = event.ChildID(s.state.Session.ID, call.ID)

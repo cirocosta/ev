@@ -111,13 +111,20 @@ func TestDelegationRecoveryPausesUntilInputAndDeliversOnce(t *testing.T) {
 	h := newHarnessWith(
 		t,
 		d,
-		call(tool.SubagentTool, `{"task":"original task","machine":"xps","cwd":"/original"}`),
+		call(
+			tool.SubagentTool,
+			`{"task":"original task","machine":"xps","cwd":"/original","provider":"anthropic","model":"claude-sonnet","effort":"high"}`,
+		),
 		say("scheduled"),
 	)
 	s := h.create(event.FullAccess)
 	sub := subscribe(t, s)
 	submit(t, s, "a", event.Queue, "delegate")
 	original := awaitObservation(t, d)
+	if original.request.Provider != "anthropic" || original.request.Model != "claude-sonnet" ||
+		original.request.Effort != "high" {
+		t.Fatalf("launch selection lost: %+v", original.request)
+	}
 	await(t, sub, event.TypeTurnEnd)
 	if err := h.manager.Shutdown(); err != nil {
 		t.Fatal(err)

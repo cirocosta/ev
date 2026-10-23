@@ -136,3 +136,44 @@ func TestMachinesListsMachines(t *testing.T) {
 		t.Fatalf("machines error = %q, %v", out, failed)
 	}
 }
+
+func TestSubagentSelectionAndDiscovery(t *testing.T) {
+	for _, args := range []string{
+		`{"task":"research","provider":"router","model":"zai-org/GLM-5.3-Flash","effort":"low"}`,
+		`{"action":"models","machine":"xps"}`,
+	} {
+		runner := &fakeSubagents{result: "ok"}
+		out, failed := run(t, newSubagentSet(t, runner), SubagentTool, args)
+		if failed || out != "ok" || len(runner.requests) != 1 {
+			t.Fatalf("%s: result %q failed %v, requests %+v", args, out, failed, runner.requests)
+		}
+		var want SubagentRequest
+		if err := json.Unmarshal([]byte(args), &want); err != nil {
+			t.Fatal(err)
+		}
+		if runner.requests[0] != want {
+			t.Fatalf("request = %+v, want %+v", runner.requests[0], want)
+		}
+	}
+}
+
+func TestSubagentRejectsAmbiguousSelection(t *testing.T) {
+	for _, args := range []string{
+		`{"task":"work","effort":"huge"}`,
+		`{"task":"work","session":"child"}`,
+		`{"session":"child","model":"luna"}`,
+		`{"action":"stop","session":"child","provider":"router"}`,
+		`{"action":"models","model":"luna"}`,
+		`{"action":"models","task":"work"}`,
+		`{"action":"models","session":"child"}`,
+		`{"action":"models","cwd":"/tmp"}`,
+	} {
+		t.Run(args, func(t *testing.T) {
+			runner := &fakeSubagents{}
+			out, failed := run(t, newSubagentSet(t, runner), SubagentTool, args)
+			if !failed || len(runner.calls) != 0 {
+				t.Fatalf("result %q, failed %v, calls %d", out, failed, len(runner.calls))
+			}
+		})
+	}
+}
