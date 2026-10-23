@@ -6,6 +6,9 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::graphemes::graphemes;
 
+#[path = "buffer/commands.rs"]
+mod commands;
+
 /// Undo steps kept; older ones are dropped.
 const HISTORY: usize = 100;
 
@@ -142,6 +145,7 @@ pub struct Buffer {
     /// the step an insert block is building.
     block: Option<Step>,
     pending: String,
+    yanked: Option<String>,
     /// the column a run of vertical moves aims for: a display column in
     /// block mode, which also keeps it for painting, else graphemes.
     goal: Option<usize>,
@@ -173,6 +177,7 @@ impl Buffer {
             redo: Vec::new(),
             block: None,
             pending: String::new(),
+            yanked: None,
             goal: None,
             visual: None,
             block_insert: None,
@@ -357,6 +362,7 @@ impl Buffer {
         };
         let (mode, anchor, left) = (v.mode, v.anchor, self.block_columns(v).start);
         let block_change = mode == VisualMode::Block && key == "c";
+        self.yanked = self.visual_text();
         let mut ranges = self.visual_ranges();
         // a block change skips rows that end before the block starts. the
         // rows it skips lose nothing, so the first one it reaches keeps its
@@ -743,11 +749,6 @@ impl Buffer {
         self.clamp_normal();
     }
 
-    fn vertical(&mut self, down: bool) {
-        if let Some(start) = self.adjacent(self.cursor, down) {
-            self.move_to_row(self.row(start));
-        }
-    }
     // words are searched from the cursor outward, not collected for the
     // whole file on each press.
     fn word(&mut self, back: bool) {
@@ -763,25 +764,6 @@ impl Buffer {
                 .find(|(i, s)| start + i > cursor && !s.trim().is_empty())
                 .map_or(self.text.len(), |(i, _)| start + i)
         };
-    }
-    fn delete_line(&mut self) {
-        let row = self.row(self.cursor);
-        let range = match self.lines.get(row + 1) {
-            Some(&next) => self.lines[row]..next,
-            // the last line takes the line ending before it.
-            None if row > 0 => self.row_end(row - 1)..self.text.len(),
-            None => 0..self.text.len(),
-        };
-        self.cursor = range.start;
-        self.splice(range, "");
-    }
-    fn prefix(&mut self, key: &str) {
-        let pending = std::mem::take(&mut self.pending);
-        match (pending.as_str(), key) {
-            ("g", "g") => self.cursor = 0,
-            ("d", "d") => self.change(Self::delete_line),
-            _ => {}
-        }
     }
     fn ex(&mut self, key: &str) -> Option<Command> {
         match key {
@@ -818,58 +800,7 @@ impl Buffer {
         if self.pending.starts_with(':') {
             return self.ex(key);
         }
-        if self.visual_command(key) {
-            self.clamp_normal();
-            return None;
-        }
-        if !matches!(key, "j" | "k") {
-            self.goal = None;
-        }
-        if !self.pending.is_empty() {
-            self.prefix(key);
-            self.clamp_normal();
-            self.keep_block_column();
-            return None;
-        }
-        match key {
-            "v" => self.toggle_visual(VisualMode::Character),
-            "V" => self.toggle_visual(VisualMode::Line),
-            "ctrl-v" => self.toggle_visual(VisualMode::Block),
-            "enter" => self.clear_visual(),
-            "h" => self.cursor = self.previous().max(self.start()),
-            "l" => self.cursor = self.next().min(self.end()),
-            "j" => self.vertical(true),
-            "k" => self.vertical(false),
-            "0" => self.cursor = self.start(),
-            "$" => self.cursor = self.end(),
-            "w" => self.word(false),
-            "b" => self.word(true),
-            "G" => self.cursor = self.row_start(self.rows() - 1),
-            "g" | "d" => self.pending = key.into(),
-            "i" => self.enter(),
-            "a" => {
-                self.cursor = self.next().min(self.end());
-                self.enter();
-            }
-            "o" | "O" => {
-                self.enter();
-                let at = if key == "o" { self.end() } else { self.start() };
-                self.splice(at..at, self.newline);
-                self.cursor = if key == "o" {
-                    at + self.newline.len()
-                } else {
-                    at
-                };
-            }
-            "x" => self.change(|b| {
-                let end = b.next().min(b.end());
-                b.splice(b.cursor..end, "");
-            }),
-            "u" => self.undo(false),
-            "ctrl-r" => self.undo(true),
-            ":" => self.pending = ":".into(),
-            _ => self.pending.clear(),
-        }
+        self.dispatch(key);
         self.clamp_normal();
         self.keep_block_column();
         None
@@ -1075,7 +1006,8 @@ mod history_tests {
         b.undo(false);
         assert_eq!(b.text, text);
         // a deleted line keeps only that line.
-        b.change(Buffer::delete_line);
+        b.command("d");
+        b.command("d");
         assert_eq!(
             b.undo.back().unwrap().patches[0].edits[0].removed.len(),
             1 << 20
@@ -1157,3 +1089,7 @@ mod visual_tests;
 #[cfg(test)]
 #[path = "buffer/batch_tests.rs"]
 mod batch_tests;
+
+#[cfg(test)]
+#[path = "buffer/command_tests.rs"]
+mod command_tests;

@@ -243,3 +243,130 @@ fn selecting_does_not_enter_insert_and_command_backspace_still_edits_command(
         assert_eq!(e.text(), "abc");
     });
 }
+
+#[gpui::test]
+fn normal_and_visual_replace_preserve_clipboard(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    for (keys, expected) in [("r x", "xbc"), ("v r x", "xbc"), ("v l r x", "xxc")] {
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
+        cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+        cx.write_to_clipboard(ClipboardItem::new_string("keep".into()));
+        cx.simulate_keystrokes(keys);
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.text(), expected, "{keys}");
+            assert!(!e.buffer.insert);
+            assert!(e.buffer.visual_mode().is_none());
+        });
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "keep");
+        cx.simulate_keystrokes("u");
+        editor.read_with(cx, |e, _| assert_eq!(e.text(), "abc", "{keys}"));
+    }
+}
+
+#[gpui::test]
+fn replacement_consumes_search_keys_without_opening_prompt(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        cx.bind_keys(bindings());
+        cx.bind_keys(crate::editor::bindings());
+    });
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc abc".into(), 1, cx));
+    cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+    cx.simulate_input("/abc");
+    cx.simulate_keystrokes("enter");
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if editor.read_with(cx, |e, _| !e.search.status().contains("searching")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    editor.read_with(cx, |e, _| assert_eq!(e.search.status(), "/abc  2/2"));
+    cx.simulate_keystrokes("0 r /");
+    editor.read_with(cx, |e, _| {
+        assert_eq!(e.text(), "/bc abc");
+        assert!(e.search.prompt.is_none());
+        assert!(e.search.status().starts_with("/abc  "));
+    });
+    cx.simulate_keystrokes("r n");
+    editor.read_with(cx, |e, _| {
+        assert_eq!(e.text(), "nbc abc");
+        assert_eq!(e.cursor(), 0);
+        assert!(e.search.prompt.is_none());
+        assert!(e.search.status().starts_with("/abc  "));
+    });
+}
+
+#[gpui::test]
+fn counted_word_operators_publish_yanked_text(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    for (keys, expected, yank, insert) in [
+        ("d w", "two three four", "one ", false),
+        ("2 d w", "three four", "one two ", false),
+        ("d 2 w", "three four", "one two ", false),
+        ("c w", " two three four", "one", true),
+        ("2 c w", " three four", "one two", true),
+        ("y w", "one two three four", "one ", false),
+        ("2 y w", "one two three four", "one two ", false),
+    ] {
+        let (editor, cx) =
+            cx.add_window_view(|_, cx| FileEditor::new("one two three four".into(), 1, cx));
+        cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+        cx.write_to_clipboard(ClipboardItem::new_string("old".into()));
+        cx.simulate_keystrokes(keys);
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.text(), expected, "{keys}");
+            assert_eq!(e.buffer.insert, insert, "{keys}");
+        });
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            yank,
+            "{keys}"
+        );
+    }
+}
+
+#[gpui::test]
+fn empty_delete_motion_preserves_native_clipboard(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    for keys in ["d 0", "d h"] {
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
+        cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+        cx.write_to_clipboard(ClipboardItem::new_string("KEEP".into()));
+        cx.simulate_keystrokes(keys);
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.text(), "abc", "{keys}");
+            assert_eq!(e.cursor(), 0, "{keys}");
+            assert!(!e.buffer.insert, "{keys}");
+        });
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            "KEEP",
+            "{keys}"
+        );
+    }
+}
+
+#[gpui::test]
+fn visual_operators_publish_yanked_text(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    for (key, expected, insert) in [
+        ("d", "c", false),
+        ("x", "c", false),
+        ("c", "c", true),
+        ("y", "abc", false),
+    ] {
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
+        cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+        cx.write_to_clipboard(ClipboardItem::new_string("old".into()));
+        cx.simulate_keystrokes(&format!("v l {key}"));
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.text(), expected, "{key}");
+            assert_eq!(e.buffer.insert, insert, "{key}");
+        });
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            "ab",
+            "{key}"
+        );
+    }
+}

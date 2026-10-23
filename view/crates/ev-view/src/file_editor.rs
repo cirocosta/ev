@@ -321,12 +321,10 @@ impl FileEditor {
         if matches!(key, "u" | "ctrl-r") && self.buffer.insert {
             self.buffer.escape();
         }
-        if self.buffer.is_visual_command(key)
-            && let Some(text) = self.buffer.visual_text()
-        {
+        let command = self.buffer.command(key);
+        if let Some(text) = self.buffer.take_yank() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
-        let command = self.buffer.command(key);
         self.goal = None;
         self.goal_column = None;
         self.selected = self.buffer.cursor..self.buffer.cursor;
