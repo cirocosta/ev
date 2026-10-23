@@ -26,24 +26,22 @@ func readMachine() machine {
 
 // parseUptime returns the whole seconds of /proc/uptime.
 func parseUptime(b []byte) (int64, error) {
-	fields := strings.Fields(string(b))
-	if len(fields) == 0 {
-		return 0, errors.New("empty uptime")
+	for field := range strings.FieldsSeq(string(b)) {
+		seconds, err := strconv.ParseFloat(field, 64)
+		if err != nil {
+			return 0, err
+		}
+		return int64(seconds), nil
 	}
-	seconds, err := strconv.ParseFloat(fields[0], 64)
-	if err != nil {
-		return 0, err
-	}
-	return int64(seconds), nil
+	return 0, errors.New("empty uptime")
 }
 
 // parseLoadavg returns the 1-minute load of /proc/loadavg.
 func parseLoadavg(b []byte) (float64, error) {
-	fields := strings.Fields(string(b))
-	if len(fields) == 0 {
-		return 0, errors.New("empty loadavg")
+	for field := range strings.FieldsSeq(string(b)) {
+		return strconv.ParseFloat(field, 64)
 	}
-	return strconv.ParseFloat(fields[0], 64)
+	return 0, errors.New("empty loadavg")
 }
 
 // parseMeminfo returns MemTotal and MemAvailable of /proc/meminfo in
@@ -51,15 +49,15 @@ func parseLoadavg(b []byte) (float64, error) {
 func parseMeminfo(b []byte) (total, available uint64) {
 	scanner := bufio.NewScanner(bytes.NewReader(b))
 	for scanner.Scan() {
-		name, value, ok := strings.Cut(scanner.Text(), ":")
+		name, value, ok := bytes.Cut(scanner.Bytes(), []byte(":"))
 		if !ok {
 			continue
 		}
-		switch name {
+		switch string(name) {
 		case "MemTotal":
-			total = kilobytes(value)
+			total = kilobytes(string(value))
 		case "MemAvailable":
-			available = kilobytes(value)
+			available = kilobytes(string(value))
 		}
 	}
 	return total, available
