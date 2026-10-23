@@ -13,6 +13,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/sdk/go/api"
 )
 
 const (
@@ -27,17 +28,16 @@ type Match struct {
 	Description string `json:"description"`
 }
 
-// Health contains redacted connection diagnostics.
-type Health struct {
-	Server string `json:"server"`
-	Status string `json:"status"`
-	Error  string `json:"error,omitempty"`
-}
-type selected struct {
-	entry  Entry
-	remote string
-	spec   llm.ToolSpec
-}
+type (
+	// Health contains redacted connection diagnostics.
+	Health   = api.MCPHealth
+	selected struct {
+		entry  Entry
+		remote string
+		spec   llm.ToolSpec
+	}
+)
+
 type peer struct {
 	entry     Entry
 	session   *sdk.ClientSession

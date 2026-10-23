@@ -4,14 +4,13 @@ import (
 	"errors"
 	"net/http"
 	"os"
+
+	"github.com/cirocosta/ev/sdk/go/api"
 )
 
 // ForkRequest copies history through a recorded message into ID. Reuse ID
 // and Seq when retrying a request whose response did not arrive.
-type ForkRequest struct {
-	ID  string `json:"id"`
-	Seq uint64 `json:"seq"`
-}
+type ForkRequest = api.ForkRequest
 
 func (h *handler) fork(w http.ResponseWriter, r *http.Request) {
 	if _, ok := clientOf(w, r); !ok {

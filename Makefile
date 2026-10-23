@@ -1,7 +1,8 @@
-.PHONY: build install validate validate-install validate-skip view-skip test test-short check fmt view view-run view-install view-check view-test view-perf view-perf-baseline macos-app macos-icon macos-test
+.PHONY: build install validate validate-install validate-skip view-skip test test-short check check-modules api api-check api-validate fmt view view-run view-install view-check view-test view-perf view-perf-baseline macos-app macos-icon macos-test
 
 VERSION := $(shell git describe --always --dirty 2>/dev/null || echo dev)
 GOFLAGS := -trimpath -ldflags "-X main.version=$(VERSION)"
+GO_MODULE_DIRS := . sdk/go cli
 
 build: validate
 	go build $(GOFLAGS) -o bin/ev ./cmd/ev
@@ -34,18 +35,38 @@ view-skip:
 	@echo "skipping ev-view: cargo is not on PATH; install Rust (CONTRIBUTING.md), then run make view-install"
 
 test:
-	go test -race ./...
+	@set -e; for module in $(GO_MODULE_DIRS); do \
+		(cd "$$module" && GOWORK=off go test -race ./...); \
+	done
 
 # test-short skips tests that take a second or more; run test before merging.
 test-short:
-	go test -race -short ./...
+	@set -e; for module in $(GO_MODULE_DIRS); do \
+		(cd "$$module" && GOWORK=off go test -race -short ./...); \
+	done
 
-check:
-	go vet ./...
-	golangci-lint run ./...
+check: check-modules api-check api-validate
+	@set -e; for module in $(GO_MODULE_DIRS); do \
+		(cd "$$module" && GOWORK=off go vet ./... && \
+		 GOWORK=off golangci-lint run --config "$(CURDIR)/.golangci.yml" ./...); \
+	done
+
+check-modules:
+	GOWORK=off go run ./scripts/check-modules.go
+
+api:
+	GOWORK=off go run ./cmd/ev-api
+
+api-check:
+	GOWORK=off go run ./cmd/ev-api -check
+
+api-validate:
+	uv run api/validate.py
 
 fmt:
-	golangci-lint fmt ./...
+	@set -e; for module in $(GO_MODULE_DIRS); do \
+		(cd "$$module" && GOWORK=off golangci-lint fmt --config "$(CURDIR)/.golangci.yml" ./...); \
+	done
 
 # ev-view, the native session viewer in view/ (rust). cargo runs in
 # view/, so a relative CARGO_TARGET_DIR is relative to it.

@@ -9,17 +9,15 @@ import (
 	"path/filepath"
 	"syscall"
 	"unicode/utf8"
+
+	protocolskill "github.com/cirocosta/ev/sdk/go/skill"
 )
 
 // MaxBytes keeps a full skill within the tool result limit.
 const MaxBytes = 64 << 10
 
 // Skill identifies instructions by their canonical file location.
-type Skill struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Path        string `json:"path"`
-}
+type Skill = protocolskill.Skill
 
 // Read reads an exact catalog location or a resource beneath its directory.
 func Read(catalog []Skill, location, resource string) (string, error) {

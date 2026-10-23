@@ -5,17 +5,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/cirocosta/ev/sdk/go/api"
 )
 
 // OAuthConfig selects explicit ev-owned PKCE sign-in and optional issuer/client pins.
-type OAuthConfig struct {
-	ClientID        string   `json:"client_id,omitempty"`
-	ClientSecretEnv string   `json:"client_secret_env,omitempty"`
-	Issuer          string   `json:"issuer,omitempty"`
-	Scopes          []string `json:"scopes,omitempty"`
-	RedirectURI     string   `json:"redirect_uri,omitempty"`
-	CallbackPort    int      `json:"callback_port,omitempty"`
-}
+type OAuthConfig = api.MCPOAuthConfig
 
 func validateOAuth(s Server) error {
 	o := s.OAuth

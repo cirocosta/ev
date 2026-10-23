@@ -20,6 +20,7 @@ import (
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/shell"
 	"github.com/cirocosta/ev/internal/tool"
+	"github.com/cirocosta/ev/sdk/go/api"
 )
 
 // subscriberBuffer is how many events a slow subscriber may fall behind
@@ -172,30 +173,15 @@ type Info struct {
 
 // Ended describes how a turn ended: event.Done, event.Interrupted, or
 // event.Failed with its error.
-type Ended struct {
-	// Turn is the id of the turn that ended.
-	Turn   string    `json:"turn,omitzero"`
-	Time   time.Time `json:"time"`
-	Status string    `json:"status"`
-	Error  string    `json:"error,omitzero"`
-}
+type Ended = api.Ended
 
 // PendingApproval is a waiting approval and the arguments of its call in
 // one line.
-type PendingApproval struct {
-	event.Approval
-	Hint string `json:"hint,omitzero"`
-}
+type PendingApproval = api.PendingApproval
 
 // PlanProgress carries the ordered plan steps for listings, with summary
 // fields retained for clients that do not display detailed steps.
-type PlanProgress struct {
-	Title   string       `json:"title"`
-	Done    int          `json:"done"`
-	Total   int          `json:"total"`
-	Current string       `json:"current,omitzero"`
-	Steps   []event.Step `json:"steps,omitzero"`
-}
+type PlanProgress = api.PlanProgress
 
 func planProgress(plan *event.Plan) *PlanProgress {
 	if plan == nil {
@@ -213,11 +199,11 @@ func planProgress(plan *event.Plan) *PlanProgress {
 
 // Session statuses.
 const (
-	StatusIdle     = "idle"
-	StatusRunning  = "running"
-	StatusApproval = "approval"
-	StatusQuestion = "question"
-	StatusClosed   = "closed"
+	StatusIdle     = api.StatusIdle
+	StatusRunning  = api.StatusRunning
+	StatusApproval = api.StatusApproval
+	StatusQuestion = api.StatusQuestion
+	StatusClosed   = api.StatusClosed
 )
 
 // newSession returns a session of deps whose log is j. parent is the
@@ -687,7 +673,7 @@ func (s *Session) Answer(client string, answer event.Answer) error {
 
 // Waiting reports whether a session of status waits for its reader.
 func Waiting(status string) bool {
-	return status == StatusApproval || status == StatusQuestion
+	return api.Waiting(status)
 }
 
 // actionLocked checks that client may act on the session. A session that
