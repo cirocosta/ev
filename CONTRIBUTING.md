@@ -80,6 +80,39 @@ verification, install the changed ev binary and exercise a browser session
 locally and on another executing machine with private `EV_STATE` as
 shown in [Experiments](#experiments).
 
+## Computer integration
+
+The macOS computer backend loads native APIs lazily through the existing
+`purego` dependency. Production use needs no Swift compiler. Follow the
+README's [computer setup](README.md#computer) on the executing machine;
+permissions and a usable GUI session belong to that machine, not its viewer.
+
+Normal package tests use fakes and do not post OS input or take desktop
+screenshots. One macOS test harmlessly loads the native bindings without
+observing or controlling the desktop. Run the standard checks and focused
+race tests, and check cross-platform builds:
+
+```sh
+make fmt check test
+go test -race -v ./internal/computer ./internal/tool
+GOOS=linux GOARCH=amd64 go build -o /tmp/ev-computer-linux ./cmd/ev
+GOOS=darwin GOARCH=arm64 go build -o /tmp/ev-computer-darwin ./cmd/ev
+```
+
+The live fixture test is opt-in. It moves the real pointer and steals focus;
+run it only when nobody is using the desktop. It creates a disposable native
+fixture, not a personal app window, and requires `/usr/bin/swiftc` and the
+macOS SDK to compile that test fixture only. Grant the permissions described
+in the README before running:
+
+```sh
+EV_COMPUTER_TEST_LIVE=1 go test -v ./internal/computer -run '^TestComputerLiveFixture$'
+```
+
+Do not infer live capture or input behavior from fake-backend tests or a
+successful cross-build. Report live results separately, including failures;
+inspect the fixture before retrying input with an uncertain outcome.
+
 ## Machines
 
 The machines are in the Tailscale network and run `ev serve` in the tmux

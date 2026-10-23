@@ -15,6 +15,7 @@ import (
 
 	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/browser"
+	"github.com/cirocosta/ev/internal/computer"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/shell"
@@ -40,6 +41,8 @@ var (
 
 // Session is one live session. Its methods are safe for concurrent use.
 type Session struct {
+	// computer owns transient window handles, never conversation state.
+	computer computer.Computer
 	// browser owns transient processes, never conversation state.
 	browser browser.Browser
 	deps    *Deps
