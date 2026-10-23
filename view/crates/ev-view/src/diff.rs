@@ -940,3 +940,6 @@ mod tests {
         assert_eq!(changed("é1", "é2"), Some((2..3, 2..3)));
     }
 }
+
+#[cfg(all(test, feature = "perf"))]
+mod agave_perf;
