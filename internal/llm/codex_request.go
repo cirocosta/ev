@@ -313,7 +313,7 @@ func (b *imageBudget) part(a Attachment) responsePart {
 		if data, err = b.blob(a.Ref); err == nil {
 			return responsePart{
 				Type:     "input_image",
-				ImageURL: "data:" + a.Mime + ";base64," + base64.StdEncoding.EncodeToString(data),
+				ImageURL: imageDataURL(a.Mime, data),
 			}
 		}
 	}
@@ -321,4 +321,17 @@ func (b *imageBudget) part(a Attachment) responsePart {
 		Type: "input_text",
 		Text: fmt.Sprintf("[image %q is no longer available: %v]", a.Name, err),
 	}
+}
+
+func imageDataURL(mime string, data []byte) string {
+	if len(data) == 0 {
+		return "data:" + mime + ";base64,"
+	}
+	prefix := len("data:") + len(mime) + len(";base64,")
+	url := make([]byte, prefix+base64.StdEncoding.EncodedLen(len(data)))
+	n := copy(url, "data:")
+	n += copy(url[n:], mime)
+	copy(url[n:], ";base64,")
+	base64.StdEncoding.Encode(url[prefix:], data)
+	return string(url)
 }
