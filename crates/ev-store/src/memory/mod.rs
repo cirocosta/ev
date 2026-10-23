@@ -1,0 +1,684 @@
+//! Versioned machine and project memory. Session facts remain in their journals.
+mod proposals;
+mod recall;
+mod text;
+pub use ev_protocol::{Fact, FactSource, Recall, Time, Version};
+pub use proposals::Proposal;
+pub use recall::{CHILD_BUDGET, FIRST_BUDGET, LATER_BUDGET, Pool, recall, recall_text, search};
+pub use text::{check_text, normalize_tags, secret, similar, words};
+
+use crate::{Error, Result, fs, hex, invalid, random_id, valid_hex};
+use chrono::{Duration, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    sync::{
+        Mutex, MutexGuard,
+        mpsc::{self, Receiver, SyncSender, TrySendError},
+    },
+};
+
+pub const MAX_FACTS: usize = 200;
+pub const MAX_SESSION: usize = 100;
+const MAX_LINE: usize = 64 << 10;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Draft {
+    pub level: String,
+    #[serde(default)]
+    pub scope: String,
+    pub text: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub pinned: bool,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Edit {
+    pub text: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub pinned: Option<bool>,
+    pub forgotten: Option<bool>,
+    pub level: String,
+    pub scope: String,
+    pub verify: bool,
+    pub reason: String,
+}
+
+pub fn valid_id(id: &str) -> bool {
+    id.strip_prefix('m').is_some_and(|id| valid_hex(id, 10))
+}
+pub fn new_id() -> Result<String> {
+    Ok(format!("m{}", random_id(5)?))
+}
+pub fn after(previous: Time, now: Time) -> Time {
+    if now > previous {
+        now
+    } else {
+        previous + Duration::microseconds(1)
+    }
+}
+
+pub fn new_fact(draft: Draft, source: FactSource, now: Time) -> Result<Version> {
+    if !["session", "project", "machine"].contains(&draft.level.as_str()) {
+        return Err(invalid("level is not session, project, or machine"));
+    }
+    Ok(Version {
+        fact: Fact {
+            id: new_id()?,
+            level: draft.level,
+            scope: draft.scope,
+            text: check_text(&draft.text)?,
+            tags: normalize_tags(&draft.tags)?,
+            pinned: draft.pinned,
+            source: source.clone(),
+            created: Some(now),
+            updated: Some(now),
+            verified: Some(now),
+            forgotten: false,
+        },
+        change: "add".into(),
+        by: source,
+        reason: String::new(),
+        seq: 0,
+    })
+}
+pub fn apply(fact: &Fact, edit: Edit, by: FactSource, now: Time) -> Result<Version> {
+    let reason = edit.reason.trim().to_owned();
+    if reason.chars().count() > 300 || secret(&reason).is_some() {
+        return Err(invalid(
+            "reason is too long or looks like it holds a secret",
+        ));
+    }
+    let mut next = fact.clone();
+    next.updated = Some(now);
+    if let Some(text) = edit.text {
+        let text = check_text(&text)?;
+        if text != next.text {
+            next.text = text;
+            next.verified = Some(now);
+        }
+    }
+    if let Some(tags) = edit.tags {
+        next.tags = normalize_tags(&tags)?;
+    }
+    let mut change = "update";
+    if let Some(pinned) = edit.pinned
+        && pinned != next.pinned
+    {
+        next.pinned = pinned;
+        change = if pinned { "pin" } else { "unpin" };
+    }
+    if !edit.level.is_empty() && (edit.level != next.level || edit.scope != next.scope) {
+        if !["session", "project", "machine"].contains(&edit.level.as_str()) {
+            return Err(invalid("level is not session, project, or machine"));
+        }
+        next.level = edit.level;
+        next.scope = edit.scope;
+        change = "move";
+    }
+    if let Some(forgotten) = edit.forgotten
+        && forgotten != next.forgotten
+    {
+        next.forgotten = forgotten;
+        change = if forgotten { "forget" } else { "restore" };
+    }
+    if edit.verify {
+        next.verified = Some(now);
+    }
+    Ok(Version {
+        fact: next,
+        change: change.into(),
+        by,
+        reason,
+        seq: 0,
+    })
+}
+
+pub struct Store {
+    directory: PathBuf,
+    pub machine: String,
+    pub epoch: String,
+    inner: Mutex<Inner>,
+    _writer: File,
+}
+#[derive(Default)]
+struct Inner {
+    versions: Vec<Version>,
+    latest: HashMap<String, usize>,
+    known: HashSet<String>,
+    clock: Option<Time>,
+    watchers: Vec<SyncSender<Version>>,
+    proposals: Vec<Proposal>,
+    failed: bool,
+}
+pub struct Watcher {
+    pub replay: Vec<Version>,
+    pub receiver: Receiver<Version>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Digest {
+    pub count: usize,
+    pub sum: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Tidy {
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged: Vec<String>,
+}
+
+impl Store {
+    pub fn open(directory: impl AsRef<Path>, machine: impl Into<String>) -> Result<Self> {
+        fs::private_dir(directory.as_ref())?;
+        fs::private_dir(&directory.as_ref().join("projects"))?;
+        let writer = fs::open_file(&directory.as_ref().join(".lock"), true, true)?;
+        writer
+            .try_lock()
+            .map_err(|_| invalid("memory store already has a writer"))?;
+        let store = Self {
+            directory: directory.as_ref().to_path_buf(),
+            machine: machine.into(),
+            epoch: random_id(12)?,
+            inner: Mutex::new(Inner::default()),
+            _writer: writer,
+        };
+        let mut paths = vec![store.directory.join("machine.jsonl")];
+        let mut projects = std::fs::read_dir(store.directory.join("projects"))?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        projects.sort();
+        paths.extend(projects.into_iter().filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "jsonl")
+        }));
+        {
+            let mut inner = store.lock()?;
+            for path in paths {
+                for line in read_lines(&path)? {
+                    if let Ok(mut version) = serde_json::from_slice::<Version>(&line) {
+                        version.seq = 0;
+                        if valid_id(&version.fact.id)
+                            && !version.fact.level.is_empty()
+                            && !inner.known.contains(&version_key(&version))
+                        {
+                            inner.index(version);
+                        }
+                    }
+                }
+            }
+            for line in read_lines(&store.directory.join("proposals.jsonl"))? {
+                if let Ok(proposal) = serde_json::from_slice::<Proposal>(&line)
+                    && valid_id(&proposal.id)
+                {
+                    if let Some(old) = inner.proposals.iter_mut().find(|old| old.id == proposal.id)
+                    {
+                        *old = proposal;
+                    } else {
+                        inner.proposals.push(proposal);
+                    }
+                }
+            }
+        }
+        Ok(store)
+    }
+    fn lock(&self) -> Result<MutexGuard<'_, Inner>> {
+        self.inner
+            .lock()
+            .map_err(|_| invalid("memory store owner failed; reopen the store"))
+    }
+    pub fn seq(&self) -> Result<u64> {
+        Ok(self.lock()?.versions.len() as u64)
+    }
+    pub fn get(&self, id: &str) -> Result<Option<Fact>> {
+        let inner = self.lock()?;
+        Ok(inner
+            .latest
+            .get(id)
+            .map(|index| inner.versions[*index].fact.clone()))
+    }
+    pub fn facts(&self, level: &str, scope: &str, all: bool) -> Result<Vec<Fact>> {
+        Ok(self.lock()?.facts(level, scope, all))
+    }
+    pub fn history(&self, id: &str) -> Result<Vec<Version>> {
+        let mut versions = self
+            .lock()?
+            .versions
+            .iter()
+            .filter(|version| version.fact.id == id)
+            .cloned()
+            .collect::<Vec<_>>();
+        versions.sort_by_key(|version| version.fact.updated);
+        Ok(versions)
+    }
+    pub fn search(&self, level: &str, scope: &str, query: &str, limit: usize) -> Result<Vec<Fact>> {
+        Ok(search(&self.facts(level, scope, false)?, query, limit))
+    }
+    pub fn watch(&self, after: u64) -> Result<Watcher> {
+        let mut inner = self.lock()?;
+        let (sender, receiver) = mpsc::sync_channel(256);
+        let replay = inner
+            .versions
+            .iter()
+            .skip(usize::try_from(after).unwrap_or(usize::MAX))
+            .cloned()
+            .collect();
+        inner.watchers.push(sender);
+        Ok(Watcher { replay, receiver })
+    }
+    pub fn add(&self, mut draft: Draft, mut by: FactSource, force: bool) -> Result<Version> {
+        if draft.level == "machine" {
+            draft.scope.clear();
+        }
+        let mut inner = self.lock()?;
+        by.machine.clone_from(&self.machine);
+        let mut version = new_fact(draft, by, inner.tick())?;
+        self.path(&version.fact)?;
+        let facts = inner.facts(&version.fact.level, &version.fact.scope, false);
+        if facts.len() >= MAX_FACTS {
+            return Err(invalid(
+                "this scope holds 200 facts; forget or merge some first",
+            ));
+        }
+        if !force {
+            reject_similar(&facts, &version.fact.text, "")?;
+        }
+        while inner.latest.contains_key(&version.fact.id) {
+            version.fact.id = new_id()?;
+        }
+        self.write(&mut inner, version)
+    }
+    pub fn change(&self, id: &str, mut edit: Edit, mut by: FactSource) -> Result<Vec<Version>> {
+        let mut inner = self.lock()?;
+        by.machine.clone_from(&self.machine);
+        let old = inner.current(id)?;
+        if edit.level == "machine" {
+            edit.scope.clear();
+        }
+        if edit.level == "project" && edit.scope.is_empty() {
+            return Err(invalid(
+                "a project fact needs its project's key as its scope",
+            ));
+        }
+        let version = apply(&old, edit, by, inner.tick())?;
+        if version.fact.text != old.text && !version.fact.forgotten {
+            reject_similar(
+                &inner.facts(&version.fact.level, &version.fact.scope, false),
+                &version.fact.text,
+                id,
+            )?;
+        }
+        self.place(&mut inner, &old, version)
+    }
+    pub fn revert(&self, id: &str, updated: Time, mut by: FactSource) -> Result<Vec<Version>> {
+        let mut inner = self.lock()?;
+        by.machine.clone_from(&self.machine);
+        let current = inner.current(id)?;
+        let old = inner
+            .versions
+            .iter()
+            .find(|version| version.fact.id == id && version.fact.updated == Some(updated))
+            .ok_or_else(|| Error::NotFound("fact has no version at that time".into()))?
+            .fact
+            .clone();
+        let mut next = old;
+        next.created = current.created;
+        next.source = current.source.clone();
+        next.updated = Some(inner.tick());
+        self.place(
+            &mut inner,
+            &current,
+            Version {
+                fact: next,
+                change: "revert".into(),
+                by,
+                reason: String::new(),
+                seq: 0,
+            },
+        )
+    }
+    pub fn put(&self, version: Version) -> Result<Version> {
+        self.path(&version.fact)?;
+        if !valid_id(&version.fact.id) {
+            return Err(invalid("invalid memory fact id"));
+        }
+        check_text(&version.fact.text)?;
+        normalize_tags(&version.fact.tags)?;
+        let mut inner = self.lock()?;
+        if let Some(index) = inner.latest.get(&version.fact.id)
+            && !newer(&version, &inner.versions[*index])
+        {
+            return Ok(inner.versions[*index].clone());
+        }
+        self.write(&mut inner, version)
+    }
+    fn place(&self, inner: &mut Inner, old: &Fact, mut next: Version) -> Result<Vec<Version>> {
+        if old.level == next.fact.level && old.scope == next.fact.scope {
+            if old.forgotten
+                && !next.fact.forgotten
+                && inner.facts(&next.fact.level, &next.fact.scope, false).len() >= MAX_FACTS
+            {
+                return Err(invalid(
+                    "that scope holds 200 facts; forget or merge some first",
+                ));
+            }
+            return Ok(vec![self.write(inner, next)?]);
+        }
+        if next.fact.level != "session" {
+            self.path(&next.fact)?;
+            if inner.facts(&next.fact.level, &next.fact.scope, false).len() >= MAX_FACTS {
+                return Err(invalid(
+                    "that scope holds 200 facts; forget or merge some first",
+                ));
+            }
+        }
+        let mut tomb = next.clone();
+        tomb.fact.level.clone_from(&old.level);
+        tomb.fact.scope.clone_from(&old.scope);
+        tomb.fact.forgotten = true;
+        let mut written = vec![self.write(inner, tomb)?];
+        if next.fact.level != "session" {
+            next.fact.updated = Some(inner.tick());
+            written.push(self.write(inner, next)?);
+        }
+        Ok(written)
+    }
+    fn path(&self, fact: &Fact) -> Result<PathBuf> {
+        match fact.level.as_str() {
+            "machine" => Ok(self.directory.join("machine.jsonl")),
+            "project" if !fact.scope.is_empty() => Ok(self.directory.join("projects").join(
+                format!("{}.jsonl", hex(&Sha256::digest(fact.scope.as_bytes())[..8])),
+            )),
+            _ => Err(invalid(
+                "the store holds machine and project facts, not session facts",
+            )),
+        }
+    }
+    fn write(&self, inner: &mut Inner, mut version: Version) -> Result<Version> {
+        if inner.failed {
+            return Err(invalid(
+                "memory persistence failed; reopen the store before writing again",
+            ));
+        }
+        version.seq = 0;
+        let mut bytes = serde_json::to_vec(&version)?;
+        bytes.push(b'\n');
+        if bytes.len() > MAX_LINE {
+            return Err(invalid("memory version exceeds 64 KiB"));
+        }
+        if let Err(error) = fs::append(&self.path(&version.fact)?, &bytes) {
+            inner.failed = true;
+            return Err(error);
+        }
+        Ok(inner.index(version))
+    }
+    pub fn project_versions(&self, key: &str) -> Result<Vec<Version>> {
+        Ok(self
+            .lock()?
+            .versions
+            .iter()
+            .filter(|version| version.fact.level == "project" && version.fact.scope == key)
+            .cloned()
+            .map(|mut version| {
+                version.seq = 0;
+                version
+            })
+            .collect())
+    }
+    pub fn merge(&self, versions: Vec<Version>) -> Result<usize> {
+        let mut inner = self.lock()?;
+        let mut merged = 0;
+        for mut version in versions {
+            if version.fact.level != "project"
+                || version.fact.scope.is_empty()
+                || !valid_id(&version.fact.id)
+                || version.fact.updated.is_none()
+                || check_text(&version.fact.text).is_err()
+                || normalize_tags(&version.fact.tags).is_err()
+                || version.reason.chars().count() > 300
+                || secret(&version.reason).is_some()
+                || inner.known.contains(&version_key(&version))
+            {
+                continue;
+            }
+            version.seq = 0;
+            self.write(&mut inner, version)?;
+            merged += 1;
+        }
+        Ok(merged)
+    }
+    pub fn digests(&self) -> Result<BTreeMap<String, Digest>> {
+        let inner = self.lock()?;
+        let mut digests: BTreeMap<String, (usize, [u8; 16])> = BTreeMap::new();
+        for version in &inner.versions {
+            if version.fact.level == "project" {
+                let digest = digests.entry(version.fact.scope.clone()).or_default();
+                let hash = Sha256::digest(version_key(version));
+                for (sum, byte) in digest.1.iter_mut().zip(hash) {
+                    *sum ^= byte;
+                }
+                digest.0 += 1;
+            }
+        }
+        Ok(digests
+            .into_iter()
+            .map(|(key, (count, sum))| {
+                (
+                    key,
+                    Digest {
+                        count,
+                        sum: hex(&sum),
+                    },
+                )
+            })
+            .collect())
+    }
+    pub fn steward(&self, key: &str) -> Result<String> {
+        Ok(self
+            .lock()?
+            .versions
+            .iter()
+            .filter(|version| {
+                version.fact.level == "project"
+                    && version.fact.scope == key
+                    && !version.by.machine.is_empty()
+            })
+            .map(|version| version.by.machine.clone())
+            .min()
+            .unwrap_or_default())
+    }
+    pub fn tidied(&self, ids: &[String]) -> Result<BTreeMap<String, Tidy>> {
+        let inner = self.lock()?;
+        let mut output = BTreeMap::new();
+        for id in ids {
+            if let Some(index) = inner.latest.get(id) {
+                let version = &inner.versions[*index];
+                if !version.by.routine.is_empty() && !version.fact.forgotten {
+                    output.insert(
+                        id.clone(),
+                        Tidy {
+                            reason: if version.reason.is_empty() {
+                                version.change.clone()
+                            } else {
+                                version.reason.clone()
+                            },
+                            merged: Vec::new(),
+                        },
+                    );
+                }
+            }
+        }
+        for index in inner.latest.values() {
+            let version = &inner.versions[*index];
+            if version.fact.forgotten
+                && !version.by.routine.is_empty()
+                && let Some(target) = version.reason.strip_prefix("merged into ")
+                && let Some(tidy) = output.get_mut(target)
+            {
+                tidy.merged.push(version.fact.id.clone());
+            }
+        }
+        Ok(output)
+    }
+    pub fn replaced(&self, ids: &[String]) -> Result<BTreeMap<String, String>> {
+        let inner = self.lock()?;
+        let mut output = BTreeMap::new();
+        for id in ids {
+            if let Some(index) = inner.latest.get(id) {
+                let version = &inner.versions[*index];
+                if version.fact.forgotten
+                    && !version.by.routine.is_empty()
+                    && let Some(target) = version.reason.strip_prefix("merged into ")
+                {
+                    output.insert(id.clone(), target.into());
+                }
+            }
+        }
+        Ok(output)
+    }
+}
+
+impl Inner {
+    fn tick(&mut self) -> Time {
+        let now = Utc::now().fixed_offset();
+        let time = self.clock.map_or(now, |clock| after(clock, now));
+        self.clock = Some(time);
+        time
+    }
+    fn index(&mut self, mut version: Version) -> Version {
+        version.seq = self.versions.len() as u64 + 1;
+        self.known.insert(version_key(&version));
+        if self
+            .latest
+            .get(&version.fact.id)
+            .is_none_or(|index| newer(&version, &self.versions[*index]))
+        {
+            self.latest
+                .insert(version.fact.id.clone(), self.versions.len());
+        }
+        if version.fact.updated > self.clock {
+            self.clock = version.fact.updated;
+        }
+        self.versions.push(version.clone());
+        self.watchers
+            .retain(|sender| match sender.try_send(version.clone()) {
+                Ok(()) => true,
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
+            });
+        version
+    }
+    fn facts(&self, level: &str, scope: &str, all: bool) -> Vec<Fact> {
+        let mut facts = self
+            .latest
+            .values()
+            .map(|index| &self.versions[*index].fact)
+            .filter(|fact| {
+                fact.level == level
+                    && (level == "machine" || fact.scope == scope)
+                    && (all || !fact.forgotten)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        facts.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.updated.cmp(&a.updated))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        facts
+    }
+    fn current(&self, id: &str) -> Result<Fact> {
+        let version = self
+            .latest
+            .get(id)
+            .map(|index| &self.versions[*index])
+            .ok_or_else(|| Error::NotFound("no such fact".into()))?;
+        if version.fact.forgotten && version.change == "move" {
+            return Err(invalid("the fact moved to a session; change it there"));
+        }
+        Ok(version.fact.clone())
+    }
+}
+fn newer(a: &Version, b: &Version) -> bool {
+    a.fact
+        .updated
+        .cmp(&b.fact.updated)
+        .then_with(|| a.by.machine.cmp(&b.by.machine))
+        .then_with(|| a.change.cmp(&b.change))
+        .is_gt()
+}
+fn version_key(version: &Version) -> String {
+    let time = version.fact.updated.map_or_else(String::new, |time| {
+        let text = time
+            .with_timezone(&Utc)
+            .format("%Y-%m-%dT%H:%M:%S%.9f")
+            .to_string();
+        format!("{}Z", text.trim_end_matches('0').trim_end_matches('.'))
+    });
+    format!(
+        "{}|{}|{}|{}",
+        version.fact.id, time, version.by.machine, version.change
+    )
+}
+fn reject_similar(facts: &[Fact], text: &str, skip: &str) -> Result<()> {
+    if let Some(fact) = facts
+        .iter()
+        .find(|fact| fact.id != skip && !fact.forgotten && similar(&fact.text, text))
+    {
+        return Err(Error::Conflict(format!(
+            "a similar {} fact exists, {}: {:?}; update it instead, or reword this one if it says something different",
+            fact.level, fact.id, fact.text
+        )));
+    }
+    Ok(())
+}
+fn read_lines(path: &Path) -> Result<Vec<Vec<u8>>> {
+    let mut file = match fs::open_file(path, true, false) {
+        Ok(file) => file,
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
+    };
+    let mut lines = Vec::new();
+    let mut buffer = [0; 8192];
+    let mut pending = Vec::new();
+    let mut offset = 0u64;
+    let mut boundary = 0;
+    let mut oversized = false;
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        for byte in &buffer[..count] {
+            offset += 1;
+            if *byte == b'\n' {
+                boundary = offset;
+                if !oversized {
+                    lines.push(std::mem::take(&mut pending));
+                }
+                pending.clear();
+                oversized = false;
+            } else if !oversized {
+                pending.push(*byte);
+                if pending.len() > MAX_LINE {
+                    pending.clear();
+                    oversized = true;
+                }
+            }
+        }
+    }
+    if offset > boundary {
+        file.set_len(boundary)?;
+        file.seek(SeekFrom::Start(boundary))?;
+        file.sync_all()?;
+    }
+    Ok(lines)
+}

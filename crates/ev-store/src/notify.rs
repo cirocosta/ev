@@ -1,0 +1,729 @@
+//! Durable notification slots, dismissal suppression and bounded subscriptions.
+//! Session descriptions are supplied by the runtime; this module owns no sessions.
+use crate::{Error, Result, fs, invalid};
+use chrono::{Duration, Utc};
+use ev_protocol::Time;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{
+        Mutex, MutexGuard,
+        mpsc::{self, Receiver, SyncSender},
+    },
+};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Target {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub machine: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cwd: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub repo: String,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Action {
+    pub id: String,
+    pub label: String,
+    pub effect: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub primary: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub approval: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub question: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub option: usize,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes references to skip predicates.
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+impl Action {
+    pub fn done(&self) -> String {
+        match self.effect.as_str() {
+            "approve" => "Approved".into(),
+            "deny" => "Denied".into(),
+            "answer" => format!("Answered {}", self.label),
+            "steer" => "Continued".into(),
+            "retry" => "Retried".into(),
+            "resume_goal" => "Resumed".into(),
+            "clear_goal" => "Cleared".into(),
+            _ => String::new(),
+        }
+    }
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notification {
+    pub id: String,
+    pub kind: String,
+    pub level: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    pub target: Target,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<Action>,
+    pub state: String,
+    pub created: Option<Time>,
+    pub updated: Option<Time>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub read: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub done: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jev: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<String>,
+    pub version: u64,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct List {
+    pub version: u64,
+    pub notifications: Vec<Notification>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Frame {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub version: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notifications: Vec<Notification>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification: Option<Notification>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Saved {
+    version: u64,
+    notifications: Vec<Notification>,
+    dismissed: BTreeMap<String, String>,
+}
+struct Inner {
+    file: Saved,
+    subscribers: Vec<SyncSender<Frame>>,
+}
+pub struct Center {
+    path: PathBuf,
+    inner: Mutex<Inner>,
+}
+pub struct Subscription {
+    pub snapshot: List,
+    pub receiver: Receiver<Frame>,
+}
+impl Center {
+    pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
+        let path = path.into();
+        let file = match fs::read(&path, 4 << 20) {
+            Ok(bytes) => serde_json::from_slice::<Saved>(&bytes).unwrap_or_default(),
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                Saved::default()
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(Self {
+            path,
+            inner: Mutex::new(Inner {
+                file,
+                subscribers: Vec::new(),
+            }),
+        })
+    }
+    fn lock(&self) -> Result<MutexGuard<'_, Inner>> {
+        self.inner
+            .lock()
+            .map_err(|_| invalid("notification owner failed"))
+    }
+    pub fn list(&self) -> Result<List> {
+        Ok(list(&self.lock()?.file))
+    }
+    pub fn get(&self, id: &str) -> Result<Option<Notification>> {
+        Ok(self
+            .lock()?
+            .file
+            .notifications
+            .iter()
+            .find(|notification| notification.id == id)
+            .cloned())
+    }
+    pub fn subscribe(&self) -> Result<Subscription> {
+        let mut inner = self.lock()?;
+        let (sender, receiver) = mpsc::sync_channel(256);
+        let snapshot = list(&inner.file);
+        inner.subscribers.push(sender);
+        Ok(Subscription { snapshot, receiver })
+    }
+    pub fn set(&self, slot: &str, next: Option<Notification>) -> Result<()> {
+        let mut inner = self.lock()?;
+        let mut saved = inner.file.clone();
+        let frame = set(&mut saved, slot, next, Utc::now().fixed_offset());
+        if let Some(frame) = frame {
+            self.commit(&mut inner, saved, vec![frame])?;
+        }
+        Ok(())
+    }
+    pub fn mark_read(&self, ids: &[String], all: bool) -> Result<()> {
+        let mut inner = self.lock()?;
+        let mut saved = inner.file.clone();
+        let mut frames = Vec::new();
+        for notification in &mut saved.notifications {
+            if !notification.read && (all || ids.contains(&notification.id)) {
+                notification.read = true;
+                saved.version += 1;
+                notification.version = saved.version;
+                frames.push(upsert(notification.clone(), saved.version));
+            }
+        }
+        if !frames.is_empty() {
+            self.commit(&mut inner, saved, frames)?;
+        }
+        Ok(())
+    }
+    pub fn dismiss(&self, id: &str) -> Result<()> {
+        let mut inner = self.lock()?;
+        let mut saved = inner.file.clone();
+        let notification = saved
+            .notifications
+            .iter()
+            .find(|notification| notification.id == id)
+            .cloned()
+            .ok_or_else(|| {
+                Error::NotFound(
+                    "no such notification; it may have been answered or dismissed".into(),
+                )
+            })?;
+        saved.dismissed.insert(id.into(), notification.state);
+        let frame =
+            set(&mut saved, id, None, Utc::now().fixed_offset()).expect("notification existed");
+        self.commit(&mut inner, saved, vec![frame])
+    }
+    pub fn resolve(&self, id: &str, done: &str) -> Result<()> {
+        let mut inner = self.lock()?;
+        let mut saved = inner.file.clone();
+        let Some(notification) = saved
+            .notifications
+            .iter_mut()
+            .find(|notification| notification.id == id)
+        else {
+            return Ok(());
+        };
+        notification.read = true;
+        notification.done = done.into();
+        notification.actions.clear();
+        saved.version += 1;
+        notification.version = saved.version;
+        let frame = upsert(notification.clone(), saved.version);
+        self.commit(&mut inner, saved, vec![frame])
+    }
+    fn commit(&self, inner: &mut Inner, mut saved: Saved, frames: Vec<Frame>) -> Result<()> {
+        let cutoff = Utc::now().fixed_offset() - Duration::days(14);
+        saved
+            .notifications
+            .sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
+        saved.notifications.retain(|notification| {
+            notification
+                .updated
+                .is_some_and(|updated| updated >= cutoff)
+        });
+        saved.notifications.truncate(200);
+        if saved.dismissed.len() > 500 {
+            saved.dismissed.retain(|id, _| {
+                saved
+                    .notifications
+                    .iter()
+                    .any(|notification| notification.id == *id)
+            });
+        }
+        let bytes = serde_json::to_vec(&saved)?;
+        if bytes.len() > 4 << 20 {
+            return Err(invalid("notifications exceed 4 MiB"));
+        }
+        if let Some(parent) = self.path.parent() {
+            fs::private_dir(parent)?;
+        }
+        fs::replace(&self.path, &bytes)?;
+        inner.file = saved;
+        for frame in frames {
+            inner
+                .subscribers
+                .retain(|sender| sender.try_send(frame.clone()).is_ok());
+        }
+        Ok(())
+    }
+    pub fn refresh_session(&self, session: &Value, verdict: Option<&Value>) -> Result<()> {
+        let id = text(session, "id");
+        if id.is_empty() {
+            return Err(invalid("session notification needs an id"));
+        }
+        let slot = format!("session/{id}");
+        let previous = self.get(&slot)?;
+        let next = from_session(session, verdict, previous.as_ref());
+        self.set(&slot, next)
+    }
+    pub fn proposals(&self, count: usize, newest: &str, words: &str, target: Target) -> Result<()> {
+        if count == 0 {
+            return self.set("memory/proposals", None);
+        }
+        self.set(
+            "memory/proposals",
+            Some(Notification {
+                kind: "memory".into(),
+                level: "normal".into(),
+                title: if count == 1 {
+                    "1 memory proposal".into()
+                } else {
+                    format!("{count} memory proposals")
+                },
+                detail: format!(
+                    "Consolidation suggests facts to forget or promote: {}",
+                    line(words, 160)
+                ),
+                target,
+                state: format!("proposal:{newest}"),
+                actions: vec![Action {
+                    id: "open".into(),
+                    label: "Open".into(),
+                    effect: "open".into(),
+                    primary: true,
+                    ..Action::default()
+                }],
+                ..Notification::default()
+            }),
+        )
+    }
+}
+fn list(saved: &Saved) -> List {
+    let mut notifications = saved.notifications.clone();
+    notifications.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
+    List {
+        version: saved.version,
+        notifications,
+    }
+}
+fn upsert(notification: Notification, version: u64) -> Frame {
+    Frame {
+        kind: "upsert".into(),
+        version,
+        notification: Some(notification),
+        notifications: Vec::new(),
+        id: String::new(),
+    }
+}
+fn set(saved: &mut Saved, slot: &str, mut next: Option<Notification>, now: Time) -> Option<Frame> {
+    if next
+        .as_ref()
+        .is_some_and(|notification| saved.dismissed.get(slot) == Some(&notification.state))
+    {
+        next = None;
+    }
+    let previous = saved
+        .notifications
+        .iter()
+        .find(|notification| notification.id == slot)
+        .cloned();
+    let Some(mut next) = next else {
+        previous.as_ref()?;
+        saved
+            .notifications
+            .retain(|notification| notification.id != slot);
+        saved.version += 1;
+        return Some(Frame {
+            kind: "remove".into(),
+            version: saved.version,
+            id: slot.into(),
+            notification: None,
+            notifications: Vec::new(),
+        });
+    };
+    next.id = slot.into();
+    match previous {
+        None => {
+            next.created = Some(now);
+            next.updated = Some(now);
+            saved.dismissed.remove(slot);
+        }
+        Some(previous) if next.state != previous.state => {
+            next.created = previous.created;
+            next.updated = Some(now);
+            next.read = false;
+            next.done.clear();
+            saved.dismissed.remove(slot);
+        }
+        Some(previous) => {
+            next.created = previous.created;
+            next.updated = previous.updated;
+            next.read = previous.read;
+            if next.done.is_empty() {
+                next.done.clone_from(&previous.done);
+            }
+            next.version = previous.version;
+            if next == previous {
+                return None;
+            }
+        }
+    }
+    saved.version += 1;
+    next.version = saved.version;
+    saved
+        .notifications
+        .retain(|notification| notification.id != slot);
+    saved.notifications.push(next.clone());
+    Some(upsert(next, saved.version))
+}
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+fn line(value: &str, limit: usize) -> String {
+    let value = value
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if value.len() <= limit {
+        value
+    } else {
+        let mut end = limit;
+        while !value.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}...", value[..end].trim())
+    }
+}
+fn title(session: &Value) -> String {
+    for candidate in [
+        session.pointer("/routine/name").and_then(Value::as_str),
+        session.pointer("/label/title").and_then(Value::as_str),
+        session.get("title").and_then(Value::as_str),
+    ] {
+        if let Some(candidate) = candidate.filter(|text| !text.is_empty()) {
+            return line(candidate, 80);
+        }
+    }
+    line(text(session, "id"), 12)
+}
+fn settled(previous: Option<&Notification>) -> Option<Notification> {
+    let mut previous = previous?.clone();
+    if ["approval", "question"].contains(&previous.kind.as_str()) {
+        return None;
+    }
+    previous.actions.clear();
+    Some(previous)
+}
+
+/// Derive a notification without taking a session owner lock. The supplied
+/// description and verdict are snapshots, not another durable session state.
+pub fn from_session(
+    session: &Value,
+    verdict: Option<&Value>,
+    previous: Option<&Notification>,
+) -> Option<Notification> {
+    let status = text(session, "status");
+    if status == "closed" {
+        return None;
+    }
+    let target = Target {
+        session: text(session, "id").into(),
+        cwd: text(session, "cwd").into(),
+        repo: text(session, "repo").into(),
+        ..Target::default()
+    };
+    let mut notification = Notification {
+        target,
+        ..Notification::default()
+    };
+    if let Some(approval) = session.get("approval").filter(|value| !value.is_null()) {
+        return Some(approval_notification(notification, session, approval));
+    }
+    if let Some(question) = session.get("question").filter(|value| !value.is_null()) {
+        return Some(question_notification(notification, session, question));
+    }
+    if status != "running"
+        && let Some(goal) = session
+            .get("goal")
+            .filter(|value| !value.is_null() && text(value, "status") != "cleared")
+    {
+        return goal_notification(notification, goal, previous);
+    }
+    let Some(ended) = session.get("ended").filter(|value| !value.is_null()) else {
+        return settled(previous);
+    };
+    if status == "running" || session.get("parent").is_some_and(|value| !value.is_null()) {
+        return settled(previous);
+    }
+    let turn = text(ended, "turn");
+    notification.state = format!(
+        "ended:{}",
+        if turn.is_empty() {
+            text(ended, "time")
+        } else {
+            turn
+        }
+    );
+    notification.detail = title(session);
+    if let Some(previous) = previous.filter(|previous| previous.state == notification.state) {
+        let current = verdict.filter(|verdict| !turn.is_empty() && text(verdict, "turn") == turn);
+        if current.is_none_or(|current| {
+            previous
+                .jev
+                .as_ref()
+                .is_some_and(|old| old.get("time") == current.get("time"))
+        }) {
+            return Some(previous.clone());
+        }
+    }
+    match text(ended, "status") {
+        "error" => Some(failed_notification(notification, session, ended)),
+        "done" => finished_notification(notification, session, turn, verdict, previous),
+        _ => settled(previous),
+    }
+}
+
+fn approval_notification(
+    mut notification: Notification,
+    session: &Value,
+    approval: &Value,
+) -> Notification {
+    let id = text(approval, "id");
+    let effect = if text(approval, "hint").is_empty() {
+        text(approval, "effect")
+    } else {
+        text(approval, "hint")
+    };
+    notification.kind = "approval".into();
+    notification.level = "important".into();
+    notification.title = "Approval needed".into();
+    notification.detail = format!(
+        "{}: {} {}",
+        title(session),
+        text(approval, "tool"),
+        line(effect, 160)
+    );
+    notification.state = format!("approval:{id}");
+    notification.actions = vec![
+        Action {
+            id: "approve".into(),
+            label: "Approve".into(),
+            effect: "approve".into(),
+            approval: id.into(),
+            primary: true,
+            ..Action::default()
+        },
+        Action {
+            id: "deny".into(),
+            label: "Deny".into(),
+            effect: "deny".into(),
+            approval: id.into(),
+            ..Action::default()
+        },
+    ];
+    notification
+}
+
+fn question_notification(
+    mut notification: Notification,
+    session: &Value,
+    question: &Value,
+) -> Notification {
+    let id = text(question, "id");
+    notification.kind = "question".into();
+    notification.level = "important".into();
+    notification.title = "Question".into();
+    notification.state = format!("question:{id}");
+    notification.question = Some(question.clone());
+    notification.detail = title(session);
+    if let Some(questions) = question.get("questions").and_then(Value::as_array)
+        && let Some(first) = questions.first()
+    {
+        notification.detail = format!("{}: {}", title(session), line(text(first, "question"), 200));
+        if questions.len() == 1
+            && !first
+                .get("multiple")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        {
+            for (index, option) in first
+                .get("options")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                notification.actions.push(Action {
+                    id: format!("answer-{index}"),
+                    label: text(option, "title").into(),
+                    effect: "answer".into(),
+                    question: id.into(),
+                    option: index,
+                    primary: option
+                        .get("recommended")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    ..Action::default()
+                });
+            }
+        }
+    }
+    notification
+}
+
+fn goal_notification(
+    mut notification: Notification,
+    goal: &Value,
+    previous: Option<&Notification>,
+) -> Option<Notification> {
+    let status = text(goal, "status");
+    notification.kind = "goal".into();
+    notification.state = format!(
+        "goal:{}:{}:{}",
+        text(goal, "id"),
+        status,
+        goal.get("used").and_then(Value::as_u64).unwrap_or(0)
+    );
+    if status == "verified" {
+        notification.level = "normal".into();
+        notification.title = "Goal verified".into();
+        notification.detail = format!(
+            "{}: Jev verified it after {} turns",
+            line(text(goal, "objective"), 120),
+            goal.get("used").unwrap_or(&json!(0))
+        );
+        return Some(notification);
+    }
+    if status == "paused" {
+        notification.level = "important".into();
+        notification.title = "Goal paused".into();
+        notification.detail = format!(
+            "{}: {}",
+            line(text(goal, "objective"), 120),
+            text(goal, "reason")
+        );
+        notification.actions = vec![
+            Action {
+                id: "resume".into(),
+                label: "Resume".into(),
+                effect: "resume_goal".into(),
+                primary: true,
+                ..Action::default()
+            },
+            Action {
+                id: "clear".into(),
+                label: "Clear".into(),
+                effect: "clear_goal".into(),
+                ..Action::default()
+            },
+        ];
+        return Some(notification);
+    }
+    settled(previous)
+}
+
+fn failed_notification(
+    mut notification: Notification,
+    session: &Value,
+    ended: &Value,
+) -> Notification {
+    notification.kind = "failed".into();
+    notification.level = "important".into();
+    notification.title = if session.get("routine").is_some_and(|value| !value.is_null()) {
+        "Routine failed"
+    } else {
+        "Turn failed"
+    }
+    .into();
+    let reason = line(text(ended, "error"), 200);
+    notification.detail = format!("{}: {reason}", title(session));
+    notification.actions = vec![Action {
+        id: "retry".into(),
+        label: "Retry".into(),
+        effect: "retry".into(),
+        primary: true,
+        text: format!(
+            "The last turn failed: {}. Check what it left done, then try again.",
+            if reason.is_empty() {
+                "no error was recorded"
+            } else {
+                &reason
+            }
+        ),
+        ..Action::default()
+    }];
+    notification
+}
+
+fn finished_notification(
+    mut notification: Notification,
+    session: &Value,
+    turn: &str,
+    verdict: Option<&Value>,
+    previous: Option<&Notification>,
+) -> Option<Notification> {
+    let verdict = verdict.filter(|verdict| !turn.is_empty() && text(verdict, "turn") == turn);
+    if let Some(verdict) = verdict.filter(|verdict| text(verdict, "verdict") != "verified") {
+        notification.kind = "jev".into();
+        notification.level = "important".into();
+        notification.title = if text(verdict, "verdict") == "uncertain" {
+            "Jev: uncertain"
+        } else {
+            "Jev: not done"
+        }
+        .into();
+        notification.detail = format!("{}: {}", title(session), text(verdict, "reason"));
+        notification.state = format!("jev:{turn}");
+        notification.jev = Some(verdict.clone());
+        notification.actions = vec![
+            Action {
+                id: "continue".into(),
+                label: "Continue".into(),
+                effect: "steer".into(),
+                primary: true,
+                text: format!(
+                    "Jev reviewed the last turn: {}. Check the evidence and continue the unfinished work.",
+                    text(verdict, "reason")
+                ),
+                ..Action::default()
+            },
+            Action {
+                id: "dismiss".into(),
+                label: "Dismiss".into(),
+                effect: "dismiss".into(),
+                ..Action::default()
+            },
+        ];
+        return Some(notification);
+    }
+    let routine = session.get("routine").is_some_and(|value| !value.is_null());
+    let shown = previous.is_some_and(|previous| previous.state == notification.state);
+    if !routine && !shown && session.get("watchers").and_then(Value::as_u64).unwrap_or(0) > 0 {
+        return settled(previous);
+    }
+    notification.kind = if routine { "routine" } else { "finished" }.into();
+    notification.level = "normal".into();
+    notification.title = if routine {
+        "Routine finished"
+    } else {
+        "Finished"
+    }
+    .into();
+    notification.jev = verdict.cloned();
+    if verdict.is_some() {
+        notification.detail.push_str(": Jev verified the work");
+    }
+    Some(notification)
+}

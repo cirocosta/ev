@@ -1,0 +1,221 @@
+//! Private files, bounded reads and atomic replacement shared by host stores.
+
+use crate::{Result, invalid, random_id};
+use serde::{
+    Deserialize,
+    de::{self, MapAccess, SeqAccess, Visitor},
+};
+use serde_json::{Map, Value};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::{
+    fmt,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    path::Path,
+};
+
+pub fn private_dir(path: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700).create(path)?;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir()
+        || metadata.mode() & 0o077 != 0
+        || metadata.uid() != rustix::process::getuid().as_raw()
+    {
+        return Err(invalid(
+            "store directory must be an owned private directory (mode 0700)",
+        ));
+    }
+    Ok(())
+}
+
+pub fn open_file(path: &Path, write: bool, create: bool) -> Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(write)
+        .create(create)
+        .mode(0o600)
+        .custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+                .bits()
+                .cast_signed(),
+        )
+        .open(path)?;
+    check_file(&file)?;
+    Ok(file)
+}
+
+pub fn check_file(file: &File) -> Result<()> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.nlink() != 1
+        || metadata.mode() & 0o022 != 0
+        || metadata.uid() != rustix::process::getuid().as_raw()
+    {
+        return Err(invalid(
+            "store and lock must be ordinary single-link files owned by this user, not writable by others",
+        ));
+    }
+    Ok(())
+}
+
+pub fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
+    let file = open_file(path, false, false)?;
+    let mut bytes = Vec::new();
+    file.take(max + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(invalid("stored file exceeds its size limit"));
+    }
+    Ok(bytes)
+}
+
+pub fn sync(path: &Path) -> Result<()> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+                .bits()
+                .cast_signed(),
+        )
+        .open(path)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// The parent directory must already exist. A failed publication leaves the old
+/// file intact; a successful rename followed by fsync failure remains an error.
+pub fn replace(path: &Path, data: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("store file needs a parent directory"))?;
+    let temporary = parent.join(format!(".ev-store-{}", random_id(12)?));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        match open_file(path, false, false) {
+            Ok(_) => (),
+            Err(crate::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+        fs::rename(&temporary, path)?;
+        sync(parent)
+    })();
+    let _ = fs::remove_file(&temporary);
+    result
+}
+
+pub fn append(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = open_file(path, true, true)?;
+    let boundary = file.seek(SeekFrom::End(0))?;
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        // roll back uncertain bytes before another append can be admitted.
+        file.set_len(boundary)?;
+        file.sync_all()?;
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// Reject duplicate keys recursively instead of silently accepting the last one.
+pub fn unique_json(bytes: &[u8]) -> Result<Value> {
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let value = Unique::deserialize(&mut deserializer)?.0;
+    deserializer.end()?;
+    Ok(value)
+}
+
+struct Unique(Value);
+impl<'de> Deserialize<'de> for Unique {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct UniqueVisitor;
+        impl<'de> Visitor<'de> for UniqueVisitor {
+            type Value = Unique;
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a JSON value without duplicate keys")
+            }
+            fn visit_bool<E: de::Error>(self, value: bool) -> std::result::Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_i64<E: de::Error>(self, value: i64) -> std::result::Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_u64<E: de::Error>(self, value: u64) -> std::result::Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_f64<E: de::Error>(self, value: f64) -> std::result::Result<Unique, E> {
+                serde_json::Number::from_f64(value)
+                    .map(|n| Unique(Value::Number(n)))
+                    .ok_or_else(|| E::custom("non-finite number"))
+            }
+            fn visit_str<E: de::Error>(self, value: &str) -> std::result::Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_string<E: de::Error>(self, value: String) -> std::result::Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_unit<E: de::Error>(self) -> std::result::Result<Unique, E> {
+                Ok(Unique(Value::Null))
+            }
+            fn visit_none<E: de::Error>(self) -> std::result::Result<Unique, E> {
+                Ok(Unique(Value::Null))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut sequence: A,
+            ) -> std::result::Result<Unique, A::Error> {
+                let mut values = Vec::new();
+                while let Some(value) = sequence.next_element::<Unique>()? {
+                    values.push(value.0);
+                }
+                Ok(Unique(Value::Array(values)))
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Unique, A::Error> {
+                let mut values = Map::new();
+                while let Some((key, value)) = map.next_entry::<String, Unique>()? {
+                    if values.insert(key, value.0).is_some() {
+                        return Err(de::Error::custom("duplicate JSON key"));
+                    }
+                }
+                Ok(Unique(Value::Object(values)))
+            }
+        }
+        deserializer.deserialize_any(UniqueVisitor)
+    }
+}
+
+/// Restrict an independently created Git administration file before replacing it.
+/// A private staging directory does not make symlinks or shared inodes acceptable.
+pub(crate) fn privatize(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+                .bits()
+                .cast_signed(),
+        )
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.nlink() != 1
+        || metadata.uid() != rustix::process::getuid().as_raw()
+    {
+        return Err(invalid(
+            "Git administration is not an independently owned regular file",
+        ));
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}

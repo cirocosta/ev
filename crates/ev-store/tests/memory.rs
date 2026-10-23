@@ -1,0 +1,311 @@
+use ev_store::{
+    Error,
+    memory::{self, Draft, Edit, FactSource, Pool, Store},
+};
+use std::{collections::BTreeMap, fs::OpenOptions, io::Write};
+
+fn draft(level: &str, text: &str) -> Draft {
+    Draft {
+        level: level.into(),
+        scope: if level == "project" {
+            "github.com/cirocosta/ev".into()
+        } else {
+            String::new()
+        },
+        text: text.into(),
+        ..Draft::default()
+    }
+}
+#[test]
+fn versions_survive_moves_tombstones_and_restart() {
+    let directory = private_temp().unwrap();
+    let id;
+    {
+        let store = Store::open(directory.path(), "alpha").unwrap();
+        let version = store
+            .add(
+                draft("machine", "Build artifacts belong in the scratch directory"),
+                FactSource::default(),
+                false,
+            )
+            .unwrap();
+        id = version.fact.id.clone();
+        let moved = store
+            .change(
+                &id,
+                Edit {
+                    level: "project".into(),
+                    scope: "github.com/cirocosta/ev".into(),
+                    ..Edit::default()
+                },
+                FactSource::default(),
+            )
+            .unwrap();
+        assert_eq!(moved.len(), 2);
+        assert!(moved[0].fact.forgotten);
+        assert_eq!(
+            store.facts("machine", "", true).unwrap(),
+            [] as [ev_store::memory::Fact; 0]
+        );
+        assert_eq!(
+            store
+                .facts("project", "github.com/cirocosta/ev", false)
+                .unwrap()
+                .len(),
+            1
+        );
+        store
+            .change(
+                &id,
+                Edit {
+                    forgotten: Some(true),
+                    ..Edit::default()
+                },
+                FactSource::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .facts("project", "github.com/cirocosta/ev", false)
+                .unwrap(),
+            [] as [ev_store::memory::Fact; 0]
+        );
+    }
+    let store = Store::open(directory.path(), "alpha").unwrap();
+    assert_eq!(store.history(&id).unwrap().len(), 4);
+    assert!(store.get(&id).unwrap().unwrap().forgotten);
+    store
+        .change(
+            &id,
+            Edit {
+                forgotten: Some(false),
+                ..Edit::default()
+            },
+            FactSource::default(),
+        )
+        .unwrap();
+    assert!(!store.get(&id).unwrap().unwrap().forgotten);
+}
+#[test]
+fn restart_removes_torn_tail_before_next_append() {
+    let directory = private_temp().unwrap();
+    {
+        let store = Store::open(directory.path(), "alpha").unwrap();
+        store
+            .add(
+                draft("machine", "Keep benchmark data on persistent storage"),
+                FactSource::default(),
+                false,
+            )
+            .unwrap();
+    }
+    OpenOptions::new()
+        .append(true)
+        .open(directory.path().join("machine.jsonl"))
+        .unwrap()
+        .write_all(b"{\"id\":\"torn")
+        .unwrap();
+    {
+        let store = Store::open(directory.path(), "alpha").unwrap();
+        assert_eq!(store.seq().unwrap(), 1);
+        store
+            .add(
+                draft(
+                    "machine",
+                    "Rust toolchain version is selected by the manifest",
+                ),
+                FactSource::default(),
+                false,
+            )
+            .unwrap();
+    }
+    let store = Store::open(directory.path(), "alpha").unwrap();
+    assert_eq!(store.seq().unwrap(), 2);
+}
+#[test]
+fn peer_merge_is_idempotent_and_converges_with_ties() {
+    let a = private_temp().unwrap();
+    let b = private_temp().unwrap();
+    let alpha = Store::open(a.path(), "alpha").unwrap();
+    let beta = Store::open(b.path(), "beta").unwrap();
+    let original = alpha
+        .add(
+            draft(
+                "project",
+                "Provider calls must preserve opaque replay items",
+            ),
+            FactSource::default(),
+            false,
+        )
+        .unwrap();
+    let versions = alpha.project_versions("github.com/cirocosta/ev").unwrap();
+    assert_eq!(beta.merge(versions.clone()).unwrap(), 1);
+    assert_eq!(beta.merge(versions).unwrap(), 0);
+    let mut other = original.clone();
+    other.by.machine = "zeta".into();
+    other.fact.text = "Provider history must preserve message phase and replay".into();
+    alpha.merge(vec![other.clone()]).unwrap();
+    beta.merge(vec![other]).unwrap();
+    assert_eq!(
+        alpha.get(&original.fact.id).unwrap(),
+        beta.get(&original.fact.id).unwrap()
+    );
+    assert_eq!(alpha.digests().unwrap(), beta.digests().unwrap());
+    assert_eq!(alpha.steward("github.com/cirocosta/ev").unwrap(), "alpha");
+}
+#[test]
+fn secrets_and_near_duplicates_are_rejected() {
+    let directory = private_temp().unwrap();
+    let store = Store::open(directory.path(), "alpha").unwrap();
+    assert!(
+        store
+            .add(
+                draft("machine", "password=hunter2"),
+                FactSource::default(),
+                false
+            )
+            .is_err()
+    );
+    let text = "Run journal benchmarks on persistent storage";
+    store
+        .add(draft("machine", text), FactSource::default(), false)
+        .unwrap();
+    assert!(matches!(
+        store.add(
+            draft("machine", "Journal benchmarks run on persistent storage"),
+            FactSource::default(),
+            false
+        ),
+        Err(Error::Conflict(_))
+    ));
+    assert!(memory::secret("api_key=${API_KEY}").is_none());
+}
+#[test]
+fn moved_session_facts_cannot_be_changed_by_broad_store() {
+    let directory = private_temp().unwrap();
+    let store = Store::open(directory.path(), "alpha").unwrap();
+    let fact = store
+        .add(
+            draft("machine", "The temporary command needs a serial poll"),
+            FactSource::default(),
+            false,
+        )
+        .unwrap()
+        .fact;
+    let moved = store
+        .change(
+            &fact.id,
+            Edit {
+                level: "session".into(),
+                scope: "a".repeat(32),
+                ..Edit::default()
+            },
+            FactSource::default(),
+        )
+        .unwrap();
+    assert_eq!(moved.len(), 1);
+    assert!(moved[0].fact.forgotten);
+    assert!(
+        store
+            .change(&fact.id, Edit::default(), FactSource::default())
+            .is_err()
+    );
+}
+#[test]
+fn watcher_replay_registration_has_no_gap_and_drops_slow_watchers() {
+    let directory = private_temp().unwrap();
+    let store = Store::open(directory.path(), "alpha").unwrap();
+    let fact = store
+        .add(
+            draft("machine", "File operations need the session directory"),
+            FactSource::default(),
+            false,
+        )
+        .unwrap()
+        .fact;
+    let watcher = store.watch(0).unwrap();
+    assert_eq!(watcher.replay.len(), 1);
+    for index in 0..257 {
+        store
+            .change(
+                &fact.id,
+                Edit {
+                    reason: format!("revision {index}"),
+                    ..Edit::default()
+                },
+                FactSource::default(),
+            )
+            .unwrap();
+    }
+    let received = watcher.receiver.into_iter().collect::<Vec<_>>();
+    assert_eq!(received.len(), 256);
+    assert_eq!(received[0].seq, 2);
+    assert_eq!(store.watch(257).unwrap().replay.len(), 1);
+}
+#[test]
+fn recall_includes_changed_and_forgotten_facts_beyond_budget() {
+    let directory = private_temp().unwrap();
+    let store = Store::open(directory.path(), "alpha").unwrap();
+    let a = store
+        .add(
+            draft("machine", "Original benchmark directory is temporary"),
+            FactSource::default(),
+            false,
+        )
+        .unwrap()
+        .fact;
+    let b = store
+        .add(
+            draft("machine", "Provider replay is scoped to model identity"),
+            FactSource::default(),
+            false,
+        )
+        .unwrap()
+        .fact;
+    let seen = BTreeMap::from([(a.id.clone(), a.clone()), (b.id.clone(), b.clone())]);
+    store
+        .change(
+            &a.id,
+            Edit {
+                text: Some("Benchmark directory must use persistent storage".into()),
+                ..Edit::default()
+            },
+            FactSource::default(),
+        )
+        .unwrap();
+    store
+        .change(
+            &b.id,
+            Edit {
+                forgotten: Some(true),
+                ..Edit::default()
+            },
+            FactSource::default(),
+        )
+        .unwrap();
+    let pool = Pool {
+        facts: store.facts("machine", "", false).unwrap(),
+        ..Pool::default()
+    };
+    let recalled = memory::recall(&pool, &seen, "unrelated query", 0, false);
+    assert_eq!(recalled.facts.len(), 1);
+    assert_eq!(recalled.facts[0].id, a.id);
+    assert_eq!(recalled.forgotten, vec![b.id]);
+}
+#[test]
+fn writer_lock_and_symlinked_log_are_rejected() {
+    use std::os::unix::fs::symlink;
+    let directory = private_temp().unwrap();
+    let store = Store::open(directory.path(), "alpha").unwrap();
+    assert!(Store::open(directory.path(), "beta").is_err());
+    drop(store);
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    symlink(outside.path(), directory.path().join("machine.jsonl")).unwrap();
+    assert!(Store::open(directory.path(), "alpha").is_err());
+}
+fn private_temp() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+}
