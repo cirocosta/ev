@@ -20,6 +20,7 @@ pub(super) struct Protocol<'a> {
     pub approved: HashMap<String, ToolCall>,
     pub streamed: HashMap<(String, u64), String>,
     pub message_id: String,
+    pub blocks: HashMap<String, u64>,
 }
 impl Protocol<'_> {
     pub fn consume(&mut self, frame: &Value) -> Result<Option<Usage>, Error> {
@@ -45,7 +46,7 @@ impl Protocol<'_> {
         if frame["uuid"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .is_some_and(|id| !self.seen.insert(id.into()))
+            .is_some_and(|id| !self.seen.insert(format!("frame:{id}")))
         {
             return Ok(None);
         }
@@ -64,7 +65,7 @@ impl Protocol<'_> {
             }
             "control_request" => self.control(frame)?,
             "stream_event" => self.stream(&frame["event"]),
-            "assistant" | "user" => self.message(&frame["message"])?,
+            "assistant" | "user" => self.message(kind, &frame["message"])?,
             "result" => return result(frame).map(Some),
             _ => {}
         }
@@ -73,7 +74,14 @@ impl Protocol<'_> {
     fn control(&mut self, frame: &Value) -> Result<(), Error> {
         let id = frame["request_id"].as_str().unwrap_or_default();
         let request = &frame["request"];
-        let response = if request["subtype"] == "hook_callback" {
+        let nested = frame["parent_tool_use_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty());
+        let response = if request["subtype"] == "hook_callback" && nested {
+            json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"nested native agents cannot receive ev authorization"}})
+        } else if nested {
+            json!({"behavior":"deny","message":"nested native agents cannot receive ev authorization"})
+        } else if request["subtype"] == "hook_callback" {
             self.hook(id, request)?
         } else {
             let call = ToolCall {
@@ -109,7 +117,8 @@ impl Protocol<'_> {
             && call.arguments.is_object();
         let flag = Arc::new(AtomicBool::new(
             self.signals.canceled.lock().unwrap().contains(id)
-                || self.cancel.load(Ordering::Acquire),
+                || self.cancel.load(Ordering::Acquire)
+                || self.signals.read_closed.load(Ordering::Acquire),
         ));
         self.signals
             .pending
@@ -139,6 +148,9 @@ impl Protocol<'_> {
         if event["type"] == "message_start" {
             self.message_id = event["message"]["id"].as_str().unwrap_or_default().into();
         }
+        if event["content_block"]["type"] == "thinking" {
+            self.host.progress(Progress::Thinking);
+        }
         if event["type"] != "content_block_delta" {
             return;
         }
@@ -157,19 +169,31 @@ impl Protocol<'_> {
             self.host.progress(Progress::Thinking);
         }
     }
-    fn message(&mut self, message: &Value) -> Result<(), Error> {
+    fn message(&mut self, kind: &str, message: &Value) -> Result<(), Error> {
         let id = message["id"].as_str().unwrap_or_default();
         if let Some(content) = message["content"].as_array() {
-            for (index, block) in content.iter().enumerate() {
-                self.block(id, index as u64, block)?;
+            for block in content {
+                let next = self.blocks.entry(id.into()).or_default();
+                let index = *next;
+                *next += 1;
+                self.block(kind, id, index, block)?;
             }
         }
         Ok(())
     }
-    fn block(&mut self, message_id: &str, index: u64, block: &Value) -> Result<(), Error> {
-        match block["type"].as_str() {
-            Some("text") => {
+    fn block(
+        &mut self,
+        kind: &str,
+        message_id: &str,
+        index: u64,
+        block: &Value,
+    ) -> Result<(), Error> {
+        match (kind, block["type"].as_str()) {
+            ("assistant", Some("text")) => {
                 let text = block["text"].as_str().unwrap_or_default();
+                if text.is_empty() {
+                    return Ok(());
+                }
                 let previous = self
                     .streamed
                     .remove(&(message_id.into(), index))
@@ -187,17 +211,21 @@ impl Protocol<'_> {
                     false,
                 )?;
             }
-            Some("tool_use") => {
+            ("assistant", Some("tool_use")) => {
                 let call = ToolCall {
                     id: block["id"].as_str().unwrap_or_default().into(),
                     name: block["name"].as_str().unwrap_or_default().into(),
                     arguments: block["input"].clone(),
                 };
+                if self.seen.contains(&format!("call:{}", call.id)) {
+                    return Ok(());
+                }
                 if self.approved.get(&call.id) != Some(&call) {
                     return Err(Error::Protocol(
                         "Claude used a tool without matching ev approval".into(),
                     ));
                 }
+                self.seen.insert(format!("call:{}", call.id));
                 self.host.activity(&call.name);
                 self.host.record(
                     Message {
@@ -208,8 +236,11 @@ impl Protocol<'_> {
                     false,
                 )?;
             }
-            Some("tool_result") => {
+            ("user", Some("tool_result")) => {
                 let call_id = block["tool_use_id"].as_str().unwrap_or_default();
+                if self.seen.contains(&format!("result:{call_id}")) {
+                    return Ok(());
+                }
                 if !self.approved.contains_key(call_id) {
                     return Err(Error::Protocol(
                         "Claude returned an unapproved tool result".into(),
@@ -224,10 +255,11 @@ impl Protocol<'_> {
                     },
                     str::to_owned,
                 );
+                self.seen.insert(format!("result:{call_id}"));
                 self.host.record(
                     Message {
                         role: "tool".into(),
-                        text,
+                        text: cap_result(text),
                         tool_call_id: call_id.into(),
                         ..Message::default()
                     },
@@ -240,29 +272,167 @@ impl Protocol<'_> {
     }
 }
 fn result(frame: &Value) -> Result<Usage, Error> {
-    if frame["is_error"].as_bool() == Some(true)
-        || frame["subtype"].as_str().is_some_and(|s| s != "success")
-    {
+    let usage = &frame["usage"];
+    let counts = [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ]
+    .map(|key| usage[key].as_i64().unwrap_or_default());
+    let reasoning = usage["output_tokens_details"]["thinking_tokens"]
+        .as_i64()
+        .unwrap_or_default();
+    let cost = frame["total_cost_usd"].as_f64().unwrap_or_default();
+    if counts.iter().any(|n| *n < 0) || reasoning < 0 || !cost.is_finite() || cost < 0.0 {
         return Err(Error::Protocol(
-            "Claude turn failed; inspect the recorded transcript".into(),
+            "Claude returned invalid token usage or cost".into(),
         ));
     }
-    let usage = &frame["usage"];
-    Ok(Usage {
-        input_tokens: usage["input_tokens"].as_i64().unwrap_or_default()
-            + usage["cache_read_input_tokens"]
-                .as_i64()
-                .unwrap_or_default()
-            + usage["cache_creation_input_tokens"]
-                .as_i64()
-                .unwrap_or_default(),
-        output_tokens: usage["output_tokens"].as_i64().unwrap_or_default(),
-        cached_input_tokens: usage["cache_read_input_tokens"]
-            .as_i64()
-            .unwrap_or_default(),
-        reasoning_tokens: usage["output_tokens_details"]["thinking_tokens"]
-            .as_i64()
-            .unwrap_or_default(),
-        cost_usd: frame["total_cost_usd"].as_f64().unwrap_or_default(),
-    })
+    let input = counts[0]
+        .checked_add(counts[2])
+        .and_then(|n| n.checked_add(counts[3]))
+        .ok_or_else(|| Error::Protocol("Claude token usage exceeds its limit".into()))?;
+    let usage = Usage {
+        input_tokens: input,
+        output_tokens: counts[1],
+        cached_input_tokens: counts[2],
+        reasoning_tokens: reasoning,
+        cost_usd: cost,
+    };
+    if frame["is_error"].as_bool() == Some(true) || frame["subtype"].as_str() != Some("success") {
+        return Err(Error::Protocol(
+            "Claude turn failed; inspect the recorded transcript and check claude auth status"
+                .into(),
+        )
+        .with_usage(usage));
+    }
+    Ok(usage)
+}
+fn cap_result(text: String) -> String {
+    const LIMIT: usize = 64 << 10;
+    const MARKER: &str = "\n[tool result truncated]\n";
+    if text.len() <= LIMIT {
+        return text;
+    }
+    let half = (LIMIT - MARKER.len()) / 2;
+    let mut first = half;
+    let mut last = text.len() - half;
+    while !text.is_char_boundary(first) {
+        first -= 1;
+    }
+    while !text.is_char_boundary(last) {
+        last += 1;
+    }
+    format!("{}{MARKER}{}", &text[..first], &text[last..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::claude::Host;
+    #[derive(Default)]
+    struct TestHost {
+        messages: Vec<Message>,
+        text: String,
+        approvals: usize,
+    }
+    impl Host for TestHost {
+        fn progress(&mut self, p: Progress) {
+            if let Progress::Text(text) = p {
+                self.text.push_str(&text);
+            }
+        }
+        fn record(&mut self, m: Message, _: bool) -> Result<(), Error> {
+            self.messages.push(m);
+            Ok(())
+        }
+        fn approve(&mut self, _: &ToolCall, _: &AtomicBool) -> Result<bool, Error> {
+            self.approvals += 1;
+            Ok(true)
+        }
+    }
+    fn run(frames: Vec<Value>) -> (TestHost, Vec<u8>) {
+        let mut writer = Vec::new();
+        let mut host = TestHost::default();
+        let signals = Signals::default();
+        let cancel = AtomicBool::new(false);
+        let mut p = Protocol {
+            writer: &mut writer,
+            host: &mut host,
+            signals: &signals,
+            cancel: &cancel,
+            content: Value::Null,
+            initialized: true,
+            seen: HashSet::new(),
+            approved: HashMap::new(),
+            streamed: HashMap::new(),
+            message_id: String::new(),
+            blocks: HashMap::new(),
+        };
+        for frame in frames {
+            p.consume(&frame).unwrap();
+        }
+        drop(p);
+        (host, writer)
+    }
+    #[test]
+    fn split_message_envelopes_keep_stream_block_identity_after_thinking() {
+        let (host, _) = run(vec![
+            json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"m"}}}),
+            json!({"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"hi"}}}),
+            json!({"type":"assistant","uuid":"thinking","message":{"id":"m","content":[{"type":"thinking"}]}}),
+            json!({"type":"assistant","uuid":"text","message":{"id":"m","content":[{"type":"text","text":"hi there"}]}}),
+        ]);
+        assert_eq!(host.text, "hi there");
+        assert_eq!(host.messages.len(), 1);
+    }
+    #[test]
+    fn repeated_call_and_result_frames_are_recorded_once_and_user_text_is_not_assistant() {
+        let hook = json!({"type":"control_request","request_id":"r","request":{"subtype":"hook_callback","callback_id":"ev-before-tool","tool_use_id":"c","input":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}}});
+        let call = json!({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"c","name":"Read","input":{}}]}});
+        let result = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"observed"},{"type":"text","text":"not an assistant answer"}]}});
+        let (host, _) = run(vec![hook, call.clone(), call, result.clone(), result]);
+        assert_eq!(host.approvals, 1);
+        assert_eq!(host.messages.len(), 2);
+        assert_eq!(host.messages[1].text, "observed");
+        assert_eq!(host.text, "");
+    }
+    #[test]
+    fn nested_tool_hook_cannot_reuse_full_access_host_authority() {
+        let (host, reply) = run(vec![
+            json!({"type":"control_request","parent_tool_use_id":"native-child","request_id":"r","request":{"subtype":"hook_callback","callback_id":"ev-before-tool","tool_use_id":"c","input":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}}}),
+        ]);
+        assert_eq!(host.approvals, 0);
+        assert!(String::from_utf8(reply).unwrap().contains("deny"));
+    }
+    #[test]
+    fn nested_permission_cannot_reuse_an_approved_parent_call() {
+        let (host, reply) = run(vec![
+            json!({"type":"control_request","request_id":"parent","request":{"subtype":"hook_callback","callback_id":"ev-before-tool","tool_use_id":"c","input":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}}}),
+            json!({"type":"control_request","parent_tool_use_id":"native-child","request_id":"nested","request":{"subtype":"can_use_tool","tool_use_id":"c","tool_name":"Read","input":{}}}),
+        ]);
+        assert_eq!(host.approvals, 1);
+        let frames = String::from_utf8(reply).unwrap();
+        let last: Value = serde_json::from_str(frames.lines().last().unwrap()).unwrap();
+        assert_eq!(last["response"]["request_id"], "nested");
+        assert_eq!(last["response"]["response"]["behavior"], "deny");
+    }
+    #[test]
+    fn failed_results_retain_usage_and_missing_success_marker_fails() {
+        let failed=result(&json!({"type":"result","subtype":"error_max_turns","is_error":true,"usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":3},"total_cost_usd":0.5})).unwrap_err();
+        assert_eq!(failed.usage().input_tokens, 8);
+        assert_eq!(failed.usage().cost_usd, 0.5);
+        assert!(result(&json!({"type":"result"})).is_err());
+        assert!(result(&json!({"subtype":"success","usage":{"input_tokens":-1}})).is_err());
+    }
+    #[test]
+    fn tool_result_cap_preserves_utf8_head_and_tail() {
+        let text = format!("first{}last", "é".repeat(40_000));
+        let capped = cap_result(text);
+        assert!(capped.len() <= 64 << 10);
+        assert!(capped.starts_with("first"));
+        assert!(capped.ends_with("last"));
+        assert!(capped.contains("truncated"));
+    }
 }

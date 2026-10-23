@@ -41,6 +41,7 @@ struct Signals {
     pending: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     canceled: Arc<Mutex<HashSet<String>>>,
     stopped: Arc<AtomicBool>,
+    read_closed: Arc<AtomicBool>,
 }
 impl Signals {
     fn cancel_approvals(&self) {
@@ -129,6 +130,7 @@ impl Claude {
         let reader = std::thread::spawn(move || read_frames(stdout, &send, &reader_signals));
         let result = std::thread::scope(|scope| {
             let signals = &signals;
+            let _completion = RunCompletion(signals);
             let pid = process.child.id();
             scope.spawn(move || watch(cancel, signals, pid));
             let result = (|| {
@@ -147,6 +149,7 @@ impl Claude {
                     approved: HashMap::new(),
                     streamed: HashMap::new(),
                     message_id: String::new(),
+                    blocks: HashMap::new(),
                 };
                 loop {
                     crate::check_cancel(cancel)?;
@@ -174,6 +177,20 @@ impl Claude {
         result
     }
 }
+struct RunCompletion<'a>(&'a Signals);
+impl Drop for RunCompletion<'_> {
+    fn drop(&mut self) {
+        self.0.stopped.store(true, Ordering::Release);
+        self.0.cancel_approvals();
+    }
+}
+struct ReaderCompletion<'a>(&'a Signals);
+impl Drop for ReaderCompletion<'_> {
+    fn drop(&mut self) {
+        self.0.read_closed.store(true, Ordering::Release);
+        self.0.cancel_approvals();
+    }
+}
 fn watch(cancel: &AtomicBool, signals: &Signals, pid: u32) {
     while !signals.stopped.load(Ordering::Acquire) {
         if cancel.load(Ordering::Acquire) {
@@ -192,6 +209,7 @@ fn read_frames(
     send: &mpsc::SyncSender<Result<Value, Error>>,
     signals: &Signals,
 ) {
+    let _completion = ReaderCompletion(signals);
     let mut reader = BufReader::new(stdout);
     let mut line = Vec::new();
     loop {
