@@ -16,6 +16,7 @@ var errStreamRead = errors.New("read provider stream")
 // readSSE passes the data of each server-sent event to consume until it
 // reports done. codex only uses data fields, so other fields are ignored.
 // a stream that ends before consume is done is truncated.
+// consume borrows data until it returns.
 func readSSE(reader io.Reader, consume func([]byte) (bool, error)) error {
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64<<10), maxEventBytes)
@@ -33,7 +34,7 @@ func readSSE(reader io.Reader, consume func([]byte) (bool, error)) error {
 		if err != nil || done {
 			return err
 		}
-		data = nil
+		data = data[:0]
 	}
 	return streamEnd(scanner.Err())
 }
