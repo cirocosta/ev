@@ -454,6 +454,13 @@ fn protect_regrouping(
     {
         return;
     }
+    if !views.grouping_changed(transcript, children, folds, visible, from) {
+        return;
+    }
+    #[cfg(test)]
+    views
+        .protection_passes
+        .set(views.protection_passes.get() + 1);
     let mut protected = BTreeMap::new();
     let mut protect = |key: Key| {
         if key.row_entry() >= from {
@@ -568,6 +575,94 @@ mod tests {
             view.apply(batch, cx);
             check(&mut view, cx);
             view
+        });
+    }
+
+    #[test]
+    fn closed_histories_do_not_prime_grouping_or_failure_caches() {
+        with_fixture("shell", |view, _cx| {
+            install_child(view, 40);
+            let turn = view.children[&(0, 1)].transcript.entries[0].clone();
+            view.transcript.entries = vec![turn.clone(); 100];
+            view.children.get_mut(&(0, 1)).unwrap().transcript.entries = vec![turn; 100];
+            view.folds = Folds::default();
+            view.rows.clear();
+            view.tool_views.clear();
+            let before = view.tool_views.protection_passes.get();
+            view.relayout(true);
+            assert_eq!(view.tool_views.grouping_cache_sizes(), (0, 0));
+            view.relayout(false);
+            view.relayout_from(false, 50);
+            assert_eq!(view.tool_views.grouping_cache_sizes(), (0, 0));
+            assert_eq!(view.tool_views.protection_passes.get(), before);
+        });
+    }
+
+    #[test]
+    fn diff_disclosures_skip_protection_bookkeeping() {
+        with_fixture("shell", |view, cx| {
+            view.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 20));
+            view.folds = Folds::default();
+            view.folds.open.insert(0);
+            view.folds.runs.insert(Key::top(0, 1));
+            view.rows.clear();
+            view.relayout(true);
+            // the first inspection lazily establishes the protected scope.
+            view.relayout(false);
+            let before = view.tool_views.protection_passes.get();
+            view.toggle(Key::top(0, 2), cx);
+            view.toggle_full(Key::top(0, 2), cx);
+            view.toggle_raw(Key::top(0, 2), cx);
+            view.relayout(false);
+            assert_eq!(view.tool_views.protection_passes.get(), before);
+        });
+    }
+
+    #[test]
+    fn grouping_neutral_relayouts_skip_protection_bookkeeping() {
+        with_fixture("shell", |view, cx| {
+            install_child(view, 4);
+            view.folds.runs.insert(Key::child((0, 1), 0, 1));
+            view.relayout(false);
+            let before = view.tool_views.protection_passes.get();
+            view.toggle_full(Key::top(0, 1), cx);
+            view.toggle_raw(Key::top(0, 1), cx);
+            view.relayout(false);
+            assert_eq!(view.tool_views.protection_passes.get(), before);
+            view.children.get_mut(&(0, 1)).unwrap().transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
+            view.relayout(false);
+            assert_eq!(view.tool_views.protection_passes.get(), before + 1);
+        });
+    }
+
+    #[test]
+    fn child_reset_replays_with_fresh_grouping_protection() {
+        with_fixture("shell", |view, cx| {
+            let call = (0, 1);
+            install_child(view, 4);
+            view.folds.runs.insert(Key::child(call, 0, 1));
+            view.relayout(false);
+            let before = view.tool_views.protection_passes.get();
+            view.child_changed(
+                call,
+                vec![crate::feed::Followed::Signal(ev_client::Signal::Reset)],
+                cx,
+            );
+            let replay = super::super::fixture::diff_session(4, 1)
+                .into_iter()
+                .map(|event| {
+                    crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(event)))
+                })
+                .collect();
+            view.child_changed(call, replay, cx);
+            assert_eq!(view.tool_views.protection_passes.get(), before + 1);
+            assert!(
+                view.rows
+                    .iter()
+                    .any(|row| row.0 == Row::Child(call, Step::Nested(0, 2)))
+            );
         });
     }
 

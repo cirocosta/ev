@@ -8,7 +8,7 @@ use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use ev_protocol::{Entry, Item, Streamed, Transcript, Turn};
 
@@ -274,9 +274,65 @@ pub(super) struct ToolCache {
     /// out once: every layout of open turns asks again.
     diff_inside: RefCell<FxHashMap<(Key, bool), bool>>,
     raw_focus: RefCell<FxHashMap<Key, gpui::FocusHandle>>,
+    grouping: RefCell<FxHashMap<Key, Vec<(usize, usize)>>>,
+    #[cfg(test)]
+    pub(super) protection_passes: std::cell::Cell<usize>,
 }
 
 impl ToolCache {
+    /// classify only inspected scopes; the first inspection conservatively
+    /// protects old rows rather than priming every historical turn on reset.
+    pub(super) fn grouping_changed(
+        &self,
+        transcript: &Transcript,
+        children: &HashMap<(usize, usize), Child>,
+        folds: &Folds,
+        visible: Option<Key>,
+        from: usize,
+    ) -> bool {
+        let scopes: FxHashSet<_> = folds
+            .calls
+            .iter()
+            .chain(&folds.runs)
+            .copied()
+            .chain(visible)
+            .filter(|key| key.row_entry() >= from)
+            .map(|key| Key { item: 0, ..key })
+            .collect();
+        let mut grouping = self.grouping.borrow_mut();
+        grouping.retain(|key, _| scopes.contains(key));
+        let mut changed = false;
+        for &key in &scopes {
+            let source = key.call.map_or(Some(transcript), |call| {
+                children.get(&call).map(|child| &child.transcript)
+            });
+            let Some(Entry::Turn(turn)) = source.and_then(|source| source.entries.get(key.entry))
+            else {
+                grouping.remove(&key);
+                continue;
+            };
+            let mut runs = Vec::new();
+            each_run_with(
+                turn,
+                |item, tool| self.failed(Key { item, ..key }, tool),
+                |run| {
+                    runs.push(run);
+                    ControlFlow::Continue(())
+                },
+            );
+            if grouping.get(&key) != Some(&runs) {
+                changed = true;
+                grouping.insert(key, runs);
+            }
+        }
+        changed
+    }
+
+    #[cfg(test)]
+    pub(super) fn grouping_cache_sizes(&self) -> (usize, usize) {
+        (self.grouping.borrow().len(), self.failures.borrow().len())
+    }
+
     pub(super) fn raw_focus(&self, key: Key, cx: &mut gpui::App) -> gpui::FocusHandle {
         self.raw_focus
             .borrow_mut()
@@ -299,6 +355,7 @@ impl ToolCache {
 
     /// Keeps only the entries of calls `keep` accepts.
     pub(super) fn retain(&self, mut keep: impl FnMut(&Key) -> bool) {
+        self.grouping.borrow_mut().retain(|key, _| keep(key));
         self.failures.borrow_mut().retain(|key, _| keep(key));
         self.raw_focus.borrow_mut().retain(|key, _| keep(key));
         self.views.borrow_mut().retain(|(key, _, _), _| keep(key));
@@ -309,6 +366,7 @@ impl ToolCache {
     }
 
     pub(super) fn clear(&self) {
+        self.grouping.borrow_mut().clear();
         self.failures.borrow_mut().clear();
         self.raw_focus.borrow_mut().clear();
         self.views.borrow_mut().clear();
