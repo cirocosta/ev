@@ -61,7 +61,7 @@ impl SessionView {
                 ),
                 (Row::SetupDetails(_), Some(Entry::Setup(setup))) => pad(
                     nest(
-                        cards::setup_details(setup, &self.transcript.state.session.cwd),
+                        cards::setup_details(setup, &self.transcript.state.session.cwd, view),
                         2.,
                     ),
                     0.,

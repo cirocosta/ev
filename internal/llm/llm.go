@@ -3,7 +3,6 @@ package llm
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 
 	"github.com/cirocosta/ev/sdk/go/message"
@@ -35,11 +34,7 @@ type ToolCall = message.ToolCall
 type Replay = message.Replay
 
 // ToolSpec describes a tool to the model. Parameters is a JSON schema.
-type ToolSpec struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Parameters  json.RawMessage `json:"parameters"`
-}
+type ToolSpec = message.ToolSpec
 
 // Request is one model call.
 type Request struct {

@@ -11,6 +11,7 @@ import (
 
 // Event constants preserve protocol identities and values.
 const (
+	TypePrompt            = portable.TypePrompt
 	TypeArchive           = portable.TypeArchive
 	TypeArchiveReview     = portable.TypeArchiveReview
 	TypeAsideClose        = portable.TypeAsideClose
@@ -541,3 +542,9 @@ func Title(text string) string { return portable.Title(text) }
 
 // DelegationText attributes child data explicitly in model context.
 func DelegationText(d DelegationState) string { return portable.DelegationText(d) }
+
+// Prompt captures the instructions and tools prepared for a turn.
+type Prompt = portable.Prompt
+
+// InstructionSource identifies a frozen instruction file and its text.
+type InstructionSource = portable.InstructionSource

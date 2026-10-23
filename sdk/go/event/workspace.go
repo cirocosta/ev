@@ -41,12 +41,13 @@ type WorkspaceBase struct {
 // WorkspaceReady confirms the original binding and captures discovery before
 // the runtime is published. A later resume never rediscovers these inputs.
 type WorkspaceReady struct {
-	ID           string        `json:"id"`
-	Path         string        `json:"path"`
-	Branch       string        `json:"branch"`
-	Commit       string        `json:"commit"`
-	Instructions string        `json:"instructions,omitzero"`
-	Skills       []skill.Skill `json:"skills,omitzero"`
+	ID                 string              `json:"id"`
+	Path               string              `json:"path"`
+	Branch             string              `json:"branch"`
+	Commit             string              `json:"commit"`
+	InstructionSources []InstructionSource `json:"instruction_sources,omitzero"`
+	Instructions       string              `json:"instructions,omitzero"`
+	Skills             []skill.Skill       `json:"skills,omitzero"`
 }
 
 // WorkspaceError is a safe, phase-specific failure, not raw Git output.
@@ -86,6 +87,7 @@ func (w *WorkspaceIntent) check(info *Session) error {
 		return errors.New("workspace intent is incomplete")
 	}
 	if info.Parent != nil || info.Routine != nil || info.Instructions != "" ||
+		len(info.InstructionSources) != 0 ||
 		len(info.Skills) != 0 {
 		return errors.New(
 			"workspace intent cannot include a parent, routine or premature discovery",
@@ -148,6 +150,7 @@ func (s *State) applyWorkspaceReady(e Event) error {
 		return errors.New("workspace readiness does not match recorded binding")
 	}
 	s.Session.Instructions = r.Instructions
+	s.Session.InstructionSources = slices.Clone(r.InstructionSources)
 	s.Session.Skills = slices.Clone(r.Skills)
 	s.Workspace.Ready = true
 	s.Workspace.Error = nil

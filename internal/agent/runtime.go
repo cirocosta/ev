@@ -33,8 +33,9 @@ type Turn struct {
 	Prepare func(context.Context) error
 	// Tools are ev's tools, and Instructions the system prompt that
 	// describes them; a runtime with tools of its own ignores both.
-	Tools        *tool.Set
-	Instructions string
+	Tools         *tool.Set
+	CapturePrompt func(event.Prompt) error
+	Instructions  string
 }
 
 // Native runs turns with ev's own loop and tools against a model
@@ -61,6 +62,7 @@ func (n Native) Run(ctx context.Context, t Turn) (llm.Usage, error) {
 		CompactAt:     n.CompactAt,
 		Blob:          t.Blob,
 		BeforeRequest: t.Prepare,
+		CapturePrompt: t.CapturePrompt,
 	}
 	return loop.Run(ctx, t.Host)
 }

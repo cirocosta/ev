@@ -173,10 +173,12 @@ Duplicate names require the exact location through the skill tool.
 // projectInstructions reads AGENTS.md from configDir and from cwd and its
 // ancestors below home, broadest first.
 func projectInstructions(cwd, home, configDir string) string {
-	return readInstructions(instructionPaths(cwd, home, configDir))
+	text, _ := readInstructionSources(instructionPaths(cwd, home, configDir))
+	return text
 }
 
-func readInstructions(paths []string) string {
+func readInstructionSources(paths []string) (string, []event.InstructionSource) {
+	var sources []event.InstructionSource
 	var out strings.Builder
 	for _, path := range paths {
 		data, err := readInstruction(path)
@@ -186,9 +188,13 @@ func readInstructions(paths []string) string {
 		if out.Len()+len(data) > maxInstructionTotal {
 			break
 		}
+		sources = append(
+			sources,
+			event.InstructionSource{Path: path, Text: strings.TrimSpace(string(data))},
+		)
 		fmt.Fprintf(&out, "Instructions from %s:\n%s\n\n", path, strings.TrimSpace(string(data)))
 	}
-	return strings.TrimSpace(out.String())
+	return strings.TrimSpace(out.String()), sources
 }
 
 // instructionPaths lists configDir/AGENTS.md, then AGENTS.md in each
@@ -211,33 +217,45 @@ func instructionPaths(cwd, home, configDir string) []string {
 // managedInstructions never searches state/workspace ancestors. The repository
 // read is rooted so an AGENTS.md symlink cannot escape the workspace.
 func managedInstructions(workspace, configDir string) string {
+	text, _ := managedInstructionSources(workspace, configDir)
+	return text
+}
+
+func managedInstructionSources(workspace, configDir string) (string, []event.InstructionSource) {
 	var paths []string
 	if configDir != "" {
 		paths = append(paths, filepath.Join(configDir, "AGENTS.md"))
 	}
-	global := readInstructions(paths)
+	global, sources := readInstructionSources(paths)
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
-		return global
+		return global, sources
 	}
 	defer func() { _ = root.Close() }()
 	file, err := root.OpenFile("AGENTS.md", os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return global
+		return global, sources
 	}
 	defer func() { _ = file.Close() }()
 	data, err := instructionData(file)
 	if err != nil || len(data) == 0 || len(data) > maxInstructionFile ||
 		len(global)+len(data) > maxInstructionTotal {
-		return global
+		return global, sources
 	}
+	sources = append(
+		sources,
+		event.InstructionSource{
+			Path: filepath.Join(workspace, "AGENTS.md"),
+			Text: strings.TrimSpace(string(data)),
+		},
+	)
 	return strings.TrimSpace(
 		global + "\n\n" + fmt.Sprintf(
 			"Instructions from %s:\n%s",
 			filepath.Join(workspace, "AGENTS.md"),
 			strings.TrimSpace(string(data)),
 		),
-	)
+	), sources
 }
 
 func readInstruction(path string) ([]byte, error) {

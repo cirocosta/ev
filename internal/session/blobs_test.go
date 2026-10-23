@@ -68,8 +68,18 @@ func TestAnAttachmentReachesTheModelByRef(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(log) > 4096 {
-		t.Fatalf("the log has %d bytes; it should name the image, not hold it", len(log))
+	// durable prompt definitions are independent of the attachment payload.
+	var conversationBytes int
+	for _, line := range bytes.Split(log, []byte("\n")) {
+		if !bytes.Contains(line, []byte(`"type":"prompt"`)) {
+			conversationBytes += len(line)
+		}
+	}
+	if conversationBytes > 4096 {
+		t.Fatalf(
+			"the conversation log has %d bytes; it should name the image, not hold it",
+			conversationBytes,
+		)
 	}
 	if err := h.manager.Shutdown(); err != nil {
 		t.Fatal(err)

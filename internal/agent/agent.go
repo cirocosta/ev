@@ -62,12 +62,13 @@ type Host interface {
 
 // Loop runs turns with one provider and tool set.
 type Loop struct {
-	Validator    visual.Validator
-	Provider     llm.Provider
-	Tools        *tool.Set
-	Instructions string
-	Session      string
-	CacheKey     string
+	Validator     visual.Validator
+	Provider      llm.Provider
+	Tools         *tool.Set
+	CapturePrompt func(event.Prompt) error
+	Instructions  string
+	Session       string
+	CacheKey      string
 	// Window is the model's context size in tokens; zero never compacts.
 	Window int
 	// CompactAt overrides the automatic compaction threshold; zero uses
@@ -183,7 +184,7 @@ func (l *Loop) respond(
 	}
 	h.Activity("waiting for " + l.Provider.Model())
 	start := time.Now()
-	response, err := l.Provider.Complete(ctx, l.request(h), h)
+	response, err := l.complete(ctx, h)
 	if errors.Is(err, llm.ErrContextLimit) && ctx.Err() == nil {
 		if err := l.compact(ctx, h, usage, true); err != nil {
 			return llm.Response{}, nil, err
@@ -193,7 +194,7 @@ func (l *Loop) respond(
 		}
 		h.Activity("waiting for " + l.Provider.Model())
 		start = time.Now()
-		response, err = l.Provider.Complete(ctx, l.request(h), h)
+		response, err = l.complete(ctx, h)
 	}
 	usage.Add(response.Usage)
 	return response, event.NewModelCall(start, response), err
@@ -455,4 +456,16 @@ func withCall(ctx context.Context, h Host, call llm.ToolCall) context.Context {
 		return h.Approve(ctx, call, effect)
 	}
 	return tool.WithCall(ctx, c)
+}
+
+func (l *Loop) complete(ctx context.Context, h Host) (llm.Response, error) {
+	request := l.request(h)
+	if l.CapturePrompt != nil {
+		if err := l.CapturePrompt(
+			event.Prompt{Instructions: request.Instructions, Scope: "system", Tools: request.Tools},
+		); err != nil {
+			return llm.Response{}, err
+		}
+	}
+	return l.Provider.Complete(ctx, request, h)
 }

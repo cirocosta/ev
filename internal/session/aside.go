@@ -118,6 +118,13 @@ func (s *Session) runAside(
 		Blob:         s.blobs.get,
 		Instructions: info.Instructions + "\n\n" + info.Aside.Policy,
 	}
+	if err := s.capturePrompt(
+		id,
+	)(
+		event.Prompt{Instructions: request.Instructions, Scope: "system"},
+	); err != nil {
+		return llm.Usage{}, err
+	}
 	var response llm.Response
 	var err error
 	if streamer, ok := runtime.(interface {

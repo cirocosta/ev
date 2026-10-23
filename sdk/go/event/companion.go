@@ -91,7 +91,7 @@ func checkCompanion(s *Session) error {
 	if s.Parent != nil || s.General || s.Workspace != nil || s.Discovery != nil ||
 		s.Routine != nil ||
 		s.Fork != nil ||
-		s.Instructions != "" ||
+		s.Instructions != "" || len(s.InstructionSources) != 0 ||
 		len(s.Skills) > 0 {
 		return errors.New("companion cannot inherit execution capabilities")
 	}

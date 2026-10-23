@@ -74,6 +74,29 @@ backs out of discard confirmation, then leaves the review. After success,
 **Archive** shows the saved summary, labels, learning preference, and full record.
 An approved review is immutable; retrying cleanup does not rewrite it.
 
+## Inspect loaded instructions
+
+Expand **Session setup** to see the instruction file paths loaded into a managed
+workspace and how many skills were available. **Inspect instructions and prompt**
+opens a read-only inspector. Directory sessions expose the same inspector under
+**Instructions** in the right pane. **Prompt** on a turn header opens that turn's
+recorded instructions, rather than today's files or ev defaults.
+
+The inspector separates the exact system instruction text, frozen instruction
+file contents and skill catalog, and native tool definitions. **Copy** copies the
+entire selected page, not just the visible text. A turn can have multiple recorded
+revisions when its tool definitions change. Reopen the inspector to see revisions
+recorded after it opened. Esc closes it without interrupting the session.
+
+These records describe instructions prepared for dispatch, not proof that a
+provider received or answered a request. Claude Code exposes only ev's appended
+instructions; its built-in prompt, native tools and internal context are not
+available. Recalled memory, planning guidance and loaded skill bodies are supplied
+as conversation context, separate from the system text. Auxiliary requests such
+as compaction and companion work are not included. Older logs explicitly report
+missing prompt or source metadata; the viewer never reconstructs it from current
+files. Session journals can contain sensitive instruction text.
+
 ## Search the conversation
 
 Press Cmd-F to search the current conversation, or `/` while the transcript

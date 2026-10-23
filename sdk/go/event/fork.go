@@ -33,6 +33,7 @@ func ForkEvents(source []Event, target string, seq uint64) ([]Event, error) {
 		}
 	}
 	header := *copied[0].Session
+	header.InstructionSources = original.Session.InstructionSources
 	header.Instructions, header.Skills = original.Session.Instructions, original.Session.Skills
 	builder := forkBuilder{source: header.ID, target: target}
 	copied[0].Session = forkHeader(header, target, seq)

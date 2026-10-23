@@ -31,6 +31,8 @@ pub struct State {
     pub compact: Compact,
     /// The open turn, `None` while the session is idle.
     pub turn: Option<String>,
+    /// The latest recorded prompt; absent in older sessions.
+    pub prompt: Option<Box<crate::Prompt>>,
     /// The failed compaction turn, until a human input is accepted.
     pub compaction_paused: Option<String>,
     /// The approval that waits for a decision.
@@ -142,6 +144,7 @@ impl State {
             TYPE_DISCARD => self.apply_discard(e),
             TYPE_TURN_START => self.apply_turn_start(e),
             TYPE_MESSAGE => self.apply_message(e),
+            crate::TYPE_PROMPT => self.apply_prompt(e),
             crate::TYPE_DIAGRAM_REPAIR => {
                 self.apply_diagram_repair(e);
                 Ok(())
@@ -558,6 +561,18 @@ impl State {
             }
             _ => Err("turn start while a turn is open".into()),
         }
+    }
+
+    fn apply_prompt(&mut self, e: &Event) -> Result<(), String> {
+        let prompt = e.prompt.as_ref().ok_or("missing prompt")?;
+        if self.turn.as_deref() != Some(prompt.turn.as_str()) || prompt.turn.is_empty() {
+            return Err("prompt outside its active turn".into());
+        }
+        if !matches!(prompt.scope.as_str(), "system" | "append") {
+            return Err("invalid prompt scope".into());
+        }
+        self.prompt = Some(prompt.clone());
+        Ok(())
     }
 
     fn apply_message(&mut self, e: &Event) -> Result<(), String> {
