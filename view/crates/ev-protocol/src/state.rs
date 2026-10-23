@@ -326,8 +326,17 @@ impl State {
             .label
             .as_ref()
             .is_some_and(|label| label.timeline.iter().any(|old| old.id == milestone.id));
-        let assigned = (0..observation.milestones.len())
-            .any(|i| milestone.id == format!("{}:{i}", observation.exchange));
+        // publications hold at most eight operations, so assigned indices are one digit.
+        let assigned = milestone
+            .id
+            .strip_prefix(observation.exchange.as_str())
+            .and_then(|suffix| suffix.strip_prefix(':'))
+            .is_some_and(|suffix| {
+                let [digit] = suffix.as_bytes() else {
+                    return false;
+                };
+                digit.is_ascii_digit() && usize::from(*digit - b'0') < observation.milestones.len()
+            });
         if !existing && !assigned {
             return Err("new milestone identity must be host assigned".into());
         }
