@@ -12,7 +12,7 @@ use gpui::{
     UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
     relative, size,
 };
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 use crate::theme;
 
@@ -359,17 +359,25 @@ impl Editor {
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
-        self.text
-            .grapheme_indices(true)
-            .rev()
-            .find_map(|(i, _)| (i < offset).then_some(i))
+        let offset = offset.min(self.text.len());
+        let at = self.clamp(offset);
+        let mut cursor = GraphemeCursor::new(at, self.text.len(), true);
+        if at < offset && cursor.is_boundary(&self.text, 0).unwrap_or(false) {
+            return at;
+        }
+        cursor
+            .prev_boundary(&self.text, 0)
+            .ok()
+            .flatten()
             .unwrap_or(0)
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
-        self.text
-            .grapheme_indices(true)
-            .find_map(|(i, _)| (i > offset).then_some(i))
+        let at = self.clamp(offset);
+        GraphemeCursor::new(at, self.text.len(), true)
+            .next_boundary(&self.text, 0)
+            .ok()
+            .flatten()
             .unwrap_or(self.text.len())
     }
 

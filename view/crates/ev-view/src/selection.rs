@@ -10,6 +10,8 @@ use gpui::{
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     SharedString, StyledText, TextAlign, TextLayout, Window, fill, point, px, size,
 };
+use unicode_segmentation::GraphemeCursor;
+#[cfg(test)]
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme;
@@ -480,11 +482,16 @@ fn boundary(text: &str, byte: usize) -> usize {
     if byte >= text.len() {
         return text.len();
     }
-    text.grapheme_indices(true)
-        .map(|(at, _)| at)
-        .take_while(|&at| at <= byte)
-        .last()
-        .unwrap_or(0)
+    let mut at = byte;
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let mut cursor = GraphemeCursor::new(at, text.len(), true);
+    if cursor.is_boundary(text, 0).unwrap_or(false) {
+        at
+    } else {
+        cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0)
+    }
 }
 
 fn distance(bounds: Bounds<Pixels>, at: Point<Pixels>) -> f32 {
