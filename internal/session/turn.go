@@ -56,8 +56,16 @@ func (s *Session) runTurn(ctx context.Context, id string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cancel = nil
-	// a failed append marks the session broken; nothing more can be recorded.
+	// retain usage and streamed text until an explicit send repairs storage.
+	if s.recovery != nil {
+		s.recovery.usage = usage
+		return
+	}
 	_ = s.endTurnLocked(id, usage, err)
+	if s.recovery != nil {
+		s.recovery.usage = usage
+		return
+	}
 	if s.state.Session.Aside != nil {
 		_ = s.finishAsideLocked()
 		s.startTurnLocked()
@@ -130,33 +138,17 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 // the turn ended. Recovery after a restart uses the same steps. These
 // events may use the log's headroom, so that a full log still ends.
 func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
-	err := s.closeCallsLocked(cause)
-	if s.partial.Len() > 0 {
-		text := s.partial.String()
-		s.resetTextLocked()
-		err = errors.Join(
-			err,
-			s.endLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
-				Message:     llm.Message{Role: llm.Assistant, Text: tool.Cap(text)},
-				Interrupted: true,
-			}}),
-		)
+	if s.broken != nil {
+		return s.broken
 	}
-	if approval := s.state.Approval; approval != nil && approval.Delegation == "" {
-		err = errors.Join(
-			err,
-			s.endLocked(event.Event{Type: event.TypeDecision, Decision: &event.Decision{
-				Approval: approval.ID, Reason: undecidedText,
-			}}),
-		)
+	if err := s.closeCallsLocked(cause); err != nil {
+		return err
 	}
-	if question := s.state.Question; question != nil {
-		err = errors.Join(
-			err,
-			s.endLocked(event.Event{Type: event.TypeAnswer, Answer: &event.Answer{
-				Question: question.ID, Reason: unansweredText,
-			}}),
-		)
+	if err := s.savePartialLocked(); err != nil {
+		return err
+	}
+	if err := s.withdrawWaitersLocked(); err != nil {
+		return err
 	}
 	end := event.TurnEnd{ID: id, Status: event.Done, Usage: usage}
 	switch {
@@ -171,7 +163,37 @@ func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
 	s.compaction = nil
 	s.activity = ""
 	s.deps.touch()
-	return errors.Join(err, s.endLocked(event.Event{Type: event.TypeTurnEnd, TurnEnd: &end}))
+	return s.endLocked(event.Event{Type: event.TypeTurnEnd, TurnEnd: &end})
+}
+
+func (s *Session) savePartialLocked() error {
+	if s.partial.Len() == 0 {
+		return nil
+	}
+	if err := s.endLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
+		Message:     llm.Message{Role: llm.Assistant, Text: tool.Cap(s.partial.String())},
+		Interrupted: true,
+	}}); err != nil {
+		return err
+	}
+	s.resetTextLocked()
+	return nil
+}
+
+func (s *Session) withdrawWaitersLocked() error {
+	if approval := s.state.Approval; approval != nil && approval.Delegation == "" {
+		if err := s.endLocked(event.Event{Type: event.TypeDecision, Decision: &event.Decision{
+			Approval: approval.ID, Reason: undecidedText,
+		}}); err != nil {
+			return err
+		}
+	}
+	if question := s.state.Question; question != nil {
+		return s.endLocked(event.Event{Type: event.TypeAnswer, Answer: &event.Answer{
+			Question: question.ID, Reason: unansweredText,
+		}})
+	}
+	return nil
 }
 
 var _ agent.Host = (*turn)(nil)

@@ -38,6 +38,9 @@ type journal struct {
 	// here are; lines read from an older log are checked when replayed.
 	ends     []int64
 	verbatim []lineState
+	// pending retains the exact record whose write or durability is uncertain.
+	// size and line offsets stay at the boundary before that record.
+	pending []byte
 }
 
 // lineState tells whether a line of the log holds the bytes that encode
@@ -52,6 +55,7 @@ const (
 
 type journalFile interface {
 	Write([]byte) (int, error)
+	Truncate(int64) error
 	Sync() error
 	Close() error
 }
@@ -196,20 +200,43 @@ func (j *journal) fits(n int, limit int64) error {
 // write appends one encoded event. sync makes it durable before
 // returning.
 func (j *journal) write(data []byte, sync bool) error {
-	n, err := j.file.Write(data)
+	if j.pending != nil {
+		return errors.New("session journal needs recovery before another write")
+	}
+	j.pending = data
+	return j.writePending(sync)
+}
+
+func (j *journal) writePending(sync bool) error {
+	n, err := j.file.Write(j.pending)
 	if err != nil {
 		return err
 	}
-	if n != len(data) {
+	if n != len(j.pending) {
 		return io.ErrShortWrite
 	}
-	j.size += int64(len(data))
+	if sync {
+		if err := j.file.Sync(); err != nil {
+			return err
+		}
+	}
+	j.size += int64(len(j.pending))
 	j.ends = append(j.ends, j.size)
 	j.verbatim = append(j.verbatim, lineSame)
-	if sync {
-		return j.file.Sync()
-	}
+	j.pending = nil
 	return nil
+}
+
+// retry replaces only the uncertain tail on the same locked file. Even a
+// complete write can report an error, so blindly appending would duplicate it.
+func (j *journal) retry() error {
+	if j.pending == nil {
+		return nil
+	}
+	if err := j.file.Truncate(j.size); err != nil {
+		return err
+	}
+	return j.writePending(true)
 }
 
 func (j *journal) close() error {
