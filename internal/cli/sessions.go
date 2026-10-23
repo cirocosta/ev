@@ -205,7 +205,7 @@ func writeSessions(out io.Writer, rows []row) error {
 			parent = event.Short(r.Parent.Session)
 		}
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			event.Short(r.ID), r.machine, parent, r.Status, ago(r.Updated), r.Cwd, r.Title)
+			event.Short(r.ID), singleLine(r.machine), parent, singleLine(r.Status), ago(r.Updated), singleLine(r.Cwd), singleLine(displayTitle(r.Info)))
 	}
 	return w.Flush()
 }
