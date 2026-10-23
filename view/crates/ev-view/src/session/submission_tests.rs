@@ -477,7 +477,11 @@ fn header_confirmation_cannot_confirm_a_composer_goal_action() {
             Some(revision),
             cx,
         );
-        assert!(v.notice.as_deref().unwrap().contains("Click Send"));
+        assert!(
+            v.notice
+                .as_deref()
+                .is_some_and(|hint| hint.contains("again") && hint.contains("goal"))
+        );
         assert!(v.submitting.is_none());
     });
 }
