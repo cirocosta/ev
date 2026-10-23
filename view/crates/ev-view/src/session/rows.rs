@@ -2096,3 +2096,81 @@ mod setup_tests {
         view.update(visual, |v, _| assert!(!v.folds.setup.contains(&0)));
     }
 }
+
+#[cfg(all(test, feature = "perf"))]
+mod agave_perf {
+    use super::*;
+    use crate::bench::{Timer, headless};
+    use std::hint::black_box;
+
+    #[test]
+    #[ignore = "manual headless performance comparison"]
+    fn bench_agave_run_rows() {
+        for count in [4, 100, 1000] {
+            for opened in [false, true] {
+                let mut transcript =
+                    Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+                let Entry::Turn(turn) = transcript
+                    .entries
+                    .iter_mut()
+                    .find(|e| matches!(e, Entry::Turn(_)))
+                    .unwrap()
+                else {
+                    panic!("turn")
+                };
+                let mut tool = turn
+                    .items
+                    .iter()
+                    .find(|item| matches!(item, Item::Tool(_)))
+                    .unwrap()
+                    .clone();
+                if let Item::Tool(call) = &mut tool {
+                    call.result = None;
+                }
+                turn.items = (0..count)
+                    .flat_map(|_| {
+                        [
+                            tool.clone(),
+                            tool.clone(),
+                            Item::Assistant {
+                                seq: 0,
+                                time: turn.start,
+                                text: "next group".into(),
+                                interrupted: false,
+                                marks: Vec::new(),
+                            },
+                        ]
+                    })
+                    .collect();
+                let mut folds = Folds::default();
+                for (entry, e) in transcript.entries.iter().enumerate() {
+                    if let Entry::Turn(turn) = e {
+                        folds.open.insert(entry);
+                        if opened {
+                            for (start, _) in runs(turn) {
+                                folds.runs.insert(Key::top(entry, start));
+                            }
+                        }
+                    }
+                }
+                let children = HashMap::new();
+                let views = ToolCache::default();
+                headless::measure(
+                    &format!("agave.run_rows.{count}.open{opened}"),
+                    count,
+                    || {
+                        let timer = Timer::start();
+                        black_box(rows_with(
+                            black_box(&transcript),
+                            &folds,
+                            &children,
+                            &views,
+                            0,
+                        ));
+                        (timer.stop(), 1)
+                    },
+                );
+            }
+        }
+    }
+}
