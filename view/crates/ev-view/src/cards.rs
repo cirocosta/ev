@@ -15,6 +15,7 @@ use crate::border;
 mod browser;
 mod change;
 mod layer;
+mod output;
 mod path;
 use crate::icons::{self, Icon};
 use crate::session::{Key, SessionView};
@@ -27,8 +28,8 @@ pub use path::PathText;
 /// The most text an expanded call lays out, so one huge result cannot
 /// stall the window.
 const EXPANDED_CHARS: usize = 20_000;
-/// How many lines of output an expanded call shows before "Show all".
-const EXPANDED_LINES: usize = 40;
+/// maximum visible wrapped output rows in a compact preview.
+const EXPANDED_LINES: usize = 15;
 
 /// The leading disclosure slot shared by activity rows and their content.
 pub const DISCLOSURE_WIDTH: f32 = 14.;
@@ -1613,123 +1614,125 @@ fn output_block(id: &'static str, text: String, color: gpui::Rgba) -> Stateful<D
         .child(crate::selection::plain(text))
 }
 
-/// Text cut to its first lines, unless the reader asked for all, and how
-/// many lines it left out.
-fn clip(text: &str, full: bool) -> (String, usize) {
-    clip_lines(&cap(text.trim_end()), full)
-}
-
-fn clip_lines(text: &str, full: bool) -> (String, usize) {
-    if full {
-        return (text.to_string(), 0);
-    }
-    let total = text.lines().count();
-    if total <= EXPANDED_LINES + 5 {
-        return (text.to_string(), 0);
-    }
-    let shown: Vec<&str> = text.lines().take(EXPANDED_LINES).collect();
-    (shown.join("\n"), total - EXPANDED_LINES)
-}
-
-fn output_label(label: &'static str) -> Div {
-    div()
-        .px_3()
-        .pt_2()
-        .text_xs()
-        .text_color(theme::faint())
-        .child(label)
-}
-
 fn expanded_body(
     body: &Body,
     row: usize,
     full: bool,
     show_all: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Div {
-    // indentation connects output to its title; the run already owns the guide.
-    let panel = div().ml(px(DISCLOSURE_WIDTH + MARK_WIDTH)).py_1().mb_1();
-    let panel_box = div()
-        .max_w_full()
+    if let Body::Diff(diff) = body {
+        return div().child(crate::diff::block(
+            diff,
+            &format!("diff-{row}"),
+            full,
+            false,
+            show_all,
+        ));
+    }
+    let sections = expanded_output(body);
+    let footer = output_footer(row, full, show_all);
+    div()
+        .ml(px(DISCLOSURE_WIDTH + MARK_WIDTH))
+        .my_1()
+        .child(border::single(
+            div()
+                .w_full()
+                .min_w_0()
+                .pl_3()
+                .py_1()
+                .border_l_1()
+                .border_color(theme::border())
+                .font_family(theme::MONO)
+                .text_xs()
+                .line_height(relative(1.5))
+                .child(output::preview(sections, footer, full)),
+        ))
+}
+
+fn output_footer(
+    row: usize,
+    full: bool,
+    toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    let keyboard = std::rc::Rc::new(toggle);
+    let click = keyboard.clone();
+    clickable(hashed("all-output", row))
+        .debug_selector(move || {
+            if full {
+                "output-show-less".into()
+            } else {
+                "output-show-full".into()
+            }
+        })
+        .h(px(24.))
         .flex()
-        .flex_col()
-        .rounded(px(8.))
-        .overflow_hidden()
-        .bg(theme::code_bg());
-    let empty = |text: &str| text.trim().is_empty();
-    let show_all = std::rc::Rc::new(show_all);
-    let show_diff = show_all.clone();
-    let output = |id: &'static str, text: &str, color| {
-        let (text, hidden) = if id.starts_with("mcp-") {
-            clip_lines(text, full)
+        .items_center()
+        .text_xs()
+        .font_family(theme::SANS)
+        .text_color(theme::muted())
+        .hover(|button| button.text_color(theme::text()))
+        .focusable()
+        .tab_index(0)
+        .focus(|button| button.bg(theme::selected()))
+        .on_key_down(move |event, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                keyboard(window, cx);
+            }
+        })
+        .on_click(move |_, window, cx| click(window, cx))
+        .child(icons::icon(Icon::ChevronDown, 12., theme::muted()).mr_1())
+        .child(if full {
+            "Show less"
         } else {
-            clip(text, full)
-        };
-        let block = output_block(id, text, color);
-        if hidden == 0 {
-            return block;
+            "Show full output"
+        })
+}
+
+fn expanded_output(body: &Body) -> Vec<output::Section> {
+    let output = |value: &str| {
+        let text = cap(value.trim_end());
+        if text.is_empty() {
+            "no output".into()
+        } else {
+            text
         }
-        block.child(
-            div().pt_2().flex().child(
-                link_button(hashed("all-output", (row, id)))
-                    .mx(px(-4.))
-                    .font_family(theme::SANS)
-                    .on_click({
-                        let show_all = show_all.clone();
-                        move |_, w, cx| show_all(w, cx)
-                    })
-                    .child(format!("Show all ({hidden} more lines)")),
-            ),
-        )
     };
-    let content = match body {
-        Body::Text(text) if empty(text) => {
-            panel_box.child(output_block("output", "no output".into(), theme::faint()))
-        }
-        Body::Text(text) => panel_box.child(output("output", text, theme::code())),
+    let blocks = match body {
+        Body::Text(value) => vec![("output", output(value), theme::code())],
         Body::Command {
             command,
-            output: out,
-        } => {
-            let content = panel_box.child(border::single(
-                output_block("command", command_text(command), theme::text())
-                    .border_b_1()
-                    .border_color(theme::border()),
-            ));
-            if empty(out) {
-                content.child(output_block("output", "no output".into(), theme::faint()))
-            } else {
-                content.child(output("output", out, theme::muted()))
-            }
-        }
+            output: value,
+        } => vec![
+            ("command", command_text(command), theme::text()),
+            ("output", output(value), theme::muted()),
+        ],
         Body::Mcp {
             callable,
             arguments,
-            output: result,
-        } => panel_box
-            .child(output_block(
-                "mcp-callable",
-                callable.clone(),
-                theme::muted(),
-            ))
-            .child(output_label("Arguments"))
-            .child(output("mcp-arguments", arguments, theme::code()))
-            // a call still running has no result to label yet.
-            .when(!empty(result), |panel| {
-                let result = output("mcp-result", result, theme::code());
-                panel.child(output_label("Result")).child(result)
-            }),
-        Body::Diff(diff) => {
-            return div().child(crate::diff::block(
-                diff,
-                &format!("diff-{row}"),
-                full,
-                false,
-                move |window, cx| show_diff(window, cx),
-            ));
+            output,
+        } => {
+            let mut blocks = vec![
+                ("mcp-callable", callable.clone(), theme::muted()),
+                ("mcp-arguments-label", "Arguments".into(), theme::faint()),
+                ("mcp-arguments", arguments.clone(), theme::code()),
+            ];
+            if !output.trim().is_empty() {
+                blocks.push(("mcp-result-label", "Result".into(), theme::faint()));
+                blocks.push(("mcp-result", output.clone(), theme::code()));
+            }
+            blocks
         }
+        Body::Diff(_) => vec![],
     };
-    // the box fits its output, as a code block in a message does.
-    panel.child(div().flex().child(content))
+    blocks
+        .into_iter()
+        .map(|(id, text, color)| output::Section {
+            id,
+            text: text.into(),
+            color,
+        })
+        .collect()
 }
 
 fn command_text(command: &str) -> String {
@@ -2480,21 +2483,6 @@ mod tests {
             approval.call_id = "wrong".into();
             assert_eq!(approval_hint(&turn, &approval, ""), None);
         }
-    }
-
-    #[test]
-    fn mcp_disclosure_keeps_bounded_preview_notice_when_showing_all() {
-        let text = format!(
-            "{}\n[preview truncated; inspect original]",
-            "x".repeat(30_000)
-        );
-        assert_eq!(clip_lines(&text, true), (text.clone(), 0));
-        let lines = (0..80)
-            .map(|i| format!("line {i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(clip_lines(&lines, false).1, 40);
-        assert_eq!(clip_lines(&lines, true), (lines, 0));
     }
 
     #[test]
