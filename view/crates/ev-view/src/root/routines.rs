@@ -77,7 +77,7 @@ impl Root {
     }
 
     pub(super) fn routines_header(open: bool, count: usize, cx: &mut Context<Self>) -> AnyElement {
-        section_row("Routines")
+        section_row("Workflows")
             .on_click(cx.listener(|root, _, _, cx| {
                 root.routine_folds.folded = !root.routine_folds.folded;
                 cx.notify();
@@ -90,7 +90,7 @@ impl Root {
 
     /// A delicate row that writes a routine, as "New session" starts one.
     pub(super) fn new_routine_row(cx: &mut Context<Self>) -> AnyElement {
-        dashed_row("new-routine".into(), "New routine")
+        dashed_row("new-routine".into(), "New workflow")
             .on_click(cx.listener(|root, _, window, cx| root.open_editor(None, window, cx)))
             .into_any_element()
     }
@@ -108,20 +108,17 @@ impl Root {
             return div().into_any_element();
         };
         let now = chrono::Utc::now().fixed_offset();
-        let when = match (&r.next, r.enabled) {
-            (_, false) => "Off".to_string(),
-            (Some(next), true) => next_label(*next, now),
-            (None, true) => String::new(),
-        };
+        let when = workflow_when(r, now);
         let mark = self.last_mark(machine, r);
         let key = (machine.to_string(), r.id.clone());
         let toggled = key.clone();
         let enabled = r.enabled;
-        let tip = if r.describe.is_empty() {
-            String::new()
-        } else {
-            crate::cards::capitalize(&r.describe)
-        };
+        let tip = workflow_description(r);
+        let failure = workflow_failure(r);
+        let source = last_session(r)
+            .and_then(|id| self.listed(&(machine.to_string(), id.to_string())))
+            .and_then(|session| session.routine.as_ref())
+            .and_then(|run| run.source.as_ref());
         clickable(gpui::ElementId::Name(
             format!("routine/{machine}/{}", r.id).into(),
         ))
@@ -158,7 +155,15 @@ impl Root {
                         .text_size(px(11.5))
                         .text_color(theme::faint())
                         .child(tip),
-                ),
+                )
+                .children(failure.map(|error| {
+                    div()
+                        .truncate()
+                        .text_size(px(11.5))
+                        .text_color(theme::danger())
+                        .child(error.to_string())
+                }))
+                .children(source.map(|source| Self::routine_source(machine, &r.id, source, cx))),
         )
         .child(
             div()
@@ -179,15 +184,56 @@ impl Root {
                         .group_hover("routine-row", gpui::StyleRefinement::invisible)
                         .child(when),
                 )
-                .child(Self::routine_actions(&key, enabled, cx))
+                .child(Self::routine_actions(
+                    &key,
+                    enabled,
+                    r.trigger.is_schedule(),
+                    cx,
+                ))
                 .child(chevron(open).ml_1()),
         )
         .into_any_element()
     }
 
+    fn routine_source(
+        machine: &str,
+        routine_id: &str,
+        source: &ev_client::WorkflowSource,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let url = source_url(&source.url);
+        let archive = (source.kind == "archive" && !source.id.is_empty())
+            .then(|| (machine.to_string(), source.id.clone()));
+        let label = if source.title.is_empty() {
+            source.id.clone()
+        } else {
+            source.title.clone()
+        };
+        clickable(gpui::ElementId::Name(
+            format!("workflow-source/{machine}/{routine_id}").into(),
+        ))
+        .text_size(px(11.5))
+        .text_color(theme::muted())
+        .truncate()
+        .on_click(cx.listener(move |root, _, _, cx| {
+            cx.stop_propagation();
+            if let Some(key) = &archive {
+                root.show_archive(Some(key.clone()), cx);
+            } else if let Some(url) = &url {
+                cx.open_url(url);
+            }
+        }))
+        .child(format!("{}: {label}", source.kind))
+    }
+
     /// A routine row's buttons, under the pointer: Run now, on or off,
     /// and Edit.
-    fn routine_actions(key: &(String, String), enabled: bool, cx: &mut Context<Self>) -> gpui::Div {
+    fn routine_actions(
+        key: &(String, String),
+        enabled: bool,
+        scheduled: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let (run, power, edit) = (key.clone(), key.clone(), key.clone());
         let id = format!("{}/{}", key.0, key.1);
         div()
@@ -200,14 +246,16 @@ impl Root {
             .rounded_sm()
             .invisible()
             .group_hover("routine-row", gpui::StyleRefinement::visible)
-            .child(icon_button(
-                format!("routine-run/{id}"),
-                Icon::Play,
-                cx.listener(move |root, _, _, cx| {
-                    cx.stop_propagation();
-                    root.run_routine(&run, cx);
-                }),
-            ))
+            .children(scheduled.then(|| {
+                icon_button(
+                    format!("routine-run/{id}"),
+                    Icon::Play,
+                    cx.listener(move |root, _, _, cx| {
+                        cx.stop_propagation();
+                        root.run_routine(&run, cx);
+                    }),
+                )
+            }))
             .child(icon_button(
                 format!("routine-power/{id}"),
                 if enabled {
@@ -261,6 +309,9 @@ impl Root {
     /// How a routine last went, as its last run's session shows it: red
     /// when it could not start one.
     fn last_mark(&self, machine: &str, r: &Routine) -> Mark {
+        if !r.error.is_empty() {
+            return Mark::Failed;
+        }
         if r.last.as_ref().is_some_and(|l| !l.error.is_empty()) {
             return Mark::Failed;
         }
@@ -275,6 +326,9 @@ impl Root {
 
     /// Runs a routine now; its session shows within a moment.
     fn run_routine(&mut self, key: &(String, String), cx: &mut Context<Self>) {
+        if self.routine(key).is_none_or(|r| !r.trigger.is_schedule()) {
+            return;
+        }
         let Some(client) = self.client(&key.0) else {
             return;
         };
@@ -288,7 +342,7 @@ impl Root {
                 .await;
             if let Err(err) = ran {
                 let _ = this.update(cx, |root, cx| {
-                    root.report("failed", "Could not run routine", err.to_string(), cx);
+                    root.report("failed", "Could not run workflow", err.to_string(), cx);
                     cx.notify();
                 });
             }
@@ -427,15 +481,83 @@ impl Root {
             name: r.name,
             prompt: r.prompt,
             schedule: r.schedule,
+            trigger: r.trigger,
             cwd: r.cwd,
             model: r.model,
             effort: r.effort,
             enabled,
         };
-        cx.background_executor()
-            .spawn(async move { client.put_routine(&spec) })
-            .detach();
+        let key = key.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { client.put_routine(&spec) })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                match result {
+                    Ok(saved) => {
+                        if let Some(listed) = root.routine_mut(&key) {
+                            *listed = saved;
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(listed) = root.routine_mut(&key) {
+                            listed.enabled = !enabled;
+                        }
+                        root.report("failed", "Could not update workflow", error.to_string(), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
+}
+
+fn source_url(text: &str) -> Option<String> {
+    if text.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return None;
+    }
+    let url = reqwest::Url::parse(text).ok()?;
+    (url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.to_string())
+}
+
+fn workflow_when(routine: &Routine, now: ev_protocol::Time) -> String {
+    if !routine.enabled {
+        return "Off".into();
+    }
+    match routine.trigger.kind.as_str() {
+        "archive" => "On archive".into(),
+        "github" => "Watching PRs".into(),
+        "jira" => "Watching Jira".into(),
+        _ => routine
+            .next
+            .map_or_else(|| "No next run".into(), |next| next_label(next, now)),
+    }
+}
+
+fn workflow_description(routine: &Routine) -> String {
+    match routine.trigger.kind.as_str() {
+        "archive" => "Approved session archives".into(),
+        "github" => format!("PR changes in {}", routine.trigger.repository),
+        "jira" => format!("Jira: {}", routine.trigger.jql),
+        _ => crate::cards::capitalize(&routine.describe),
+    }
+}
+
+fn workflow_failure(routine: &Routine) -> Option<&str> {
+    if !routine.error.is_empty() {
+        return Some(&routine.error);
+    }
+    routine
+        .last
+        .as_ref()
+        .map(|last| last.error.as_str())
+        .filter(|error| !error.is_empty())
 }
 
 fn icon_button(
@@ -452,4 +574,58 @@ fn icon_button(
         .hover(|b| b.bg(theme::selected()))
         .on_click(on_click)
         .child(icons::icon(icon, 11., theme::muted()))
+}
+
+#[cfg(test)]
+mod workflow_tests {
+    use super::*;
+
+    #[test]
+    fn source_links_require_valid_https_without_credentials() {
+        for invalid in [
+            "https://",
+            "https:///",
+            "http://example.com",
+            "javascript:alert(1)",
+            "https://user:pass@example.com",
+            "https://example.com/\npath",
+            "https://bad host",
+        ] {
+            assert!(source_url(invalid).is_none(), "{invalid:?}");
+        }
+        assert_eq!(
+            source_url("https://github.com/owner/repo/pull/1").as_deref(),
+            Some("https://github.com/owner/repo/pull/1")
+        );
+    }
+
+    #[test]
+    fn event_workflows_show_watching_state_not_poll_time() {
+        let now = chrono::Utc::now().fixed_offset();
+        for (kind, label) in [
+            ("archive", "On archive"),
+            ("github", "Watching PRs"),
+            ("jira", "Watching Jira"),
+        ] {
+            let mut routine = Routine {
+                enabled: true,
+                next: Some(now),
+                ..Routine::default()
+            };
+            routine.trigger.kind = kind.into();
+            assert_eq!(workflow_when(&routine, now), label);
+            routine.enabled = false;
+            assert_eq!(workflow_when(&routine, now), "Off");
+        }
+    }
+
+    #[test]
+    fn workflow_failures_do_not_replace_trigger_description() {
+        let mut routine = Routine::default();
+        routine.trigger.kind = "github".into();
+        routine.trigger.repository = "owner/repo".into();
+        routine.error = "Run gh auth login".into();
+        assert_eq!(workflow_failure(&routine), Some("Run gh auth login"));
+        assert_eq!(workflow_description(&routine), "PR changes in owner/repo");
+    }
 }

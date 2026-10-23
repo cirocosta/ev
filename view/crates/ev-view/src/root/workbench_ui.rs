@@ -243,7 +243,7 @@ impl Root {
                         .child("Retry this session")
                         .on_click(cx.listener(move |root, _, _, cx| {
                             if let Some(client) = root.client_for(&retry.0) {
-                                root.ensure_tab(retry.clone(), client, cx);
+                                root.ensure_tab(retry.clone(), &client, cx);
                                 root.select_tab(&retry, cx);
                             } else {
                                 root.report(
@@ -653,7 +653,7 @@ impl Root {
             return;
         }
         if let Some(client) = self.client_for(&child.0) {
-            self.ensure_tab(child.clone(), client, cx);
+            self.ensure_tab(child.clone(), &client, cx);
         }
         self.workbench.detach(child);
         self.workbench.remove(child);
@@ -901,7 +901,7 @@ mod tests {
             let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root.select_tab(&key(5), cx);
-            root.ensure_tab(key(6), root.client_for("mac").unwrap(), cx);
+            root.ensure_tab(key(6), &root.client_for("mac").unwrap(), cx);
             root.workbench.companion(&key(5), &key(6));
             root
         });

@@ -1,9 +1,10 @@
 # SVG chat visuals
 
 A closed Markdown fence tagged `svg` displays a static image in ev-view.
-Use ordinary SVG for diagrams, charts, and illustrations. No extra drawing
-language or model tool is required. An unfinished fence stays as code while
-an answer streams.
+Use SVG proactively for spatial concepts, comparisons, layouts, and UI
+mockups. Prefer Mermaid for relationships, workflows, and sequences. Simple
+answers need no visual. No extra drawing language or model tool is required.
+An unfinished fence stays as code while an answer streams.
 
 For example, include this fence in an answer:
 
@@ -38,12 +39,49 @@ The renderer accepts a resource-free subset of static SVG:
   gradients, and clipping.
 
 Use presentation attributes such as `fill`, `stroke`, and `font-size`, not
-`style` attributes or `<style>` elements. Use paths or polygons for arrowheads,
-not markers. The renderer rejects `use`, `href`, nested SVG viewports, images,
+`class` or `style` attributes or `<style>` elements. Use paths or polygons for
+arrowheads, not markers. The renderer rejects `use`, `href`, nested SVG viewports, images,
 filters, masks, patterns, CSS, animation, scripts, foreign namespaces, DTDs,
-entities, processing instructions, and resource references inside definitions.
+custom entities, processing instructions, and resource references inside
+definitions.
 These restrictions prevent resource access and recursive expansion. This is
 not a browser-compatible SVG implementation.
+
+## Generate and repair visuals
+
+Start with a `viewBox`, a few clear panels, and short labels at readable font
+sizes. Keep explanatory prose in the answer rather than squeezing it into the
+image. Label conceptual layouts and mock data explicitly. Stay below the
+4 KiB text limit and 256 KiB source limit described below.
+
+Share presentation attributes on a `<g>` and override them directly on child
+elements. For example, `<g fill="#172554" font-size="16">` sets inherited text
+color and size; `<text x="20" y="30" font-size="20">Files &amp; notes</text>`
+overrides the size. Escape XML text: use `&amp;` for `&` and `&lt;` for `<`.
+Predefined escapes work in text; custom entity declarations are not allowed.
+
+The renderer checks decoded attribute values; namespace declarations are
+handled separately. Values containing `\`, `@`, `;`, `/`, or `&` are rejected
+even when XML-escaped; for example,
+`id="files&amp;notes"` is unsupported. Use simple IDs such as `files-notes`,
+and put descriptive labels in `text` elements instead of attributes. Quote
+attribute values correctly; XML escaping does not expand the supported subset.
+
+If a generated SVG fails because it uses CSS, replace all three CSS forms:
+
+1. Translate stylesheet rules from every `<style>` element into presentation
+   attributes on the affected elements or shared `<g>` parents.
+2. Replace `class` attributes with the resolved presentation attributes,
+   preserving rule precedence and inherited values.
+3. Replace inline `style` declarations with direct attributes such as `fill`,
+   `stroke`, and `font-size`, preserving their overrides.
+
+Do not silently strip CSS: doing so can erase colors, typography, or meaning.
+If a declaration has no supported equivalent, simplify the drawing explicitly.
+Then inspect the rendered visual and its Source for readable labels and the
+intended appearance. Unsupported element and attribute errors identify the
+line and column within the SVG fence. A CSS error describes all three forms
+to replace; it reports the first failure, not every problem in the drawing.
 
 ## Display and limits
 
@@ -57,9 +95,11 @@ animated or interactive vector canvas.
 An SVG with a `width` or `height` in pixels shows at that size; one with only
 a `viewBox` fills the column, as in a browser. Either way it is never wider than
 the column or taller than 600 logical pixels, and keeps its aspect ratio. The
-space it takes is read from the root tag before it is drawn, so the transcript
-does not move when it appears. The renderer targets 2x the shown size, capped at
-1600 pixels per side and two million pixels total, so large drawings can soften.
+viewer reserves space before drawing when it can infer dimensions from the
+root tag. Unhinted sizes, including some unit-based dimensions, and failures
+can change the panel height when preparation finishes. The renderer targets
+2x the shown size, capped at 1600 pixels per side and two million pixels total,
+so large drawings can soften.
 
 Each SVG is limited to 256 KiB of source, 1024 XML nodes, 32 levels of nesting,
 8192 bytes per attribute or path, 32768 bytes of total path/point data,

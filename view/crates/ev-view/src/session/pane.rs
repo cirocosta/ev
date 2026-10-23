@@ -17,6 +17,7 @@ use gpui::{
 use super::SessionView;
 
 pub(super) struct Presentation {
+    pub managed: bool,
     pub external: bool,
     pub focused: bool,
 }
@@ -54,6 +55,7 @@ impl Render for Pane {
 
 impl SessionView {
     pub(crate) fn workbench_mode(&mut self, focused: bool, cx: &mut Context<Self>) {
+        self.presentation.managed = true;
         self.surface_mode(true, focused, cx);
     }
 

@@ -18,7 +18,7 @@ impl Render for Root {
         self.prepare_settings(window, cx);
         // the confirmation keeps the focus that lets Escape cancel it.
         self.open_wanted_palette(window, cx);
-        if self.deletion.is_none() && !self.palette.is_open() {
+        if self.deletion.is_none() && self.archive_review.is_none() && !self.palette.is_open() {
             self.focus_pending_composer(window, cx);
         }
         let main = self.conversation_pane(window, cx);
@@ -110,6 +110,7 @@ impl Render for Root {
             .children(placing)
             .children(deletion)
             .children(recovery)
+            .children(self.archive_review.clone())
             .children(self.palette_overlay())
             .when(crate::perf::tracing(), |root| root.child(phase_mark(false)))
     }

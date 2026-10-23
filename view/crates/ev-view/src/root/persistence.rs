@@ -151,7 +151,7 @@ impl Root {
         if let Some(key) = self.workbench.focused.clone()
             && let Some(client) = self.client_for(&key.0)
         {
-            self.select(key.0, key.1, client, cx);
+            self.select(key.0, key.1, &client, cx);
         }
     }
 
@@ -198,7 +198,7 @@ impl Root {
         let keys = self.workbench.references();
         for key in keys {
             if let Some(client) = self.client_for(&key.0) {
-                self.ensure_tab(key, client, cx);
+                self.ensure_tab(key, &client, cx);
             }
         }
         if self.selected.is_none()
@@ -206,7 +206,7 @@ impl Root {
             && let Some(key) = self.workbench.focused.clone()
             && let Some(client) = self.client_for(&key.0)
         {
-            self.select(key.0, key.1, client, cx);
+            self.select(key.0, key.1, &client, cx);
         }
     }
 
@@ -426,7 +426,7 @@ impl Root {
             self.report("failed", "Machine unavailable", "Reconnect this machine before recovering its draft. The saved text remains available.", cx);
             return;
         };
-        let view = self.ensure_tab(key.clone(), client, cx);
+        let view = self.ensure_tab(key.clone(), &client, cx);
         if let Some((local, text)) = self.persistence.conflicts.remove(key) {
             view.update(cx, |view, cx| view.merge_recovered_local(&local, &text, cx));
         }
@@ -451,7 +451,7 @@ impl Root {
                     Ok(None) => { root.persistence.recovery_generation += 1; root.persistence.recoveries.retain(|p| p != &path); root.persistence.discard_recovery = None; }
                     Ok(Some((encoded, text))) => match serde_json::from_str::<Key>(&encoded) {
                         Ok(key) => { if let Some(store) = &root.persistence.store { store.claim_recovery(encoded, text.clone(), path.clone()); }
-                            if let Some(client) = root.client_for(&key.0) { let view = root.ensure_tab(key.clone(), client, cx); view.update(cx, |view, cx| view.recover_text(&text, cx)); root.select_tab(&key, cx); root.persistence.recovery_open = false; } else { root.persistence.pending.entry(key).or_default().1.push_str(&text); root.report("info", "Draft recovered locally", "The machine is unavailable. The text is retained until its session can reopen.", cx); } }
+                            if let Some(client) = root.client_for(&key.0) { let view = root.ensure_tab(key.clone(), &client, cx); view.update(cx, |view, cx| view.recover_text(&text, cx)); root.select_tab(&key, cx); root.persistence.recovery_open = false; } else { root.persistence.pending.entry(key).or_default().1.push_str(&text); root.report("info", "Draft recovered locally", "The machine is unavailable. The text is retained until its session can reopen.", cx); } }
                         Err(error) => root.report("failed", "Recovery key unreadable", error.to_string(), cx),
                     },
                     Err(error) => root.report("failed", "Draft recovery failed", error.to_string(), cx),
@@ -825,8 +825,8 @@ mod close_tests {
         let key = ("mac".into(), format!("{:032x}", 5));
         let foreground = ("mac".into(), format!("{:032x}", 6));
         root.update(&mut cx, |root, cx| {
-            root.ensure_tab(key.clone(), crate::bench_client(), cx);
-            root.ensure_tab(foreground.clone(), crate::bench_client(), cx);
+            root.ensure_tab(key.clone(), &crate::bench_client(), cx);
+            root.ensure_tab(foreground.clone(), &crate::bench_client(), cx);
             root.select_tab(&foreground, cx);
             root.close_recorded_aside(&key, cx);
             assert!(root.tabs.contains(&key));

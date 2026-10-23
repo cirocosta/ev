@@ -17,10 +17,26 @@ const titleRunes = 80
 // State is the fold of a session log. Its zero value is ready for the
 // first event.
 type State struct {
-	AsideClosing bool
-	Archive      *Archive
-	Delete       *DeleteIntent
-	Session      Session
+	AsideClosing       bool
+	Review             *ArchiveReview
+	diagramPending     *DiagramRepair
+	diagramTarget      *DiagramRepair
+	diagramIndex       int
+	diagramRequestSeq  uint64
+	diagramLatest      uint64
+	diagramAssistants  map[uint64]int
+	diagramAttempts    int
+	Label              *Label
+	Observation        *Observation
+	CompanionExchanges []CompanionExchange
+	CompanionContext   int
+	CompanionGrounding string
+	observationSources map[uint64]time.Time
+	observationSeen    map[string]string
+	companionSeen      map[string]bool
+	Archive            *Archive
+	Delete             *DeleteIntent
+	Session            Session
 	// Created is the time of the immutable session event.
 	Created     time.Time
 	Workspace   *WorkspaceState
@@ -68,33 +84,38 @@ type State struct {
 }
 
 var appliers = map[string]func(*State, Event) error{
-	TypeAsideClose:     (*State).applyAsideClose,
-	TypeArchive:        (*State).applyArchive,
-	TypeDelete:         (*State).applyDelete,
-	TypeFileEdit:       (*State).applyFileEdit,
-	TypeSession:        (*State).applySession,
-	TypeWorkspaceBase:  (*State).applyWorkspaceBase,
-	TypeWorkspaceReady: (*State).applyWorkspaceReady,
-	TypeWorkspaceError: (*State).applyWorkspaceError,
-	TypeDelegation:     (*State).applyDelegation,
-	TypeGoal:           (*State).applyGoal,
-	TypePlanning:       (*State).applyPlanning,
-	TypeInput:          (*State).applyInput,
-	TypeDiscard:        (*State).applyDiscard,
-	TypeTurnStart:      (*State).applyTurnStart,
-	TypeMessage:        (*State).applyMessage,
-	TypeApproval:       (*State).applyApproval,
-	TypeDecision:       (*State).applyDecision,
-	TypeQuestion:       (*State).applyQuestion,
-	TypeAnswer:         (*State).applyAnswer,
-	TypeTurnEnd:        (*State).applyTurnEnd,
-	TypeCompact:        (*State).applyCompact,
-	TypeCompactAttempt: (*State).applyCompactAttempt,
-	TypeClose:          (*State).applyClose,
-	TypeSettings:       (*State).applySettings,
-	TypeMeta:           (*State).applyMeta,
-	TypeMemory:         (*State).applyMemory,
-	TypeVoice:          (*State).applyVoice,
+	TypeAsideClose:        (*State).applyAsideClose,
+	TypeArchiveReview:     (*State).applyArchiveReview,
+	TypeDiagramRepair:     (*State).applyDiagramRepair,
+	TypeObservation:       (*State).applyObservation,
+	TypeCompanionExchange: (*State).applyCompanionExchange,
+	TypeCompanionBoundary: (*State).applyCompanionBoundary,
+	TypeArchive:           (*State).applyArchive,
+	TypeDelete:            (*State).applyDelete,
+	TypeFileEdit:          (*State).applyFileEdit,
+	TypeSession:           (*State).applySession,
+	TypeWorkspaceBase:     (*State).applyWorkspaceBase,
+	TypeWorkspaceReady:    (*State).applyWorkspaceReady,
+	TypeWorkspaceError:    (*State).applyWorkspaceError,
+	TypeDelegation:        (*State).applyDelegation,
+	TypeGoal:              (*State).applyGoal,
+	TypePlanning:          (*State).applyPlanning,
+	TypeInput:             (*State).applyInput,
+	TypeDiscard:           (*State).applyDiscard,
+	TypeTurnStart:         (*State).applyTurnStart,
+	TypeMessage:           (*State).applyMessage,
+	TypeApproval:          (*State).applyApproval,
+	TypeDecision:          (*State).applyDecision,
+	TypeQuestion:          (*State).applyQuestion,
+	TypeAnswer:            (*State).applyAnswer,
+	TypeTurnEnd:           (*State).applyTurnEnd,
+	TypeCompact:           (*State).applyCompact,
+	TypeCompactAttempt:    (*State).applyCompactAttempt,
+	TypeClose:             (*State).applyClose,
+	TypeSettings:          (*State).applySettings,
+	TypeMeta:              (*State).applyMeta,
+	TypeMemory:            (*State).applyMemory,
+	TypeVoice:             (*State).applyVoice,
 }
 
 // Apply folds the next persisted event into the state. Events must arrive
@@ -106,18 +127,11 @@ func (s *State) Apply(e Event) error {
 	if (e.Type == TypeSession) != (s.LastSeq == 0) {
 		return fmt.Errorf("a log starts with exactly one session event, got %s", e.Type)
 	}
-	if s.Workspace != nil && !s.Workspace.Ready &&
-		(e.Type == TypeInput || e.Type == TypeTurnStart) {
-		return errors.New(
-			"workspace provisioning incomplete; retry creation before submitting input",
-		)
-	}
 	if err := s.checkAsideEvent(e); err != nil {
 		return err
 	}
-
-	if s.Delete != nil {
-		return errors.New("session deletion is in progress")
+	if err := s.checkEventRole(e); err != nil {
+		return err
 	}
 	// a newer server's event type carries nothing this fold knows: the log
 	// still reads, so a new event needs no API bump.
@@ -126,6 +140,7 @@ func (s *State) Apply(e Event) error {
 			return fmt.Errorf("event %d (%s): %w", e.Seq, e.Type, err)
 		}
 	}
+	s.rememberObservationSource(e)
 	s.LastSeq = e.Seq
 	return nil
 }
@@ -260,6 +275,10 @@ func (s *State) applySession(e Event) error {
 	}
 
 	s.Session = *e.Session
+	if e.Session.Companion != nil {
+		relation := *e.Session.Companion
+		s.Session.Companion = &relation
+	}
 	s.Created = e.Time
 	if e.Session.Discovery != nil {
 		discovery := *e.Session.Discovery
@@ -312,6 +331,10 @@ func (s *State) applyTurnStart(e Event) error {
 	if e.TurnStart == nil || s.Turn != "" {
 		return fmt.Errorf("turn start while a turn is open")
 	}
+	s.diagramPending, s.diagramAttempts = nil, 0
+	s.diagramTarget = nil
+	clear(s.diagramAssistants)
+	s.diagramLatest = 0
 	s.Turn, s.TurnStart = e.TurnStart.ID, e.Time
 	s.turnMessages = len(s.Messages)
 	return nil
@@ -334,6 +357,14 @@ func (s *State) applyMessage(e Event) error {
 		if d := s.Delegation(m.Delegation); d != nil {
 			d.Delivered = true
 		}
+	}
+	if m.Role == llm.Assistant {
+		if s.diagramAssistants == nil {
+			s.diagramAssistants = make(map[uint64]int)
+		}
+		// hash only on repair feedback, not for every ordinary model response.
+		s.diagramAssistants[e.Seq] = len(s.Messages)
+		s.diagramLatest = e.Seq
 	}
 	s.Messages = append(s.Messages, *m)
 	if m.Voice {
@@ -406,6 +437,7 @@ func (s *State) applyTurnEnd(e Event) error {
 	if e.TurnEnd == nil || s.Turn == "" || s.Turn != e.TurnEnd.ID {
 		return fmt.Errorf("end of a turn that is not open")
 	}
+	s.closeDiagramRepair("interrupted at turn end")
 	s.Turn, s.Question = "", nil
 	if s.Approval != nil && s.Approval.Delegation == "" {
 		s.Approval = nil
@@ -488,7 +520,7 @@ func checkSession(info *Session) error {
 	if info.General && (info.Parent != nil || info.Workspace != nil || info.Discovery != nil) {
 		return errors.New("general session cannot include a parent or managed workspace")
 	}
-	if err := info.Parent.Check(); err != nil {
+	if err := checkSessionRelations(info); err != nil {
 		return err
 	}
 	return checkSessionBinding(info)
@@ -517,7 +549,8 @@ func (s *State) checkAsideEvent(e Event) error {
 	}
 	if s.Session.Aside != nil {
 		switch e.Type {
-		case TypeGoal, TypeDelegation, TypeVoice, TypePlanning:
+		case TypeObservation, TypeCompanionExchange, TypeCompanionBoundary,
+			TypeGoal, TypeDelegation, TypeVoice, TypePlanning:
 			return errors.New("asides cannot run automation or tools")
 		}
 	}
@@ -526,7 +559,7 @@ func (s *State) checkAsideEvent(e Event) error {
 
 func checkAsideHeader(info *Session) error {
 	if info.Aside != nil &&
-		(info.Cwd != "" || info.Discovery != nil || info.Workspace != nil || info.Parent != nil || info.General || info.Routine != nil || len(info.Skills) != 0 || info.Aside.Policy == "" || info.Aside.RequestHash == "" || info.Fork == nil) {
+		(info.Companion != nil || info.Cwd != "" || info.Discovery != nil || info.Workspace != nil || info.Parent != nil || info.General || info.Routine != nil || len(info.Skills) != 0 || info.Aside.Policy == "" || info.Aside.RequestHash == "" || info.Fork == nil) {
 		return errors.New(
 			"aside requires fixed policy and provenance without executable workspace or automation",
 		)
@@ -545,4 +578,27 @@ func checkSessionBinding(info *Session) error {
 		return info.Workspace.check(info)
 	}
 	return nil
+}
+
+func (s *State) checkEventRole(e Event) error {
+	if s.Workspace != nil && !s.Workspace.Ready &&
+		(e.Type == TypeInput || e.Type == TypeTurnStart) {
+		return errors.New(
+			"workspace provisioning incomplete; retry creation before submitting input",
+		)
+	}
+	if s.Session.Companion != nil && !companionEventAllowed(e.Type) {
+		return errors.New("companion sessions cannot execute ordinary work")
+	}
+	if s.Delete != nil {
+		return errors.New("session deletion is in progress")
+	}
+	return nil
+}
+
+func checkSessionRelations(info *Session) error {
+	if err := checkCompanion(info); err != nil {
+		return err
+	}
+	return info.Parent.Check()
 }

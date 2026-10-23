@@ -71,40 +71,12 @@ func (p paths) token() string    { return filepath.Join(p.State, "server-token")
 func (p paths) remotes() string  { return filepath.Join(p.State, "remotes.json") }
 func (p paths) sessions() string { return filepath.Join(p.State, "sessions") }
 
-// defaults returns the session settings from ~/.ev/settings.json and the
-// EV_PROVIDER, EV_MODEL, and EV_EFFORT variables. The model of the file
-// belongs to the file's provider; an empty model is the provider's
-// default.
-func (p paths) defaults(getenv func(string) string) event.Settings {
-	settings := event.Settings{Effort: defaultEffort, Permissions: event.FullAccess}
-	var file struct {
-		Provider string `json:"provider"`
-		Model    string `json:"model"`
-		Effort   string `json:"effort"`
-	}
-	readJSON(filepath.Join(p.ConfigDir, "settings.json"), &file)
-	file.Provider = normalProvider(file.Provider)
-	settings.Provider = cmp.Or(normalProvider(getenv("EV_PROVIDER")), file.Provider)
-	settings.Model = getenv("EV_MODEL")
-	if settings.Model == "" && settings.Provider == file.Provider {
-		settings.Model = file.Model
-	}
-	settings.Effort = cmp.Or(getenv("EV_EFFORT"), file.Effort, settings.Effort)
-	return settings
-}
-
-// normalProvider names codex as sessions that name no provider do.
-func normalProvider(name string) string {
-	if name == codexName {
-		return ""
-	}
-	return name
-}
-
-// routines are the settings of background routines, from the "routines"
-// object of ~/.ev/settings.json and EV_ROUTINES=off.
+// routines is the migration shape of the old background settings.
+// providerconfig owns all effective selections and environment overrides.
 type routines struct {
 	Off bool `json:"off"`
+	// Provider runs native tool-free completions; empty preserves Codex.
+	Provider string `json:"provider"`
 	// Model runs routines; a cheap one does.
 	Model string `json:"model"`
 	// Budget limits the runs of all routines in an hour.
@@ -119,9 +91,6 @@ type jevSettings struct {
 	On bool `json:"on"`
 	// Budget limits the audits in an hour.
 	Budget int `json:"budget"`
-	// KeyFile holds the key as gx keeps it, {"key": "..."}; by default
-	// ~/.ev/typesafe-auth.json.
-	KeyFile string `json:"key_file"`
 }
 
 const (
@@ -130,29 +99,24 @@ const (
 	defaultJevBudget     = 20
 )
 
-func (p paths) routines(getenv func(string) string) routines {
+func (p paths) legacyServices() (event.Settings, routines) {
 	var file struct {
+		event.Settings
 		Routines routines `json:"routines"`
 	}
 	readJSON(filepath.Join(p.ConfigDir, "settings.json"), &file)
+	file.Effort = cmp.Or(file.Effort, defaultEffort)
+	file.Permissions = event.FullAccess
 	r := file.Routines
-	r.Off = r.Off || getenv("EV_ROUTINES") == "off"
-	r.Model = cmp.Or(getenv("EV_ROUTINE_MODEL"), r.Model, defaultRoutineModel)
+	r.Model = cmp.Or(r.Model, defaultRoutineModel)
 	if r.Budget <= 0 {
 		r.Budget = defaultRoutineBudget
-	}
-	switch getenv("EV_JEV") {
-	case "on":
-		r.Jev.On = true
-	case "off":
-		r.Jev.On = false
 	}
 	r.Jev.On = r.Jev.On && !r.Off
 	if r.Jev.Budget <= 0 {
 		r.Jev.Budget = defaultJevBudget
 	}
-	r.Jev.KeyFile = cmp.Or(r.Jev.KeyFile, filepath.Join(p.ConfigDir, "typesafe-auth.json"))
-	return r
+	return file.Settings, r
 }
 
 // tailscale reports whether the server serves the tailnet: true unless

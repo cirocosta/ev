@@ -53,6 +53,10 @@ outside that scrolling area. Cmd-B and Cmd-R hide or show those sidebars.
 
 ## Ask beside the main conversation
 
+A companion pane is a layout position, not the [background companion](../README.md#routines)
+that maintains a session's briefing. Opening a pane does not enable background
+observation. Tool-free `/btw` conversations do not receive live observations.
+
 `/fork` opens an independent conversation through the last recorded message.
 The new conversation opens beside its source. Both conversations can run
 normal tools, and their files remain shared; forking does not copy or roll

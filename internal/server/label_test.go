@@ -19,19 +19,21 @@ func (labelModel) Model() string { return "label" }
 func (labelModel) Complete(context.Context, llm.Request, llm.Stream) (llm.Response, error) {
 	return llm.Response{
 		Message: llm.Message{
-			Text: `{"title":"New title","description":"New description","summary":"New summary","state":"done"}`,
+			Role: llm.Assistant,
+			Text: `{"label":{"title":"New title","description":"New description","summary":"New summary","briefing":"Fixed the race. Review remains.","state":"done"},"milestones":[]}`,
 		},
 	}, nil
 }
 
 func TestRefreshLabelEndpoint(t *testing.T) {
-	manager, dir := newManager(t)
+	manager, _ := newManager(t)
 	results := routine.NewStore(t.TempDir())
 	labels := &routine.Scheduler{
-		Store: results,
+		Store:  results,
+		Budget: 10,
 		Routines: []routine.Routine{
 			&routine.Label{
-				Dir:      dir,
+				Sessions: manager,
 				Provider: func() (llm.Provider, error) { return labelModel{}, nil },
 			},
 		},
@@ -63,6 +65,16 @@ func TestRefreshLabelEndpoint(t *testing.T) {
 	if w := get(h, "/v1/sessions", "test"); strings.Contains(w.Body.String(), "New summary") {
 		t.Fatalf("listing before: %s", w.Body)
 	}
+	if w := post(t, h, "/v1/sessions/"+id+"/input", event.Input{
+		ID: event.NewID(), Mode: event.Queue, Text: "Summarize this recorded request",
+	}); w.Code != http.StatusOK {
+		t.Fatal(w.Body)
+	}
+	root, err := manager.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "root turn end", func() bool { return root.Info().Ended != nil })
 	path := "/v1/sessions/" + id + "/label"
 	w := post(t, h, path, nil)
 	var label event.Label
@@ -74,8 +86,21 @@ func TestRefreshLabelEndpoint(t *testing.T) {
 		t.Fatalf("refresh: %d %s: %v", w.Code, w.Body, err)
 	}
 	if w := get(h, "/v1/sessions", "test"); !strings.Contains(w.Body.String(), "New summary") ||
-		!strings.Contains(w.Body.String(), "My title") {
+		!strings.Contains(w.Body.String(), "My title") ||
+		!strings.Contains(w.Body.String(), "Fixed the race. Review remains.") {
 		t.Fatalf("listing after: %s", w.Body)
+	}
+	withoutCache := config
+	withoutCache.Results = nil
+	if w := get(
+		Handler(withoutCache, true, ""),
+		"/v1/sessions",
+		"test",
+	); !strings.Contains(
+		w.Body.String(),
+		"New summary",
+	) {
+		t.Fatalf("accepted root label depended on routine cache: %s", w.Body)
 	}
 	s, err := manager.Get(id)
 	if err != nil {

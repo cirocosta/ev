@@ -17,6 +17,7 @@ mod http;
 mod memory;
 mod notify;
 mod projects;
+pub mod provider_settings;
 mod routines;
 mod voice;
 pub use projects::{ConfiguredProject, ProjectCreate};
@@ -36,7 +37,9 @@ pub use memory::{FactChange, FactDraft, MemoryList, Proposal, Tidy};
 pub use notify::{
     Action, Notification, NotifySignal, Target, Verdict, VerdictEvidence, VerdictUsage,
 };
-pub use routines::{LastRun, Preview, Routine, RoutineRun, RoutineSpec, Schedule};
+pub use routines::{
+    LastRun, Preview, Routine, RoutineRun, RoutineSpec, Schedule, Trigger, WorkflowSource,
+};
 pub use voice::*;
 
 /// The API versions whose read endpoints this client understands.
@@ -108,6 +111,10 @@ impl Error {
 /// `GET /v1/info`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Info {
+    #[serde(default)]
+    pub service_providers: Vec<provider_settings::ProviderInfo>,
+    #[serde(default)]
+    pub service_defaults: Option<provider_settings::Defaults>,
     #[serde(default)]
     pub capabilities: Vec<String>,
     #[serde(default)]
@@ -189,6 +196,46 @@ pub struct Archive {
     pub complete: bool,
 }
 
+/// The immutable, approved context retained after workspace cleanup.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveReview {
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub draft: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub learning: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<Time>,
+}
+
+impl ArchiveReview {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.summary.trim().is_empty() {
+            return Err("Enter a summary before archiving.");
+        }
+        if self.summary.len() > 16384 || self.draft.len() > 16384 {
+            return Err("Summary and draft must each fit within 16 KiB.");
+        }
+        if self.labels.len() > 12 {
+            return Err("Use at most 12 labels.");
+        }
+        let mut seen = std::collections::HashSet::new();
+        for label in &self.labels {
+            if label.trim().is_empty() || label != label.trim() || label.chars().count() > 40 {
+                return Err("Labels must be trimmed, nonempty, and at most 40 characters.");
+            }
+            if !seen.insert(label) {
+                return Err("Use each label only once.");
+            }
+        }
+        Ok(())
+    }
+}
+
 /// One entry of `GET /v1/sessions`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SessionInfo {
@@ -210,6 +257,8 @@ pub struct SessionInfo {
     /// Absent on legacy archives, whose cleanup can still be retried.
     #[serde(default)]
     pub archive: Option<Archive>,
+    #[serde(default)]
+    pub review: Option<ArchiveReview>,
     pub id: String,
     pub cwd: String,
     #[serde(default)]
@@ -362,8 +411,7 @@ pub struct Models {
     pub models: Vec<String>,
     #[serde(default)]
     pub efforts: Vec<String>,
-    /// What may run a session's turns, the first one for sessions that
-    /// name none.
+    /// What may run a session's turns. Historical empty names mean Codex.
     #[serde(default)]
     pub providers: Vec<Provider>,
 }
@@ -379,39 +427,25 @@ pub struct Provider {
 }
 
 impl Models {
-    /// The models of `provider`: the first provider's for an empty name,
+    /// The models of `provider` (Codex for a historical empty name),
     /// or `models` from a server that lists no providers.
     pub fn of(&self, provider: &str) -> &[String] {
-        match self.providers.first() {
-            None => &self.models,
-            Some(first) if provider.is_empty() => &first.models,
-            Some(_) => self
-                .providers
-                .iter()
-                .find(|p| p.name == provider)
-                .map_or(&[], |p| &p.models),
+        if self.providers.is_empty() {
+            return &self.models;
         }
+        let provider = if provider.is_empty() {
+            "codex"
+        } else {
+            provider
+        };
+        self.providers
+            .iter()
+            .find(|p| p.name == provider)
+            .map_or(&[], |p| &p.models)
     }
 }
 
-/// A session described in a few words by a routine that reads its log.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-pub struct Label {
-    #[serde(default)]
-    pub title: String,
-    /// What the session is for, in a sentence or two; empty from older
-    /// servers.
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub summary: String,
-    /// One of `working`, `waiting`, `done`, `blocked`.
-    #[serde(default)]
-    pub state: String,
-    /// What is left to do; empty when nothing is.
-    #[serde(default)]
-    pub next: String,
-}
+pub use ev_protocol::{Label, Milestone};
 
 /// `GET /v1/activity`: what the sessions of a server did after `since`,
 /// by the server's clock.
@@ -448,6 +482,11 @@ pub struct Span {
 /// One entry of `GET /v1/machines`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Machine {
+    /// Host-local SSH forward from trusted discovery, never a general URL.
+    #[serde(default)]
+    pub unix: String,
+    #[serde(default)]
+    pub diagnostic: String,
     pub name: String,
     #[serde(default)]
     pub dns: String,
@@ -829,6 +868,41 @@ impl Client {
             .map(drop)
     }
 
+    /// Approves retained context before removing a managed workspace.
+    /// Force is one-request consent and must never be persisted by callers.
+    pub fn archive_review(
+        &self,
+        session: &str,
+        review: &ArchiveReview,
+        force: bool,
+    ) -> Result<(), Error> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            review: &'a ArchiveReview,
+            keep_workspace: bool,
+            force: bool,
+        }
+        review.validate().map_err(|e| Error::Invalid(e.into()))?;
+        if !self
+            .info()?
+            .capabilities
+            .iter()
+            .any(|c| c == "archive-review")
+        {
+            return Err(Error::Invalid(
+                "Upgrade the executing server to approve archive reviews.".into(),
+            ));
+        }
+        self.post(
+            &format!("/v1/sessions/{session}/close"),
+            &Body {
+                review,
+                keep_workspace: false,
+                force,
+            },
+        )
+    }
+
     /// Archives history and handles only ev-managed owner workspaces.
     pub fn archive(&self, session: &str, keep_workspace: bool, force: bool) -> Result<(), Error> {
         #[derive(Serialize)]
@@ -958,6 +1032,12 @@ impl Client {
     /// without a tailnet refuses with `not_found`.
     pub fn machines(&self) -> Result<Vec<Machine>, Error> {
         let list: Option<Vec<Machine>> = self.get_json("/v1/machines")?;
+        Ok(list.unwrap_or_default())
+    }
+
+    /// Probe the tailnet again, bypassing the local server's discovery cache.
+    pub fn refresh_machines(&self) -> Result<Vec<Machine>, Error> {
+        let list: Option<Vec<Machine>> = self.get_json("/v1/machines?refresh=true")?;
         Ok(list.unwrap_or_default())
     }
 
@@ -1141,7 +1221,34 @@ pub struct Server {
 /// server answers for the tailnet; without one, or when the tailnet
 /// cannot be listed, it is the only server. The viewer never starts a
 /// server.
+fn machine_client(machine: &Machine, id: String) -> Result<Client, Error> {
+    if machine.unix.is_empty() {
+        return Client::from_url(&machine.url, id);
+    }
+    if !machine.name.starts_with("ssh:")
+        || !machine.url.is_empty()
+        || !std::path::Path::new(&machine.unix).is_absolute()
+    {
+        return Err(Error::Invalid("invalid SSH worker endpoint".into()));
+    }
+    Ok(Client::new(
+        Endpoint::Socket(PathBuf::from(&machine.unix)),
+        id,
+    ))
+}
+
 pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
+    discover_with(local, false)
+}
+
+/// Discover servers without reusing the local server's discovery cache.
+/// Unlike periodic discovery, report discovery failures to the caller.
+/// A local server without a tailnet still returns only itself.
+pub fn discover_fresh(local: &Client) -> Result<Vec<Server>, Error> {
+    discover_with(local, true)
+}
+
+fn discover_with(local: &Client, fresh: bool) -> Result<Vec<Server>, Error> {
     let info = local.info()?;
     if !APIS.contains(&info.api) {
         return Err(Error::Invalid(format!(
@@ -1161,9 +1268,7 @@ pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
         build: info.build.clone(),
     };
     // a tailnet that fails to list must not hide the local sessions.
-    let Ok(machines) = local.machines() else {
-        return Ok(vec![only_local()]);
-    };
+    let machines = discovery_machines(local, fresh)?;
     let mut servers = Vec::new();
     for m in machines {
         if m.this {
@@ -1177,7 +1282,7 @@ pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
                     build: m.build,
                 },
             );
-        } else if let Ok(client) = Client::from_url(&m.url, local.id.clone()) {
+        } else if let Ok(client) = machine_client(&m, local.id.clone()) {
             // a machine without a server, or with an address this client
             // cannot use, is left out.
             servers.push(Server {
@@ -1195,9 +1300,167 @@ pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
     Ok(servers)
 }
 
+// periodic discovery keeps local sessions visible when the tailnet fails.
+fn discovery_machines(local: &Client, fresh: bool) -> Result<Vec<Machine>, Error> {
+    if !fresh {
+        return Ok(local.machines().unwrap_or_default());
+    }
+    match local.refresh_machines() {
+        Err(error) if error.code() == Some("not_found") => Ok(Vec::new()),
+        result => result,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn serve_discovery(
+        replies: Vec<(&'static str, u16, &'static str)>,
+    ) -> (Client, std::thread::JoinHandle<()>) {
+        use std::io::{BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(
+            Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "viewer",
+        );
+        let server = std::thread::spawn(move || {
+            for (path, status, body) in replies {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    conn,
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        (client, server)
+    }
+
+    #[test]
+    fn refresh_machines_requests_fresh_discovery() {
+        let (client, server) = serve_discovery(vec![
+            ("/v1/machines", 200, "[]"),
+            (
+                "/v1/machines?refresh=true",
+                200,
+                r#"[{"name":"xps","dns":"","os":"linux","online":true,"url":"http://127.0.0.1:7448"}]"#,
+            ),
+        ]);
+        assert_eq!(client.machines().unwrap().len(), 0);
+        assert_eq!(client.refresh_machines().unwrap()[0].name, "xps");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn discover_fresh_reports_failure_and_allows_retry() {
+        let (client, server) = serve_discovery(vec![
+            ("/v1/info", 200, r#"{"api":7,"name":"fixture"}"#),
+            (
+                "/v1/machines?refresh=true",
+                503,
+                r#"{"error":"tailnet unavailable","code":"unavailable"}"#,
+            ),
+            ("/v1/info", 200, r#"{"api":7,"name":"fixture"}"#),
+            (
+                "/v1/machines?refresh=true",
+                200,
+                r#"[{"name":"xps","dns":"","os":"linux","online":true,"url":"http://127.0.0.1:7448"}]"#,
+            ),
+        ]);
+        assert!(
+            discover_fresh(&client)
+                .unwrap_err()
+                .to_string()
+                .contains("tailnet unavailable")
+        );
+        let servers = discover_fresh(&client).unwrap();
+        assert_eq!(servers.len(), 2);
+        assert!(servers[0].local);
+        assert_eq!(servers[1].machine, "xps");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn discovery_preserves_local_without_a_tailnet() {
+        let (client, server) = serve_discovery(vec![
+            ("/v1/info", 200, r#"{"api":7,"name":"fixture"}"#),
+            (
+                "/v1/machines",
+                503,
+                r#"{"error":"unavailable","code":"unavailable"}"#,
+            ),
+            ("/v1/info", 200, r#"{"api":7,"name":"fixture"}"#),
+            (
+                "/v1/machines?refresh=true",
+                404,
+                r#"{"error":"no tailnet","code":"not_found"}"#,
+            ),
+        ]);
+        assert!(discover(&client).unwrap()[0].local);
+        assert!(discover_fresh(&client).unwrap()[0].local);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn ssh_discovery_is_remote_despite_unix_transport() {
+        let answer = |body: &str| {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let (endpoint, server) = serve(vec![
+            answer(r#"{"api":7,"name":"local"}"#),
+            answer(r#"[{"name":"ssh:mini","unix":"/tmp/private/s","online":true}]"#),
+        ]);
+        let servers = discover(&Client::new(endpoint, "viewer")).unwrap();
+        assert_eq!(servers.len(), 2);
+        assert!(servers[0].local);
+        assert!(!servers[1].local);
+        assert_eq!(servers[1].machine, "ssh:mini");
+        assert_eq!(
+            servers[1].client.endpoint(),
+            &Endpoint::Socket(PathBuf::from("/tmp/private/s"))
+        );
+        server.join().unwrap();
+        assert!(Client::from_url("unix:///tmp/private/s", "viewer").is_err());
+    }
+    #[test]
+    fn ssh_endpoint_contract_rejects_ambiguous_or_relative_paths() {
+        for body in [
+            r#"{"name":"mini","unix":"/tmp/s"}"#,
+            r#"{"name":"ssh:mini","unix":"relative"}"#,
+            r#"{"name":"ssh:mini","unix":"/tmp/s","url":"http://host:1"}"#,
+        ] {
+            let machine: Machine = serde_json::from_str(body).unwrap();
+            assert!(machine_client(&machine, "viewer".into()).is_err());
+        }
+    }
+
+    #[test]
+    fn label_decodes_optional_briefing() {
+        let old: Label = serde_json::from_str(r#"{"title":"Fix race","summary":"Done"}"#).unwrap();
+        assert_eq!(old.briefing, "");
+        let current: Label = serde_json::from_str(
+            r#"{"title":"Fix race","summary":"Done","briefing":"Fixed the race. Review remains."}"#,
+        )
+        .unwrap();
+        assert_eq!(current.briefing, "Fixed the race. Review remains.");
+        assert_eq!(current.summary, old.summary);
+    }
 
     #[test]
     fn discover_accepts_the_compaction_attempt_api() {
@@ -1274,6 +1537,12 @@ mod tests {
         assert_eq!(models.of(""), ["a"]);
         assert_eq!(models.of("claude"), ["default"]);
         assert_eq!(models.of("other"), [] as [String; 0]);
+        models.providers.remove(0);
+        assert_eq!(
+            models.of(""),
+            [] as [String; 0],
+            "empty historical provider remains Codex after removal"
+        );
     }
 
     #[test]
@@ -1584,6 +1853,77 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
             serde_json::json!({"keep_workspace": true, "force": false})
+        );
+    }
+
+    #[test]
+    fn reviewed_archive_initial_request_never_keeps_or_forces_workspace() {
+        use std::io::{BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut info, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(info.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("GET /v1/info "));
+            loop {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let reply = r#"{"api":7,"capabilities":["archive-review"]}"#;
+            write!(
+                info,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+            drop(reader);
+            drop(info);
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut head = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse::<usize>().unwrap();
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            write!(conn, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+            (head, body)
+        });
+        let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
+        client
+            .archive_review(
+                "session-1",
+                &ArchiveReview {
+                    summary: "Retained context".into(),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let (head, body) = server.join().unwrap();
+        assert!(head.starts_with("POST /v1/sessions/session-1/close HTTP/1.1\r\n"));
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("x-ev-client: viewer\r\n")
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"review": {"summary": "Retained context", "labels": [], "learning": false}, "keep_workspace": false, "force": false})
         );
     }
 

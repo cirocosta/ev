@@ -3,10 +3,14 @@ package client
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/server"
 )
 
 func TestArchiveChoicesAreExplicit(t *testing.T) {
@@ -97,5 +101,51 @@ func TestPlainArchiveStillClosesOnLegacyServer(t *testing.T) {
 	}
 	if err := c.Archive(t.Context(), "session", false, false); err != nil || posts != 1 {
 		t.Fatalf("err = %v, posts = %d", err, posts)
+	}
+}
+
+func TestReviewedArchiveCapabilityAndPayload(t *testing.T) {
+	for _, capability := range []bool{false, true} {
+		t.Run(fmt.Sprint(capability), func(t *testing.T) {
+			posts := 0
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/info" {
+					if capability {
+						_, _ = w.Write([]byte(`{"capabilities":["archive-review"]}`))
+					} else {
+						_, _ = w.Write([]byte(`{}`))
+					}
+					return
+				}
+				posts++
+				var request server.CloseRequest
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+				}
+				if request.Review == nil || request.Review.Summary != "approved" ||
+					!request.Force ||
+					request.KeepWorkspace {
+					t.Errorf("request: %+v", request)
+				}
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer s.Close()
+			c, err := Remote(s.URL, "", "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.ArchiveReviewed(
+				t.Context(),
+				"session",
+				&event.ArchiveReview{Summary: "approved"},
+				true,
+			)
+			if capability && (err != nil || posts != 1) {
+				t.Fatalf("archive: %v posts=%d", err, posts)
+			}
+			if !capability && (err == nil || posts != 0) {
+				t.Fatalf("legacy: %v posts=%d", err, posts)
+			}
+		})
 	}
 }

@@ -34,6 +34,7 @@ pub(super) enum Page {
     Starting(Entity<super::starting::Starting>),
     Projects(Entity<crate::project_manager::ProjectManager>),
     Directory(Entity<crate::directory_session::DirectorySession>),
+    Archive(Entity<crate::archives::Library>),
     /// A project's memory.
     Memory(Entity<crate::memory::ProjectMemory>),
 }
@@ -44,6 +45,7 @@ impl Page {
             Page::Starting(page) => page.clone().into(),
             Page::Projects(page) => page.clone().into(),
             Page::Directory(page) => page.clone().into(),
+            Page::Archive(page) => page.clone().into(),
             Page::Machine(page) => page.clone().into(),
             Page::Memory(page) => page.clone().into(),
         }
@@ -79,7 +81,7 @@ impl Root {
             });
         if let Some((machine, id, client)) = found {
             self.open = None;
-            self.navigate_session(machine, id, client, cx);
+            self.navigate_session(machine, id, &client, cx);
         }
     }
 
@@ -113,7 +115,12 @@ impl Root {
         let client = self.clients.borrow().get(&request.machine).cloned();
         match client {
             Some(client) => {
-                self.navigate_session(request.machine.clone(), request.session.clone(), client, cx);
+                self.navigate_session(
+                    request.machine.clone(),
+                    request.session.clone(),
+                    &client,
+                    cx,
+                );
             }
             None => self.open_session(request, cx),
         }
@@ -124,7 +131,7 @@ impl Root {
         &mut self,
         machine: String,
         id: String,
-        client: Client,
+        client: &Client,
         cx: &mut Context<Self>,
     ) {
         self.hide_settings(cx);
@@ -137,13 +144,16 @@ impl Root {
         &mut self,
         machine: String,
         id: String,
-        client: Client,
+        client: &Client,
         cx: &mut Context<Self>,
     ) {
         if self.selected.as_ref() == Some(&(machine.clone(), id.clone())) {
             self.show_tab(&(machine, id));
             self.reveal_focused_column();
             cx.notify();
+            if let Some(session) = &self.session {
+                session.update(cx, SessionView::refresh_services);
+            }
             return;
         }
         if let Some(session) = &self.session {
@@ -182,7 +192,7 @@ impl Root {
     pub(super) fn ensure_tab(
         &mut self,
         key: Key,
-        client: Client,
+        client: &Client,
         cx: &mut Context<Self>,
     ) -> Entity<SessionView> {
         if !self.tabs.contains(&key) {
@@ -195,7 +205,7 @@ impl Root {
             .retained
             .entry(key.clone())
             .or_insert_with(|| {
-                cx.new(|cx| SessionView::new(machine, id, client, self.clients.clone(), cx))
+                cx.new(|cx| SessionView::new(machine, id, client.clone(), self.clients.clone(), cx))
             })
             .clone();
         session.update(cx, |view, cx| {
@@ -203,6 +213,7 @@ impl Root {
         });
         self.restore_surface(&key, &session, cx);
         if self.session_events.contains_key(&key) {
+            session.update(cx, SessionView::refresh_services);
             return session;
         }
         let mut events = Self::companion_events(&session, cx);
@@ -242,7 +253,7 @@ impl Root {
                     let owner = (source.machine.clone(), source.id.clone());
                     let target = (created.0.machine.clone(), created.0.session.clone());
                     if let Some(client) = root.client_for(&target.0) {
-                        root.ensure_tab(target.clone(), client, cx);
+                        root.ensure_tab(target.clone(), &client, cx);
                         if root
                             .workbench
                             .columns
@@ -349,7 +360,7 @@ impl Root {
         } else if let Some(client) = self.client_for(&request.machine) {
             self.ensure_tab(
                 (request.machine.clone(), request.session.clone()),
-                client,
+                &client,
                 cx,
             );
             cx.notify();
@@ -378,7 +389,7 @@ impl Root {
         let (machine, id) = (machine.to_string(), s.id.clone());
         if let Some(client) = self.client(&machine) {
             self.hide_card(cx);
-            self.navigate_session(machine, id, client, cx);
+            self.navigate_session(machine, id, &client, cx);
         }
     }
 
@@ -390,7 +401,8 @@ impl Root {
         let Some(m) = machines.iter().find(|m| m.server.machine == name) else {
             return;
         };
-        let page = cx.new(|cx| MachineView::new(&m.server, m.sessions.clone(), cx));
+        let page =
+            cx.new(|cx| MachineView::new(&m.server, m.sessions.clone(), self.refresh.clone(), cx));
         let events = vec![
             cx.subscribe(&page, |root, _, request: &OpenSession, cx| {
                 root.open_session(request, cx);
@@ -538,6 +550,136 @@ impl Root {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn listing_reconnects_remote_inline_child_of_local_parent(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root::with_feed(
+                None,
+                rx,
+                super::super::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        let old_feed = root.update(cx, |root, cx| {
+            let local = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/local/s".into()),
+                "viewer",
+            );
+            let old = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/old-ssh/s".into()),
+                "viewer",
+            );
+            root.clients.borrow_mut().insert("xps".into(), old);
+            let (_, rx) = async_channel::unbounded();
+            let parent = cx.new(|cx| {
+                SessionView::with_feed(
+                    "mac".into(),
+                    "parent".into(),
+                    local.clone(),
+                    root.clients.clone(),
+                    rx,
+                    cx,
+                )
+            });
+            let tx = parent.update(cx, SessionView::stage_inline_child);
+            assert!(!tx.is_closed(), "old child feed is retained before listing");
+            root.retained
+                .insert(("mac".into(), "parent".into()), parent.clone());
+            let mut listing =
+                super::super::fixture::listing(std::iter::once(super::super::fixture::session(0)));
+            listing[0].server.machine = "mac".into();
+            listing[0].server.client = local.clone();
+            let mut remote = listing[0].clone();
+            remote.server.machine = "xps".into();
+            remote.server.local = false;
+            remote.server.client = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/new-ssh/s".into()),
+                "discovery",
+            );
+            listing.push(remote);
+            root.take_listing(Ok(listing), cx);
+            assert_eq!(
+                root.clients.borrow()["xps"].endpoint(),
+                &ev_client::Endpoint::Socket("/nonexistent/new-ssh/s".into())
+            );
+            assert_eq!(
+                root.retained.get(&("mac".into(), "parent".into())),
+                Some(&parent)
+            );
+            assert_eq!(parent.read(cx).client().endpoint(), local.endpoint());
+            parent.update(cx, SessionView::assert_inline_child_reconnected);
+            tx
+        });
+        cx.run_until_parked();
+        assert!(
+            old_feed.is_closed(),
+            "listing must release old remote inline child feed even when local parent endpoint is unchanged; sync_children must not retain it"
+        );
+        let unchanged_feed = root.update(cx, |root, cx| {
+            let parent = root.retained[&("mac".into(), "parent".into())].clone();
+            let feed = parent.update(cx, SessionView::hold_inline_child);
+            root.take_listing(root.machines.clone(), cx);
+            feed
+        });
+        cx.run_until_parked();
+        assert!(
+            !unchanged_feed.is_closed(),
+            "unchanged listings keep the existing feed"
+        );
+    }
+
+    #[gpui::test]
+    fn listing_reconnects_retained_tabs_without_replacing_them(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root::with_feed(
+                None,
+                rx,
+                super::super::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        let tx = root.update(cx, |root, cx| {
+            let old = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/old/s".into()),
+                "viewer",
+            );
+            let (tx, rx) = async_channel::unbounded();
+            let key: Key = ("ssh:mini".into(), "test".into());
+            let retained = cx.new(|cx| {
+                SessionView::with_feed(
+                    key.0.clone(),
+                    key.1.clone(),
+                    old.clone(),
+                    root.clients.clone(),
+                    rx,
+                    cx,
+                )
+            });
+            root.retained.insert(key.clone(), retained.clone());
+            root.ensure_tab(key.clone(), &old, cx);
+            assert!(!tx.is_closed());
+            let mut listing =
+                super::super::fixture::listing(std::iter::once(super::super::fixture::session(0)));
+            listing[0].server.machine = key.0.clone();
+            listing[0].server.client = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/new/s".into()),
+                "discovery",
+            );
+            root.take_listing(Ok(listing), cx);
+            assert_eq!(root.retained.get(&key), Some(&retained));
+            assert!(root.tabs.contains(&key));
+            tx
+        });
+        // dropping a task schedules cancellation; the executor releases its future.
+        cx.run_until_parked();
+        assert!(
+            tx.is_closed(),
+            "the original feed must be released even for a background tab"
+        );
+    }
 
     #[gpui::test]
     fn operation_feedback_stays_in_the_center_after_navigation(cx: &mut TestAppContext) {

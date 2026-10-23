@@ -54,3 +54,27 @@ func TestAsideRejectsExecutableHeader(t *testing.T) {
 		t.Fatal("accepted executable aside")
 	}
 }
+
+func TestAsideRejectsLiveCompanionEvents(t *testing.T) {
+	var s State
+	h := Session{
+		ID: NewID(), Fork: &Fork{Session: NewID(), Seq: 3},
+		Aside: &Aside{Policy: "fixed", RequestHash: "hash"},
+	}
+	if err := s.Apply(Event{Seq: 1, Type: TypeSession, Session: &h}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{TypeObservation, TypeCompanionExchange, TypeCompanionBoundary} {
+		if err := s.Apply(Event{Seq: 2, Type: kind}); err == nil {
+			t.Fatalf("aside accepted %s", kind)
+		}
+		if s.LastSeq != 1 || s.Label != nil {
+			t.Fatal("rejected live event mutated fixed context")
+		}
+	}
+	h.Companion = &Companion{Root: NewID()}
+	var mixed State
+	if err := mixed.Apply(Event{Seq: 1, Type: TypeSession, Session: &h}); err == nil {
+		t.Fatal("accepted mixed recorded aside and persistent companion roles")
+	}
+}

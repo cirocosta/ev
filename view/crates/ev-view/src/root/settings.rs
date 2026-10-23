@@ -3,6 +3,7 @@
 use gpui::{AppContext as _, Context, Entity, EntityId, FocusHandle, Subscription, Window};
 
 use super::{MainWindow, Root};
+use crate::session::SessionView;
 use crate::settings::{Closed, Settings};
 
 // visibility and deferred focus work advance independently of each other.
@@ -70,6 +71,10 @@ impl Root {
             }));
             self.settings.view = Some(view);
         }
+        if let (Some(view), Ok(machines)) = (&self.settings.view, &self.machines) {
+            let servers = machines.iter().map(|m| m.server.clone()).collect();
+            view.update(cx, |view, cx| view.set_machines(servers, cx));
+        }
         if self.settings.focus_pending {
             self.settings.focus_pending = false;
             window.activate_window();
@@ -85,6 +90,9 @@ impl Root {
     pub(super) fn hide_settings(&mut self, cx: &mut Context<Self>) {
         if !self.settings.visible {
             return;
+        }
+        if let Some(session) = &self.session {
+            session.update(cx, SessionView::refresh_services);
         }
         self.settings.visible = false;
         self.settings.focus_pending = false;
@@ -415,7 +423,7 @@ mod tests {
     fn settings_to_another_session_does_not_read_hidden_session(cx: &mut TestAppContext) {
         let (root, cx, client) = hidden_session(cx);
         root.update(cx, |root, cx| {
-            root.navigate_session("mac".into(), "new".into(), client, cx);
+            root.navigate_session("mac".into(), "new".into(), &client, cx);
         });
         cx.run_until_parked();
         assert_hidden_session_unread(&root, cx);
@@ -441,7 +449,7 @@ mod tests {
     fn settings_to_same_session_publishes_focus(cx: &mut TestAppContext) {
         let (root, cx, client) = hidden_session(cx);
         root.update(cx, |root, cx| {
-            root.navigate_session("mac".into(), "old".into(), client, cx);
+            root.navigate_session("mac".into(), "old".into(), &client, cx);
         });
         cx.run_until_parked();
         root.read_with(cx, |root, cx| {

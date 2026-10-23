@@ -42,6 +42,13 @@ impl SessionView {
     /// the others run as /goal does.
     pub fn goal_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
         if action == GOAL_EDIT {
+            if !self.editor.read(cx).text().is_empty() || self.submitting.is_some() {
+                self.notice = Some(
+                    "Your composer has a draft; send or clear it before editing the goal".into(),
+                );
+                cx.notify();
+                return;
+            }
             let objective = self
                 .transcript
                 .state
@@ -54,7 +61,7 @@ impl SessionView {
             cx.notify();
             return;
         }
-        self.command(Command::Goal, Some(action.to_string()), cx);
+        self.execute_command(Command::Goal, Some(action.to_string()), None, cx);
         cx.notify();
     }
 
@@ -64,7 +71,7 @@ impl SessionView {
     }
 
     /// Sends a change of the goal: set, edit, pause, resume, or clear.
-    pub(super) fn change_goal(&mut self, value: &str, claim: bool) {
+    pub(super) fn change_goal(&mut self, value: &str, claim: bool, draft: Option<u64>) {
         let change = match value.split_once(' ') {
             Some((GOAL_EDIT, objective)) => ev_protocol::GoalChange {
                 action: GOAL_EDIT.into(),
@@ -83,8 +90,9 @@ impl SessionView {
                 ..ev_protocol::GoalChange::default()
             },
         };
-        self.run(
+        self.run_draft(
             claim,
+            draft,
             move |client, id| client.goal(id, &change),
             |view, result, cx| {
                 if let Err(err) = result {

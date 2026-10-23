@@ -12,7 +12,7 @@ import (
 
 // ErrNoAuditor refuses a goal on a server that cannot audit one.
 var ErrNoAuditor = errors.New(
-	"goals need Jev to judge each turn; turn it on with \"routines\": {\"jev\": {\"on\": true}} in ~/.ev/settings.json",
+	"goals need a completion auditor; enable decisions in Settings > Defaults",
 )
 
 // GoalAuditor judges a goal's latest chunk of work: whether the events
@@ -30,7 +30,8 @@ func (s *Session) Goal(client string, change event.GoalChange) error {
 	if err := event.CheckGoal(change); err != nil {
 		return err
 	}
-	if change.Action == event.GoalSet && s.deps.AuditGoal == nil {
+	if (change.Action == event.GoalSet || change.Action == event.GoalResume) &&
+		!s.deps.auditAvailable() {
 		return ErrNoAuditor
 	}
 	s.mu.Lock()
@@ -97,7 +98,7 @@ func (s *Session) queueLocked(text string) error {
 }
 
 // afterTurnLocked moves a working goal on once a turn ended and no input
-// waits: a turn that ended done goes to Jev, one the reader stopped or
+// waits: a turn that ended done goes to the auditor, one the reader stopped or
 // that failed pauses the goal.
 func (s *Session) afterTurnLocked() {
 	goal := s.state.Goal
@@ -130,7 +131,7 @@ func (s *Session) pauseGoalLocked(reason string) {
 	}})
 }
 
-// startAuditLocked asks Jev about the turn that just ended, off the
+// startAuditLocked asks the auditor about the turn that just ended, off the
 // session's lock; the verdict comes back through finishAudit.
 func (s *Session) startAuditLocked(goal *event.GoalState, turn string) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -147,8 +148,8 @@ func (s *Session) startAuditLocked(goal *event.GoalState, turn string) {
 	})
 }
 
-// finishAuditLocked records Jev's verdict, unless the goal or the
-// session moved on while Jev judged, and queues the next chunk when the
+// finishAuditLocked records the auditor's verdict, unless the goal or the
+// session moved on while the auditor judged, and queues the next chunk when the
 // goal still works.
 func (s *Session) finishAuditLocked(id, turn string, verdict *event.Verdict, err error) {
 	s.auditing, s.cancelAudit = false, nil
@@ -160,7 +161,7 @@ func (s *Session) finishAuditLocked(id, turn string, verdict *event.Verdict, err
 		return
 	}
 	if err != nil || verdict == nil {
-		reason := "Jev could not judge the turn"
+		reason := "The completion auditor could not judge the turn"
 		if err != nil {
 			reason += ": " + err.Error()
 		}
@@ -176,14 +177,14 @@ func (s *Session) finishAuditLocked(id, turn string, verdict *event.Verdict, err
 	}
 }
 
-// continuePrompt is the steer of a goal's next chunk: Jev's reason and
+// continuePrompt is the steer of a goal's next chunk: the auditor's reason and
 // the objective, in the words a client shows as a continuation.
 func continuePrompt(goal *event.GoalState, v *event.Verdict) string {
 	reason := "it found the goal unfinished"
 	if v != nil && v.Reason != "" {
 		reason = lowerFirst(v.Reason)
 	}
-	return "Jev, an independent completion auditor, reviewed your last turn: " + reason +
+	return "An independent completion auditor reviewed your last turn: " + reason +
 		". Keep working toward the goal: " + goal.Objective +
 		"\n\nInspect the current state and complete the remaining work the goal asks for. " +
 		"Keep its scope and permission rules. Do not repeat tool effects without checking their outcome. " +
@@ -203,7 +204,7 @@ func lowerFirst(text string) string {
 }
 
 // goalLocked is the goal as a listing shows it: a copy, auditing while
-// Jev judges, without its older verdicts.
+// the auditor judges, without its older verdicts.
 func (s *Session) goalLocked() *event.GoalState {
 	goal := s.state.Goal
 	if goal == nil {
@@ -220,11 +221,15 @@ func (s *Session) goalLocked() *event.GoalState {
 	return &out
 }
 
-// GoalAuditing is the status a listing gives a working goal while Jev
+// GoalAuditing is the status a listing gives a working goal while the auditor
 // judges its last turn.
 const GoalAuditing = "auditing"
 
 func (s *Session) planningBlocksGoalLocked(action string) bool {
 	return s.state.Planning != nil && s.state.Planning.Enabled &&
 		(action == event.GoalSet || action == event.GoalResume)
+}
+
+func (d *Deps) auditAvailable() bool {
+	return d.AuditGoal != nil && (d.AuditAvailable == nil || d.AuditAvailable())
 }

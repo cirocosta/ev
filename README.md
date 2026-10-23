@@ -27,9 +27,14 @@ make install
 
 On macOS with `cargo` on `PATH`, this also builds and installs ev-view
 (see [Install and run](#install-and-run)); `make install INSTALL_VIEW=`
-installs ev alone. Put the directory printed by `go env GOBIN` on your
-`PATH`, or `$(go env GOPATH)/bin` when `GOBIN` is empty. To try ev
-without installing it, use `make build` and run `bin/ev` instead.
+skips the viewer. With Cargo available on either platform, installation also
+adds the headless `ev-validate` helper for automatic diagram repair. A Go-only
+installation still works, but reports diagram validation unavailable; add
+Rust and run `make validate-install` to enable it. Put the directory printed
+by `go env GOBIN` on your `PATH`, or `$(go env GOPATH)/bin` when `GOBIN` is
+empty. To try ev without installing it, `make build` builds ev and its helper
+(requires Rust); run `bin/ev`. `go build -o bin/ev ./cmd/ev` and
+`go install ./cmd/ev` build only the Go CLI.
 
 ev uses your Codex credentials. Log in once with the Codex CLI
 (`codex login`); ev reads `~/.codex/auth.json` and never writes it. A
@@ -42,9 +47,10 @@ ev "fix the tests"         # start one with a first prompt
 ev ask "what does this repo do?"   # one turn, answer on stdout
 ```
 
-The default model is `gpt-6.1-sol` with `low` effort. `~/.ev/settings.json`
-(`model`, `effort`) and the `EV_MODEL` and `EV_EFFORT` variables change the
-default; `--model` and `--effort` change it for one session.
+The initial default model is `gpt-6.1-sol` with `low` effort. Change Work in
+ev-view's **Settings > Defaults** to choose new-session defaults for a machine;
+`--model` and `--effort` override them for one session. See
+[Providers and defaults](docs/providers.md) for setup, credentials, and migration.
 
 ## Providers
 
@@ -60,8 +66,7 @@ ev --provider claude "explain this repository"
 ev ask --provider claude --model opus "summarize the current changes"
 ```
 
-`"provider"` in `~/.ev/settings.json` or `EV_PROVIDER` changes the
-default provider; the model then defaults to that provider's default.
+Work in **Settings > Defaults** or `EV_PROVIDER` changes the default provider.
 In a session, `/provider NAME [MODEL]` switches from the next turn on,
 and `/model` lists the models of the session's provider. ev-view's model
 menu shows the models of the session's provider.
@@ -89,35 +94,21 @@ shared files.
 
 ### AI Model Router
 
-The machine that runs the ev server needs access to the router's network
-and a personal router API key. Set `AI_MODEL_ROUTER_KEY` in the server's
-environment before starting it, or save a private
-`~/.ev/router-auth.json` (`$EV_HOME/router-auth.json` when set):
-
-```json
-{"source": "key", "key": "YOUR_ROUTER_API_KEY"}
-```
-
-Replace the placeholder with your key and restrict the file to your user
-(`chmod 600 ~/.ev/router-auth.json`). Do not put the key in a project or
-session prompt. ev reads this file but never changes it. It does not read
-gx credentials. With `"source": "key"`, the saved key takes precedence over
-the environment; `"source": "auto"` prefers the environment, then the saved
-key. `"source": "logged-out"` disables both. Router keys cannot be refreshed
-by ev; replace a rejected key on the executing server.
+The machine that runs the ev server needs access to the router's network.
+Select AI Model Router in **Settings > Providers** on that machine and save
+your personal router API key. Alternatively, the built-in connection supports
+`AI_MODEL_ROUTER_KEY` in the server's environment through its `auto` credential
+source. See [credential sources](docs/providers.md#credentials).
 
 ```sh
 ev --provider ai-model-router "explain this repository"
 ev ask --provider ai-model-router --model zai-org/GLM-5.3-Flash "summarize the changes"
 ```
 
-The default router model is `zai-org/GLM-5.3-Flash`. To use it by default,
-set `"provider": "ai-model-router"` in `~/.ev/settings.json`, or set
-`EV_PROVIDER=ai-model-router` before starting the server. Restart an
-already-running server after changing its environment or model catalog.
-Use `/provider ai-model-router` in an existing session, or pick its models
-from `/model` or ev-view's model menu. ev does not send `--effort` to the
-router; the backend chooses its reasoning behavior.
+The initial router model is `zai-org/GLM-5.3-Flash`. Choose the router in
+**Settings > Defaults > Work** to use it for new sessions. Use
+`/provider ai-model-router` to switch an existing session. ev does not send
+`--effort` to the router; the backend chooses its reasoning behavior.
 
 Router sessions use ev's tools, permissions, memory, plans, background
 shells, steering, subagents, change history, and automatic compaction.
@@ -128,9 +119,10 @@ model, including after restart. Treat session logs as sensitive. Use a
 current server binary for router sessions; older binaries do not understand
 the new provider-scoped replay.
 
-The model menu starts with a local catalog mirrored from gx, not a live
-`/models` request. Add models or override their context window and image
-support in `~/.ev/models-ai-model-router.json`:
+The initial model menu uses a local catalog mirrored from gx, not a live
+`/models` request. Manage saved connection model IDs in **Settings > Providers**.
+The legacy `~/.ev/models-ai-model-router.json` catalog supplies initial model IDs
+and context-window and image metadata:
 
 ```json
 [
@@ -142,37 +134,29 @@ Unknown models use a 128000-token context window and allow image input.
 Known text-only models receive an explicit image-omission note. Image
 requests keep the latest eight attachments, as Codex does. Model availability
 and capability metadata can change; update the local catalog when needed.
-Background labeling, memory consolidation, and voice still use Codex.
-Subagents and scheduled routines use the executing server's default provider.
+Background labeling and memory consolidation use the Background assignment;
+voice uses Realtime. Subagents and scheduled routines use the executing
+server's Work default.
 
 ### OpenRouter
 
 [OpenRouter](https://openrouter.ai) serves many models through one Chat
 Completions API. Create an API key at <https://openrouter.ai/settings/keys>
-and save it in a private `~/.ev/openrouter-auth.json`
-(`$EV_HOME/openrouter-auth.json` when set) on the machine that runs the ev
-server:
-
-```json
-{"source": "key", "key": "YOUR_OPENROUTER_API_KEY"}
-```
-
-Restrict the file to your user (`chmod 600 ~/.ev/openrouter-auth.json`);
-ev refuses a file that other users can read. Instead of the file, you can
-set `OPENROUTER_API_KEY` in the server's environment before starting it.
-The `source` field works as for the router: `"key"` prefers the saved key,
-`"auto"` prefers the environment, and `"logged-out"` disables both.
+and save it in **Settings > Providers** on the executing machine. The built-in
+connection also supports `OPENROUTER_API_KEY` through its `auto` credential
+source. See [credential sources](docs/providers.md#credentials).
 
 ```sh
 ev --provider openrouter "explain this repository"
 ev ask --provider openrouter --model z-ai/glm-5.3-flash "summarize the changes"
 ```
 
-The default OpenRouter model is `z-ai/glm-5.3-flash`. Any model id from
+The initial OpenRouter model is `z-ai/glm-5.3-flash`. Any model id from
 <https://openrouter.ai/models> works with `--model` or `/model`; pick
 models that support tool calling. The model menu lists a short catalog;
-add models, or override their context window and image support, in
-`~/.ev/models-openrouter.json`, in the same format as the router's file.
+manage saved model IDs in **Settings > Providers**. The legacy
+`~/.ev/models-openrouter.json` catalog supplies initial model IDs and
+context-window and image metadata, in the same format as the router's file.
 For a model outside both lists, ev reads the context window and image
 support from OpenRouter's public model list once, when a session first
 uses it, so automatic compaction starts at the right size.
@@ -796,6 +780,87 @@ ssh host cat ~/.local/state/ev/server-token | ev remote add host --url http://19
 
 Use a private network; the server speaks plain HTTP.
 
+### SSH workers
+
+Use existing SSH access when a machine is not on your tailnet. Install a modern
+OpenSSH client with Unix-socket forwarding and multiplexing support. Ev must already
+be running on the worker, with a Unix socket accessible to the SSH account.
+Ev does not install, deploy, start, or configure the remote service. Enroll its
+host key and verify noninteractive authentication outside Ev first (`ssh ALIAS`).
+Ev never prompts or accepts unknown host keys automatically.
+
+Add workers in ev-view **Settings > General > SSH workers**, or edit the local
+`$EV_HOME/settings.json` (`~/.ev/settings.json` by default):
+
+```json
+{
+  "ssh_workers": [
+    {
+      "name": "build",
+      "host": "buildbox",
+      "socket": "/home/me/.local/state/ev/ev.sock"
+    },
+    {
+      "name": "mini",
+      "host": "lima-ev-worker-mini",
+      "config": "/Users/me/.lima/ev-worker-mini/ssh.config",
+      "socket": "/home/me.guest/ev-mini/state/ev.sock"
+    }
+  ]
+}
+```
+
+`host` names an existing OpenSSH alias; `config` optionally selects an absolute
+SSH config file. Paths are literal absolute Unix paths, without colons, percent signs, dollar signs or control
+characters: no shell, tilde, or environment expansion. Remote socket paths also
+exclude backslashes because OpenSSH interprets them in forwarding syntax; this
+restriction does not apply to the config file path. Names use lowercase
+letters, digits, underscores and hyphens (start with a letter or digit); `local`
+is reserved. Configure at most 32 workers.
+
+```sh
+ev machines                       # includes offline workers and diagnostics
+ev --remote ssh:mini --cwd /home/me.guest/project
+ev sessions                       # local, tailnet and SSH worker sessions
+ev resume --remote ssh:mini SESSION_ID
+```
+
+Always use the qualified identity `ssh:mini`, not `mini`. These identities do not
+change with the remote server's reported name and cannot select a tailnet device
+or a named HTTP remote. Subagents also accept `machine="ssh:mini"`. A worker
+uses its own environment, credentials and working directory, not the local
+parent's. Unix transport is local but execution is remote.
+
+The local daemon owns a background SSH tunnel per worker, probes compatibility,
+and retries failures with capped backoff. Its private forwarded socket path stays
+stable across SSH process retries so retained clients can reconnect. Removing or
+changing a worker replaces its tunnel and endpoint. SSH workers and Tailscale are
+independent; `"tailscale": false` works with SSH workers. Only SSH worker settings
+hot reload, within about one second; changing model or other daemon settings
+keeps its existing restart behavior. Invalid worker settings (including `null`)
+leave the last good workers running and emit a diagnostic in the daemon log,
+even if there were none. Remove an entry, use `"ssh_workers": []`, or remove the
+key to stop tunnels. Removing the settings file also removes workers.
+
+Tunnels use private Unix sockets, not TCP listeners. The forwarded API grants
+**the same trusted authority as the remote account's Ev Unix socket**, including
+more than creating sessions. SSH configuration is trusted local executable
+configuration: ProxyCommand and Match exec can execute local programs. Ev
+starts a private master with inherited forwards cleared, then adds only its own
+Unix forward over the private control socket. It disables agent/X11 forwarding,
+reuse of unrelated shared connections,
+local commands and interactive authentication; host-key checks remain strict.
+Worker paths are exposed only by trusted local discovery, never the network
+machine-list API. Workers are host-local, not advertised to other servers,
+not recursively discovered, and not included in memory synchronization.
+
+If a worker stays offline, check `ssh ALIAS` (or `ssh -F CONFIG ALIAS`), the remote
+socket's path and permissions, and compatible Ev versions. Read daemon logs for
+configuration/startup diagnostics. Ev does not retry a session creation after an
+ambiguous response loss. Settings saves preserve unrelated JSON and use an
+optimistic comparison followed by atomic rename, not a filesystem compare-and-swap;
+an external editor can race the final comparison.
+
 ## Subagents
 
 The model can hand a self-contained task to a subagent: a child session on
@@ -846,21 +911,85 @@ can also add, edit, move, and forget facts. To turn memory off, set
 
 ## Routines
 
-The server labels your sessions as they run: a cheap model
-(`gpt-6-luna`) reads each session, new or changed, and writes a short
-title, a description, a summary, a state (working, waiting, done, or
-blocked), and the next step. ev-view shows them in the sidebar and the
-inspector. It is at most 60 model calls an hour by default; set
-`"routines": {"off": true}` in `~/.ev/settings.json`, or `EV_ROUTINES=off`,
-to stop it, and `"model"` or `"budget"` in the same object (or
-`EV_ROUTINE_MODEL`) to change it.
+Each ordinary root conversation has a persistent, tool-free companion
+session. A cheap model (`gpt-6-luna` by default) follows new recorded activity
+in bounded consecutive batches, continuing its own conversation rather than
+re-reading the whole root. Its stable request prefix supports provider caching;
+actual cache hits depend on the provider. Occasional durable context boundaries
+keep the companion's model context bounded.
 
-Your own routines are prompts that run on a schedule, each as a session
-of its own: hourly, daily, on weekdays, weekly, every N minutes (at least
-5), or a cron expression. A routine lives on the machine it runs on, in
-`$EV_STATE/routines.json`, and runs while that machine runs, whatever
-client is open. Create and edit them in ev-view (Routines, then New
-routine).
+The companion maintains a title, goal, summary, next step, and evidence-linked
+milestones. In ev-view's inspector, **Goal**, **Summary**, and **Timeline** keep
+purpose, current progress, and history distinct. Human-edited metadata wins over
+generated wording. The timeline shows the four newest milestones; expand it
+for earlier ones, or click a milestone to jump to its recorded source.
+Text wraps in narrow inspectors; hover a timestamp for its full local date
+and time. Sources that are not visible have no navigation affordance. When
+new activity is not summarized yet, a quiet note makes that coverage gap clear.
+These are AI-generated observations, not an audit or a replacement for actual turn,
+approval, or test status.
+
+Accepted updates and source coverage live together in the root's event log.
+Companion conversations have separate journals and cache identities; they cannot
+run tools, change the workspace, or send messages to the working agent. An
+unchanged refresh makes no model call. After restart, already recorded replies
+can be published without generating them again. Forks start independent
+observations; archiving stops observation and deletion removes the companion.
+
+The existing routine scheduler debounces activity and allows at most 60 model
+calls an hour by default, including manual refreshes. Use
+**Settings > Defaults > Background** to change its provider, model, hourly
+budget, or enabled state. `EV_ROUTINES=off` disables Background and Decisions;
+`EV_ROUTINE_MODEL` overrides Background's model. Memory consolidation shares
+these defaults. External agent CLIs cannot run companions. For a local
+deterministic end-to-end demo, see [the companion verification guide](docs/companion-demo.md).
+
+### Workflows
+
+Create workflows in ev-view under **Workflows**, then **New workflow**.
+Each workflow has one trigger and starts an ordinary session on its
+executing machine. Choose its instructions, directory, model, and trigger:
+
+- **Schedule**: hourly, daily, weekdays, weekly, an interval of at least
+  five minutes, cron, or a one-shot date and time with an explicit time zone.
+- **Session archived**: a reviewed session whose workspace cleanup has
+  completed. Filter by labels or **Keep for learning**. Workflow-created
+  sessions and their descendants do not trigger archive workflows.
+- **GitHub PR changed**: observed changes to pull requests in `owner/repo`.
+  This covers title, body, head and base branches/commits, draft status,
+  and open, closed, or merged state, not review, comment, or check feeds.
+- **Jira issue changed**: updates to issues that currently match a JQL
+  query. An issue leaving the query is not an event.
+
+GitHub and Jira use read-only polling, not webhook subscriptions. Polling
+can combine several changes between observations. On the executing machine,
+install `gh` and run `gh auth login --hostname github.com` for GitHub.
+For Jira, set `JIRA_HOST`, `JIRA_EMAIL`, and `JIRA_ACCESS_TOKEN` in the ev
+server's environment. `JIRA_HOST` must identify an HTTPS host, without a path
+or embedded credentials. Jira uses the read-only search API; it does not
+update issues or post comments. Credentials stay on the server and are not
+part of the workflow definition.
+
+Workflows observe new matching changes after activation, rather than
+processing the whole archive when enabled. GitHub establishes a baseline
+for older PRs on their first observation; it cannot reconstruct changes
+before that observation. Later observed field changes trigger a run, even
+if GitHub did not advance the PR's update timestamp. A GitHub workflow's
+observation index holds at most 128 pending changes, 1024 PRs, and 1 MiB.
+If a limit is reached, the workflow shows an error and preserves pending
+work so it can drain. Narrowing and reactivating the workflow starts a
+new observation baseline.
+
+Workflow sessions use **ask** permissions: tool actions that need approval
+wait for you in the existing approval UI. Starting a workflow does not
+authorize publishing changes.
+Recent runs appear under the workflow, with source information and any
+polling or startup failure. **Run now** is available for scheduled
+workflows; event workflows require a real matching source.
+
+Definitions stay in `$EV_STATE/routines.json` on the executing machine.
+They run while that server runs, without an open viewer. Background label
+settings above do not disable your workflows.
 
 ## Planning
 
@@ -917,13 +1046,12 @@ Jev verifies that it is done or 8 turns pass. A stopped or failed turn,
 or a verdict Jev is not sure of, pauses the goal until you resume it.
 
 Jev is an independent completion auditor (from gx, on the Typesafe API)
-that judges whether a turn finished its work. It is off by default. To
-turn it on, set `"routines": {"jev": {"on": true}}` in
-`~/.ev/settings.json`, or `EV_JEV=on`, and keep the key in
-`~/.ev/typesafe-auth.json` (`{"key": "..."}`; `"key_file"` in the same
-object moves it). Turning routines off also turns Jev off. Jev then
-also audits each turn that ends done in a session that is not a
-subagent, at most 20 audits an hour by default.
+that judges whether a turn finished its work. It is off by default. Save a
+Typesafe key in **Settings > Providers**, then enable **Decisions** in
+**Settings > Defaults** and select that connection. Jev also audits each turn
+that ends done in a session that is not a subagent, with an initial budget of
+at most 20 audits an hour. `EV_JEV=on` or `off` overrides its enabled state;
+`EV_ROUTINES=off` disables it. See [Providers and defaults](docs/providers.md).
 
 ```text
 /goal make the flaky TestAttach pass 20 times in a row
@@ -932,24 +1060,34 @@ subagent, at most 20 audits an hour by default.
 /goal clear
 ```
 
-A server without Jev refuses goals.
+A server without Jev refuses new goals. In ev-view, `/goal` shows when
+this capability is unavailable before you write an objective, with guidance
+for enabling it on the session's server. Existing goals can still be paused
+or cleared with Jev off. Servers predating goal capability discovery need an
+upgrade to start goals from ev-view.
+
+The composer keeps submitted text and images until the server accepts them.
+A rejected message or command remains editable alongside its error; edits
+made while a request is pending are never cleared by its response.
 
 ## Files
 
 ev keeps its state in `$EV_STATE` (default `~/.local/state/ev`): the local
 socket, the server lock and log, the server token, the remotes, one log
-per session in `sessions/`, the results of routines in `routines/`, your
-routines in `routines.json`, notifications in `notifications.json`, and
+per session in `sessions/`, companion journals in `sessions/companions/`,
+the results of routines in `routines/`, your routines in `routines.json`,
+notifications in `notifications.json`, and
 the machine and project facts in `memory/`. Configured projects also use
 `managed/` on the executing server and `project-requests/` on the CLI
 client (see [Configured projects](#configured-projects)). ev-view keeps its own files
 there too: `view-layout.json`, `view-seen.json`, `view-placement.json`,
-and review drafts in `view-reviews/`. ev reads
-`~/.ev/settings.json`, `~/.ev/models.json`, `~/.ev/AGENTS.md`, the
-`AGENTS.md` files of your projects, and `~/.ev/typesafe-auth.json` when
-Jev is on, and never changes credentials or instruction files. Project
-management rewrites the executing server's `settings.json` (indented, keys
-sorted) and keeps its other settings. `$EV_HOME` moves `~/.ev`.
+and review drafts in `view-reviews/`. ev reads `~/.ev/settings.json`,
+model metadata catalogs, `~/.ev/AGENTS.md`, and your projects' `AGENTS.md` files.
+Provider settings use private `providers.json` and separate credential files
+(see [storage and migration](docs/providers.md#storage-and-migration)). ev can
+save its own credentials but never writes external CLI login or instruction
+files. Project management rewrites the executing server's `settings.json`
+(indented, keys sorted) and keeps its other settings. `$EV_HOME` moves `~/.ev`.
 
 ## See every session with ev-view
 
@@ -977,18 +1115,27 @@ part in them. It follows the system's light or dark appearance; set
   Rename, and Archive (and Stop while a turn runs). When an approval or
   a question waits, answer it in the card. Right-click a session for
   the same actions and Mark as Read or Unread.
-- **Archive sessions**: stops the session and retains its history and
-  attachments. Archive removes the managed workspace ev created for that
-  session, but never your own checkout or a workspace another active session
-  still uses. Repository caches stay. Uncommitted files, ignored files, and
-  unpushed commits (judged by the remote branches the clone knows, without a
-  fetch) require a decision: keep the workspace, or explicitly discard its
-  local work. If local work or active dependents block cleanup, the history
-  stays archived and the files stay intact. Retry cleanup from the archived
-  session's menu after resolving the refusal. If removal already started,
-  retry cleanup to finish it; keeping the workspace is no longer possible.
-  Archived history remains readable after workspace removal and a server
-  restart.
+- **Archive sessions**: review the suggested summary, edit or replace it,
+  add labels, and optionally select **Keep for learning**. Enter accepts
+  the suggested answer without a click. In the multiline summary, Enter
+  adds a line and Cmd-Enter submits. Escape cancels before submission.
+  Archiving stops the session and its subagents and retains their history
+  and attachments. The approved summary stays in the session log; later AI
+  label refreshes do not replace it.
+  Archive removes ev-managed workspaces, never your own checkout or a
+  workspace another active session still uses. Repository caches stay.
+  Uncommitted files, ignored files, and unpushed commits (judged by known
+  remote branches, without a fetch) require a separate permanent-discard
+  confirmation. There is no keep-workspace choice in this viewer flow.
+  If cleanup fails, the approved record remains available with cleanup
+  pending. Retry after resolving the refusal; learning workflows wait for
+  cleanup to complete.
+- **Archive library**: search retained sessions by title, approved summary,
+  labels, repository, or machine. Filter to sessions kept for learning.
+  Open the full record or execution timeline, or choose **Start from
+  context** to review an editable seed and select a fresh destination.
+  The seed remains an unsent draft in the new session. Opening an archive
+  does not require its old workspace.
 - **Delete archived sessions**: right-click an archived session and choose
   **Delete...**, or open an archived group and choose **Delete all...** on
   its row. Delete permanently removes history and attachments, with archived
@@ -1027,8 +1174,9 @@ part in them. It follows the system's light or dark appearance; set
   Catalog or capability failures disable placement and appear in machine cards. A known managed project never falls back to a
   personal cwd when its catalog disappears; refresh the catalog or upgrade
   the executing server.
-- **Routines**: your scheduled prompts, with their next run, Run now,
-  on or off, and Edit. New routine opens the editor.
+- **Workflows**: scheduled and event-driven prompts, with their trigger,
+  recent runs, on or off, and Edit. New workflow opens the editor. See
+  [Workflows](#workflows) for GitHub and Jira setup.
 - **Cluster**: each machine with its own sessions. Click a machine for
   its load, memory, background processes, projects, and facts.
 - **Width**: drag the sidebar's right edge to resize it, from 200 to 480
@@ -1069,6 +1217,21 @@ that subagents already delivered stay in its history. Forking requires an
 executing server that advertises `session-fork`; update ev on that machine
 if the viewer asks you to.
 
+### Mermaid CLI
+
+Use ev-view's Mermaid parser and layout without a window or browser:
+
+```sh
+make mermaid-install
+ev-mermaid validate diagram.mmd
+ev-mermaid convert diagram.mmd diagram.svg
+```
+
+The separate `ev-mermaid` binary installs beside `ev` without replacing it.
+Validation checks ev's supported syntax, not full upstream Mermaid
+compatibility. See [Mermaid CLI](docs/mermaid-cli.md) for installation,
+stdin/stdout, limits, and agent workflow examples.
+
 ### Transcript
 
 ![A Mermaid sequence diagram drawn natively in an answer](docs/images/ev-view-mermaid.png)
@@ -1077,6 +1240,13 @@ if the viewer asks you to.
   lists, tables, links, and inline code.
 - Mermaid blocks are drawn natively: flowchart, sequence, state, ER, and
   class diagrams. Source switches to the text.
+- The native agent harness validates final Mermaid and SVG fences with the
+  headless `ev-validate` helper, when installed beside `ev`. Invalid diagrams
+  trigger an amber harness warning and up to two automatic, tool-free repair
+  requests per turn. Corrections append to the transcript; original source
+  and diagnostics remain available. Validation does not require an open viewer.
+  Missing helpers or infrastructure failures do not trigger content repairs.
+  External agent runtimes do not yet support this automatic continuation.
 - Closed `svg` fences show static visuals, prepared in the background and
   cached as images. Shapes, paths, text, gradients, and clipping are
   supported; scripts, animation, images, CSS, and external resources are
@@ -1371,7 +1541,10 @@ focus; the message box keeps its own bindings.
 | Normal | o, O | open a line below or above and enter Insert mode |
 | Normal | x, dd | delete a character or the current line |
 | Normal | u; Ctrl-R | undo; redo |
+| Normal | / then text | search the document as you type |
+| Normal | n, N | next or previous match, wrapping at the document edges |
 | Normal | :w then Enter | save |
+| Search | Enter; Esc | keep the search; cancel and restore the original cursor and scroll position |
 | Insert | Esc | finish the insert block and return to Normal mode |
 | Insert | Enter, Tab; Backspace, Delete | insert a newline or tab; delete text |
 | Either | arrows; Alt-Left/Right; Cmd-Left/Right | move by character or line; by word; to line edges |
@@ -1379,6 +1552,16 @@ focus; the message box keeps its own bindings.
 | Either | Shift with arrows, Alt-Left/Right, or Cmd-Left/Right | extend selection |
 | Either | Cmd-C, Cmd-X, Cmd-V | copy, cut, paste |
 | Either | Cmd-Z; Ctrl-R; Cmd-S | undo; redo; save |
+
+Search uses literal, case-sensitive text, not regular expressions. Other
+matches have a quiet amber background; the current match also has an
+outline. The bottom prompt becomes a compact query and match count after
+Enter. An empty query followed by Enter repeats the last search. Esc in
+Normal mode clears the highlights; `n` or `N` shows them again. In Insert
+mode, `/` inserts a slash instead of opening search. Search also works in
+the built-in message draft editor.
+
+![Three search matches in the native editor, with the second active and a compact query and count in the footer](docs/images/ev-view-editor-search-active.png)
 
 Click or drag to position the cursor or select text. Insert mode accepts
 native text input, including input methods. **Save**, Cmd-S, and `:w`
@@ -1487,8 +1670,9 @@ sudo apt-get install build-essential pkg-config libxcb1-dev libxkbcommon-dev lib
 The development packages provide the libraries needed at link time; errors
 such as `unable to find library -lxcb`, `-lxkbcommon`, or `-lxkbcommon-x11`
 mean they are missing. These prerequisites apply to `make view`,
-`make view-run`, and `make view-install`. On Linux, `make install`
-installs ev alone; run `make view-install` to add ev-view.
+`make view-run`, and `make view-install`. On Linux, `make install` skips
+the viewer; run `make view-install` to add ev-view. The headless
+`ev-validate` helper needs Rust but none of these GUI prerequisites.
 
 ```sh
 make install               # on macOS, build and install ev-view, then ev
@@ -1535,17 +1719,20 @@ navigation remains available in both flows.
 ### Settings
 
 Choose **Settings...** in the app menu (Cmd-, by default). Settings opens
-in the main pane with **General** and **Shortcuts** tabs. Switching tabs
-keeps unsaved General edits. **Back** returns to your previous page without
-dropping the session, message draft, or file-editing work; unsaved General
-changes prompt you to choose **Save**, **Discard**, or **Keep editing**
-before leaving.
+in the main pane with **General**, **Providers**, **Defaults**, and
+**Shortcuts** tabs. **Back** returns to your previous page without dropping
+the session, message draft, or file-editing work. Unsaved changes prompt you
+to save, discard, or keep editing before leaving.
 
-**General** sets the local server's model and effort defaults for new
-sessions, plus automatic background updates, their model, and runs per
-hour. **Save** writes `~/.ev/settings.json` (`$EV_HOME/settings.json` when
-set). Restart the local server to apply these settings; this does not
-configure servers on other machines.
+**Providers** manages a machine's connections and credentials. **Defaults**
+assigns them to Work, Background, Decisions, Realtime, and Dictation. Select
+the executing machine in either tab. Remote defaults are editable; connections
+and credentials require local access on that machine. Saved changes apply to
+new work without a server restart; existing sessions retain their selections.
+See [Providers and defaults](docs/providers.md) for setup and migration.
+
+**General** keeps notification preferences; it no longer edits model or
+background defaults.
 
 **Shortcuts** customizes the actions below. Use **Search shortcuts** to
 filter by action name, action ID, or current binding.
@@ -1641,6 +1828,8 @@ view/crates/
   ev-client/     a blocking HTTP/1.1 client with the standard library:
                  session lists, machine discovery, and the live follow
   ev-mermaid/    Mermaid diagrams, parsed and laid out into a plain scene
+  ev-visuals/    shared headless SVG preparation and security limits
+  ev-validate/   visual-fence validation library and backend helper binary
   ev-view/       the GPUI app: window, sidebar, transcript, timeline,
                  inspector, Markdown, and the debug commands
 ```

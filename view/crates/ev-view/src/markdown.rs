@@ -224,24 +224,7 @@ pub fn render_text(inline: &Inline) -> AnyElement {
 /// Whether a fenced code block's source, from its opening fence, ends in
 /// a closing fence.
 fn fence_closed(block: &str) -> bool {
-    // lines in quotes carry their markers; lines in lists, their indent.
-    let mut lines = block
-        .lines()
-        .map(|l| {
-            l.trim_start_matches(|c: char| c == '>' || c.is_whitespace())
-                .trim_end()
-        })
-        .filter(|l| !l.is_empty());
-    let Some(open) = lines.next() else {
-        return false;
-    };
-    let Some(mark) = open.chars().next().filter(|c| matches!(c, '`' | '~')) else {
-        return true;
-    };
-    let width = open.chars().take_while(|&c| c == mark).count();
-    lines
-        .next_back()
-        .is_some_and(|last| last.len() >= width && last.chars().all(|c| c == mark))
+    ev_validate::fence_closed(block)
 }
 
 /// Markdown that grows at its end, as a model streams it. Top-level
@@ -551,8 +534,10 @@ impl Builder {
                 }
             }
             TagEnd::CodeBlock => {
-                if let Some((language, text)) = self.code.take() {
-                    let text = text.strip_suffix('\n').unwrap_or(&text).to_string();
+                if let Some((language, mut text)) = self.code.take() {
+                    if text.ends_with('\n') {
+                        text.pop();
+                    }
                     if language.eq_ignore_ascii_case("mermaid") && self.fence_closed {
                         let hash = diagram::hash(&text);
                         let problem = diagram::check(&text, hash).err();

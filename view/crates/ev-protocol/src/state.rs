@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::event::{
@@ -13,7 +13,9 @@ const TITLE_CHARS: usize = 80;
 /// The fold of a session log. It applies the same rules as
 /// `event.State.Apply` in Go, so an event the server would refuse is
 /// refused here too; only a type it does not know is stepped over, since
-/// it comes from a newer server.
+/// it comes from a newer server. Diagram repair evidence is lenient: Go
+/// validates content hashes; this fold checks transitions and recent references
+/// without retaining or hashing assistant text.
 #[derive(Debug, Clone, Default)]
 pub struct State {
     pub aside_closing: bool,
@@ -39,14 +41,25 @@ pub struct State {
     pub usage: Usage,
     /// What the last successful `plan` call wrote.
     pub plan: Option<Plan>,
+    /// Accepted companion publications own generated sidebar state.
+    pub label: Option<crate::Label>,
+    pub observation: Option<crate::Observation>,
     /// The session's goal, `None` before one is set.
     pub goal: Option<crate::Goal>,
     pub planning: Option<crate::PlanningState>,
     /// Changed only by `apply` and `skip`.
     pub last_seq: u64,
 
+    diagram_latest: u64,
+    diagram_assistants: Vec<u64>,
+    diagram_request_seq: u64,
+    diagram_target: Option<Box<crate::DiagramRepair>>,
+    diagram_attempts: u64,
+    diagram_pending: Option<Box<crate::DiagramRepair>>,
     queue: Vec<Input>,
-    seen: HashSet<String>,
+    seen: HashMap<String, u64>,
+    observation_sources: Vec<(u64, crate::Time)>,
+    observation_seen: HashMap<String, crate::Observation>,
 }
 
 /// An event that does not fit the log so far.
@@ -119,13 +132,20 @@ impl State {
             crate::TYPE_DELEGATION => self.apply_delegation(e),
             TYPE_SESSION => self.apply_session(e),
             crate::TYPE_FILE_EDIT => self.apply_file_edit(e),
-            TYPE_INPUT => self.apply_input(match input {
-                Some(input) => Some(Cow::Owned(input)),
-                None => e.input.as_ref().map(Cow::Borrowed),
-            }),
+            TYPE_INPUT => self.apply_input(
+                e.seq,
+                match input {
+                    Some(input) => Some(Cow::Owned(input)),
+                    None => e.input.as_ref().map(Cow::Borrowed),
+                },
+            ),
             TYPE_DISCARD => self.apply_discard(e),
             TYPE_TURN_START => self.apply_turn_start(e),
             TYPE_MESSAGE => self.apply_message(e),
+            crate::TYPE_DIAGRAM_REPAIR => {
+                self.apply_diagram_repair(e);
+                Ok(())
+            }
             TYPE_APPROVAL => self.apply_approval(e),
             TYPE_DECISION => self.apply_decision(e),
             TYPE_QUESTION => self.apply_question(e),
@@ -139,6 +159,7 @@ impl State {
             TYPE_SETTINGS => self.apply_settings(e),
             crate::TYPE_PLANNING => self.apply_planning(e),
             crate::TYPE_GOAL => self.apply_goal(e),
+            crate::TYPE_OBSERVATION => self.apply_observation(e),
             TYPE_META => match &e.meta {
                 Some(c) if c.title.is_some() || c.description.is_some() => {
                     self.meta.edit(c, e.time);
@@ -152,6 +173,20 @@ impl State {
         };
         result.map_err(fail)?;
         self.last_seq = e.seq;
+        if matches!(
+            e.kind.as_str(),
+            TYPE_INPUT
+                | TYPE_MESSAGE
+                | TYPE_TURN_START
+                | TYPE_TURN_END
+                | TYPE_QUESTION
+                | TYPE_ANSWER
+                | TYPE_APPROVAL
+                | TYPE_DECISION
+                | TYPE_DISCARD
+        ) {
+            self.observation_sources.push((e.seq, e.time));
+        }
         Ok(())
     }
 
@@ -173,7 +208,25 @@ impl State {
 
     /// Whether the server recorded an input with this id.
     pub fn seen(&self, id: &str) -> bool {
-        self.seen.contains(id)
+        self.seen.contains_key(id)
+    }
+
+    /// The persisted event that first accepted this input id.
+    pub fn input_source(&self, id: &str) -> Option<u64> {
+        self.seen.get(id).copied()
+    }
+
+    /// The newest recorded source event, excluding generated updates and metadata.
+    pub fn source_seq(&self) -> u64 {
+        self.observation_sources.last().map_or(0, |(seq, _)| *seq)
+    }
+
+    fn observation_time(&self, seq: u64) -> Option<&crate::Time> {
+        // accepted source sequences increase even when recovery skips an event.
+        self.observation_sources
+            .binary_search_by_key(&seq, |(seq, _)| *seq)
+            .ok()
+            .map(|index| &self.observation_sources[index].1)
     }
 
     pub fn can_stop(&self) -> bool {
@@ -182,6 +235,101 @@ impl State {
                 .delegations
                 .iter()
                 .any(|d| !d.paused && (!d.terminal() || !d.delivered))
+    }
+
+    fn apply_observation(&mut self, e: &Event) -> Result<(), String> {
+        let observation = e.observation.as_deref().ok_or("missing observation")?;
+        if observation.companion != crate::companion_id(&self.session.id)
+            || self.session.companion.is_some()
+            || self.session.aside.is_some()
+            || self.session.parent.is_some()
+        {
+            return Err("invalid observation owner".into());
+        }
+        if let Some(old) = self.observation_seen.get(&observation.exchange) {
+            return if old == observation {
+                Ok(())
+            } else {
+                Err("exchange identity reused".into())
+            };
+        }
+        self.check_observation(observation)?;
+        let mut label = observation.label.clone();
+        label.timeline = self
+            .label
+            .as_ref()
+            .map(|l| l.timeline.clone())
+            .unwrap_or_default();
+        for milestone in &observation.milestones {
+            if let Some(old) = label.timeline.iter_mut().find(|old| old.id == milestone.id) {
+                *old = milestone.clone();
+            } else {
+                label.timeline.push(milestone.clone());
+            }
+        }
+        label.through = observation.through;
+        self.label = Some(label);
+        self.observation = Some(observation.clone());
+        self.observation_seen
+            .insert(observation.exchange.clone(), observation.clone());
+        Ok(())
+    }
+
+    fn check_observation(&self, observation: &crate::Observation) -> Result<(), String> {
+        if self.session.general || self.closed {
+            return Err("invalid observation owner".into());
+        }
+        let base = self.label.as_ref().map_or(0, |label| label.through);
+        if observation.exchange.is_empty()
+            || observation.base != base
+            || observation.through <= base
+            || observation.through > self.last_seq
+            || self.observation_time(observation.through).is_none()
+        {
+            return Err("observation coverage does not extend accepted cursor".into());
+        }
+        check_observation_label(&observation.label)?;
+        if observation.milestones.len() > 8 {
+            return Err("too many milestone operations".into());
+        }
+        let mut seen = HashSet::new();
+        for milestone in &observation.milestones {
+            self.check_milestone(observation, milestone)?;
+            if !seen.insert(&milestone.id) {
+                return Err("duplicate milestone identity".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn check_milestone(
+        &self,
+        observation: &crate::Observation,
+        milestone: &crate::Milestone,
+    ) -> Result<(), String> {
+        if self.observation_time(milestone.seq) != Some(&milestone.time)
+            || milestone.seq <= observation.base
+            || milestone.seq > observation.through
+        {
+            return Err("milestone needs source evidence in covered batch".into());
+        }
+        if milestone.id.is_empty()
+            || milestone.title.trim().is_empty()
+            || milestone.title.len() > 160
+            || milestone.detail.len() > 1024
+        {
+            return Err("invalid milestone fields".into());
+        }
+        let existing = self
+            .label
+            .as_ref()
+            .is_some_and(|label| label.timeline.iter().any(|old| old.id == milestone.id));
+        let assigned = (0..observation.milestones.len())
+            .any(|i| milestone.id == format!("{}:{i}", observation.exchange));
+        if !existing && !assigned {
+            return Err("new milestone identity must be host assigned".into());
+        }
+        Ok(())
     }
 
     fn apply_delegation(&mut self, e: &Event) -> Result<(), String> {
@@ -328,6 +476,7 @@ impl State {
         let session = session.ok_or("missing session")?;
         if let Some(aside) = &session.aside
             && (!session.cwd.is_empty()
+                || session.companion.is_some()
                 || session.parent.is_some()
                 || session.workspace.is_some()
                 || session.discovery.is_some()
@@ -351,10 +500,10 @@ impl State {
         Ok(())
     }
 
-    fn apply_input(&mut self, input: Option<Cow<'_, Input>>) -> Result<(), String> {
+    fn apply_input(&mut self, seq: u64, input: Option<Cow<'_, Input>>) -> Result<(), String> {
         let input = input.filter(|i| !i.id.is_empty());
         let input = input.ok_or("missing input")?;
-        if self.seen.contains(&input.id) {
+        if self.seen.contains_key(&input.id) {
             return Err(format!("duplicate input {}", input.id));
         }
         if input.mode != STEER && input.mode != QUEUE {
@@ -371,7 +520,7 @@ impl State {
         if self.title.is_empty() {
             self.title = title(&input.text);
         }
-        self.seen.insert(input.id.clone());
+        self.seen.insert(input.id.clone(), seq);
         self.compaction_paused = None;
         self.queue.push(input.into_owned());
         Ok(())
@@ -387,6 +536,11 @@ impl State {
     fn apply_turn_start(&mut self, e: &Event) -> Result<(), String> {
         match &e.turn_start {
             Some(start) if self.turn.is_none() => {
+                self.diagram_latest = 0;
+                self.diagram_assistants.clear();
+                self.diagram_target = None;
+                self.diagram_attempts = 0;
+                self.diagram_pending = None;
                 // an empty id leaves the session idle, as in go.
                 self.turn = (!start.id.is_empty()).then(|| start.id.clone());
                 Ok(())
@@ -436,8 +590,74 @@ impl State {
         {
             child.delivered = true;
         }
+        if message.role == crate::ROLE_ASSISTANT {
+            // Go validates content hashes; the viewer retains only event references.
+            self.diagram_latest = e.seq;
+            self.diagram_assistants.push(e.seq);
+        }
         self.messages += 1;
         Ok(())
+    }
+
+    fn apply_diagram_repair(&mut self, e: &Event) {
+        let Some(r) = &e.diagram_repair else { return };
+        // optional evidence from older or newer servers must remain readable.
+        if self.turn.as_deref() != Some(r.turn.as_str())
+            || !(1..=2).contains(&r.attempt)
+            || r.block == 0
+            || r.target.len() != 64
+            || r.diagnostic.len() > 4096
+            || r.source.len() > 2 << 20
+            || !matches!(r.language.as_str(), "svg" | "mermaid")
+        {
+            return;
+        }
+        if r.status == "requested" {
+            if self.valid_diagram_request(r) {
+                self.diagram_request_seq = e.seq;
+                self.diagram_target = Some(r.clone());
+                self.diagram_attempts = r.attempt;
+                self.diagram_pending = Some(r.clone());
+                // go derives one synthetic user message, not a transcript row.
+                self.messages += 1;
+            }
+        } else if matches!(r.status.as_str(), "corrected" | "stopped" | "unavailable")
+            && self.diagram_pending.as_ref().is_some_and(|p| {
+                p.attempt == r.attempt
+                    && same_diagram_target(p, r)
+                    && self.valid_diagram_replacement(r)
+            })
+        {
+            self.diagram_pending = None;
+            if r.status == "corrected" {
+                self.diagram_target = None;
+            }
+        }
+    }
+
+    fn valid_diagram_request(&self, r: &crate::DiagramRepair) -> bool {
+        self.diagram_pending.is_none()
+            && r.attempt == self.diagram_attempts + 1
+            && r.replacement_seq == 0
+            && self.diagram_latest != 0
+            && (r.message_seq == 0
+                || self
+                    .diagram_assistants
+                    .binary_search(&r.message_seq)
+                    .is_ok())
+            && self
+                .diagram_target
+                .as_ref()
+                .is_none_or(|p| same_diagram_target(p, r))
+    }
+
+    fn valid_diagram_replacement(&self, r: &crate::DiagramRepair) -> bool {
+        if r.status != "corrected" {
+            return r.replacement_seq == 0;
+        }
+        self.diagram_latest > self.diagram_request_seq
+            && self.diagram_latest != r.message_seq
+            && (r.replacement_seq == 0 || r.replacement_seq == self.diagram_latest)
     }
 
     fn apply_approval(&mut self, e: &Event) -> Result<(), String> {
@@ -582,4 +802,231 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn check_observation_label(label: &crate::Label) -> Result<(), String> {
+    if label.title.trim().is_empty()
+        || label.title.len() > 160
+        || label.description.len() > 1024
+        || label.summary.len() > 4096
+        || label.briefing.len() > 1024
+        || label.next.len() > 1024
+        || label.through != 0
+        || !label.timeline.is_empty()
+    {
+        return Err("invalid observation label fields".into());
+    }
+    if !matches!(
+        label.state.as_str(),
+        "working" | "waiting" | "done" | "blocked"
+    ) {
+        return Err("invalid observation label state".into());
+    }
+    Ok(())
+}
+
+fn same_diagram_target(a: &crate::DiagramRepair, b: &crate::DiagramRepair) -> bool {
+    a.target == b.target
+        && a.block == b.block
+        && a.language == b.language
+        && a.message_seq == b.message_seq
+}
+
+#[cfg(test)]
+mod diagram_tests {
+    use super::*;
+
+    fn event(seq: u64, kind: &str, payload: serde_json::Value) -> Event {
+        let mut wire = serde_json::json!({
+            "seq": seq, "time": "2026-01-01T00:00:00Z", "type": kind,
+        });
+        wire[kind.replace('.', "_")] = payload;
+        serde_json::from_value(wire).unwrap()
+    }
+
+    fn state() -> State {
+        let mut s = State::default();
+        s.apply(&event(
+            1,
+            "session",
+            serde_json::json!({"id":"s", "cwd":"/"}),
+        ))
+        .unwrap();
+        s.apply(&event(2, "turn.start", serde_json::json!({"id":"t"})))
+            .unwrap();
+        assistant(&mut s);
+        s
+    }
+
+    fn assistant(s: &mut State) {
+        s.apply(&event(
+            s.last_seq + 1,
+            "message",
+            serde_json::json!({
+                "role":"assistant", "text":"ordinary text is not hashed"
+            }),
+        ))
+        .unwrap();
+    }
+
+    fn repair() -> crate::DiagramRepair {
+        crate::DiagramRepair {
+            turn: "t".into(),
+            target: "a".repeat(64),
+            message_seq: 3,
+            block: 1,
+            language: "svg".into(),
+            attempt: 1,
+            status: "requested".into(),
+            ..Default::default()
+        }
+    }
+
+    fn apply(s: &mut State, r: &crate::DiagramRepair) {
+        let mut e = event(s.last_seq + 1, "diagram.repair", serde_json::Value::Null);
+        e.diagram_repair = Some(Box::new(r.clone()));
+        s.apply(&e).unwrap();
+    }
+
+    #[test]
+    fn repair_can_reference_an_earlier_assistant_in_the_active_turn() {
+        let mut s = state();
+        assistant(&mut s);
+        apply(&mut s, &repair());
+        assert_eq!(s.messages, 3);
+        assert!(s.diagram_pending.is_some());
+        s.apply(&event(
+            s.last_seq + 1,
+            "compact",
+            serde_json::json!({"start":3, "summary":"Earlier conversation"}),
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn ordinary_messages_retain_only_primitive_references() {
+        let mut s = state();
+        for _ in 0..100 {
+            assistant(&mut s);
+        }
+        assert_eq!(s.diagram_latest, s.last_seq);
+        assert!(s.diagram_target.is_none());
+        assert!(s.diagram_pending.is_none());
+        assert_eq!(s.diagram_assistants.len(), 101);
+    }
+
+    #[test]
+    fn repair_state_resets_at_next_turn() {
+        let mut s = state();
+        apply(&mut s, &repair());
+        s.apply(&event(
+            s.last_seq + 1,
+            "turn.end",
+            serde_json::json!({
+                "id":"t", "status":"done"
+            }),
+        ))
+        .unwrap();
+        s.apply(&event(
+            s.last_seq + 1,
+            "turn.start",
+            serde_json::json!({
+                "id":"t"
+            }),
+        ))
+        .unwrap();
+        apply(&mut s, &repair());
+        assert_eq!(s.messages, 2);
+        assert_eq!(s.diagram_latest, 0);
+        assert_eq!(s.diagram_assistants, [] as [u64; 0]);
+        assert_eq!(s.diagram_attempts, 0);
+        assert!(s.diagram_pending.is_none());
+        assistant(&mut s);
+        let mut r = repair();
+        r.message_seq = s.last_seq;
+        apply(&mut s, &r);
+        assert_eq!(s.messages, 4);
+    }
+
+    #[test]
+    fn invalid_requests_do_not_count() {
+        for change in 0..8 {
+            let mut s = state();
+            let mut r = repair();
+            match change {
+                0 => r.message_seq = 2,
+                1 => r.replacement_seq = 3,
+                2 => r.attempt = 2,
+                3 => r.block = 0,
+                4 => r.language = "html".into(),
+                5 => r.diagnostic = "x".repeat(4097),
+                6 => r.turn = "other".into(),
+                _ => r.source = "x".repeat((2 << 20) + 1),
+            }
+            apply(&mut s, &r);
+            assert_eq!(s.messages, 1, "case {change}");
+            assert!(s.diagram_pending.is_none());
+        }
+    }
+
+    #[test]
+    fn outcomes_validate_references_and_success_allows_next_block() {
+        let mut s = state();
+        let mut r = repair();
+        apply(&mut s, &r);
+        apply(&mut s, &r); // duplicate requests do not count.
+        assert_eq!(s.messages, 2);
+        r.status = "corrected".into();
+        apply(&mut s, &r); // no replacement yet.
+        assert!(s.diagram_pending.is_some());
+        assistant(&mut s);
+        let replacement = s.last_seq;
+        r.replacement_seq = 3;
+        apply(&mut s, &r);
+        assert!(s.diagram_pending.is_some());
+        r.replacement_seq = replacement;
+        r.message_seq = replacement;
+        apply(&mut s, &r);
+        assert!(s.diagram_pending.is_some());
+        r.message_seq = 3;
+        apply(&mut s, &r);
+        assert!(s.diagram_pending.is_none());
+        r.status = "requested".into();
+        r.attempt = 2;
+        r.block = 2;
+        r.replacement_seq = 0;
+        apply(&mut s, &r);
+        assert_eq!(s.messages, 4);
+        assistant(&mut s);
+        r.status = "corrected".into();
+        r.replacement_seq = s.last_seq;
+        apply(&mut s, &r);
+        assert!(s.diagram_pending.is_none());
+    }
+
+    #[test]
+    fn unsuccessful_retry_keeps_original_target_and_legacy_refs_work() {
+        for legacy in [false, true] {
+            let mut s = state();
+            let mut r = repair();
+            if legacy {
+                r.message_seq = 0;
+            }
+            apply(&mut s, &r);
+            r.status = "stopped".into();
+            r.replacement_seq = 3;
+            apply(&mut s, &r);
+            assert!(s.diagram_pending.is_some());
+            r.replacement_seq = 0;
+            apply(&mut s, &r);
+            r.status = "requested".into();
+            r.attempt = 2;
+            r.block = 2;
+            apply(&mut s, &r);
+            assert_eq!(s.messages, 2);
+            r.block = 1;
+            apply(&mut s, &r);
+            assert_eq!(s.messages, 3);
+        }
+    }
 }

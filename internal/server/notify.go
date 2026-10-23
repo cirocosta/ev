@@ -214,9 +214,10 @@ func (h *handler) audits(infos []session.Info, now time.Time) time.Time {
 		return time.Time{}
 	}
 	var due time.Time
+	enabled := h.currentAudits()
 	for i := range infos {
-		infos[i].Jev = h.audit(infos[i], now)
-		if end := infos[i].Ended; end != nil && h.config.Audits {
+		infos[i].Jev = h.auditEnabled(infos[i], now, enabled)
+		if end := infos[i].Ended; end != nil && enabled {
 			if stop := end.Time.Add(checkingFor); !stop.Before(now) {
 				due = earliest(due, stop)
 			}
@@ -250,6 +251,10 @@ func goalAudit(info session.Info) (*event.Verdict, bool) {
 }
 
 func (h *handler) audit(info session.Info, now time.Time) *event.Verdict {
+	return h.auditEnabled(info, now, h.currentAudits())
+}
+
+func (h *handler) auditEnabled(info session.Info, now time.Time, enabled bool) *event.Verdict {
 	if v, ok := goalAudit(info); ok {
 		return v
 	}
@@ -264,7 +269,7 @@ func (h *handler) audit(info session.Info, now time.Time) *event.Verdict {
 	if v := routine.LastVerdict(result); v != nil && v.Turn == end.Turn {
 		return v
 	}
-	if !h.config.Audits || end.Turn == "" {
+	if !enabled || end.Turn == "" {
 		return nil
 	}
 	if result != nil && result.Marker == end.Turn && result.Error != "" {

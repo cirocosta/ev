@@ -101,7 +101,9 @@ pub const TYPE_CLOSE: &str = "close";
 pub const TYPE_SETTINGS: &str = "settings";
 pub const TYPE_PLANNING: &str = "planning";
 pub const TYPE_META: &str = "meta";
+pub const TYPE_OBSERVATION: &str = "observation";
 pub const TYPE_FILE_EDIT: &str = "file.edit";
+pub const TYPE_DIAGRAM_REPAIR: &str = "diagram.repair";
 pub const TYPE_MEMORY: &str = "memory";
 /// A voice attachment started or ended, or a final line was spoken.
 pub const TYPE_VOICE: &str = "voice";
@@ -185,6 +187,8 @@ pub struct Event {
     #[serde(default)]
     pub meta: Option<Box<MetaChange>>,
     #[serde(default)]
+    pub observation: Option<Box<Observation>>,
+    #[serde(default)]
     pub goal: Option<Box<crate::GoalChange>>,
     #[serde(default)]
     pub planning: Option<Box<Planning>>,
@@ -196,6 +200,8 @@ pub struct Event {
     /// keep events small.
     #[serde(default, deserialize_with = "lenient")]
     pub voice: Option<Box<Voice>>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub diagram_repair: Option<Box<DiagramRepair>>,
 
     #[serde(default)]
     pub status: Option<Status>,
@@ -213,6 +219,25 @@ impl Event {
     pub fn persisted(&self) -> bool {
         self.seq != 0
     }
+}
+
+/// Harness feedback about a visual block, never a user or assistant message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct DiagramRepair {
+    #[serde(default)]
+    pub message_seq: u64,
+    #[serde(default)]
+    pub replacement_seq: u64,
+    pub turn: String,
+    pub target: String,
+    pub block: u64,
+    pub language: String,
+    pub attempt: u64,
+    pub status: String,
+    #[serde(default)]
+    pub diagnostic: String,
+    #[serde(default)]
+    pub source: String,
 }
 
 /// The first event of a log.
@@ -239,6 +264,8 @@ pub struct Session {
     /// Set on a subagent's session (API 4 and later).
     #[serde(default)]
     pub parent: Option<Parent>,
+    #[serde(default)]
+    pub companion: Option<Companion>,
     /// The skill catalog discovered when the session started; a managed
     /// session's comes with `workspace_ready` instead.
     #[serde(default)]
@@ -1544,3 +1571,86 @@ pub struct Aside {
 }
 
 pub const TYPE_ASIDE_CLOSE: &str = "aside.close";
+
+/// A session described in a few words by a routine that reads its log.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Label {
+    #[serde(default)]
+    pub title: String,
+    /// What the session is for, in a sentence or two; empty from older
+    /// servers.
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub briefing: String,
+    /// One of `working`, `waiting`, `done`, `blocked`.
+    #[serde(default)]
+    pub state: String,
+    /// What is left to do; empty when nothing is.
+    #[serde(default)]
+    pub next: String,
+    #[serde(default)]
+    pub timeline: Vec<Milestone>,
+    /// The source prefix covered by accepted observations.
+    #[serde(default)]
+    pub through: u64,
+}
+
+/// A durable sidebar milestone linked to a recorded source event.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Milestone {
+    pub id: String,
+    pub seq: u64,
+    pub time: Time,
+    pub title: String,
+    pub detail: String,
+}
+
+/// An immutable observer relationship, separate from task delegation.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Companion {
+    pub root: String,
+}
+
+/// One atomic publication; milestone identities are upserted, not replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Observation {
+    pub companion: String,
+    pub exchange: String,
+    pub base: u64,
+    pub through: u64,
+    pub label: Label,
+    #[serde(default)]
+    pub milestones: Vec<Milestone>,
+}
+
+/// the host-derived observer identity matches Go's `CompanionID`.
+pub fn companion_id(root: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(format!("ev companion\0{root}"));
+    let mut id = String::with_capacity(32);
+    for byte in &digest[..16] {
+        let _ = write!(id, "{byte:02x}");
+    }
+    id
+}
+
+#[cfg(test)]
+mod diagram_reference_tests {
+    #[test]
+    fn repair_references_decode_with_legacy_defaults() {
+        for refs in ["", ",\"message_seq\":3,\"replacement_seq\":5"] {
+            let json = format!(
+                r#"{{"turn":"t","target":"hash","block":1,"language":"svg","attempt":1,"status":"corrected"{refs}}}"#
+            );
+            let repair: super::DiagramRepair = serde_json::from_str(&json).unwrap();
+            assert_eq!(
+                (repair.message_seq, repair.replacement_seq),
+                if refs.is_empty() { (0, 0) } else { (3, 5) }
+            );
+        }
+    }
+}

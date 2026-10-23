@@ -644,3 +644,40 @@ func TestReadyProjectPeekStatusAfterRestart(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectRetryKeepsFirstResolvedSettings(t *testing.T) {
+	m, deps, request, _ := managedManager(t)
+	first := event.Settings{Provider: "chat", Model: "first"}
+	request.ResolveSettings = func() (event.Settings, error) { return first, nil }
+	s, err := m.CreateProject(context.Background(), request, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := event.Settings{Provider: "chat", Model: "second"}
+	request.ResolveSettings = func() (event.Settings, error) { return second, nil }
+	if again, err := m.CreateProject(context.Background(), request, nil); err != nil || again != s {
+		t.Fatalf("retry after defaults change: %v", err)
+	}
+	if err := m.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := NewManager(deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = restarted.Shutdown() }()
+	again, err := restarted.CreateProject(context.Background(), request, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again.mu.Lock()
+	got := again.state.Session.Settings
+	again.mu.Unlock()
+	if got != first {
+		t.Fatalf("resolved settings changed: %+v", got)
+	}
+	request.Settings.Model = "explicit change"
+	if _, err := restarted.CreateProject(context.Background(), request, nil); err == nil {
+		t.Fatal("changed raw request accepted")
+	}
+}

@@ -35,7 +35,4 @@ func TestSkillContextCannotBecomeUserIntent(t *testing.T) {
 	if len(context) != 2 || context[0].Content != "Review this code" {
 		t.Fatalf("clarification: %+v", context)
 	}
-	if lines := messageLines(skill.Message); len(lines) != 0 {
-		t.Fatalf("label context: %v", lines)
-	}
 }

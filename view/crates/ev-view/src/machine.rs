@@ -73,6 +73,11 @@ impl History {
 pub struct MachineView {
     pub machine: String,
     host: Option<Host>,
+    client: ev_client::Client,
+    refresh: Option<feed::Refresh>,
+    refreshing: bool,
+    refresh_error: Option<String>,
+    refresh_task: Option<Task<()>>,
     /// Why the last poll failed.
     error: Option<String>,
     history: History,
@@ -89,7 +94,7 @@ pub struct MachineView {
     /// The machine's facts.
     memory: Entity<MemoryPanel>,
     _memory_events: Subscription,
-    _poll: Task<()>,
+    poll: Task<()>,
 }
 
 impl EventEmitter<OpenSession> for MachineView {}
@@ -99,6 +104,7 @@ impl MachineView {
     pub fn new(
         server: &Server,
         sessions: Result<Vec<SessionInfo>, String>,
+        refresh: Option<feed::Refresh>,
         cx: &mut Context<Self>,
     ) -> Self {
         let task = feed::deliver(feed::health(server.client.clone()), cx, Self::apply);
@@ -115,6 +121,11 @@ impl MachineView {
             scroll,
             memory,
             _memory_events: memory_events,
+            client: server.client.clone(),
+            refresh,
+            refreshing: false,
+            refresh_error: None,
+            refresh_task: None,
             machine: server.machine.clone(),
             host: server.host.clone(),
             error: None,
@@ -124,20 +135,35 @@ impl MachineView {
             session_page: 0,
             activity: None,
             report: None,
-            _poll: task,
+            poll: task,
         }
     }
 
     /// Supplies listener ownership to render fixtures without polling a server.
-    #[cfg(feature = "perf")]
+    #[cfg(any(test, feature = "perf"))]
     pub(crate) fn commands_fixture(cx: &mut Context<Self>) -> Self {
-        let memory =
-            cx.new(|_| MemoryPanel::detached(crate::bench::offline_client(), Scope::Machine));
+        let memory = cx.new(|_| {
+            MemoryPanel::detached(
+                ev_client::Client::new(
+                    ev_client::Endpoint::Socket("/nonexistent".into()),
+                    "fixture",
+                ),
+                Scope::Machine,
+            )
+        });
         let memory_events = cx.subscribe(&memory, |_, _, _: &OpenSource, _| {});
         let scroll = gpui::ScrollHandle::new();
         Self {
             sessions_anchor: gpui::ScrollAnchor::for_handle(scroll.clone()),
             scroll,
+            client: ev_client::Client::new(
+                ev_client::Endpoint::Socket("/nonexistent".into()),
+                "fixture",
+            ),
+            refresh: None,
+            refreshing: false,
+            refresh_error: None,
+            refresh_task: None,
             machine: "fixture-machine".into(),
             host: None,
             error: None,
@@ -149,7 +175,7 @@ impl MachineView {
             report: None,
             memory,
             _memory_events: memory_events,
-            _poll: Task::ready(()),
+            poll: Task::ready(()),
         }
     }
 
@@ -158,8 +184,14 @@ impl MachineView {
             self.commands
                 .retain(report.sessions.as_deref().unwrap_or_default());
         }
-        self.report = Some(update.report);
-        self.activity = update.activity;
+        let report_error = update.report.as_ref().err().cloned();
+        if update.report.is_ok() || self.report.is_none() {
+            self.report = Some(update.report);
+        }
+        if update.activity.is_some() {
+            self.activity = update.activity;
+        }
+        self.refreshing = false;
         match update.host {
             Ok(host) => {
                 self.history.push(Sample {
@@ -169,10 +201,60 @@ impl MachineView {
                     memory: used(&host),
                 });
                 self.host = Some(host);
-                self.error = None;
+                self.error = report_error;
             }
             Err(why) => self.error = Some(why),
         }
+        cx.notify();
+    }
+
+    fn request_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing {
+            return;
+        }
+        let Some(refresh) = &self.refresh else {
+            return;
+        };
+        match refresh.request(self.machine.clone()) {
+            Ok(reply) => self.wait_for_refresh(reply, cx),
+            Err(why) => {
+                self.refresh_error = Some(why);
+                cx.notify();
+            }
+        }
+    }
+
+    fn wait_for_refresh(
+        &mut self,
+        reply: async_channel::Receiver<Result<Server, String>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.refreshing = true;
+        self.refresh_error = None;
+        // old health answers must not finish this new check.
+        self.poll = Task::ready(());
+        self.refresh_task = Some(cx.spawn(async move |this, cx| {
+            let answer = reply.recv().await.unwrap_or_else(|_| {
+                Err("machines feed closed; reopen the window and try again".into())
+            });
+            let _ = this.update(cx, |view, cx| view.finish_discovery(answer, cx));
+        }));
+        cx.notify();
+    }
+
+    fn finish_discovery(&mut self, answer: Result<Server, String>, cx: &mut Context<Self>) {
+        match answer {
+            Ok(server) => {
+                self.client = server.client;
+                self.memory
+                    .update(cx, |panel, cx| panel.set_client(self.client.clone(), cx));
+            }
+            Err(why) => {
+                self.refreshing = false;
+                self.refresh_error = Some(why);
+            }
+        }
+        self.poll = feed::deliver(feed::health(self.client.clone()), cx, Self::apply);
         cx.notify();
     }
 
@@ -221,16 +303,48 @@ impl MachineView {
                     .text_color(theme::faint())
                     .child(d)
             }))
-            .children(self.error.clone().map(|why| {
-                div()
-                    .ml_auto()
-                    .pl_4()
-                    .max_w(px(360.))
-                    .truncate()
+            .child(div().flex_1())
+            .children(
+                self.refresh_error
+                    .as_ref()
+                    .or(self.error.as_ref())
+                    .cloned()
+                    .map(|why| {
+                        div()
+                            .min_w_0()
+                            .pl_4()
+                            .max_w(px(360.))
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme::danger())
+                            .child(why)
+                    }),
+            )
+            .child(
+                clickable("machine-refresh")
+                    .flex_none()
+                    .debug_selector(|| "machine-refresh".into())
+                    .ml_3()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
                     .text_xs()
-                    .text_color(theme::danger())
-                    .child(why)
-            }))
+                    .text_color(if self.refreshing {
+                        theme::faint()
+                    } else {
+                        theme::muted()
+                    })
+                    .child(if self.refreshing {
+                        "Refreshing…"
+                    } else {
+                        "Refresh"
+                    })
+                    .when(self.refresh.is_some() && !self.refreshing, |button| {
+                        button
+                            .hover(|b| b.bg(theme::hover()))
+                            .on_click(cx.listener(|view, _, _, cx| view.request_refresh(cx)))
+                    }),
+            )
     }
 
     fn metrics(&self, host: &Host) -> Div {
@@ -686,6 +800,206 @@ fn session_page(sessions: &[SessionInfo], page: usize) -> Vec<&SessionInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn failed_health_preserves_last_machine_report(cx: &mut gpui::TestAppContext) {
+        let view = cx.new(MachineView::commands_fixture);
+        view.update(cx, |view, cx| {
+            view.apply(
+                Health {
+                    host: Ok(Host::default()),
+                    report: Ok(Some(
+                        serde_json::from_value(serde_json::json!({
+                            "time": "2026-01-01T00:00:00Z", "sessions": [], "projects": []
+                        }))
+                        .unwrap(),
+                    )),
+                    activity: None,
+                },
+                cx,
+            );
+            view.apply(
+                Health {
+                    host: Err("offline".into()),
+                    report: Err("offline".into()),
+                    activity: None,
+                },
+                cx,
+            );
+            assert!(
+                matches!(view.report, Some(Ok(Some(_)))),
+                "last report stays visible while offline"
+            );
+            assert!(view.host.is_some());
+            assert_eq!(view.error.as_deref(), Some("offline"));
+        });
+    }
+
+    #[gpui::test]
+    fn header_refresh_is_clickable_offline_and_retries_after_failure(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (refresh, next_request) = feed::refresh_fixture();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = MachineView::commands_fixture(cx);
+            view.refresh = Some(refresh);
+            view.error = Some(
+                "offline: a long connection error that must not hide the refresh action".repeat(8),
+            );
+            view
+        });
+        cx.simulate_resize(gpui::size(px(640.), px(600.)));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+        };
+        draw(cx);
+        let button = cx.debug_bounds("machine-refresh").unwrap();
+        assert!(button.size.width > px(40.));
+        assert!(button.right() <= px(640.));
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        let (machine, reply) = next_request();
+        assert_eq!(machine, "fixture-machine");
+        view.update(cx, |view, cx| {
+            assert!(view.refreshing);
+            view.request_refresh(cx);
+        });
+        draw(cx);
+        let button = cx.debug_bounds("machine-refresh").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        reply
+            .try_send(Err("tailnet down; try again".into()))
+            .unwrap();
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(!view.refreshing);
+            assert_eq!(
+                view.refresh_error.as_deref(),
+                Some("tailnet down; try again")
+            );
+        });
+        draw(cx);
+        let button = cx.debug_bounds("machine-refresh").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        let (machine, reply) = next_request();
+        assert_eq!(machine, "fixture-machine");
+        view.read_with(cx, |view, _| assert!(view.refreshing));
+        drop(reply);
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert!(!view.refreshing));
+    }
+
+    #[gpui::test]
+    fn refreshing_cancels_old_health_and_keeps_page_position(cx: &mut gpui::TestAppContext) {
+        let view = cx.new(MachineView::commands_fixture);
+        let (old, health) = async_channel::bounded(1);
+        let (_reply, answer) = async_channel::bounded(1);
+        view.update(cx, |view, cx| {
+            view.set_sessions(Ok(conversations(53)));
+            view.session_page = 1;
+            view.history.push(sample(Instant::now(), 2.));
+            view.poll = feed::deliver(health, cx, MachineView::apply);
+            view.wait_for_refresh(answer, cx);
+            view.request_refresh(cx);
+            assert!(view.refreshing);
+            assert_eq!(view.session_page, 1);
+            assert_eq!(view.history.0.len(), 1);
+        });
+        cx.run_until_parked();
+        assert!(old.is_closed(), "old poll cannot end the new check");
+        view.read_with(cx, |view, _| assert!(view.refreshing));
+    }
+
+    #[gpui::test]
+    fn discovery_rebinds_client_and_health_finishes_the_check(cx: &mut gpui::TestAppContext) {
+        let view = cx.new(MachineView::commands_fixture);
+        let client = ev_client::Client::new(
+            ev_client::Endpoint::Socket("/nonexistent/new-address".into()),
+            "fixture",
+        );
+        view.update(cx, |view, cx| {
+            view.refreshing = true;
+            view.finish_discovery(
+                Ok(Server {
+                    machine: view.machine.clone(),
+                    client: client.clone(),
+                    local: false,
+                    host: None,
+                    build: String::new(),
+                }),
+                cx,
+            );
+            assert_eq!(view.client.endpoint(), client.endpoint());
+            assert!(view.refreshing, "discovery alone is not a health check");
+            view.poll = Task::ready(());
+            view.apply(
+                Health {
+                    host: Ok(Host::default()),
+                    report: Err("could not refresh processes; try again".into()),
+                    activity: None,
+                },
+                cx,
+            );
+            assert!(!view.refreshing);
+            assert_eq!(
+                view.error.as_deref(),
+                Some("could not refresh processes; try again")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn discovery_error_is_visible_and_a_closed_feed_allows_retry(cx: &mut gpui::TestAppContext) {
+        let view = cx.new(MachineView::commands_fixture);
+        let (reply, answer) = async_channel::bounded(1);
+        view.update(cx, |view, cx| view.wait_for_refresh(answer, cx));
+        reply
+            .try_send(Err("tailnet check failed; try again".into()))
+            .unwrap();
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(!view.refreshing);
+            assert_eq!(
+                view.refresh_error.as_deref(),
+                Some("tailnet check failed; try again")
+            );
+        });
+        let (reply, answer) = async_channel::bounded(1);
+        view.update(cx, |view, cx| {
+            view.wait_for_refresh(answer, cx);
+            assert!(view.refresh_error.is_none());
+        });
+        drop(reply);
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(!view.refreshing);
+            assert!(
+                view.refresh_error
+                    .as_deref()
+                    .unwrap()
+                    .contains("reopen the window")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn leaving_and_reopening_machine_does_not_receive_old_completion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let old = cx.new(MachineView::commands_fixture);
+        let (reply, answer) = async_channel::bounded(1);
+        old.update(cx, |view, cx| view.wait_for_refresh(answer, cx));
+        drop(old);
+        let new = cx.new(MachineView::commands_fixture);
+        cx.run_until_parked();
+        assert!(reply.is_closed());
+        new.read_with(cx, |view, _| {
+            assert!(!view.refreshing);
+            assert!(view.refresh_error.is_none());
+        });
+    }
 
     fn conversations(count: usize) -> Vec<SessionInfo> {
         (0..count)

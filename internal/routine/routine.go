@@ -155,6 +155,8 @@ type Scheduler struct {
 	Retry time.Duration
 	// Budget limits the runs of all routines in any hour.
 	Budget int
+	// Policy selects current enablement and hourly budget outside the scheduler lock.
+	Policy func() (enabled bool, budget int)
 	// Now returns the time; nil means time.Now.
 	Now func() time.Time
 	// Report receives errors that no result records, such as a target
@@ -211,6 +213,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 // Tick runs every routine on the targets that are due, in order, until
 // the budget runs out or ctx ends.
 func (s *Scheduler) Tick(ctx context.Context) {
+	if enabled, _ := s.policy(); !enabled {
+		return
+	}
 	for _, r := range s.Routines {
 		if !s.tick(ctx, r) {
 			return
@@ -241,6 +246,9 @@ func (s *Scheduler) runDue(ctx context.Context, r Routine, target Target) bool {
 		return false
 	}
 	defer s.release()
+	if enabled, _ := s.policy(); !enabled {
+		return false
+	}
 	previous, err := s.Store.Get(r.Name(), target.ID)
 	if err != nil {
 		s.report(err)
@@ -249,9 +257,11 @@ func (s *Scheduler) runDue(ctx context.Context, r Routine, target Target) bool {
 	if !s.due(target, previous) {
 		return true
 	}
-	if !s.spend() {
+	// companions charge only new inference, not recovery of a durable reply.
+	if _, companion := r.(*Label); !companion && !s.spend() {
 		return false
 	}
+	// later companions may have paid replies to publish even when inference is capped.
 	_, _ = s.run(ctx, r, target, previous)
 	return true
 }
@@ -301,8 +311,20 @@ func (s *Scheduler) due(target Target, previous *Result) bool {
 	return since >= max(s.Wait, target.Wait)
 }
 
-// spend takes one run from the budget, if any is left in the last hour.
+// policy reads mutable configuration without holding the scheduler mutex.
+func (s *Scheduler) policy() (bool, int) {
+	if s.Policy != nil {
+		return s.Policy()
+	}
+	return true, s.Budget
+}
+
+// spend takes one run from the current hourly budget.
 func (s *Scheduler) spend() bool {
+	enabled, budget := s.policy()
+	if !enabled {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -313,11 +335,23 @@ func (s *Scheduler) spend() bool {
 		}
 	}
 	s.runs = kept
-	if len(s.runs) >= s.Budget {
+	if len(s.runs) >= budget {
 		return false
 	}
 	s.runs = append(s.runs, now)
 	return true
+}
+
+func (s *Scheduler) complete(
+	ctx context.Context,
+	r Routine,
+	target Target,
+	previous *Result,
+) (json.RawMessage, error) {
+	if label, ok := r.(*Label); ok {
+		return label.observe(ctx, target.ID, s.spend)
+	}
+	return r.Run(ctx, target, previous)
 }
 
 func (s *Scheduler) run(
@@ -332,7 +366,7 @@ func (s *Scheduler) run(
 		Marker:  target.Marker,
 		Time:    s.now(),
 	}
-	data, err := r.Run(ctx, target, previous)
+	data, err := s.complete(ctx, r, target, previous)
 	switch {
 	case ctx.Err() != nil:
 		// cancellation must not replace the last result.

@@ -1379,7 +1379,7 @@ pub fn run(
     calls: &[&ToolCallItem],
     cwd: &str,
     open: bool,
-    running: bool,
+    (running, failed): (bool, usize),
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let view = view.clone();
@@ -1415,9 +1415,19 @@ pub fn run(
                 .child(tools::activity_run_tally(calls)),
         )
         .children(tests_tally(calls))
-        .children(details(sums(calls)))
     };
-    line.into_any_element()
+    line.when(failed > 0, |line| {
+        line.child(
+            div()
+                .ml_2()
+                .flex_none()
+                .text_xs()
+                .text_color(theme::accent())
+                .child(format!("{failed} failed")),
+        )
+    })
+    .children(details(sums(calls)))
+    .into_any_element()
 }
 
 /// The tests a run ran, such as `, ran 40 tests, 2 failed`, with the
@@ -1878,6 +1888,14 @@ pub fn note(note: &Note, cwd: &str) -> AnyElement {
         return crate::voice::spoken(&voice.role, &voice.text, false);
     }
     let text = match note {
+        Note::DiagramRepair(repair) => {
+            let status = if repair.status == "requested" {
+                "interrupted"
+            } else {
+                &repair.status
+            };
+            return diagram_repair(repair, status);
+        }
         Note::Discard { text, reason, .. } => format!("Discarded {text:?}: {reason}"),
         Note::Compact { .. } => "Earlier messages compacted for the model".into(),
         Note::FileEdit { edit, .. } => format!(
@@ -1892,6 +1910,57 @@ pub fn note(note: &Note, cwd: &str) -> AnyElement {
         Note::Error(err) => format!("Could not read {err}"),
     };
     rule_note(text).into_any_element()
+}
+
+fn diagram_repair_title(status: &str) -> &'static str {
+    match status {
+        "requested" => "Diagram needs correction · fixing automatically",
+        "corrected" => "Diagram corrected automatically",
+        "stopped" => "Diagram could not be corrected automatically",
+        "unavailable" => "Diagram validation unavailable",
+        "interrupted" => "Diagram correction interrupted",
+        "resolved" => "Diagram needs correction",
+        _ => "Diagram repair update",
+    }
+}
+
+pub fn turn_note(note: &Note, cwd: &str, turn: &Turn) -> AnyElement {
+    match note {
+        Note::DiagramRepair(repair) => diagram_repair(repair, turn.diagram_repair_status(repair)),
+        _ => self::note(note, cwd),
+    }
+}
+
+fn diagram_repair(repair: &ev_protocol::DiagramRepair, status: &str) -> AnyElement {
+    // plain text keeps validator output distinct from model-authored markdown.
+    let detail = format!(
+        "Attempt {} · {} block {}\n{}",
+        repair.attempt, repair.language, repair.block, repair.diagnostic
+    );
+    div()
+        .debug_selector(|| "diagram-repair-note".into())
+        .flex()
+        .gap_2()
+        .text_xs()
+        .text_color(gpui::rgb(0x00b7_791f))
+        .child(
+            div()
+                .debug_selector(|| "diagram-repair-warning".into())
+                .child("⚠︎"),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .whitespace_normal()
+                .child(diagram_repair_title(status))
+                .child(
+                    div()
+                        .debug_selector(|| "diagram-repair-diagnostic".into())
+                        .child(detail),
+                ),
+        )
+        .into_any_element()
 }
 
 /// Quiet text set into a thin rule across the column.
@@ -2011,6 +2080,55 @@ pub fn recalled(
 mod tests {
     use super::*;
     use gpui::{Context, Render, TestAppContext, Window};
+
+    #[test]
+    fn diagram_repair_labels_do_not_impersonate_messages_or_keep_fixing() {
+        assert_eq!(
+            diagram_repair_title("requested"),
+            "Diagram needs correction · fixing automatically"
+        );
+        assert_eq!(
+            diagram_repair_title("corrected"),
+            "Diagram corrected automatically"
+        );
+        assert_eq!(
+            diagram_repair_title("stopped"),
+            "Diagram could not be corrected automatically"
+        );
+        assert_eq!(
+            diagram_repair_title("unavailable"),
+            "Diagram validation unavailable"
+        );
+        assert!(!diagram_repair_title("interrupted").contains("fixing"));
+        assert!(!diagram_repair_title("resolved").contains("fixing"));
+        assert!(!diagram_repair_title("future-status").contains("fixing"));
+    }
+
+    struct DiagramRepairRow;
+
+    impl Render for DiagramRepairRow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            diagram_repair(
+                &ev_protocol::DiagramRepair {
+                    attempt: 2,
+                    block: 1,
+                    language: "svg".into(),
+                    diagnostic: "Remove the external image reference".into(),
+                    ..Default::default()
+                },
+                "stopped",
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn diagram_repair_row_renders_warning_and_actionable_diagnostic(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| DiagramRepairRow);
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("diagram-repair-note").is_some());
+        assert!(cx.debug_bounds("diagram-repair-warning").is_some());
+        assert!(cx.debug_bounds("diagram-repair-diagnostic").is_some());
+    }
 
     struct UserBubble {
         text: String,

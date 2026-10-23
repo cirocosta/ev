@@ -34,3 +34,13 @@ fn aside_cannot_advertise_an_executable_directory() {
     assert!(state.apply(&header).is_err());
     assert_eq!(state.last_seq, 0);
 }
+
+#[test]
+fn recorded_aside_is_not_a_persistent_observer() {
+    let header: Event = serde_json::from_str(
+        r#"{"seq":1,"type":"session","time":"2026-10-19T09:00:00Z","session":{"id":"aside","cwd":"","companion":{"root":"source"},"fork":{"session":"source","seq":3},"aside":{"policy_version":1,"policy":"fixed","request_hash":"hash","display_cwd":"/removed"}}}"#,
+    ).unwrap();
+    let mut state = State::default();
+    assert!(state.apply(&header).is_err());
+    assert_eq!(state.last_seq, 0);
+}

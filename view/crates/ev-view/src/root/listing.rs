@@ -423,6 +423,7 @@ mod tests {
             workspace: None,
             provisioning: None,
             archive: None,
+            review: None,
             id: id.into(),
             cwd: cwd.into(),
             title: String::new(),

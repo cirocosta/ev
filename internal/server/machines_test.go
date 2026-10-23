@@ -2,6 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -195,6 +199,100 @@ func TestDiscoveryRefreshesOnceForConcurrentRequests(t *testing.T) {
 	for _, machines := range results {
 		if xps(t, machines).URL != xps7448 {
 			t.Fatalf("result = %+v", machines)
+		}
+	}
+}
+
+func machineRequest(t *testing.T, h *handler, refresh bool) ([]Machine, int) {
+	t.Helper()
+	path := "/v1/machines"
+	if refresh {
+		path += "?refresh=true"
+	}
+	w := httptest.NewRecorder()
+	h.machines(w, httptest.NewRequest(http.MethodGet, path, nil))
+	var machines []Machine
+	if w.Code == http.StatusOK {
+		if err := json.Unmarshal(w.Body.Bytes(), &machines); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return machines, w.Code
+}
+
+func TestMachinesForcedRefreshRecoversPeer(t *testing.T) {
+	f := &fakePeers{}
+	h := &handler{trusted: true, config: Config{Tailnet: f}, discovery: newFakeDiscovery(f)}
+	machines, code := machineRequest(t, h, false)
+	if code != http.StatusOK || xps(t, machines).URL != "" {
+		t.Fatalf("initial = %+v, %d", machines, code)
+	}
+	f.move(xps7448)
+	machines, code = machineRequest(t, h, false)
+	if code != http.StatusOK || xps(t, machines).URL != "" || f.lists.Load() != 1 {
+		t.Fatalf("cached = %+v, %d", machines, code)
+	}
+	machines, code = machineRequest(t, h, true)
+	if code != http.StatusOK || xps(t, machines).URL != xps7448 || f.lists.Load() != 2 {
+		t.Fatalf("forced = %+v, %d; tailnet lists = %d", machines, code, f.lists.Load())
+	}
+}
+
+func TestMachinesForcedRefreshForbidden(t *testing.T) {
+	f := &fakePeers{}
+	h := &handler{config: Config{Tailnet: f}, discovery: newFakeDiscovery(f)}
+	_, code := machineRequest(t, h, true)
+	if code != http.StatusForbidden || f.lists.Load() != 0 {
+		t.Fatalf("status = %d, lists = %d", code, f.lists.Load())
+	}
+}
+
+type failingPeers struct{ *fakePeers }
+
+func (f failingPeers) Machines(context.Context) ([]tailnet.Machine, error) {
+	return nil, errors.New("tailnet unavailable")
+}
+
+func TestMachinesFailedForcedRefreshKeepsCache(t *testing.T) {
+	f := &fakePeers{live: map[string]bool{xps7448: true}}
+	d := newFakeDiscovery(f)
+	h := &handler{trusted: true, config: Config{Tailnet: f}, discovery: d}
+	if _, code := machineRequest(t, h, false); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	before := d.at
+	d.tailnet = failingPeers{f}
+	if _, code := machineRequest(t, h, true); code == http.StatusOK {
+		t.Fatal("forced discovery unexpectedly succeeded")
+	}
+	machines, code := machineRequest(t, h, false)
+	if code != http.StatusOK || xps(t, machines).URL != xps7448 || d.at != before {
+		t.Fatalf("cached after failure = %+v, %d", machines, code)
+	}
+}
+
+func TestSSHWorkersKeepSelfIdentityThroughTailnetFailure(t *testing.T) {
+	peers := &fakePeers{}
+	d := newFakeDiscovery(peers)
+	learned := new(atomic.Pointer[string])
+	name := "self"
+	learned.Store(&name)
+	h := &handler{trusted: true, discovery: d, config: Config{
+		Name: "configured", learned: learned, Tailnet: peers,
+		Workers: func() []Machine { return []Machine{{Name: "ssh:mini"}} },
+	}}
+	for _, broken := range []bool{false, true, false} {
+		if broken {
+			d.tailnet = failingPeers{peers}
+		} else {
+			d.tailnet = peers
+		}
+		machines, code := machineRequest(t, h, true)
+		if code != http.StatusOK {
+			t.Fatal(code)
+		}
+		if len(machines) < 1 || !machines[0].Self || machines[0].Name != name {
+			t.Fatalf("broken=%v machines=%+v", broken, machines)
 		}
 	}
 }

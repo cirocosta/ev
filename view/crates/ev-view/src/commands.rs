@@ -92,6 +92,8 @@ impl Command {
 /// What picking a suggestion does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pick {
+    /// Explains why the command cannot run, without changing the draft.
+    Unavailable,
     /// Runs a command.
     Run(Command),
     /// Writes the command and a space, to show its choices.
@@ -110,6 +112,29 @@ pub struct Suggestion {
     pub current: bool,
 }
 
+/// Whether this server can start goals; discovery never blocks the UI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GoalSupport {
+    #[default]
+    Loading,
+    Available,
+    Unavailable,
+    Failed,
+}
+
+impl GoalSupport {
+    pub fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Available => None,
+            Self::Loading => Some("Checking whether this server supports goals…"),
+            Self::Unavailable => Some(
+                "Goals unavailable: enable Jev with \"routines\": {\"jev\": {\"on\": true}} in the server's ~/.ev/settings.json, then restart ev and reopen this session; older servers may need an upgrade",
+            ),
+            Self::Failed => Some("Could not check goal availability; reopen this session to retry"),
+        }
+    }
+}
+
 /// What a command's choices are, and which is in use.
 pub struct Choices<'a> {
     pub models: &'a [String],
@@ -118,6 +143,7 @@ pub struct Choices<'a> {
     pub effort: &'a str,
     /// Where the session's goal stands, if it has one.
     pub goal: Option<Stand>,
+    pub goals: GoalSupport,
     /// Where the voice stands on the session.
     pub voice: Here,
 }
@@ -126,6 +152,15 @@ pub struct Choices<'a> {
 /// text is not a command.
 pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
     let rest = text.strip_prefix('/')?;
+    // goal objectives may span lines; they must never fall through as chat.
+    if let Some(arg) = rest.strip_prefix("goal").and_then(|arg| {
+        arg.chars()
+            .next()
+            .filter(|c| c.is_whitespace())
+            .map(|_| arg.trim())
+    }) {
+        return Some(goal_choices(arg, choices));
+    }
     if rest.contains('\n') {
         return None;
     }
@@ -141,9 +176,6 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
     }
     if !command.takes_choice() {
         return None;
-    }
-    if *command == Command::Goal {
-        return Some(goal_suggestions(arg.trim(), choices.goal));
     }
     if *command == Command::Btw {
         return Some(vec![btw_suggestion(arg.trim())]);
@@ -183,6 +215,38 @@ fn plan_suggestions(arg: &str) -> Vec<Suggestion> {
         current: false,
     })
     .collect()
+}
+
+/// Pausing and clearing a recorded goal need no auditor, even when Jev is off.
+pub fn goal_cleanup(value: &str, goal: Option<Stand>) -> bool {
+    goal.is_some() && matches!(value.trim(), "pause" | "clear")
+}
+
+fn goal_choices(arg: &str, choices: &Choices) -> Vec<Suggestion> {
+    let Some(reason) = choices.goals.reason() else {
+        return goal_suggestions(arg, choices.goal);
+    };
+    let mut items = vec![unavailable_goal(reason)];
+    if choices.goal.is_some() {
+        let cleanup = [
+            ("pause", "Pause the existing goal"),
+            ("clear", "Clear the existing goal"),
+        ];
+        for (action, detail) in cleanup {
+            if action.starts_with(arg) {
+                items.insert(
+                    0,
+                    Suggestion {
+                        label: action.into(),
+                        detail: detail.into(),
+                        pick: Pick::With(Command::Goal, action.into()),
+                        current: false,
+                    },
+                );
+            }
+        }
+    }
+    items
 }
 
 /// What `/goal` offers: the actions on the goal there is, and setting
@@ -277,19 +341,44 @@ fn voice_suggestions(arg: &str, here: Here) -> Vec<Suggestion> {
         .collect()
 }
 
+fn unavailable_goal(reason: &str) -> Suggestion {
+    Suggestion {
+        label: "/goal · unavailable".into(),
+        detail: reason.into(),
+        pick: Pick::Unavailable,
+        current: false,
+    }
+}
+
 fn commands(typed: &str, choices: &Choices) -> Vec<Suggestion> {
     let voice = choices.voice;
     let mut out: Vec<Suggestion> = ranked(COMMANDS.iter(), typed, |(_, name, _)| &name[1..])
         .into_iter()
-        .map(|&(command, name, detail)| Suggestion {
-            label: name.to_string(),
-            detail: with_values(command, detail, choices),
-            pick: if command.takes_choice() {
-                Pick::Choose(command)
-            } else {
-                Pick::Run(command)
-            },
-            current: false,
+        .map(|&(command, name, detail)| {
+            if command == Command::Goal
+                && let Some(reason) = choices.goals.reason()
+            {
+                if choices.goal.is_none() {
+                    return unavailable_goal(reason);
+                }
+                return Suggestion {
+                    label: name.into(),
+                    detail: "Pause or clear the existing goal; enable Jev to start or resume goals"
+                        .into(),
+                    pick: Pick::Choose(Command::Goal),
+                    current: false,
+                };
+            }
+            Suggestion {
+                label: name.to_string(),
+                detail: with_values(command, detail, choices),
+                pick: if command.takes_choice() {
+                    Pick::Choose(command)
+                } else {
+                    Pick::Run(command)
+                },
+                current: false,
+            }
         })
         .collect();
     // while the voice is on here, its chip offers what can be done to it.
@@ -348,6 +437,7 @@ mod tests {
             model: "gpt-5",
             effort: "low",
             goal: None,
+            goals: GoalSupport::Available,
             voice: Here::Off,
         }
     }
@@ -448,6 +538,61 @@ mod tests {
         let s = suggest("/model g", &choices(&models, &[])).unwrap();
         assert_eq!(s[0].pick, Pick::With(Command::Model, "gpt-5".into()));
         assert!(s[0].current);
+    }
+
+    #[test]
+    fn unavailable_goals_explain_why_without_offering_to_run() {
+        for support in [
+            GoalSupport::Loading,
+            GoalSupport::Unavailable,
+            GoalSupport::Failed,
+        ] {
+            let choices = Choices {
+                goals: support,
+                ..choices(&[], &[])
+            };
+            for text in [
+                "/",
+                "/go",
+                "/goal",
+                "/goal ",
+                "/goal Ship it",
+                "/goal\nShip it",
+            ] {
+                let items = suggest(text, &choices).unwrap();
+                let hint = items.iter().find(|s| s.pick == Pick::Unavailable).unwrap();
+                assert_eq!(hint.detail, support.reason().unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn existing_goals_can_be_paused_or_cleared_without_an_auditor() {
+        let choices = Choices {
+            goals: GoalSupport::Unavailable,
+            goal: Some(Stand::Paused),
+            ..choices(&[], &[])
+        };
+        for action in ["pause", "clear"] {
+            let items = suggest(&format!("/goal {action}"), &choices).unwrap();
+            assert_eq!(items[0].pick, Pick::With(Command::Goal, action.into()));
+        }
+        assert_eq!(
+            suggest("/goal new objective", &choices).unwrap()[0].pick,
+            Pick::Unavailable
+        );
+        assert_eq!(
+            suggest("/goal resume", &choices).unwrap()[0].pick,
+            Pick::Unavailable
+        );
+    }
+
+    #[test]
+    fn multiline_goals_remain_commands() {
+        for text in ["/goal Ship it\nwith tests", "/goal\nShip it"] {
+            let items = suggest(text, &choices(&[], &[])).expect("goal, not a chat message");
+            assert!(matches!(&items[0].pick, Pick::With(Command::Goal, _)));
+        }
     }
 
     #[test]

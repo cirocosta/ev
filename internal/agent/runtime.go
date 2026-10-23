@@ -6,6 +6,7 @@ import (
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/tool"
+	"github.com/cirocosta/ev/internal/visual"
 )
 
 // Runtime runs the loop of one turn against its host: ev's own loop
@@ -50,6 +51,7 @@ type Native struct {
 // Run runs one turn with Loop.
 func (n Native) Run(ctx context.Context, t Turn) (llm.Usage, error) {
 	loop := Loop{
+		Validator:     visual.Client{},
 		Provider:      n.Provider,
 		Tools:         t.Tools,
 		Instructions:  t.Instructions,

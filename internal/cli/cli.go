@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sync"
 
 	"github.com/cirocosta/ev/internal/event"
 )
@@ -45,11 +46,10 @@ Flags:
                          remote (default: the local one)
   --cwd DIR              session directory (default: current directory;
                          for a remote server, its start directory)
-  --provider NAME        what runs the turns: codex (default),
-                         ai-model-router or openrouter (ev's loop), or
-                         claude (Claude Code)
+  --provider NAME        configured connection on the executing machine
+                         (Settings > Providers)
   --model ID             model of the provider (default from
-                         ~/.ev/settings.json, else the provider's default)
+                         Settings > Defaults, else the provider's default)
   --effort LEVEL         reasoning effort
   --permissions MODE     full-access (default) or ask
 
@@ -81,7 +81,9 @@ type app struct {
 	build string
 	// clientID identifies this process to servers, which give control
 	// of a session to one client at a time.
-	clientID string
+	clientID         string
+	openRouterOnce   sync.Once
+	openRouterModels func(base, id string) (chatModel, bool)
 }
 
 // options are the flags shared by session commands.
@@ -104,7 +106,7 @@ func (o *options) register(flags *flag.FlagSet) {
 	flags.StringVar(&o.projectRetry, "project-retry", "", "retry the saved project request id")
 	flags.StringVar(&o.remote, "remote", "", "remote server name")
 	flags.StringVar(&o.cwd, "cwd", "", "session directory")
-	flags.StringVar(&o.provider, "provider", "", "provider: codex or claude")
+	flags.StringVar(&o.provider, "provider", "", "configured provider connection")
 	flags.StringVar(&o.model, "model", "", "model")
 	flags.StringVar(&o.effort, "effort", "", "reasoning effort")
 	flags.StringVar(&o.permissions, "permissions", "", "full-access or ask")

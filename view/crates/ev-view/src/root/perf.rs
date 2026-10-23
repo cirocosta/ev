@@ -269,7 +269,7 @@ fn tabs(cx: &mut App) -> Vec<Sample> {
         let view = crate::session::perf::replayed_view(cx, &events);
         root.update(cx, |root, cx| {
             root.retained.insert((machine.clone(), id.clone()), view);
-            root.select(machine, id, client, cx);
+            root.select(machine, id, &client, cx);
         });
         bench::draw(cx, window);
     }
@@ -559,6 +559,7 @@ fn routined(cx: &mut App) -> WindowHandle<Root> {
                         schedule: ev_client::Schedule {
                             cron: "0 9 * * 1-5".into(),
                             every: String::new(),
+                            at: None,
                         },
                         enabled: i % 3 != 0,
                         describe: "every weekday at 9:00".into(),
@@ -781,7 +782,7 @@ fn switch(cx: &mut App) -> Vec<Sample> {
                 root.retained.insert((machine.clone(), id.clone()), view);
             });
             let start = Timer::start();
-            root.update(cx, |root, cx| root.select(machine, id, client, cx));
+            root.update(cx, |root, cx| root.select(machine, id, &client, cx));
             bench::draw(cx, window);
             start.stop()
         })

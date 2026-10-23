@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/cirocosta/ev/internal/event"
 )
@@ -10,6 +11,28 @@ import (
 // Archive stops a session, retains its history and releases its owned workspace.
 // A failed cleanup can be retried, including after a server restart.
 func (m *Manager) Archive(ctx context.Context, id, client string, keepWorkspace, force bool) error {
+	return m.archive(ctx, id, client, nil, keepWorkspace, force)
+}
+
+// ArchiveReviewed durably approves a record before closing and removing its workspace.
+func (m *Manager) ArchiveReviewed(
+	ctx context.Context,
+	id, client string,
+	review *event.ArchiveReview,
+	force bool,
+) error {
+	if review == nil {
+		return invalid{errors.New("archive review is required")}
+	}
+	return m.archive(ctx, id, client, review, false, force)
+}
+
+func (m *Manager) archive(
+	ctx context.Context,
+	id, client string,
+	review *event.ArchiveReview,
+	keepWorkspace, force bool,
+) error {
 	s, err := m.Get(id)
 	if err != nil {
 		return err
@@ -22,11 +45,8 @@ func (m *Manager) Archive(ctx context.Context, id, client string, keepWorkspace,
 		return err
 	}
 	defer m.endArchive(id, a)
-	s.mu.Lock()
-	unauthorized := s.controller != "" && s.controller != client
-	s.mu.Unlock()
-	if unauthorized {
-		return ErrNotController
+	if err := s.approveArchive(client, review, keepWorkspace); err != nil {
+		return err
 	}
 	if err := s.Close(client); err != nil {
 		return err
@@ -238,4 +258,59 @@ func (m *Manager) checkKeepWorkspace(ctx context.Context, state event.State) err
 		}
 	}
 	return nil
+}
+
+func (s *Session) approveArchive(client string, review *event.ArchiveReview, keep bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.controller != "" && s.controller != client {
+		return ErrNotController
+	}
+	if s.broken != nil {
+		return s.broken
+	}
+	if keep && s.state.Review != nil {
+		return invalid{errors.New("reviewed archives cannot keep the workspace")}
+	}
+	if review == nil {
+		return nil
+	}
+	return s.saveReviewLocked(client, review)
+}
+
+func (s *Session) saveReviewLocked(client string, review *event.ArchiveReview) error {
+	r := review.Copy()
+	if err := r.Normalize(); err != nil {
+		return invalid{err}
+	}
+	if s.state.Review != nil {
+		if !s.state.Review.SameContent(r) {
+			return invalid{
+				errors.New("archive review is immutable; retry with the approved record"),
+			}
+		}
+		return nil
+	}
+	if s.state.Archive != nil && s.state.Archive.Complete && s.state.Archive.KeepWorkspace {
+		return invalid{errors.New("cannot review an archive that kept its workspace")}
+	}
+	r.Client, r.Time = client, time.Now()
+	e := event.Event{
+		Type:   event.TypeArchiveReview,
+		Review: r,
+		Seq:    s.state.LastSeq + 1,
+		Time:   r.Time,
+	}
+	data, err := encode(e)
+	if err != nil {
+		return err
+	}
+	// reserve the original ending headroom for stopping, discard, close and cleanup.
+	if err := s.journal.fits(
+		len(data)+(endingHeadroom-reviewHeadroom),
+		maxLogBytes+endingHeadroom,
+	); err != nil {
+		return err
+	}
+	return s.endLocked(e)
 }

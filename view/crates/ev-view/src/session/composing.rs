@@ -13,10 +13,14 @@ use crate::editor::{Editor, EditorEvent};
 use crate::review;
 /// What a second Enter does while another client has control: take
 /// control and send, or take control and run a command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Confirm {
     Send,
-    Run(Command),
+    Run {
+        command: Command,
+        value: Option<String>,
+        composer: bool,
+    },
 }
 
 /// The commands that match the box, while it holds a command.
@@ -66,6 +70,7 @@ impl SessionView {
             || !self.editor.read(cx).text().trim().is_empty()
             || !self.attaching.pending.is_empty()
             || !self.sending.is_empty()
+            || self.submitting.is_some()
     }
 
     #[cfg(test)]
@@ -154,21 +159,10 @@ impl SessionView {
     /// one, or queued for the next turn. When another client has control,
     /// the reader confirms first, by `take` or by a second Enter.
     pub fn send(&mut self, queue: bool, take: bool, cx: &mut Context<Self>) {
-        if self.dictation.is_some() || self.composer_hidden() {
+        if self.dictation.is_some() || self.composer_hidden() || self.submitting.is_some() {
             return;
         }
-        // a command runs instead; the button that takes control
-        // confirms it as a second Enter would.
-        if let Some(items) = &self.slash.items {
-            if let Some(Suggestion {
-                pick: Pick::Run(command),
-                ..
-            }) = items.get(self.slash.at)
-                && take
-            {
-                self.confirm = Some(Confirm::Run(*command));
-            }
-            self.slash_key(EditorEvent::Send, cx);
+        if self.send_slash(take, cx) {
             return;
         }
         let text = self.editor.read(cx).text().trim().to_string();
@@ -202,6 +196,9 @@ impl SessionView {
             }
             takes => takes.is_some(),
         };
+        let Some((revision, _)) = self.editor.read(cx).draft_snapshot() else {
+            return;
+        };
         self.confirm = None;
         self.notice = None;
         // text that failed to send keeps its id, so a send that reached
@@ -220,12 +217,13 @@ impl SessionView {
             resume: None,
         };
         self.sending.push(input.clone());
-        self.editor.update(cx, |editor, cx| editor.set_text("", cx));
-        self.attaching.pending.clear();
+        self.submitting = Some(revision);
+        let attachment_keys: Vec<_> = self.attaching.pending.iter().map(|p| p.key).collect();
         self.at_tail.set(true);
         let sent = input.clone();
         // a picked model or effort applies from this message on.
         let change = self.change();
+        let selection = self.choice.clone();
         self.run(
             claim,
             move |client, session| {
@@ -235,16 +233,48 @@ impl SessionView {
                 client.submit(session, &sent)
             },
             move |view, result, cx| {
-                if result.is_ok() {
-                    view.choice = ev_protocol::Change::default();
+                let accepted = result.is_ok() || view.transcript.state.seen(&input.id);
+                view.finish_draft(Some(revision), accepted, cx);
+                if accepted {
+                    view.attaching
+                        .pending
+                        .retain(|p| !attachment_keys.contains(&p.key));
+                    if view.choice == selection {
+                        view.choice = ev_protocol::Change::default();
+                    }
                     if let Some(review) = &input.review {
                         view.reviewed(review, cx);
                     }
+                } else if let Err(err) = result {
+                    view.sending.retain(|s| s.id != input.id);
+                    view.failed("send", &err);
+                    view.unsent = Some(input);
                 }
-                view.sent(input, result, cx);
             },
         );
         cx.notify();
+    }
+
+    fn send_slash(&mut self, take: bool, cx: &mut Context<Self>) -> bool {
+        // a command runs instead; the button that takes control
+        // confirms it as a second Enter would.
+        if let Some(items) = &self.slash.items {
+            if let Some(Suggestion {
+                pick: Pick::Run(command),
+                ..
+            }) = items.get(self.slash.at)
+                && take
+            {
+                self.confirm = Some(Confirm::Run {
+                    command: *command,
+                    value: None,
+                    composer: true,
+                });
+            }
+            self.slash_key(EditorEvent::Send, cx);
+            return true;
+        }
+        false
     }
 
     /// Takes a failed send back into the box, unless the server recorded it.
@@ -361,6 +391,7 @@ impl SessionView {
             model: &model,
             effort: &effort,
             goal: self.goal_status(),
+            goals: self.goals,
             voice: self.voice_here(cx),
         };
         self.slash.items = commands::suggest(&text, &choices);
@@ -425,6 +456,7 @@ impl SessionView {
             return;
         };
         match pick {
+            Pick::Unavailable => {}
             Pick::Choose(command) => self.set_box(&format!("{} ", command.name()), cx),
             Pick::Run(Command::Help) => self.set_box("/", cx),
             Pick::Run(command) => self.command(command, None, cx),
@@ -445,27 +477,32 @@ impl SessionView {
         value: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.dictation.is_some() {
+        let Some((revision, _)) = self.editor.read(cx).draft_snapshot() else {
+            return;
+        };
+        self.execute_command(command, value, Some(revision), cx);
+    }
+
+    /// Header and toolbar actions pass no draft: they must not consume unrelated text.
+    pub(super) fn execute_command(
+        &mut self,
+        command: Command,
+        value: Option<String>,
+        draft: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dictation.is_some() || (draft.is_some() && self.submitting.is_some()) {
             return;
         }
-        if self.is_recorded_aside() {
-            if command == Command::Close {
-                self.set_box("", cx);
-                cx.emit(super::CloseAside);
-                return;
-            }
-            if matches!(
-                command,
-                Command::Goal
-                    | Command::Plan
-                    | Command::Voice
-                    | Command::Files
-                    | Command::Changes
-                    | Command::Fork
-            ) {
-                self.notice = Some("This is a tool-free aside. Start a normal session in a workspace for tools, files, goals, or voice.".into());
-                return;
-            }
+        if command == Command::Goal
+            && !commands::goal_cleanup(value.as_deref().unwrap_or_default(), self.goal_status())
+            && let Some(reason) = self.goals.reason()
+        {
+            self.notice = Some(reason.into());
+            return;
+        }
+        if self.aside_command(command, draft, cx) {
+            return;
         }
         // starting the voice takes control: it sends what is asked as us.
         let starts_voice = command == Command::Voice
@@ -477,15 +514,22 @@ impl SessionView {
         ) || starts_voice;
         let takes = self.takes().filter(|_| needs_control);
         let claim = takes.is_some();
+        let confirmation = Confirm::Run {
+            command,
+            value: value.clone(),
+            composer: draft.is_some(),
+        };
         if let Some(who) = takes
-            && self.confirm != Some(Confirm::Run(command))
+            && self.confirm.as_ref() != Some(&confirmation)
         {
             let again = match &value {
                 Some(value) => format!("{} {value}", command.name()),
                 None => command.name().to_string(),
             };
-            self.set_box(&again, cx);
-            self.confirm = Some(Confirm::Run(command));
+            if draft.is_some() {
+                self.set_box(&again, cx);
+            }
+            self.confirm = Some(confirmation);
             let what = match command {
                 Command::Close => "close the session",
                 Command::Goal => "change the goal",
@@ -493,27 +537,45 @@ impl SessionView {
                 Command::Voice => "start voice",
                 _ => "stop the turn",
             };
-            self.notice = Some(has_control(
-                who,
-                &crate::shortcuts::hints::takeover("composer.send", what, "Click Send", cx),
-            ));
+            let hint = if draft.is_some() {
+                crate::shortcuts::hints::takeover("composer.send", what, "Click Send", cx)
+            } else {
+                format!(
+                    "Click {} again to take control and {what}",
+                    value.as_deref().unwrap_or(command.name())
+                )
+            };
+            self.notice = Some(has_control(who, &hint));
             return;
         }
-        self.set_box("", cx);
+        // local UI commands consume the slash text immediately; requests do not.
+        if !matches!(
+            command,
+            Command::Goal
+                | Command::Plan
+                | Command::Close
+                | Command::Stop
+                | Command::Btw
+                | Command::Voice
+        ) {
+            self.finish_draft(draft, true, cx);
+        }
+        self.confirm = None;
+        self.notice = None;
         match (command, value) {
             (Command::New, _) => self.create_session(cx),
-            (Command::Close, _) => self.close(claim),
+            (Command::Close, _) => self.close(claim, draft),
             (Command::Stop, _) if self.transcript.state.turn.is_none() => {
                 self.notice = Some("No turn is running".into());
             }
-            (Command::Stop, _) => self.interrupt(cx),
+            (Command::Stop, _) => self.interrupt_draft(draft, cx),
             (Command::Model, Some(value)) => self.pick(Picker::Model, value, cx),
             (Command::Effort, Some(value)) => self.pick(Picker::Effort, value, cx),
             (Command::Fold, _) => self.fold_all(true, cx),
             (Command::Unfold, _) => self.fold_all(false, cx),
             (Command::Timeline, _) => self.toggle_timeline(cx),
             (Command::Changes, _) => self.switch_changes(cx),
-            (Command::Btw, Some(question)) => self.ask_aside(question, cx),
+            (Command::Btw, Some(question)) => self.ask_aside(question, draft, cx),
             (Command::Files, _) => self.show_files_tab(cx),
             (Command::Fork, _) => match self.last_fork_seq() {
                 Some(seq) => self.fork_from(seq, cx),
@@ -526,14 +588,76 @@ impl SessionView {
                     cx,
                 );
             }
-            (Command::Goal, Some(value)) => self.change_goal(&value, claim),
-            (Command::Plan, value) => self.change_planning(value.as_deref(), claim),
-            (Command::Voice, value) => self.voice_command(value.as_deref(), claim, cx),
+            (Command::Goal, Some(value)) => self.change_goal(&value, claim, draft),
+            (Command::Plan, value) => self.change_planning(value.as_deref(), claim, draft),
+            (Command::Voice, value) => self.voice_command(value.as_deref(), claim, draft, cx),
             _ => {}
         }
     }
 
-    fn change_planning(&mut self, value: Option<&str>, claim: bool) {
+    fn aside_command(
+        &mut self,
+        command: Command,
+        draft: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_recorded_aside() {
+            return false;
+        }
+        if command == Command::Close {
+            self.finish_draft(draft, true, cx);
+            cx.emit(super::CloseAside);
+            return true;
+        }
+        if matches!(
+            command,
+            Command::Goal
+                | Command::Plan
+                | Command::Voice
+                | Command::Files
+                | Command::Changes
+                | Command::Fork
+        ) {
+            self.notice = Some("This is a tool-free aside. Start a normal session in a workspace for tools, files, goals, or voice.".into());
+            return true;
+        }
+        false
+    }
+
+    /// Clears only the accepted revision; typing while a request runs is never lost.
+    pub(super) fn finish_draft(
+        &mut self,
+        draft: Option<u64>,
+        accepted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(revision) = draft else { return };
+        self.submitting = None;
+        if accepted && self.draft.is_none() {
+            self.editor.update(cx, |editor, cx| {
+                let _ = editor.apply_draft(revision, "", cx);
+            });
+            self.edited(cx);
+        }
+    }
+
+    pub(super) fn run_draft(
+        &mut self,
+        claim: bool,
+        draft: Option<u64>,
+        call: impl FnOnce(&Client, &str) -> Outcome + Send + 'static,
+        done: impl FnOnce(&mut Self, Outcome, &mut Context<Self>) + 'static,
+    ) {
+        if draft.is_some() {
+            self.submitting = draft;
+        }
+        self.run(claim, call, move |view, result, cx| {
+            view.finish_draft(draft, result.is_ok(), cx);
+            done(view, result, cx);
+        });
+    }
+
+    fn change_planning(&mut self, value: Option<&str>, claim: bool, draft: Option<u64>) {
         let enabled = match value.map(str::trim) {
             None | Some("" | "on") => true,
             Some("off") => false,
@@ -551,7 +675,7 @@ impl SessionView {
                 Some("Wait for pending saves and messages before changing Plan mode".into());
             return;
         }
-        self.run(claim, move |client, id| client.set_planning(id, enabled), move |view, result, cx| {
+        self.run_draft(claim, draft, move |client, id| client.set_planning(id, enabled), move |view, result, cx| {
             match result {
                 Err(err) => view.failed("change Plan mode", &err),
                 Ok(()) => view.notice = Some(if enabled {
@@ -627,11 +751,8 @@ impl SessionView {
             return &self.choice.provider;
         }
         let current = &self.transcript.state.session.settings.provider;
-        if current.is_empty() {
-            self.models
-                .providers
-                .first()
-                .map_or("", |p| p.name.as_str())
+        if current.is_empty() && !self.models.providers.is_empty() {
+            "codex"
         } else {
             current
         }
@@ -676,14 +797,53 @@ impl SessionView {
         )
     }
 
+    /// Refreshes machine-owned choices without changing the draft or session settings.
+    pub fn refresh_services(&mut self, cx: &mut Context<Self>) {
+        self.services_generation += 1;
+        self.goals = commands::GoalSupport::Loading;
+        Self::fetch_goal_support(self.client.clone(), self.services_generation, cx);
+        Self::fetch_models(self.client.clone(), self.services_generation, cx);
+        self.suggest(cx);
+        cx.notify();
+    }
+
+    pub(super) fn fetch_goal_support(client: Client, generation: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let support = cx
+                .background_executor()
+                .spawn(async move {
+                    match client.info() {
+                        Ok(info) if info.capabilities.iter().any(|c| c == "goals") => {
+                            commands::GoalSupport::Available
+                        }
+                        Ok(_) => commands::GoalSupport::Unavailable,
+                        Err(_) => commands::GoalSupport::Failed,
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.services_generation != generation {
+                    return;
+                }
+                view.goals = support;
+                view.suggest(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Asks the server what models a session may switch to.
-    pub(super) fn fetch_models(client: Client, cx: &mut Context<Self>) {
+    pub(super) fn fetch_models(client: Client, generation: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let models = cx
                 .background_executor()
                 .spawn(async move { client.models().unwrap_or_default() })
                 .await;
             let _ = this.update(cx, |view, cx| {
+                if view.services_generation != generation {
+                    return;
+                }
                 view.models = models;
                 view.suggest(cx);
                 cx.notify();
@@ -742,10 +902,22 @@ impl SessionView {
             voice,
             control: self.control(),
             waiting: self.waiting(),
-            notice: self.notice.clone(),
+            notice: if self.submitting.is_some() {
+                Some("Submitting…".into())
+            } else {
+                self.notice.clone()
+            },
             aside: self.aside_card(view, cx),
             closed: self.transcript.state.closed || self.transcript.state.aside_closing,
-            empty: empty || self.dictation.is_some(),
+            empty: empty
+                || self.dictation.is_some()
+                || self.submitting.is_some()
+                || self
+                    .slash
+                    .items
+                    .as_ref()
+                    .and_then(|items| items.get(self.slash.at))
+                    .is_some_and(|s| s.pick == Pick::Unavailable),
             dictating: self.dictation.is_some(),
         }
         .render(
@@ -995,6 +1167,15 @@ mod tests {
                 rx,
                 cx,
             );
+            view.models.providers = vec![ev_client::Provider {
+                name: "custom".into(),
+                models: vec!["custom-model".into()],
+            }];
+            assert_eq!(
+                view.picked_provider(),
+                "codex",
+                "historical settings must not follow catalog order"
+            );
             view.transcript.state.session.settings.provider = "codex".into();
             view.transcript.state.session.settings.model = "shared".into();
             view.pick_model("ai-model-router".into(), "shared".into(), cx);
@@ -1063,8 +1244,6 @@ mod tests {
                     rx,
                     cx,
                 );
-                view.steering =
-                    super::super::steering::Steering::new(client.clone(), "session".into(), cx);
                 view.client = client;
                 view.command(Command::Plan, value.map(str::to_string), cx);
                 assert_eq!(view.sending, []);
@@ -1090,6 +1269,28 @@ mod tests {
     }
 
     #[test]
+    fn rejected_plan_keeps_the_exact_draft() {
+        let mut cx = gpui::TestAppContext::single();
+        cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "machine".into(),
+                "session".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.transcript.state.turn = Some("busy".into());
+            view.set_box("/plan on ", cx);
+            view.pick_slash(0, cx);
+            assert_eq!(view.box_text(cx), "/plan on ");
+            assert!(view.notice.as_deref().unwrap().contains("idle"));
+            view
+        });
+    }
+
+    #[test]
     fn planning_commands_require_control_and_idle_without_starting_input() {
         let mut cx = gpui::TestAppContext::single();
         cx.new(|cx| {
@@ -1108,7 +1309,14 @@ mod tests {
             );
             view.steering.controller = "terminal".into();
             view.command(Command::Plan, None, cx);
-            assert_eq!(view.confirm, Some(Confirm::Run(Command::Plan)));
+            assert_eq!(
+                view.confirm,
+                Some(Confirm::Run {
+                    command: Command::Plan,
+                    value: None,
+                    composer: true,
+                })
+            );
             assert!(view.notice.as_deref().unwrap().contains("Plan mode"));
             assert_eq!(view.editor.read(cx).text(), "/plan");
             assert_eq!(view.sending, []);

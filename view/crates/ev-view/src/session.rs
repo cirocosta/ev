@@ -170,6 +170,8 @@ pub struct SessionView {
     sending: Vec<Input>,
     /// Input that failed to send, back in the box with its id.
     unsent: Option<Input>,
+    /// A composer submission is awaiting acceptance; editing stays enabled.
+    submitting: Option<u64>,
     /// Why the last send failed, or what the next Enter does.
     notice: Option<String>,
     /// What a second Enter does, after a first one while another client
@@ -211,6 +213,8 @@ pub struct SessionView {
     choice: ev_protocol::Change,
     /// What the server lets a session switch to.
     models: ev_client::Models,
+    goals: crate::commands::GoalSupport,
+    services_generation: u64,
     /// The open menu of the message box.
     picker: Option<Picker>,
     /// The commands the box suggests.
@@ -227,7 +231,7 @@ pub struct SessionView {
     /// The facts the session met and its own, shown in the inspector,
     /// with the subscriptions to its requests.
     memory: Option<(Entity<memory::MemoryPanel>, [Subscription; 2])>,
-    _follow: Task<()>,
+    follow_task: Task<()>,
     _editor: [Subscription; 2],
     _question: [Subscription; 2],
     /// Redraws when the inspector is resized or hidden.
@@ -333,23 +337,21 @@ impl SessionView {
         let asking = Asking::new(cx);
         let question_events = Self::question_events(&asking.editor, cx);
         let reviewing = reviewing::Reviewing::new(&machine, &id, cx);
-        let changing = changing::Changing::new(cx);
-        let attaching = attaching::Attaching::new(cx);
-        let steering = Steering::new(client.clone(), id.clone(), cx);
-        Self::fetch_models(client.clone(), cx);
+        Self::fetch_models(client.clone(), 0, cx);
+        Self::fetch_goal_support(client.clone(), 0, cx);
         Self::fetch_verdicts(client.clone(), id.clone(), cx);
         let editor_events = Self::box_events(&editor, cx);
         let voice = Self::voice_events(cx);
-        let panes = pane::Panes::new(cx);
         Self {
             machine,
             id,
             transcript: Transcript::default(),
             rows: Vec::new(),
             list,
-            panes,
+            panes: pane::Panes::new(cx),
             tab_strip: None,
             presentation: pane::Presentation {
+                managed: false,
                 external: false,
                 focused: true,
             },
@@ -383,9 +385,10 @@ impl SessionView {
             draft: None,
             dictation: None,
             dictation_generation: 0,
-            steering,
+            steering: Steering::new(cx),
             sending: Vec::new(),
             unsent: None,
+            submitting: None,
             notice: None,
             confirm: None,
             asking,
@@ -406,19 +409,21 @@ impl SessionView {
             open_tools: HashSet::new(),
             choice: ev_protocol::Change::default(),
             models: ev_client::Models::default(),
+            goals: crate::commands::GoalSupport::default(),
+            services_generation: 0,
             picker: None,
             slash: Slash::default(),
             trail: Trail::default(),
             crumbs_open: None,
-            _follow: Self::follow(rx, cx),
+            follow_task: Self::follow(rx, cx),
             _editor: editor_events,
             _question: question_events,
             _panes: cx.observe_global::<crate::layout::Panes>(|_, cx| cx.notify()),
             reviewing,
-            changing,
+            changing: changing::Changing::new(cx),
             files: files::Files::default(),
             exploring: exploring::Explorer::new(cx),
-            attaching,
+            attaching: attaching::Attaching::new(cx),
             jev: crate::jev::Verdicts::default(),
             voice,
             voice_lines: Vec::new(),
@@ -434,6 +439,13 @@ impl SessionView {
         titles: Rc<HashMap<String, String>>,
         cx: &mut Context<Self>,
     ) {
+        // listings may race the event stream; accepted observations never regress.
+        let label = match self.transcript.state.label.as_ref() {
+            Some(accepted) if label.as_ref().is_none_or(|l| l.through <= accepted.through) => {
+                Some(accepted.clone())
+            }
+            _ => label,
+        };
         let same_titles = Rc::ptr_eq(&self.titles, &titles) || self.titles == titles;
         if self.label != label || !same_titles {
             self.label = label;
@@ -645,6 +657,8 @@ mod reviewing;
 mod rows;
 mod steering;
 mod strip;
+#[cfg(test)]
+mod submission_tests;
 mod voicing;
 
 use composing::{Confirm, PLACEHOLDER, Slash};
@@ -660,3 +674,9 @@ pub use voicing::Here;
 pub fn diff_events(edits: usize, hunks: usize) -> Vec<ev_protocol::Event> {
     fixture::diff_session(edits, hunks)
 }
+
+#[cfg(test)]
+mod timeline_tests;
+
+#[cfg(test)]
+mod milestones;

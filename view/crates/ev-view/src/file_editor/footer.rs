@@ -22,6 +22,16 @@ pub(super) struct Footer {
     pub(super) editor: Entity<FileEditor>,
 }
 
+pub(super) fn status(editor: &FileEditor) -> std::borrow::Cow<'_, str> {
+    // pending commands take precedence, especially a destructive ex command.
+    let command = editor.buffer.status();
+    if command.is_empty() {
+        std::borrow::Cow::Owned(editor.search.status())
+    } else {
+        std::borrow::Cow::Borrowed(command)
+    }
+}
+
 /// Where the two halves go in a bar `width` wide: the right half keeps
 /// its width when it fits, the left half gets the room left of it. Each
 /// is (x from the left edge, width).
@@ -103,12 +113,12 @@ impl Element for Footer {
         };
         let editor = self.editor.read(cx);
         let mode = editor.mode();
-        let status = editor.buffer.status();
+        let status = status(editor);
         let mut left = String::from(mode);
         let mut left_runs = vec![run(mode.len(), theme::muted())];
         if !status.is_empty() {
             left.push_str(GAP);
-            left.push_str(status);
+            left.push_str(&status);
             left_runs.push(run(GAP.len() + status.len(), theme::text()));
         }
         let mut right = String::new();

@@ -101,11 +101,14 @@ type Session struct {
 
 // Info summarizes a session for listings.
 type Info struct {
-	Aside        *event.Aside   `json:"aside,omitzero"`
-	AsideClosing bool           `json:"aside_closing,omitzero"`
-	Archive      *event.Archive `json:"archive,omitzero"`
-	General      bool           `json:"general,omitzero"`
-	Fork         *event.Fork    `json:"fork,omitzero"`
+	Aside        *event.Aside         `json:"aside,omitzero"`
+	AsideClosing bool                 `json:"aside_closing,omitzero"`
+	Review       *event.ArchiveReview `json:"review,omitzero"`
+	// SourceSeq is derived progress for scheduling, never a client-owned cursor.
+	SourceSeq uint64         `json:"-"`
+	Archive   *event.Archive `json:"archive,omitzero"`
+	General   bool           `json:"general,omitzero"`
+	Fork      *event.Fork    `json:"fork,omitzero"`
 	// Workspace is the immutable managed intent; Provisioning is folded progress.
 	Discovery    *event.DiscoveryContext `json:"discovery,omitzero"`
 	Workspace    *event.WorkspaceIntent  `json:"workspace,omitzero"`
@@ -151,6 +154,8 @@ type Info struct {
 	Question *event.Question  `json:"question,omitzero"`
 	// Routine names the routine of the user that started the session.
 	Routine *event.RoutineRun `json:"routine,omitzero"`
+	// WorkflowPending fences a committed dispatch whose first input is missing.
+	WorkflowPending bool `json:"workflow_pending,omitzero"`
 	// Goal is the session's goal, with "auditing" as its status while
 	// Jev judges its last turn.
 	Goal *event.GoalState `json:"goal,omitzero"`
@@ -253,6 +258,8 @@ func (s *Session) Info() Info {
 	defer s.mu.Unlock()
 	info := Info{
 		Aside: s.state.Session.Aside, AsideClosing: s.state.AsideClosing,
+		SourceSeq:  latestObservationSource(s.events),
+		Label:      cloneCompanionLabel(s.state.Label),
 		ID:         s.state.Session.ID,
 		Fork:       s.state.Session.Fork,
 		Cwd:        s.state.Session.Cwd,
@@ -263,12 +270,13 @@ func (s *Session) Info() Info {
 		Status:     StatusIdle,
 		Controller: s.controller,
 		// the parent link never changes once the session starts.
-		Parent:  s.state.Session.Parent,
-		Routine: s.state.Session.Routine,
-		Plan:    planProgress(s.state.Plan),
-		Model:   s.state.Session.Settings.Model,
-		Effort:  s.state.Session.Settings.Effort,
-		Ended:   ended(s.state.Ended, s.state.EndTime),
+		Parent:          s.state.Session.Parent,
+		Routine:         routineInfo(s.state.Session.Routine),
+		WorkflowPending: workflowPending(&s.state),
+		Plan:            planProgress(s.state.Plan),
+		Model:           s.state.Session.Settings.Model,
+		Effort:          s.state.Session.Settings.Effort,
+		Ended:           ended(s.state.Ended, s.state.EndTime),
 
 		Watchers: len(s.subs),
 		Goal:     s.goalLocked(),
@@ -287,6 +295,7 @@ func (s *Session) Info() Info {
 	info.Updated = updated(s.events)
 	info.managed(s.state)
 	info.Archive = copyArchive(s.state.Archive)
+	info.Review = s.state.Review.Copy()
 	for _, p := range s.shells.List() {
 		if p.Running {
 			info.Shells++
@@ -313,11 +322,10 @@ func meta(m event.Meta) *event.Meta {
 	return &m
 }
 
-// updated is the time of the last event that is not a meta edit, so that
-// renaming a session does not move it in a listing.
+// sidebar edits and observations do not move a session in operational listings.
 func updated(events []event.Event) time.Time {
 	for i := len(events) - 1; i >= 0; i-- {
-		if events[i].Type != event.TypeMeta {
+		if events[i].Type != event.TypeMeta && events[i].Type != event.TypeObservation {
 			return events[i].Time
 		}
 	}
@@ -678,6 +686,9 @@ func Waiting(status string) bool {
 // nobody controls is claimed by the first client that acts, and attached
 // clients hear of it as of any claim.
 func (s *Session) actionLocked(client string) error {
+	if s.state.Session.Companion != nil {
+		return ErrNotFound
+	}
 	switch {
 	case s.broken != nil:
 		return s.broken
@@ -835,7 +846,7 @@ func (s *Session) appendWithin(e event.Event, limit int64) error {
 func notable(kind string) bool {
 	switch kind {
 	case event.TypeTurnStart, event.TypeTurnEnd, event.TypeApproval, event.TypeDecision,
-		event.TypeQuestion, event.TypeAnswer, event.TypeClose, event.TypeGoal:
+		event.TypeQuestion, event.TypeAnswer, event.TypeClose, event.TypeGoal, event.TypeArchiveReview:
 		return true
 	}
 	return false
@@ -843,7 +854,9 @@ func notable(kind string) bool {
 
 func durable(kind string) bool {
 	switch kind {
-	case event.TypeAsideClose, event.TypeArchive,
+	case event.TypeObservation:
+		return true
+	case event.TypeAsideClose, event.TypeArchiveReview, event.TypeArchive,
 		event.TypeCompact,
 		event.TypePlanning,
 		event.TypeFileEdit,

@@ -12,6 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+mod archive_review;
+mod archives;
 mod card;
 mod delete;
 mod directory;
@@ -121,6 +123,8 @@ pub struct Root {
     /// The project catalog page, kept while it holds a draft.
     project_manager: Option<Entity<crate::project_manager::ProjectManager>>,
     directory_session: Option<Entity<crate::directory_session::DirectorySession>>,
+    archive_library: Option<Entity<crate::archives::Library>>,
+    archive_review: Option<Entity<crate::archive_review::Review>>,
     session_events: HashMap<Key, Vec<Subscription>>,
     /// Open conversations in the order the reader opened them.
     tabs: Vec<Key>,
@@ -232,6 +236,7 @@ pub struct Root {
     /// A view that stands in for a session in tests.
     #[cfg(test)]
     probe: Option<gpui::AnyView>,
+    refresh: Option<crate::feed::Refresh>,
     _machines: Task<()>,
 }
 
@@ -258,11 +263,12 @@ impl Root {
     /// draws in the first frame.
     pub fn new(
         open: Option<OpenTarget>,
-        rx: async_channel::Receiver<Result<Vec<MachineSessions>, String>>,
+        feed: crate::feed::Machines,
         cx: &mut Context<Self>,
     ) -> Self {
-        let first = rx.try_recv().ok();
-        let mut root = Self::with_feed(None, rx, Seen::load(), cx);
+        let first = feed.updates.try_recv().ok();
+        let mut root = Self::with_feed(None, feed.updates, Seen::load(), cx);
+        root.refresh = Some(feed.refresh);
         root.open = open.map(|target| match target {
             OpenTarget::Cluster(prefix) => Wanted {
                 machine: None,
@@ -291,10 +297,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         if let Ok(machines) = &update {
-            *self.clients.borrow_mut() = machines
-                .iter()
-                .map(|m| (m.server.machine.clone(), m.server.client.clone()))
-                .collect();
+            self.refresh_clients(machines, cx);
             if machines.iter().any(|m| m.sessions.is_ok()) {
                 crate::perf::startup("listing");
                 crate::perf::startup_frame("sessions drawn");
@@ -308,11 +311,39 @@ impl Root {
         self.mark_shown(cx);
         self.sync_label(cx);
         self.refresh_machine_page(cx);
+        self.refresh_archive_page(cx);
         self.refresh_directory_places(cx);
         self.open_requested(cx);
         self.rebind_workbench(cx);
         self.reconcile_aside_closes(cx);
         cx.notify();
+    }
+
+    fn refresh_clients(&mut self, machines: &[MachineSessions], cx: &mut Context<Self>) {
+        let changed: Vec<_> = {
+            let clients = self.clients.borrow();
+            machines
+                .iter()
+                .filter(|m| {
+                    clients
+                        .get(&m.server.machine)
+                        .is_none_or(|old| old.endpoint() != m.server.client.endpoint())
+                })
+                .map(|m| &m.server)
+                .collect()
+        };
+        *self.clients.borrow_mut() = machines
+            .iter()
+            .map(|m| (m.server.machine.clone(), m.server.client.clone()))
+            .collect();
+        // a local parent may retain files and inline children of a remote worker.
+        for view in self.retained.values() {
+            for server in &changed {
+                view.update(cx, |view, cx| {
+                    view.refresh_machine_client(&server.machine, &server.client, cx);
+                });
+            }
+        }
     }
 
     /// Follows the local server's voice for the whole window; the sidebar
@@ -331,6 +362,22 @@ impl Root {
         self.voice = Some(hub);
     }
 
+    fn follow_machines(
+        rx: async_channel::Receiver<Result<Vec<MachineSessions>, String>>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Ok(update) = rx.recv().await {
+                if this
+                    .update(cx, |root, cx| root.take_listing(update, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+    }
+
     /// A window fed listings by `rx`, with `seen` as what it showed.
     fn with_feed(
         open: Option<String>,
@@ -347,16 +394,7 @@ impl Root {
         let bell = cx.new(|cx| Bell::new(inbox.clone(), cx));
         let center = cx.new(|cx| Center::new(inbox.clone(), cx));
         let inbox_events = Self::inbox_events(&inbox, cx);
-        let task = cx.spawn(async move |this, cx| {
-            while let Ok(update) = rx.recv().await {
-                if this
-                    .update(cx, |root, cx| root.take_listing(update, cx))
-                    .is_err()
-                {
-                    return;
-                }
-            }
-        });
+        let task = Self::follow_machines(rx, cx);
         Self {
             focus: cx.focus_handle(),
             machines: Ok(Vec::new()),
@@ -373,6 +411,8 @@ impl Root {
             composer_focus: None,
             project_manager: None,
             directory_session: None,
+            archive_library: None,
+            archive_review: None,
             session_events: HashMap::new(),
             tabs: Vec::new(),
             workbench: workbench::Workbench::default(),
@@ -435,6 +475,7 @@ impl Root {
             voice: None,
             #[cfg(test)]
             probe: None,
+            refresh: None,
             _machines: task,
         }
     }
@@ -492,7 +533,13 @@ impl Root {
         if let Some(session) = &self.session {
             session.update(cx, SessionView::cancel_dictation);
         }
-        let why = if self
+        let why = if let Some(review) = &self.archive_review {
+            if review.read(cx).working() {
+                "Wait for the archive request to finish before quitting"
+            } else {
+                "Approve or cancel the archive review before quitting"
+            }
+        } else if self
             .project_manager
             .as_ref()
             .is_some_and(|page| page.read(cx).has_draft())
@@ -544,6 +591,12 @@ impl Root {
         });
         let activation = cx.observe_window_activation(window, |root, window, cx| {
             root.tell_focus(Some(window.is_window_active()), cx);
+            if window.is_window_active()
+                && !root.settings.visible
+                && let Some(session) = &root.session
+            {
+                session.update(cx, SessionView::refresh_services);
+            }
         });
         self.subscriptions.push(activation);
         self.tell_focus(Some(window.is_window_active()), cx);
@@ -818,14 +871,14 @@ mod file_retention_tests {
             root.select(
                 first.0.clone(),
                 first.1.clone(),
-                root.client(&first.0).unwrap(),
+                &root.client(&first.0).unwrap(),
                 cx,
             );
             let original = root.session.clone().unwrap();
             root.select(
                 second.0.clone(),
                 second.1.clone(),
-                root.client(&second.0).unwrap(),
+                &root.client(&second.0).unwrap(),
                 cx,
             );
             assert_ne!(
@@ -835,7 +888,7 @@ mod file_retention_tests {
             root.select(
                 first.0.clone(),
                 first.1.clone(),
-                root.client(&first.0).unwrap(),
+                &root.client(&first.0).unwrap(),
                 cx,
             );
             // open tabs retain the same view even without local work.

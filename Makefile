@@ -1,19 +1,34 @@
-.PHONY: build install view-skip test test-short check fmt view view-run view-install view-check view-test view-perf view-perf-baseline macos-app macos-icon macos-test
+.PHONY: build install validate validate-install validate-skip view-skip test test-short check fmt view view-run view-install view-check view-test view-perf view-perf-baseline macos-app macos-icon macos-test
 
 VERSION := $(shell git describe --always --dirty 2>/dev/null || echo dev)
 GOFLAGS := -trimpath -ldflags "-X main.version=$(VERSION)"
 
-build:
+build: validate
 	go build $(GOFLAGS) -o bin/ev ./cmd/ev
+	install -m 0755 "$(VALIDATE_BIN)" bin/ev-validate
 
 # install also builds and installs ev-view on macOS (view-install, the
-# dist profile). elsewhere, like the linux servers, it installs ev alone.
+# dist profile). elsewhere it skips the viewer, but can install the helper.
 # set INSTALL_VIEW= to skip the viewer, or INSTALL_VIEW=view-install to
 # build it anyway.
 INSTALL_VIEW ?= $(if $(filter Darwin,$(shell uname -s)),$(if $(shell command -v cargo),view-install,view-skip))
 
-install: $(INSTALL_VIEW)
+# validation is headless on both macOS and Linux; Rust is optional for Go-only
+# installations, which report validation unavailable rather than blame diagrams.
+INSTALL_VALIDATE ?= $(if $(shell command -v cargo),validate-install,validate-skip)
+
+install: $(INSTALL_VIEW) $(INSTALL_VALIDATE)
 	go install $(GOFLAGS) ./cmd/ev
+
+validate:
+	cd view && cargo build --release -p ev-validate
+
+validate-install: validate
+	@bin="$$(go env GOBIN)"; bin="$${bin:-$$(go env GOPATH)/bin}"; \
+	install -d "$$bin" && install -m 0755 "$(VALIDATE_BIN)" "$$bin/ev-validate"
+
+validate-skip:
+	@echo "skipping ev-validate: install Rust and run make validate-install to enable automatic diagram repair"
 
 view-skip:
 	@echo "skipping ev-view: cargo is not on PATH; install Rust (CONTRIBUTING.md), then run make view-install"
@@ -36,12 +51,13 @@ fmt:
 # view/, so a relative CARGO_TARGET_DIR is relative to it.
 VIEW_TARGET := $(if $(CARGO_TARGET_DIR),$(if $(filter /%,$(CARGO_TARGET_DIR)),,view/)$(CARGO_TARGET_DIR),view/target)
 VIEW_BIN := $(VIEW_TARGET)/dist/ev-view
+VALIDATE_BIN := $(VIEW_TARGET)/release/ev-validate
 
 view:
-	cd view && cargo build --profile dist
+	cd view && cargo build --profile dist -p ev-view
 
 view-run:
-	cd view && cargo run --release
+	cd view && cargo run --release -p ev-view
 
 # install ev-view beside ev, where `ev view` looks for it.
 view-install: view
@@ -54,6 +70,16 @@ view-check:
 
 view-test:
 	cd view && cargo test
+
+# ev-mermaid uses only the parser/layout crate, not the native viewer.
+.PHONY: mermaid mermaid-install
+mermaid:
+	cd view && cargo build --release -p ev-mermaid --bin ev-mermaid
+
+mermaid-install: mermaid
+	@bin="$$(go env GOBIN)"; bin="$${bin:-$$(go env GOPATH)/bin}"; \
+	install -d "$$bin" && install -m 0755 "$(VIEW_TARGET)/release/ev-mermaid" "$$bin/ev-mermaid" && \
+	echo "installed $$bin/ev-mermaid"
 
 # view-perf times the viewer in release (model work per event, and frames
 # of real views drawn in a hidden window) and counts allocations per

@@ -1,5 +1,7 @@
 //! The right pane: details of the selected session.
 
+pub(crate) mod milestones;
+
 use std::collections::{HashMap, HashSet};
 
 use ev_protocol::Transcript;
@@ -188,6 +190,31 @@ pub struct Details<'a> {
     pub voice: Option<AnyElement>,
 }
 
+/// An explicit session goal is not generated progress or a plan's goal.
+pub(crate) fn goal_objective(transcript: &Transcript) -> Option<&str> {
+    transcript
+        .state
+        .goal
+        .as_ref()
+        .filter(|goal| goal.status != "cleared" && !goal.objective.trim().is_empty())
+        .map(|goal| goal.objective.as_str())
+}
+
+/// A formal objective wins over editable purpose metadata.
+fn goal(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
+    if let Some(objective) = goal_objective(d.transcript) {
+        vec![
+            div()
+                .debug_selector(|| "inspector-description".into())
+                .text_color(theme::text())
+                .child(objective.to_string())
+                .into_any_element(),
+        ]
+    } else {
+        metadata(Field::Description, d.description.as_ref(), d.naming, view)
+    }
+}
+
 /// The scrollable Details body; the session owns the tab bar and resize edge.
 pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
     let voice = d.voice.take();
@@ -204,24 +231,37 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
         .pb_8()
         .flex()
         .flex_col()
+        .min_w_0()
         .gap_5()
         .child(section.make("Title", None, || {
             metadata(Field::Title, Some(&d.title), d.naming, view)
         }))
-        .child(section.make("Description", None, || {
-            metadata(Field::Description, d.description.as_ref(), d.naming, view)
-        }))
-        .child(section.make("Session", None, || session(d, voice)))
+        .child(section.make("Goal", None, || goal(d, view)))
         .children({
-            let plan = d.transcript.state.plan.as_ref();
-            let label = d
-                .label
-                .filter(|l| !l.summary.is_empty() || !l.next.is_empty());
-            // a summary alone is not a plan.
-            let title = if plan.is_some() { "Plan" } else { "Summary" };
-            (plan.is_some() || label.is_some())
-                .then(|| section.make(title, None, || progress(plan, label)))
-        });
+            d.label
+                .filter(|l| !l.summary.is_empty() || !l.next.is_empty())
+                .map(|label| {
+                    section.make("Summary", None, || {
+                        about(label, d.transcript.state.source_seq())
+                    })
+                })
+        })
+        .children(d.label.and_then(|label| {
+            milestones::render(
+                label,
+                d.transcript,
+                d.closed.contains(milestones::HISTORY),
+                view,
+            )
+        }))
+        .children(
+            d.transcript
+                .state
+                .plan
+                .as_ref()
+                .map(|plan| section.make("Plan", None, || plan_rows(plan, false))),
+        )
+        .child(section.make("Session", None, || session(d, voice)));
     if let Some(memory) = d.memory {
         let count = Some(d.transcript.memory.len()).filter(|n| *n > 0);
         body = body.child(section.make("Memory", count, || {
@@ -254,6 +294,7 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
     }
     div()
         .id("inspector-details")
+        .debug_selector(|| "inspector-details".into())
         .size_full()
         .overflow_y_scroll()
         .pt_3()
@@ -275,15 +316,6 @@ impl Render for Resizing {
 }
 
 /// The current summary leads into the concrete plan and its steps.
-fn progress(plan: Option<&ev_protocol::Plan>, label: Option<&ev_client::Label>) -> Vec<AnyElement> {
-    let mut rows = label.map(about).unwrap_or_default();
-    if let Some(plan) = plan {
-        let after_summary = !rows.is_empty();
-        rows.extend(plan_rows(plan, after_summary));
-    }
-    rows
-}
-
 /// The session's latest plan: its title, progress, goal, and steps.
 fn plan_rows(plan: &ev_protocol::Plan, after_summary: bool) -> Vec<AnyElement> {
     let mut rows = vec![
@@ -355,7 +387,11 @@ fn metadata(
                 .text_color(theme::faint())
                 .hover(|t| t.bg(theme::hover()).text_color(theme::muted()))
                 .on_click(edit)
-                .child(format!("Add a {}", field.noun()))
+                .child(if field == Field::Description {
+                    "Set a goal".to_string()
+                } else {
+                    format!("Add a {}", field.noun())
+                })
                 .into_any_element(),
         ];
     };
@@ -440,7 +476,7 @@ fn naming_editor(naming: &Naming) -> Vec<AnyElement> {
 }
 
 /// What the label routine wrote: the summary, then what is left.
-fn about(label: &ev_client::Label) -> Vec<AnyElement> {
+fn about(label: &ev_client::Label, source_seq: u64) -> Vec<AnyElement> {
     let mut rows = vec![
         div()
             .debug_selector(|| "plan-summary".into())
@@ -451,8 +487,32 @@ fn about(label: &ev_client::Label) -> Vec<AnyElement> {
     if !label.next.is_empty() {
         rows.push(note(format!("Next: {}", label.next)));
     }
-    rows.push(note("Auto-generated"));
+    if label.through > 0 && source_seq > label.through {
+        rows.push(
+            div()
+                .debug_selector(|| "companion-stale".into())
+                .text_xs()
+                .text_color(theme::faint())
+                .child("Auto-generated · New activity since summary")
+                .into_any_element(),
+        );
+    } else {
+        rows.push(note("Auto-generated"));
+    }
     rows
+}
+
+/// Source order is authoritative, even when host clocks move backwards.
+pub(crate) fn recent_milestones(
+    label: &ev_client::Label,
+    expanded: bool,
+) -> Vec<&ev_protocol::Milestone> {
+    let mut milestones: Vec<_> = label.timeline.iter().collect();
+    milestones.sort_by_key(|m| std::cmp::Reverse(m.seq));
+    if !expanded {
+        milestones.truncate(4);
+    }
+    milestones
 }
 
 fn session(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
@@ -906,7 +966,18 @@ mod tests {
                 .flex()
                 .flex_col()
                 .w(px(320.))
-                .children(progress(self.plan.as_ref(), self.label.as_ref()))
+                .children(
+                    self.label
+                        .as_ref()
+                        .map(|label| about(label, 0))
+                        .unwrap_or_default(),
+                )
+                .children(
+                    self.plan
+                        .as_ref()
+                        .map(|plan| plan_rows(plan, false))
+                        .unwrap_or_default(),
+                )
         }
     }
 

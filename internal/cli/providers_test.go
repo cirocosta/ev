@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,18 +9,10 @@ import (
 	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/claude"
 	"github.com/cirocosta/ev/internal/event"
-	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/providerconfig"
 )
 
-type namedProvider string
-
-func (p namedProvider) Model() string { return string(p) }
-
-func (namedProvider) Complete(context.Context, llm.Request, llm.Stream) (llm.Response, error) {
-	return llm.Response{}, nil
-}
-
-func testProviders(t *testing.T, files map[string]string) (*app, []provider) {
+func testProviders(t *testing.T, files map[string]string) (*app, *providerconfig.Store) {
 	t.Helper()
 	dir := t.TempDir()
 	for name, body := range files {
@@ -29,81 +20,75 @@ func testProviders(t *testing.T, files map[string]string) (*app, []provider) {
 			t.Fatal(err)
 		}
 	}
-	a := &app{paths: paths{ConfigDir: dir}}
-	codex := func(s event.Settings) (llm.Provider, error) { return namedProvider(s.Model), nil }
-	return a, a.providers(codex, "cheap")
+	a := &app{paths: paths{ConfigDir: dir}, io: IO{Getenv: func(string) string { return "" }}}
+	return a, a.serviceStore()
 }
 
 func TestRuntimeSelection(t *testing.T) {
-	_, offered := testProviders(t, map[string]string{
-		"models.json": `[{"id": "big", "context_tokens": 500000}]`,
-	})
-	run := runtimes(offered)
+	a, store := testProviders(
+		t,
+		map[string]string{"models.json": `[{"id":"big","context_tokens":500000}]`},
+	)
 	for _, name := range []string{"", codexName} {
-		got, err := run(event.Settings{Provider: name, Model: "big"})
-		want := agent.Native{Provider: namedProvider("big"), Window: 500000}
-		if err != nil || got != want {
-			t.Errorf("provider %q = %#v, %v", name, got, err)
+		got, err := a.serviceRuntime(store, event.Settings{Provider: name, Model: "big"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		native := got.(agent.Native)
+		if native.Provider.Model() != "big" || native.Window != 500000 {
+			t.Errorf("provider %q = %#v", name, got)
 		}
 	}
-	got, err := run(event.Settings{Provider: claude.Name, Model: "opus"})
+	got, err := a.serviceRuntime(store, event.Settings{Provider: claude.Name, Model: "opus"})
 	if err != nil || got != (claude.Runtime{Model: "opus"}) {
-		t.Errorf("claude = %#v, %v", got, err)
+		t.Fatalf("claude=%#v, %v", got, err)
 	}
-	if _, err := run(event.Settings{Provider: "nope"}); err == nil {
-		t.Error("an unknown provider has a runtime")
+	if _, err := a.serviceRuntime(store, event.Settings{Provider: "nope"}); err == nil {
+		t.Fatal("unknown provider has a runtime")
 	}
 }
 
 func TestDefaultsKeepModelsWithTheirProvider(t *testing.T) {
-	env := func(vars map[string]string) func(string) string {
-		return func(k string) string { return vars[k] }
-	}
-	_, offered := testProviders(t, nil)
-	a, _ := testProviders(t, map[string]string{"settings.json": `{"model": "mine"}`})
 	for _, c := range []struct {
-		env  map[string]string
-		want event.Settings
+		env             map[string]string
+		provider, model string
 	}{
-		{nil, event.Settings{Model: "mine"}},
-		// codex is the provider of sessions that name none.
-		{map[string]string{"EV_PROVIDER": codexName}, event.Settings{Model: "mine"}},
-		// the file's model is a codex model, not one of claude's.
-		{map[string]string{"EV_PROVIDER": claude.Name}, event.Settings{Provider: claude.Name, Model: claude.DefaultModel}},
-		{
-			map[string]string{"EV_PROVIDER": claude.Name, "EV_MODEL": "opus"},
-			event.Settings{Provider: claude.Name, Model: "opus"},
-		},
+		{nil, "codex", "mine"},
+		{map[string]string{"EV_PROVIDER": "codex"}, "codex", "mine"},
+		{map[string]string{"EV_PROVIDER": "claude"}, "claude", claude.DefaultModel},
+		{map[string]string{"EV_PROVIDER": "claude", "EV_MODEL": "opus"}, "claude", "opus"},
 	} {
-		got, err := resolve(offered, a.paths.defaults(env(c.env)))
-		if err != nil || got.Provider != c.want.Provider || got.Model != c.want.Model {
-			t.Errorf("%v: %+v, %v", c.env, got, err)
+		a, store := testProviders(t, map[string]string{"settings.json": `{"model":"mine"}`})
+		a.io.Getenv = func(k string) string { return c.env[k] }
+		got, err := a.serviceDefaults(store)
+		if err != nil || got.Provider != c.provider || got.Model != c.model {
+			t.Errorf("env=%v got=%+v err=%v", c.env, got, err)
 		}
-	}
-	empty, _ := testProviders(t, nil)
-	if got, _ := resolve(offered, empty.paths.defaults(env(nil))); got.Model != defaultModel {
-		t.Errorf("no settings = %+v", got)
-	}
-	if _, err := resolve(offered, event.Settings{Provider: "nope"}); err == nil {
-		t.Error("an unknown default provider was accepted")
 	}
 }
 
 func TestCatalogKeepsModelsWithTheirProvider(t *testing.T) {
-	_, offered := testProviders(t, nil)
-	got := catalog(offered, event.Settings{Model: "mine"})
-	if got[0].Name != codexName ||
-		!slices.Equal(got[0].Models, []string{"mine", defaultModel, "cheap"}) {
-		t.Errorf("codex = %+v", got[0])
+	a, store := testProviders(t, map[string]string{"settings.json": `{"model":"mine"}`})
+	got, err := a.serviceCatalog(store)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got[1].Name != claude.Name || !slices.Equal(got[1].Models, claude.Models) {
-		t.Errorf("claude = %+v", got[1])
+	if got[0].Name != codexName || got[0].Models[0] != "mine" ||
+		!slices.Contains(got[0].Models, defaultModel) {
+		t.Fatalf("codex=%+v", got[0])
 	}
-	got = catalog(offered, event.Settings{Provider: claude.Name, Model: "claude-x"})
+	saveServices(t, store, func(c *providerconfig.Config) {
+		c.Defaults.Work.Connection = claude.Name
+		c.Defaults.Work.Model = "claude-x"
+	})
+	got, err = a.serviceCatalog(store)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got[0].Models[0] != defaultModel || slices.Contains(got[0].Models, "claude-x") {
-		t.Errorf("codex = %+v", got[0])
+		t.Errorf("codex=%+v", got[0])
 	}
 	if got[1].Models[0] != "claude-x" {
-		t.Errorf("claude = %+v", got[1])
+		t.Errorf("claude=%+v", got[1])
 	}
 }

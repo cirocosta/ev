@@ -128,7 +128,10 @@ enum Editing {
     Disabled,
 }
 
+// masking, selection, and suggestions are independent editor modes.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Editor {
+    secret: bool,
     key_context: &'static str,
     lines: Lines,
     editing: Editing,
@@ -165,6 +168,7 @@ impl Focusable for Editor {
 impl Editor {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
+            secret: false,
             key_context: CONTEXT,
             lines: Lines::Multiple,
             editing: Editing::Enabled,
@@ -233,10 +237,20 @@ impl Editor {
         Ok(self.revision)
     }
 
+    /// masks displayed text and disables copying credentials to the clipboard.
+    pub fn secret(mut self) -> Self {
+        self.secret = true;
+        self
+    }
     /// rejects newlines from typing, paste, and input methods.
     pub fn single_line(mut self) -> Self {
         self.lines = Lines::Single;
         self
+    }
+
+    /// includes this editor in its owner's keyboard traversal.
+    pub fn set_tab_stop(&mut self, enabled: bool) {
+        self.focus = self.focus.clone().tab_stop(enabled);
     }
 
     pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -548,7 +562,7 @@ impl Editor {
         self.delete_to(start, window, cx);
     }
 
-    fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_text_in_range(None, "\n", window, cx);
     }
 
@@ -581,6 +595,9 @@ impl Editor {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.secret {
+            return;
+        }
         if self.dictation.is_some() {
             return;
         }
@@ -591,6 +608,9 @@ impl Editor {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.secret {
+            return;
+        }
         if self.dictation.is_some() {
             return;
         }
@@ -980,7 +1000,14 @@ impl EditorElement {
         let (text, color): (SharedString, gpui::Hsla) = if editor.text.is_empty() {
             (editor.placeholder.clone(), theme::faint().into())
         } else {
-            (editor.text.clone().into(), style.color)
+            (
+                if editor.secret {
+                    "*".repeat(editor.text.len()).into()
+                } else {
+                    editor.text.clone().into()
+                },
+                style.color,
+            )
         };
         let run = TextRun {
             len: text.len(),
@@ -1225,6 +1252,26 @@ impl Render for Editor {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn secret_editor_masks_frames_and_does_not_copy_or_cut(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) =
+            cx.add_window_view(|_, cx| Editor::new("Key", cx).single_line().secret());
+        cx.update(|window, cx| {
+            editor.update(cx, |e, cx| {
+                e.set_text("private-api-key", cx);
+                e.selected = 0..e.text.len();
+                e.copy(&Copy, window, cx);
+                e.cut(&Cut, window, cx);
+                assert_eq!(e.text(), "private-api-key");
+            });
+            let prepared = EditorElement {
+                editor: editor.clone(),
+            }
+            .prepare(window, cx);
+            assert_eq!(prepared.text.as_ref(), "***************");
+            assert!(cx.read_from_clipboard().is_none());
+        });
+    }
     #[gpui::test]
     fn draft_save_rejects_stale_disabled_and_provisional_origins(cx: &mut gpui::TestAppContext) {
         cx.new(|cx| {

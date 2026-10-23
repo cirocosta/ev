@@ -291,6 +291,7 @@ impl Root {
             out.push(SideRow::new(INDENT, Side::ManageProjects));
         }
         self.routine_rows(&all, &at, &mut out);
+        out.push(SideRow::new(0., Side::ArchiveLibrary));
         if place == Some(&Reveal::Cluster) {
             found = Some(out.len());
         }
@@ -627,6 +628,7 @@ pub(super) enum Side {
         count: usize,
     },
     NewRoutine,
+    ArchiveLibrary,
     /// Opens the page that edits the machines' project catalogs.
     ManageProjects,
     /// Opens the page that starts a session in any directory.
@@ -1069,6 +1071,7 @@ mod ordering_tests {
                 s.routine = Some(ev_client::RoutineRun {
                     id: "routine".into(),
                     name: "Task".into(),
+                    source: None,
                 });
                 s
             });

@@ -23,7 +23,7 @@ impl SessionView {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<std::sync::mpsc::Receiver<Result<(), String>>> {
-        if !self.presentation.external {
+        if !self.presentation.managed {
             return None;
         }
         let (send, receive) = std::sync::mpsc::channel();
@@ -35,7 +35,12 @@ impl SessionView {
         self.transcript.state.session.aside.is_some()
     }
 
-    pub(super) fn ask_aside(&mut self, question: String, cx: &mut Context<Self>) {
+    pub(super) fn ask_aside(
+        &mut self,
+        question: String,
+        draft: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         if self.aside.as_ref().is_some_and(|aside| aside.pending) {
             self.notice =
                 Some("A recorded aside is still being created. Wait before retrying.".into());
@@ -77,6 +82,9 @@ impl SessionView {
             self.aside_attempts.push(attempt.clone());
         }
         self.notice = None;
+        if draft.is_some() {
+            self.submitting = draft;
+        }
         self.aside = Some(Aside {
             attempt: attempt.clone(),
             pending: true,
@@ -94,6 +102,7 @@ impl SessionView {
                 client.aside(&source, &attempt.target, attempt.seq, &attempt.input, &attempt.question).map_err(|error| error.to_string())
             }).await;
             let _ = this.update(cx, |view, cx| {
+                view.finish_draft(draft, result.is_ok(), cx);
                 match result {
                     Ok(info) => {
                         view.aside_attempts.retain(|attempt| attempt.target != target);
@@ -128,7 +137,7 @@ impl SessionView {
         _: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.aside.is_none() && !self.aside_attempts.is_empty() {
-            return Some(div().mx_2().mb_2().p_3().text_sm().text_color(theme::muted()).child("Earlier aside creation needs reconciliation. Retry explicitly; nothing is sent automatically.").children(self.aside_attempts.iter().map(|attempt| { let retry = view.clone(); let question = attempt.question.clone(); div().id(crate::cards::hashed("retry-earlier-aside", &attempt.target)).cursor_pointer().child(format!("Retry: {}", attempt.question)).on_click(move |_, _, cx| retry.update(cx, |view, cx| view.ask_aside(question.clone(), cx))) })).into_any_element());
+            return Some(div().mx_2().mb_2().p_3().text_sm().text_color(theme::muted()).child("Earlier aside creation needs reconciliation. Retry explicitly; nothing is sent automatically.").children(self.aside_attempts.iter().map(|attempt| { let retry = view.clone(); let question = attempt.question.clone(); div().id(crate::cards::hashed("retry-earlier-aside", &attempt.target)).cursor_pointer().child(format!("Retry: {}", attempt.question)).on_click(move |_, _, cx| retry.update(cx, |view, cx| view.ask_aside(question.clone(), None, cx))) })).into_any_element());
         }
         let aside = self.aside.as_ref()?;
         let retry = view.clone();
@@ -149,7 +158,9 @@ impl SessionView {
                             .cursor_pointer()
                             .child("Retry recorded aside")
                             .on_click(move |_, _, cx| {
-                                retry.update(cx, |view, cx| view.ask_aside(question.clone(), cx));
+                                retry.update(cx, |view, cx| {
+                                    view.ask_aside(question.clone(), None, cx);
+                                });
                             }),
                     )
                 })
@@ -168,6 +179,30 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+
+    #[gpui::test]
+    fn standalone_workbench_keeps_the_mutation_barrier(cx: &mut TestAppContext) {
+        let view = cx.new(|cx| {
+            let (_, rx) = async_channel::unbounded();
+            SessionView::with_feed(
+                "m".into(),
+                "s".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            )
+        });
+        view.update(cx, |view, cx| {
+            assert!(view.mutation_barrier(cx).is_none());
+            view.workbench_mode(true, cx);
+            view.surface_mode(false, true, cx);
+            assert!(
+                view.mutation_barrier(cx).is_some(),
+                "standalone layout must still save request identities before network mutations"
+            );
+        });
+    }
 
     #[test]
     fn recorded_aside_retries_exact_identity_and_never_uses_transient_or_fork_routes() {
@@ -243,25 +278,33 @@ mod tests {
                 value["time"] = "2026-10-19T00:00:00Z".into();
                 view.apply_workbench_event(serde_json::from_value(value).unwrap(), cx);
             }
-            view.ask_aside("why?".into(), cx);
-            view.ask_aside("duplicate".into(), cx);
+            view.prefill("/btw why?", cx);
+            let revision = view.editor.read(cx).draft_snapshot().unwrap().0;
+            view.ask_aside("why?".into(), Some(revision), cx);
+            assert_eq!(view.submitting, Some(revision));
+            view.ask_aside("duplicate".into(), None, cx);
         });
         cx.run_until_parked();
-        let attempt = view.read_with(&cx, |view, _| {
+        let attempt = view.read_with(&cx, |view, cx| {
             assert!(!view.aside.as_ref().unwrap().pending);
+            assert!(view.submitting.is_none());
+            assert_eq!(view.box_text(cx), "/btw why?");
             view.aside.as_ref().unwrap().attempt.clone()
         });
         view.update(&mut cx, |view, cx| {
-            view.ask_aside("why?".into(), cx);
+            let revision = view.editor.read(cx).draft_snapshot().unwrap().0;
+            view.ask_aside("why?".into(), Some(revision), cx);
+            view.prefill("new text while creating", cx);
             assert_eq!(view.aside.as_ref().unwrap().attempt, attempt);
         });
         cx.run_until_parked();
         let requests = worker.join().unwrap();
         assert_eq!(requests[1].0, "POST /v1/sessions/source/aside HTTP/1.1\r\n");
         assert_eq!(requests[1], requests[3]);
-        view.read_with(&cx, |view, _| {
+        view.read_with(&cx, |view, cx| {
             assert!(view.aside.is_none());
-            assert_eq!(view.sending.len(), 0);
+            assert!(view.submitting.is_none());
+            assert_eq!(view.box_text(cx), "new text while creating");
         });
     }
 }

@@ -1,6 +1,8 @@
 //! ev-view: a native viewer for ev sessions.
 
 mod activity;
+mod archive_review;
+mod archives;
 mod attention;
 #[cfg(feature = "perf")]
 mod bench;

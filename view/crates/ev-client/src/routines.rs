@@ -15,6 +15,28 @@ pub struct Schedule {
     pub cron: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub every: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<Time>,
+}
+
+/// One workflow trigger. Empty kind retains scheduled workflow compatibility.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Trigger {
+    pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub repository: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub jql: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    pub learning_only: bool,
+}
+
+impl Trigger {
+    pub fn is_schedule(&self) -> bool {
+        self.kind.is_empty() || self.kind == "schedule"
+    }
 }
 
 /// A routine as the server keeps it, with what a client shows of it.
@@ -25,6 +47,7 @@ pub struct Routine {
     pub name: String,
     pub prompt: String,
     pub schedule: Schedule,
+    pub trigger: Trigger,
     pub cwd: String,
     pub repo: String,
     pub model: String,
@@ -34,6 +57,7 @@ pub struct Routine {
     pub describe: String,
     pub next: Option<Time>,
     pub last: Option<LastRun>,
+    pub error: String,
 }
 
 /// How a routine last ran.
@@ -53,6 +77,7 @@ pub struct RoutineSpec {
     pub name: String,
     pub prompt: String,
     pub schedule: Schedule,
+    pub trigger: Trigger,
     pub cwd: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub model: String,
@@ -76,6 +101,22 @@ pub struct Preview {
 pub struct RoutineRun {
     pub id: String,
     pub name: String,
+    pub source: Option<WorkflowSource>,
+}
+
+/// Source data is provenance, not instructions or a promise of published work.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct WorkflowSource {
+    pub kind: String,
+    pub id: String,
+    pub version: String,
+    pub title: String,
+    pub url: String,
+    pub summary: String,
+    pub labels: Vec<String>,
+    pub time: Option<Time>,
+    pub record: String,
 }
 
 impl Client {
@@ -118,4 +159,49 @@ impl Client {
 #[derive(Serialize)]
 struct Id<'a> {
     id: &'a str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workflow_triggers_round_trip() {
+        for value in [
+            serde_json::json!({"kind": "schedule"}),
+            serde_json::json!({"kind": "archive", "labels": ["rust", "reviewed"], "learning_only": true}),
+            serde_json::json!({"kind": "github", "repository": "cirocosta/ev"}),
+            serde_json::json!({"kind": "jira", "jql": "project = TEAM"}),
+        ] {
+            let trigger: Trigger = serde_json::from_value(value).unwrap();
+            let encoded = serde_json::to_value(&trigger).unwrap();
+            assert_eq!(serde_json::from_value::<Trigger>(encoded).unwrap(), trigger);
+        }
+    }
+
+    #[test]
+    fn one_shot_and_run_source_deserialize_without_losing_provenance() {
+        let schedule: Schedule = serde_json::from_value(serde_json::json!({
+            "at": "2027-01-30T09:00:00+01:00"
+        }))
+        .unwrap();
+        assert!(schedule.at.is_some());
+        assert_eq!(
+            serde_json::from_value::<Schedule>(serde_json::to_value(&schedule).unwrap()).unwrap(),
+            schedule
+        );
+        let run: RoutineRun = serde_json::from_value(serde_json::json!({
+            "id": "workflow", "name": "Review",
+            "source": {"kind": "github", "id": "owner/repo#1", "version": "sha", "title": "A PR", "url": "https://github.com/owner/repo/pull/1", "summary": "Changes", "labels": ["review"], "time": "2027-01-01T00:00:00Z", "record": "record-id"}
+        })).unwrap();
+        let source = run.source.unwrap();
+        assert_eq!(source.id, "owner/repo#1");
+        assert_eq!(source.version, "sha");
+        assert_eq!(source.record, "record-id");
+        assert_eq!(source.labels, ["review"]);
+        assert!(source.time.is_some());
+        let legacy: RoutineRun =
+            serde_json::from_str(r#"{"id":"workflow","name":"Review"}"#).unwrap();
+        assert!(legacy.source.is_none());
+    }
 }

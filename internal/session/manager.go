@@ -59,6 +59,9 @@ type Deps struct {
 	Memory *memory.Store
 	// AuditGoal judges each chunk of a goal's work; nil refuses goals.
 	AuditGoal GoalAuditor
+	// AuditAvailable checks dynamic decisions availability before taking the session lock.
+	// Nil uses AuditGoal alone.
+	AuditAvailable func() bool
 	// Changed, when set, hears of each event that changes what a session
 	// asks of its reader, by session id and event type. It is called with
 	// the session locked, so it must only take note and return.
@@ -68,7 +71,9 @@ type Deps struct {
 // Manager owns the sessions of a server. Sessions load from disk on first
 // use and stay loaded until shutdown.
 type Manager struct {
-	deps *Deps
+	companionLocks sync.Map
+	companions     sync.Map
+	deps           *Deps
 	// started is when the manager started; recovery writes after it.
 	started time.Time
 	cache   activityCache
@@ -109,6 +114,11 @@ func NewManager(deps Deps) (*Manager, error) {
 		return nil, err
 	}
 	return m, nil
+}
+
+// SupportsGoals reports whether sessions can accept goals.
+func (m *Manager) SupportsGoals() bool {
+	return m != nil && m.deps.auditAvailable()
 }
 
 // touch notes a change that may alter what List returns. Callers make
@@ -397,19 +407,9 @@ func (m *Manager) load(id string, recoverState ...bool) (*Session, error) {
 			return nil, fmt.Errorf("session %s: %w", id, err)
 		}
 	}
-	if state.Delete != nil {
+	if err := ordinaryLoadedState(state); err != nil {
 		_ = j.close()
-		return nil, ErrClosed
-	}
-	if !state.Runnable() {
-		_ = j.close()
-		return nil, ErrProvisioning
-	}
-	if state.Session.Workspace != nil || state.Session.Discovery != nil {
-		_ = j.close()
-		return nil, errors.New(
-			"managed sessions must be recovered through the managed runtime gate",
-		)
+		return nil, err
 	}
 	s := newSession(
 		m.deps,
@@ -602,6 +602,7 @@ func (m *Manager) Shutdown() error {
 		})
 	}
 	wg.Wait()
+	m.closeCompanions()
 	return errs
 }
 
@@ -643,4 +644,22 @@ func (s *Session) recoverLoaded(recoverState []bool) error {
 		return nil
 	}
 	return s.recoverRuntimeState()
+}
+
+func ordinaryLoadedState(state event.State) error {
+	if state.Session.Companion != nil {
+		return ErrNotFound
+	}
+	if state.Delete != nil {
+		return ErrClosed
+	}
+	if !state.Runnable() {
+		return ErrProvisioning
+	}
+	if state.Session.Workspace != nil || state.Session.Discovery != nil {
+		return errors.New(
+			"managed sessions must be recovered through the managed runtime gate",
+		)
+	}
+	return nil
 }

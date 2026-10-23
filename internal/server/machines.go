@@ -23,23 +23,32 @@ const (
 	reuseFor = 5 * time.Second
 )
 
-// Machine is a device of the tailnet. URL is its ev server, empty when
-// none answered; Host describes the machine and Build the server's binary
-// when its server answered.
+// Machine describes a tailnet device or an explicitly configured SSH worker.
+// URL and Unix are mutually exclusive endpoints; both are empty when offline.
+// Unix is a host-local absolute socket path, returned only to trusted clients.
 type Machine struct {
-	Name   string `json:"name"`
-	DNS    string `json:"dns"`
-	OS     string `json:"os"`
-	Online bool   `json:"online"`
-	Self   bool   `json:"self,omitzero"`
-	URL    string `json:"url,omitzero"`
-	Host   *Host  `json:"host,omitzero"`
-	Build  string `json:"build,omitzero"`
+	Name       string `json:"name"`
+	Unix       string `json:"unix,omitzero"`
+	Diagnostic string `json:"diagnostic,omitzero"`
+	DNS        string `json:"dns"`
+	OS         string `json:"os"`
+	Online     bool   `json:"online"`
+	Self       bool   `json:"self,omitzero"`
+	URL        string `json:"url,omitzero"`
+	Host       *Host  `json:"host,omitzero"`
+	Build      string `json:"build,omitzero"`
 }
 
 // Named reports whether name is the machine's name or DNS name, ignoring
 // case and a trailing dot.
 func (m Machine) Named(name string) bool {
+	if name == "" {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(m.Name), "ssh:") ||
+		strings.HasPrefix(strings.ToLower(name), "ssh:") {
+		return strings.EqualFold(m.Name, name)
+	}
 	return strings.EqualFold(m.Name, name) ||
 		strings.EqualFold(strings.TrimSuffix(m.DNS, "."), strings.TrimSuffix(name, "."))
 }
@@ -52,7 +61,11 @@ func (h *handler) machines(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, CodeForbidden, errors.New("ask the server on its machine"))
 		return
 	}
-	if h.config.Tailnet == nil {
+	var workers []Machine
+	if h.config.Workers != nil {
+		workers = h.config.Workers()
+	}
+	if h.config.Tailnet == nil && len(workers) == 0 {
 		fail(
 			w,
 			http.StatusNotFound,
@@ -61,20 +74,43 @@ func (h *handler) machines(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	machines, err := h.discovery.list(r.Context())
-	if err != nil {
+	var machines []Machine
+	var err error
+	if h.config.Tailnet != nil {
+		machines, err = h.discovery.listWithRefresh(
+			r.Context(),
+			r.URL.Query().Get("refresh") == "true",
+		)
+	}
+	if err != nil && len(workers) == 0 {
 		failWith(w, err)
 		return
 	}
+	reply(w, h.describeMachines(machines, workers))
+}
+
+func (h *handler) describeMachines(machines, workers []Machine) []Machine {
 	// the cached result is shared: describe this machine on a copy, fresh
-	machines = slices.Clone(machines)
+	machines = slices.DeleteFunc(
+		slices.Clone(machines),
+		func(m Machine) bool { return strings.HasPrefix(strings.ToLower(m.Name), "ssh:") },
+	)
+	if len(workers) > 0 && !slices.ContainsFunc(machines, func(m Machine) bool { return m.Self }) {
+		name := h.serverName()
+		if name == "" {
+			name = "local"
+		}
+		machines = append([]Machine{{Name: name, Self: true, Online: true}}, machines...)
+	}
+	machines = append(machines, workers...)
 	for i := range machines {
 		if machines[i].Self {
 			machines[i].Host = h.host()
+			machines[i].OS = machines[i].Host.OS
 			machines[i].Build = h.config.Build
 		}
 	}
-	reply(w, machines)
+	return machines
 }
 
 // discovery finds the ev servers of a tailnet. It remembers where each
@@ -115,9 +151,14 @@ func newDiscovery(t Tailnet) *discovery {
 // list returns the machines of the tailnet, from a result younger than
 // reuseFor when there is one. A failed refresh is not kept.
 func (d *discovery) list(ctx context.Context) ([]Machine, error) {
+	return d.listWithRefresh(ctx, false)
+}
+
+// listWithRefresh serializes forced probes with ordinary discovery requests.
+func (d *discovery) listWithRefresh(ctx context.Context, refresh bool) ([]Machine, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.machines != nil && time.Since(d.at) < reuseFor {
+	if !refresh && d.machines != nil && time.Since(d.at) < reuseFor {
 		return d.machines, nil
 	}
 	machines, err := d.discover(ctx)

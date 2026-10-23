@@ -3,11 +3,12 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, Div, ElementId, IntoElement, ParentElement, RenderOnce, Styled, StyledImage, Window, div,
-    img, px,
+    App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Styled,
+    StyledImage, Window, div, img, px,
 };
 
 use crate::theme;
+use ev_visuals::{fill, length};
 
 mod cache;
 #[cfg(feature = "perf")]
@@ -26,8 +27,6 @@ pub(crate) fn revision(cx: &App) -> u64 {
 
 /// The tallest a visual shows, in logical pixels.
 const MAX_HEIGHT: f32 = 600.;
-/// The width an SVG without its own size fills, as a browser fills a page.
-const FILL: f32 = 800.;
 /// The height a visual of unknown size holds while it is prepared.
 const PENDING: f32 = 120.;
 
@@ -44,16 +43,7 @@ pub fn visual(source: Arc<str>, hash: u64, size: Option<(f32, f32)>) -> impl Int
 pub fn size_hint(source: &str) -> Option<(f32, f32)> {
     let tag = &source[source.find("<svg")?..];
     let tag = &tag[..tag.find('>')?];
-    let view_box = attribute(tag, "viewBox").and_then(|value| {
-        let mut numbers = value.split([' ', ',']).filter(|n| !n.is_empty());
-        let (_, _, w, h) = (
-            numbers.next()?,
-            numbers.next()?,
-            numbers.next()?,
-            numbers.next()?,
-        );
-        Some((length(w)?, length(h)?))
-    });
+    let view_box = attribute(tag, "viewBox").and_then(view_box);
     match (
         attribute(tag, "width").and_then(length),
         attribute(tag, "height").and_then(length),
@@ -65,6 +55,21 @@ pub fn size_hint(source: &str) -> Option<(f32, f32)> {
         (None, None) => view_box.map(|(w, h)| fill(w, h)),
     }
     .filter(|&(w, h)| w.is_finite() && h.is_finite() && (w / h).is_normal() && (h / w).is_normal())
+}
+
+// viewBox holds four unitless numbers, not pixel lengths. XML whitespace can
+// span lines; missing the hint would make a valid visual jump on completion.
+fn view_box(value: &str) -> Option<(f32, f32)> {
+    let mut numbers = value
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|n| !n.is_empty())
+        .map(str::parse::<f32>);
+    let [x, y, width, height] = std::array::from_fn(|_| numbers.next().and_then(Result::ok));
+    let values = [x?, y?, width?, height?];
+    if numbers.next().is_some() || !values.iter().all(|n| n.is_finite()) {
+        return None;
+    }
+    (values[2] > 0. && values[3] > 0.).then_some((values[2], values[3]))
 }
 
 /// The value of attribute `name` in the start tag `tag`.
@@ -82,21 +87,6 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
         let value = &value[1..];
         return value.find(quote).map(|end| &value[..end]);
     }
-}
-
-/// A positive length in pixels, as SVG writes it with or without `px`.
-fn length(value: &str) -> Option<f32> {
-    let value = value.trim();
-    let number = value.strip_suffix("px").unwrap_or(value);
-    number
-        .parse::<f32>()
-        .ok()
-        .filter(|n| n.is_finite() && *n > 0.)
-}
-
-/// A size scaled to fill the width an SVG without its own size takes.
-fn fill(width: f32, height: f32) -> (f32, f32) {
-    (FILL, FILL * height / width)
 }
 
 /// The height a visual of `size` takes in a column `width` wide.
@@ -174,9 +164,15 @@ impl RenderOnce for Visual {
             }
             .into_any_element(),
             cache::Status::Failed(reason) => div()
+                .flex()
+                .flex_col()
+                .gap_1()
                 .text_xs()
-                .text_color(theme::faint())
+                .text_color(theme::muted())
+                .debug_selector(|| "svg-error".into())
+                .child("SVG could not render")
                 .child(gpui::SharedString::from(reason))
+                .child("Select Source to inspect the original SVG.")
                 .into_any_element(),
         }
     }

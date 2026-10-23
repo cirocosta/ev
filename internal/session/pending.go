@@ -111,25 +111,21 @@ func (p *pendingJournal) append(e event.Event) error {
 		return p.broken
 	}
 	e.Seq, e.Time = p.state.LastSeq+1, time.Now()
-	// Validate through the one fold before writing, but never expose the new
-	// state unless the file and directory barriers have both succeeded.
-	var next event.State
-	for _, prior := range p.events {
-		if err := next.Apply(prior); err != nil {
-			return err
-		}
-	}
-	if err := next.Apply(e); err != nil {
-		return err
-	}
 	data, err := encode(e)
 	if err != nil {
 		return err
 	}
 
-	if err = p.journal.fits(len(data), pendingLimit(e.Type)); err != nil {
+	if err = p.journal.fits(len(data), p.limit(e.Type)); err != nil {
 		return err
 	}
+	// Validate through the one fold before writing, but never expose the new
+	// state unless the file and directory barriers have both succeeded.
+	next, err := p.next(e)
+	if err != nil {
+		return err
+	}
+
 	if err = p.journal.write(data, true); err == nil {
 		err = p.syncDir()
 	}
@@ -166,4 +162,26 @@ func pendingLimit(kind string) int64 {
 		return maxLogBytes + endingHeadroom
 	}
 	return maxProvisioningBytes
+}
+
+func (p *pendingJournal) limit(kind string) int64 {
+	if p.state.Session.Companion != nil {
+		return maxLogBytes
+	}
+	return pendingLimit(kind)
+}
+
+func (p *pendingJournal) next(e event.Event) (event.State, error) {
+	var next event.State
+	if p.state.Session.Companion != nil {
+		next = p.state
+	} else {
+		for _, prior := range p.events {
+			if err := next.Apply(prior); err != nil {
+				return next, err
+			}
+		}
+	}
+	err := next.Apply(e)
+	return next, err
 }

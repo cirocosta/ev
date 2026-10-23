@@ -74,12 +74,17 @@ func ValidPermissions(p string) bool {
 // Event is one entry of a session log, or a live frame when Seq is zero.
 // Exactly one payload field is set, matching Type.
 type Event struct {
-	Archive    *Archive      `json:"archive,omitzero"`
-	Delete     *DeleteIntent `json:"delete,omitzero"`
-	Delegation *Delegation   `json:"delegation,omitzero"`
-	Seq        uint64        `json:"seq,omitzero"`
-	Time       time.Time     `json:"time"`
-	Type       string        `json:"type"`
+	Review            *ArchiveReview     `json:"review,omitzero"`
+	DiagramRepair     *DiagramRepair     `json:"diagram_repair,omitzero"`
+	Observation       *Observation       `json:"observation,omitzero"`
+	CompanionExchange *CompanionExchange `json:"companion_exchange,omitzero"`
+	CompanionBoundary *CompanionBoundary `json:"companion_boundary,omitzero"`
+	Archive           *Archive           `json:"archive,omitzero"`
+	Delete            *DeleteIntent      `json:"delete,omitzero"`
+	Delegation        *Delegation        `json:"delegation,omitzero"`
+	Seq               uint64             `json:"seq,omitzero"`
+	Time              time.Time          `json:"time"`
+	Type              string             `json:"type"`
 
 	FileEdit       *FileEdit       `json:"file_edit,omitzero"`
 	Session        *Session        `json:"session,omitzero"`
@@ -146,11 +151,12 @@ type Edited struct {
 
 // Session starts a log.
 type Session struct {
-	Aside   *Aside `json:"aside,omitzero"`
-	General bool   `json:"general,omitzero"`
-	Fork    *Fork  `json:"fork,omitzero"`
-	ID      string `json:"id"`
-	Cwd     string `json:"cwd"`
+	Aside     *Aside     `json:"aside,omitzero"`
+	Companion *Companion `json:"companion,omitzero"`
+	General   bool       `json:"general,omitzero"`
+	Fork      *Fork      `json:"fork,omitzero"`
+	ID        string     `json:"id"`
+	Cwd       string     `json:"cwd"`
 	// CacheKey inherits a fork's prefix routing; empty uses this session's ID.
 	CacheKey string `json:"cache_key,omitzero"`
 	// Workspace makes this an inert managed intent until workspace_ready.
@@ -171,8 +177,11 @@ type Session struct {
 
 // RoutineRun links a session to the routine that started it.
 type RoutineRun struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID     string          `json:"id"`
+	Name   string          `json:"name"`
+	Source *WorkflowSource `json:"source,omitzero"`
+	// input makes a committed dispatch recoverable before its first submission.
+	Input *Input `json:"input,omitzero"`
 }
 
 // Parent links a child session to the session and tool call that started
@@ -533,10 +542,14 @@ func (p *Plan) Progress() (done, total int, current string) {
 // and what is left. People may replace the title and the description
 // (see Meta), never the summary.
 type Label struct {
-	Title string `json:"title"`
+	Timeline []Milestone `json:"timeline,omitzero"`
+	Through  uint64      `json:"through,omitzero"`
+	Title    string      `json:"title"`
 	// Description says what the session is for, in a sentence or two.
 	Description string `json:"description,omitzero"`
 	Summary     string `json:"summary"`
+	// briefing previews the latest meaningful result and remaining work.
+	Briefing string `json:"briefing,omitzero"`
 	// State is one of LabelWorking, LabelWaiting, LabelDone, LabelBlocked.
 	State string `json:"state"`
 	// Next says what is left to do, empty when nothing is.

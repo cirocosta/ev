@@ -34,6 +34,8 @@ pub struct Transcript {
     /// The subagent calls: the server delegates only those, so only
     /// they show delegations.
     spawns: Vec<Spawn>,
+    /// Evidence navigation indexes, derived alongside visible message items.
+    sources: Vec<Option<(usize, usize)>>,
 }
 
 /// Where a subagent call is, by entry and item, the delegation it
@@ -126,6 +128,26 @@ pub struct Response {
 }
 
 impl Turn {
+    /// Derives display state without rewriting the append-only repair evidence.
+    pub fn diagram_repair_status<'a>(&self, repair: &'a crate::DiagramRepair) -> &'a str {
+        if repair.status != "requested" {
+            return &repair.status;
+        }
+        let resolved = self.items.iter().any(|item| {
+            matches!(item, Item::Note(Note::DiagramRepair(outcome))
+                if outcome.turn == repair.turn && outcome.target == repair.target
+                    && outcome.block == repair.block && outcome.attempt == repair.attempt
+                    && matches!(outcome.status.as_str(), "corrected" | "stopped" | "unavailable"))
+        });
+        if resolved {
+            "resolved"
+        } else if self.end.is_some() {
+            "interrupted"
+        } else {
+            "requested"
+        }
+    }
+
     /// The plan as this turn last recorded it, `None` when the turn made
     /// no successful `plan` call.
     pub fn plan(&self) -> Option<&Plan> {
@@ -247,6 +269,7 @@ pub struct Child {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Note {
+    DiagramRepair(Box<crate::DiagramRepair>),
     FileEdit {
         time: Time,
         edit: crate::FileEdit,
@@ -299,6 +322,15 @@ impl Transcript {
             transcript.push(e);
         }
         transcript
+    }
+
+    /// A recorded source's visible item, including an input's delivered message
+    /// and a tool result's original call. Missing evidence is not guessed by time.
+    pub fn source(&self, seq: u64) -> Option<(usize, usize)> {
+        self.sources
+            .get(usize::try_from(seq).ok()?)
+            .copied()
+            .flatten()
     }
 
     /// Adds the next event. Live frames are ignored; an event the fold
@@ -372,6 +404,15 @@ impl Transcript {
             return Rest::Nothing;
         }
         match e.kind.as_str() {
+            crate::TYPE_DIAGRAM_REPAIR => {
+                if let Some(repair) = &e.diagram_repair
+                    && let Some(turn) = self.open_turn()
+                    && turn.id == repair.turn
+                {
+                    turn.items
+                        .push(Item::Note(Note::DiagramRepair(repair.clone())));
+                }
+            }
             crate::TYPE_FILE_EDIT => {
                 if let Some(edit) = &e.file_edit {
                     self.note(Note::FileEdit {
@@ -729,6 +770,16 @@ impl Transcript {
         let Some(turn) = open_turn(&mut self.entries) else {
             return;
         };
+        let mut source_item = match m.role.as_str() {
+            ROLE_USER => Some(turn.items.len()),
+            ROLE_ASSISTANT if !m.text.is_empty() || !m.tool_calls.is_empty() => {
+                Some(turn.items.len())
+            }
+            _ => None,
+        };
+        let input_seq = (!m.input.is_empty())
+            .then(|| self.state.input_source(&m.input))
+            .flatten();
         match m.role.as_str() {
             ROLE_USER if m.memory.is_some() || m.text.starts_with(MEMORY_HEADER) => {
                 turn.items.push(Item::Memory {
@@ -743,7 +794,7 @@ impl Transcript {
                 input: m.input,
                 attachments: m.attachments,
             }),
-            ROLE_TOOL => attach_result(turn, time, m),
+            ROLE_TOOL => source_item = attach_result(turn, time, m),
             ROLE_ASSISTANT => {
                 let first =
                     (!m.text.is_empty() || !m.tool_calls.is_empty()).then_some(turn.items.len());
@@ -785,6 +836,17 @@ impl Transcript {
                 }
             }
             _ => {}
+        }
+        if let Some(item) = source_item {
+            // the fold accepts only consecutive sequences, so this dense index
+            // is bounded by the number of events, never by an untrusted cursor.
+            if let Ok(seq) = usize::try_from(seq) {
+                self.sources.resize(seq + 1, None);
+                self.sources[seq] = Some((entry, item));
+            }
+            if let Some(input_seq) = input_seq.and_then(|seq| usize::try_from(seq).ok()) {
+                self.sources[input_seq] = Some((entry, item));
+            }
         }
     }
 
@@ -983,7 +1045,7 @@ fn open_turn(entries: &mut [Entry]) -> Option<&mut Turn> {
     }
 }
 
-fn attach_result(turn: &mut Turn, time: Time, m: Message) {
+fn attach_result(turn: &mut Turn, time: Time, m: Message) -> Option<usize> {
     let result = ToolResult {
         time,
         text: m.text,
@@ -994,15 +1056,16 @@ fn attach_result(turn: &mut Turn, time: Time, m: Message) {
         run: m.run,
         attachments: (!m.attachments.is_empty()).then(|| Box::new(m.attachments)),
     };
-    for item in turn.items.iter_mut().rev() {
+    for (index, item) in turn.items.iter_mut().enumerate().rev() {
         if let Item::Tool(tool) = item
             && tool.call.id == m.tool_call_id
             && tool.result.is_none()
         {
             tool.result = Some(result);
-            return;
+            return Some(index);
         }
     }
+    None
 }
 
 /// The name of the tool that starts subagents.
@@ -1109,6 +1172,164 @@ mod tests {
         let mut e = json!({"seq": seq, "time": format!("2026-10-18T10:{:02}:{:02}Z", seq / 60, seq % 60), "type": kind});
         e[kind.replace('.', "_")] = payload;
         serde_json::from_value(e).unwrap()
+    }
+
+    #[test]
+    fn diagram_repair_feedback_counts_once_for_compaction() {
+        use sha2::{Digest, Sha256};
+        let target = format!("{:x}", Sha256::digest(b"broken diagram"));
+        let repair = json!({"turn":"t", "target":target, "block":1,
+            "language":"svg", "attempt":1, "status":"requested",
+            "diagnostic":"bad element", "source":"<svg>"});
+        let mut outcome = repair.clone();
+        outcome["status"] = json!("corrected");
+        let log = vec![
+            event(1, "session", json!({"id":"s", "cwd":"/tmp"})),
+            event(2, "turn.start", json!({"id":"t"})),
+            event(
+                3,
+                "message",
+                json!({"role":"assistant", "text":"broken diagram"}),
+            ),
+            event(4, "diagram.repair", repair.clone()),
+            event(
+                5,
+                "message",
+                json!({"role":"assistant", "text":"correct diagram"}),
+            ),
+            event(6, "diagram.repair", outcome),
+            event(7, "compact", json!({"start":3,"summary":"repaired"})),
+        ];
+        let mut state = crate::State::default();
+        for e in &log {
+            state.apply(e).expect("valid repair and compaction");
+        }
+        // duplicate requests, unknown outcomes, and optional malformed payloads
+        // must not shift model-history boundaries.
+        let mut log = log;
+        for payload in [
+            repair,
+            json!({"status":"requested"}),
+            json!({"attempt":"bad"}),
+        ] {
+            log.push(event(log.len() + 1, "diagram.repair", payload));
+        }
+        let borrowed = Transcript::from_events(&log);
+        let mut owned = Transcript::default();
+        for e in log {
+            owned.push_owned(Box::new(e));
+        }
+        assert_eq!(state.messages, 3);
+        assert_eq!(borrowed.state.messages, 3);
+        assert_eq!(owned.state.messages, 3);
+        assert_eq!(borrowed.state.compact.start, 3);
+        assert_eq!(owned.state.compact, borrowed.state.compact);
+        assert_eq!(owned.entries, borrowed.entries);
+        assert!(
+            !borrowed
+                .turns()
+                .flat_map(|t| &t.items)
+                .any(|i| matches!(i, Item::User { .. } | Item::Note(Note::Error(_))))
+        );
+    }
+
+    #[test]
+    fn diagram_repair_notes_are_local_and_never_fixing_after_turn_end() {
+        let mut transcript = Transcript::default();
+        transcript.push(&event(1, "session", json!({"id":"s", "cwd":"/tmp"})));
+        transcript.push(&event(2, "turn.start", json!({"id":"t"})));
+        let payload = json!({"turn":"t", "target":"abc", "block":1,
+            "language":"mermaid", "attempt":1, "status":"requested",
+            "diagnostic":"expected arrow", "source":"graph TD; A - B"});
+        transcript.push(&event(3, "diagram.repair", payload.clone()));
+        let turn = transcript.turns().next().unwrap();
+        let Item::Note(Note::DiagramRepair(repair)) = &turn.items[0] else {
+            panic!("not a note")
+        };
+        assert_eq!(repair.source, "graph TD; A - B");
+        assert_eq!(turn.diagram_repair_status(repair), "requested");
+        transcript.push(&event(
+            4,
+            "turn.end",
+            json!({"id":"t", "status":"interrupted"}),
+        ));
+        let turn = transcript.turns().next().unwrap();
+        let Item::Note(Note::DiagramRepair(repair)) = &turn.items[0] else {
+            panic!()
+        };
+        assert_eq!(turn.diagram_repair_status(repair), "interrupted");
+        // stale callbacks and malformed optional evidence do not create messages.
+        transcript.push(&event(5, "diagram.repair", payload));
+        transcript.push(&event(6, "diagram.repair", json!({"attempt":"bad"})));
+        assert_eq!(transcript.turns().next().unwrap().items.len(), 1);
+    }
+
+    #[test]
+    fn diagram_repair_outcomes_resolve_only_the_matching_request() {
+        let mut transcript = Transcript::default();
+        transcript.push(&event(1, "session", json!({"id":"s", "cwd":"/tmp"})));
+        transcript.push(&event(2, "turn.start", json!({"id":"t"})));
+        for (seq, status) in [(3, "requested"), (4, "corrected")] {
+            transcript.push(&event(
+                seq,
+                "diagram.repair",
+                json!({"turn":"t",
+                "target":"abc", "block":1, "language":"svg", "attempt":1,
+                "status":status, "diagnostic":"bad element"}),
+            ));
+        }
+        let turn = transcript.turns().next().unwrap();
+        assert_eq!(turn.items.len(), 2);
+        let Item::Note(Note::DiagramRepair(repair)) = &turn.items[0] else {
+            panic!()
+        };
+        assert_eq!(turn.diagram_repair_status(repair), "resolved");
+        assert_eq!(transcript.state.messages, 0);
+    }
+
+    #[test]
+    fn diagram_repair_replay_is_append_only_and_forward_compatible() {
+        let mut log = vec![
+            event(1, "session", json!({"id":"s", "cwd":"/tmp"})),
+            event(2, "turn.start", json!({"id":"t"})),
+        ];
+        for (i, status) in ["requested", "corrected", "stopped", "unavailable", "future"]
+            .iter()
+            .enumerate()
+        {
+            log.push(event(
+                i + 3,
+                "diagram.repair",
+                json!({"turn":"t", "target":"abc",
+                "block":1, "attempt":1, "language":"svg", "status":status, "new_field":true}),
+            ));
+        }
+        log.push(event(8, "future.event", json!({"anything":true})));
+        log.push(event(9, "diagram.repair", json!({"status":"requested"})));
+        log.push(event(
+            10,
+            "diagram.repair",
+            json!({"turn":"other", "target":"abc",
+            "block":1, "attempt":1, "language":"svg", "status":"requested"}),
+        ));
+        let borrowed = Transcript::from_events(&log);
+        let mut owned = Transcript::default();
+        for event in log {
+            owned.push_owned(Box::new(event));
+        }
+        assert_eq!(owned.entries, borrowed.entries);
+        let turn = borrowed.turns().next().unwrap();
+        assert_eq!(turn.items.len(), 5);
+        let Item::Note(Note::DiagramRepair(repair)) = &turn.items[0] else {
+            panic!()
+        };
+        let mut unmatched = (**repair).clone();
+        unmatched.attempt = 2;
+        assert_eq!(turn.diagram_repair_status(&unmatched), "requested");
+        unmatched.attempt = 1;
+        unmatched.target = "different".into();
+        assert_eq!(turn.diagram_repair_status(&unmatched), "requested");
+        assert_eq!(borrowed.state.messages, 0);
     }
 
     #[test]

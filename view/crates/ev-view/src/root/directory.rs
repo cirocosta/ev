@@ -79,6 +79,14 @@ impl Root {
                     super::starting::Plan::Plain(submit.create.clone()),
                     cx,
                 );
+                if let Some(context) = &submit.context
+                    && let Some(setup) = root.setups.last()
+                {
+                    setup.view.update(cx, |view, cx| {
+                        view.editor
+                            .update(cx, |editor, cx| editor.set_text(context, cx));
+                    });
+                }
             }),
             cx.subscribe(&page, |root, _, _: &crate::directory_session::Back, cx| {
                 root.back(cx);

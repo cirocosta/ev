@@ -24,6 +24,7 @@ import (
 	"github.com/cirocosta/ev/internal/memory"
 	"github.com/cirocosta/ev/internal/notify"
 	"github.com/cirocosta/ev/internal/project"
+	"github.com/cirocosta/ev/internal/providerconfig"
 	"github.com/cirocosta/ev/internal/routine"
 	"github.com/cirocosta/ev/internal/session"
 	"github.com/cirocosta/ev/internal/tailnet"
@@ -44,12 +45,18 @@ const (
 
 // Config configures a handler.
 type Config struct {
+	// Workers returns host-local SSH discovery; never used for peer routing or memory sync.
+	Workers         func() []Machine
 	MCPDir          string
 	MCPGetenv       func(string) string
 	Sessions        *session.Manager
 	ProjectSettings string
 	// Defaults are the settings of a session that requests none.
-	Defaults event.Settings
+	Defaults         event.Settings
+	ProviderSettings *providerconfig.Store
+	CurrentDefaults  func() (event.Settings, error)
+	CurrentProviders func() ([]Provider, error)
+	CurrentAudits    func() bool
 	// Dir is the working directory of a session that requests none.
 	Dir string
 	// Build identifies the server binary.
@@ -70,8 +77,8 @@ type Config struct {
 	// Labels refreshes AI labels through the background scheduler; nil disables refresh.
 	Labels *routine.Scheduler
 	// Providers are what may run a session's turns, each with the models
-	// a client may pick, its default first. The first provider runs the
-	// sessions that name none.
+	// a client may pick, its default first. Historical empty provider names
+	// mean Codex, independently of catalog order.
 	Providers []Provider
 	// Memory keeps the machine and project facts; nil when memory is off.
 	Memory *memory.Store
@@ -88,12 +95,14 @@ type Config struct {
 
 // Info describes a server.
 type Info struct {
-	Defaults     event.Settings `json:"defaults"`
-	Capabilities []string       `json:"capabilities,omitzero"`
-	API          int            `json:"api"`
-	Build        string         `json:"build"`
-	Name         string         `json:"name,omitzero"`
-	Host         *Host          `json:"host,omitzero"`
+	ServiceProviders []providerconfig.ProviderInfo `json:"service_providers,omitempty"`
+	ServiceDefaults  *providerconfig.Defaults      `json:"service_defaults,omitempty"`
+	Defaults         event.Settings                `json:"defaults"`
+	Capabilities     []string                      `json:"capabilities,omitzero"`
+	API              int                           `json:"api"`
+	Build            string                        `json:"build"`
+	Name             string                        `json:"name,omitzero"`
+	Host             *Host                         `json:"host,omitzero"`
 }
 
 // CreateRequest starts a session.
@@ -132,8 +141,8 @@ type Models struct {
 	// providers.
 	Models  []string `json:"models"`
 	Efforts []string `json:"efforts"`
-	// Providers are what may run a session's turns, the first one for
-	// sessions that name none.
+	// Providers are what may run a session's turns. Historical empty names
+	// mean Codex.
 	Providers []Provider `json:"providers,omitzero"`
 }
 
@@ -149,25 +158,39 @@ type Provider struct {
 // its value. A new provider must be one of m's, unless m lists none, and
 // brings its default model unless model names one.
 func (m Models) Select(s event.Settings, provider, model string) (event.Settings, error) {
-	if provider != "" && !m.runs(s, provider) {
+	if len(m.Providers) == 0 {
+		s.Provider, s.Model = cmp.Or(provider, s.Provider), cmp.Or(model, s.Model)
+		return s, nil
+	}
+	if provider != "" && (!m.runs(s, provider) || s.Model == "") {
 		models, err := m.listed(provider)
 		if err != nil {
 			return s, err
 		}
 		s.Provider = provider
+		s.Model = ""
 		if len(models) > 0 {
 			s.Model = models[0]
 		}
 	}
 	s.Model = cmp.Or(model, s.Model)
+	if provider != "" && s.Model == "" {
+		return s, fmt.Errorf(
+			"provider %q has no default model; specify a model in Settings > Defaults or in the request",
+			provider,
+		)
+	}
 	return s, nil
 }
 
-// runs reports whether provider runs a session with settings s; the
-// first provider runs the sessions that name none.
+// runs keeps the historical empty provider bound to Codex, even after its
+// connection is removed or the catalog is reordered.
 func (m Models) runs(s event.Settings, provider string) bool {
-	return provider == s.Provider ||
-		s.Provider == "" && len(m.Providers) > 0 && provider == m.Providers[0].Name
+	if provider != cmp.Or(s.Provider, "codex") {
+		return false
+	}
+	_, err := m.listed(provider)
+	return err == nil
 }
 
 // listed returns the models of provider, which must be one of m's unless
@@ -192,15 +215,13 @@ func (m Models) listed(provider string) ([]string, error) {
 	)
 }
 
-// Of returns the models of provider, those of the first provider for an
-// empty name, or Models when m lists no providers.
+// Of returns the models of provider (Codex for a historical empty name),
+// or Models when m lists no providers.
 func (m Models) Of(provider string) []string {
 	if len(m.Providers) == 0 {
 		return m.Models
 	}
-	if provider == "" {
-		return m.Providers[0].Models
-	}
+	provider = cmp.Or(provider, "codex")
 	for _, p := range m.Providers {
 		if p.Name == provider {
 			return p.Models
@@ -230,6 +251,7 @@ type ErrorBody struct {
 
 // Error codes.
 const (
+	CodeConflict      = "conflict"
 	CodeInvalid       = "invalid"
 	CodeNotFound      = "not_found"
 	CodeNotController = "not_controller"
@@ -312,6 +334,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/label", h.refreshLabel)
 	mux.HandleFunc("POST /v1/sessions/{id}/voice", h.voice)
 	mux.HandleFunc("GET /v1/models", h.models)
+	h.providerRoutes(mux)
 	mux.HandleFunc("POST /v1/sessions/{id}/close", h.close)
 	mux.HandleFunc("POST /v1/sessions/{id}/delete", h.delete)
 	mux.HandleFunc("POST /v1/shutdown", h.shutdown)
@@ -380,15 +403,31 @@ type handler struct {
 	listing *listing
 }
 
-func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
+func (h *handler) serverName() string {
 	name := h.config.Name
 	if h.config.learned != nil {
 		if learned := h.config.learned.Load(); learned != nil {
 			name = *learned
 		}
 	}
+	return name
+}
+
+func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
+	defaults, err := h.currentDefaults()
+	if err != nil {
+		providerUnavailable(w)
+		return
+	}
+	snapshot, err := h.providerSnapshot()
+	if err != nil {
+		providerUnavailable(w)
+		return
+	}
+	name := h.serverName()
 	capabilities := []string{
 		"session-archive",
+		"archive-review",
 		"session-delete",
 		"session-fork",
 		"recorded-asides",
@@ -397,21 +436,32 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 		"mcp",
 		"general-sessions",
 	}
+	if h.config.Sessions.SupportsGoals() {
+		capabilities = append(capabilities, "goals")
+	}
 	if h.config.Labels != nil {
 		capabilities = append(capabilities, "label-refresh")
 	}
 	if h.config.ProjectSettings != "" {
 		capabilities = append(capabilities, "projects", "project-management")
 	}
+	if h.config.ProviderSettings != nil {
+		capabilities = append(capabilities, "provider-settings")
+	}
+	var serviceDefaults *providerconfig.Defaults
+	if h.config.ProviderSettings != nil {
+		serviceDefaults = &snapshot.Effective
+	}
 	reply(
 		w,
 		Info{
+			ServiceProviders: snapshot.Providers, ServiceDefaults: serviceDefaults,
 			API:          API,
 			Build:        h.config.Build,
 			Name:         name,
 			Host:         h.host(),
 			Capabilities: capabilities,
-			Defaults:     h.config.Defaults,
+			Defaults:     defaults,
 		},
 	)
 }
@@ -443,11 +493,11 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &request) {
 		return
 	}
-	settings, err := h.catalog().Select(h.config.Defaults, request.Provider, request.Model)
-	if err != nil {
-		fail(w, http.StatusBadRequest, CodeInvalid, err)
+	settings, ok := h.selectSettings(w, request.Provider, request.Model)
+	if !ok {
 		return
 	}
+
 	settings.Effort = cmp.Or(request.Effort, settings.Effort)
 	settings.Permissions = cmp.Or(request.Permissions, settings.Permissions)
 	if !event.ValidPermissions(settings.Permissions) {
@@ -534,12 +584,15 @@ func (h *handler) listAll(now time.Time) ([]session.Info, time.Time, error) {
 	return infos, earliest(due, h.audits(infos, now)), nil
 }
 
-// labels fills each session's label from the label routine's results.
+// labels supplies legacy labels only until the root log owns an observation.
 func (h *handler) labels(infos []session.Info) {
 	if h.config.Results == nil {
 		return
 	}
 	for i := range infos {
+		if infos[i].Label != nil {
+			continue
+		}
 		result, err := h.config.Results.Get(routine.LabelName, infos[i].ID)
 		if err != nil || result == nil || len(result.Data) == 0 {
 			continue
@@ -631,14 +684,17 @@ func (h *handler) configure(w http.ResponseWriter, r *http.Request) {
 	}
 	if change.Provider != "" {
 		// a provider change comes with a model of that provider.
-		models, err := h.catalog().listed(change.Provider)
+		catalog, err := h.currentCatalog()
+		if err != nil {
+			providerUnavailable(w)
+			return
+		}
+		settings, err := catalog.Select(event.Settings{}, change.Provider, change.Model)
 		if err != nil {
 			fail(w, http.StatusBadRequest, CodeInvalid, err)
 			return
 		}
-		if change.Model == "" && len(models) > 0 {
-			change.Model = models[0]
-		}
+		change.Model = settings.Model
 	}
 	done(w, s.Configure(client, change))
 }
@@ -674,7 +730,12 @@ func (h *handler) goal(w http.ResponseWriter, r *http.Request) {
 
 // models lists the models a client may pick, and the reasoning efforts.
 func (h *handler) models(w http.ResponseWriter, _ *http.Request) {
-	reply(w, h.catalog())
+	catalog, err := h.currentCatalog()
+	if err != nil {
+		providerUnavailable(w)
+		return
+	}
+	reply(w, catalog)
 }
 
 // catalog lists what a session may switch to.
@@ -708,8 +769,9 @@ func (h *handler) claim(w http.ResponseWriter, r *http.Request) {
 
 // CloseRequest selects archive workspace cleanup. An empty body uses safe cleanup.
 type CloseRequest struct {
-	KeepWorkspace bool `json:"keep_workspace"`
-	Force         bool `json:"force"`
+	Review        *event.ArchiveReview `json:"review,omitempty"`
+	KeepWorkspace bool                 `json:"keep_workspace"`
+	Force         bool                 `json:"force"`
 }
 
 func (h *handler) close(w http.ResponseWriter, r *http.Request) {
@@ -724,18 +786,40 @@ func (h *handler) close(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, CodeInvalid, err)
 		return
 	}
-	err := h.config.Sessions.Archive(
+	if request.Review != nil && request.KeepWorkspace {
+		fail(
+			w,
+			http.StatusBadRequest,
+			CodeInvalid,
+			errors.New("reviewed archives cannot keep the workspace"),
+		)
+		return
+	}
+	err := h.archiveRequest(r, client, request)
+	if errors.Is(err, project.ErrWorkspaceDirty) {
+		fail(w, http.StatusConflict, "workspace_dirty", err)
+		return
+	}
+	done(w, err)
+}
+
+func (h *handler) archiveRequest(r *http.Request, client string, request CloseRequest) error {
+	if request.Review != nil {
+		return h.config.Sessions.ArchiveReviewed(
+			r.Context(),
+			r.PathValue("id"),
+			client,
+			request.Review,
+			request.Force,
+		)
+	}
+	return h.config.Sessions.Archive(
 		r.Context(),
 		r.PathValue("id"),
 		client,
 		request.KeepWorkspace,
 		request.Force,
 	)
-	if errors.Is(err, project.ErrWorkspaceDirty) {
-		fail(w, http.StatusConflict, "workspace_dirty", err)
-		return
-	}
-	done(w, err)
 }
 
 func (h *handler) shutdown(w http.ResponseWriter, _ *http.Request) {

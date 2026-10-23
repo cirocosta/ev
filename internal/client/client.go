@@ -67,6 +67,18 @@ func Socket(path, id string) *Client {
 	return newClient("http://ev", "", id, transport)
 }
 
+// Machine connects to an endpoint returned by trusted local discovery.
+// Unix is deliberately not accepted by Remote's general URL parser.
+func Machine(m server.Machine, id string) (*Client, error) {
+	if m.Unix != "" {
+		if !strings.HasPrefix(m.Name, "ssh:") || !strings.HasPrefix(m.Unix, "/") || m.URL != "" {
+			return nil, errors.New("invalid SSH worker endpoint")
+		}
+		return Socket(m.Unix, id), nil
+	}
+	return Remote(m.URL, "", id)
+}
+
 // Remote returns a client of the server at rawURL that authenticates with
 // token and acts as client id. It never uses a proxy or follows a
 // redirect, so the token goes only to that server.
@@ -346,4 +358,25 @@ func (c *Client) SetPlanning(ctx context.Context, id string, enabled bool) error
 		event.PlanningChange{Enabled: enabled},
 		nil,
 	)
+}
+
+// ArchiveReviewed approves a curated record and safely removes its workspace.
+func (c *Client) ArchiveReviewed(
+	ctx context.Context,
+	id string,
+	review *event.ArchiveReview,
+	force bool,
+) error {
+	info, err := c.Info(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(info.Capabilities, "archive-review") {
+		return errors.New("executing server lacks archive review; upgrade ev on that machine")
+	}
+	request := server.CloseRequest{Review: review, Force: force}
+	if review == nil {
+		return errors.New("archive review is required")
+	}
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/close", request, nil)
 }

@@ -111,6 +111,30 @@ pub struct Composer<'a> {
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App)>;
 
 impl Composer<'_> {
+    fn hint(&self, cx: &gpui::App) -> SharedString {
+        match &self.chips {
+            Chips::Commands { items, at } => items
+                .get(*at)
+                .map_or_else(
+                    || crate::shortcuts::hints::clear(cx),
+                    |s| {
+                        if s.pick == crate::commands::Pick::Unavailable {
+                            "Unavailable".into()
+                        } else {
+                            s.detail.clone()
+                        }
+                    },
+                )
+                .into(),
+            _ => crate::shortcuts::hints::composer(
+                self.empty,
+                self.voice.is_some(),
+                self.dictating,
+                cx,
+            ),
+        }
+    }
+
     pub fn render(self, send: OnClick, cx: &gpui::App) -> AnyElement {
         let column = div()
             .debug_selector(|| "session-composer".into())
@@ -133,22 +157,18 @@ impl Composer<'_> {
             .waiting
             .iter()
             .map(|w| waiting_row(w, &self.control, self.choice.view));
-        let hint = match self.chips {
+        let unavailable = match &self.chips {
             Chips::Commands { items, at } => items
-                .get(at)
-                .map_or_else(|| crate::shortcuts::hints::clear(cx), |s| s.detail.clone())
-                .into(),
-            _ => crate::shortcuts::hints::composer(
-                self.empty,
-                self.voice.is_some(),
-                self.dictating,
-                cx,
-            ),
+                .get(*at)
+                .filter(|s| s.pick == crate::commands::Pick::Unavailable),
+            _ => None,
         };
+        let hint = self.hint(cx);
         let footer = footer(&self.control, self.empty, send, pickers(&self.choice), hint);
         let chips = chips(&self.chips, self.choice.view, cx);
         let field = field(self.editor);
-        let mut column = column.children(waiting);
+        let column = column.children(waiting);
+        let mut column = column.children(unavailable.map(unavailable_hint));
         if let Some(plan) = self.planning {
             let view = self.choice.view.clone();
             column = column.child(
@@ -198,6 +218,18 @@ impl Composer<'_> {
                 .child(footer),
         )
     }
+}
+
+/// Unavailable commands explain their prerequisite without pushing the send button offscreen.
+fn unavailable_hint(suggestion: &Suggestion) -> gpui::Div {
+    div()
+        .debug_selector(|| "command-unavailable".into())
+        .px_2()
+        .pb_1()
+        .text_xs()
+        .text_color(theme::muted())
+        .whitespace_normal()
+        .child(suggestion.detail.clone())
 }
 
 /// The most chips a row draws; the rest would sit past its edge.
@@ -256,7 +288,9 @@ fn chips(chips: &Chips, view: &Entity<SessionView>, cx: &gpui::App) -> Option<gp
                 let view = view.clone();
                 chip(ElementId::Name(format!("chip-{ix}").into()), ix == at)
                     .flex_none()
-                    .text_color(if ix == at {
+                    .text_color(if s.pick == crate::commands::Pick::Unavailable {
+                        theme::faint()
+                    } else if ix == at {
                         theme::text()
                     } else {
                         theme::muted()
