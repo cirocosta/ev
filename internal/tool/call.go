@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/cirocosta/ev/internal/browser"
+	"github.com/cirocosta/ev/internal/computer"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 )
@@ -20,6 +21,8 @@ const (
 // SessionFacts, and Project on its turn's context; the agent loop adds ID
 // and Approve for each call.
 type Call struct {
+	// Computer owns transient native window handles for the session.
+	Computer *computer.Computer
 	// Browser is the session-owned, initially inactive browser.
 	Browser *browser.Browser
 	// PutBlob stores image bytes in the session blob store; nil when unavailable.
