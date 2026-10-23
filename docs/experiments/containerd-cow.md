@@ -9,9 +9,11 @@ The initial checks cover independent Git administration, dirty resume after
 remount, base/sibling isolation, lease transfer under synchronous GC, parent
 retention, explicit snapshot deletion and disposable container roots. The
 measurement lane compares repeated private directory provisioning with active
-snapshot children of one materialized base. Fault injection, daemon restart,
-concurrent creators/collectors and the supported execution boundary remain
-separate acceptance work in the [implementation plan](../sandbox-plan.md).
+snapshot children of one materialized base. The recovery extension adds bounded
+process-exit windows, a separately owned daemon restart and parallel creation
+under containerd GC. The supported execution boundary remains separate
+acceptance work in the
+[implementation plan](../sandbox-plan.md).
 
 ## Initial result
 
@@ -54,11 +56,87 @@ install served a local client and a client in the dedicated VM using private
 inventory contained no experiment namespaces. These checks do not cover the
 remaining production or crash-recovery milestones.
 
+## Recovery and workload extension
+
+The extension covers eleven actual subprocess exits after prepare, mount,
+populate, sync, unmount, commit, retention attachment, temporary-lease release,
+ready-data writes, deletion and final retention release. The parent owns the
+namespace, provisioning lease and mountpoint before launching each subprocess.
+Exit bypasses subprocess cleanup. A fresh client inventories the snapshots;
+active storage is remounted and committed storage is read through a protected
+view. Retained bytes survive without calling the materializer. Missing ready
+storage returns `NotFound`; this is a backend observation, not proof that ev's
+future reconciler refuses to recreate lost storage.
+
+A separate test starts containerd with its own root, state and Unix socket,
+syncs a dirty active snapshot, stops that daemon, starts it again and remounts
+the same allocation. It never restarts the worker's shared service. This proves
+storage recovery across graceful daemon restart without a live task. It does
+not prove task survival or power-loss durability.
+
+The parallel lane runs five batches of four operations for directory creation,
+COW creation and COW remount/read. Its repository contains one small tracked
+file; the sequential lane remains the high-entry-count comparison. All twenty
+COW children remain retained while an independent goroutine repeatedly drops
+experiment-owned temporary leases with synchronous GC. The lane observes all
+twenty children unmounted, then mounted, then logically removed. Snapshotter
+usage and filesystem availability are separate observations. Removing snapshot
+metadata does not establish that blocks have already been reclaimed.
+
+A separate 32-MiB lower file exercises one-byte copy-up, mmap read/write with
+`msync`, dirty remount and sibling isolation. The file-watch check requires the
+`IN_MOVED_TO` event for an atomic save's destination. These are filesystem API
+checks, not a claim about every editor or build system. The observed copy-up
+allocates a full upper file for a one-byte modification.
+
+The full live extension and its race run passed. Independent review found and
+fixed committed-snapshot inspection, batch-timing overhead, rename-event
+coverage, cleanup retention and daemon reconnect/shutdown issues. Failed mount,
+backend inventory or deletion cleanup retains leases and the owned daemon
+root. The daemon shutdown path has bounded graceful and forced waits.
+
+The four-way small-repository lane observed the following operation times:
+
+| Phase | Samples | Median ms | Observed p95 ms |
+| --- | --- | --- | --- |
+| Directory creation | 20 | 52.90 | 73.13 |
+| COW creation | 20 | 47.00 | 76.38 |
+| COW remount/read | 20 | 3.80 | 8.37 |
+| Logical child removal | 20 | 2.69 | 9.46 |
+
+Five batches are too few for a batch-latency p95. The collector completed 29
+synchronous GC cycles. The twenty children accounted for 1,802,240 bytes and
+380 inodes in snapshotter upper-layer usage both before and during mounting.
+The 32-MiB file's one-byte change increased upper usage from 4,096 bytes to
+33,558,528 bytes; the one sync/write observation took 35.48 ms. These numbers
+support measuring copy-up amplification explicitly, not a per-volume quota or
+exclusive-space guarantee.
+
+Evidence: [raw extension output](containerd-cow/2026-10-22-recovery/raw.log),
+[aggregate JSON](containerd-cow/2026-10-22-recovery/summary.json),
+[environment and binary identity](containerd-cow/2026-10-22-recovery/environment.txt),
+[source hashes](containerd-cow/2026-10-22-recovery/source-sha256.txt),
+[live race output](containerd-cow/2026-10-22-recovery/race.log), and
+[space after cleanup](containerd-cow/2026-10-22-recovery/space-after.txt).
+The extension repeated the sequential samples, but a race verification process
+briefly overlapped their initial part. The initial 30-sample table above remains
+the reference sequential comparison. The parallel lane ran after that race
+process exited. Final shared-daemon inventory contained only its pre-existing
+`default` namespace; the separately owned daemon root was removed.
+
+The experiment gate remains open for high-entry-count parallel workloads,
+large real repositories and builds/dependency installs, many active containers,
+active background writers across restart, syscall/I/O failure injection,
+unclean daemon termination and physical-reclamation latency. The subprocess
+cutpoints establish process-failure windows, not storage-device fault handling
+or a production intent/reconciliation protocol. No session binding, event fold,
+execution policy or automatic collection is implemented by these tests.
+
 ## Run
 
-Use a disposable Linux VM with root access, containerd 2.3.4, runc 1.5.1, Git,
-util-linux, cgroup v2 and OverlayFS. Both the fixture directory and the daemon's
-snapshotter root must reside on ext4. The test reads the actual snapshotter root
+Use a disposable Linux VM with root access, containerd 2.3.4 on `PATH`, runc
+1.5.1, Git, util-linux, cgroup v2 and OverlayFS. Both the fixture directory and
+the daemon's snapshotter root must reside on ext4. The test reads the actual snapshotter root
 from containerd's introspection service and verifies its filesystem. Run the
 test binary beside the daemon in the same filesystem namespace. A remote
 containerd endpoint is unsupported. The task test pulls a digest-pinned public

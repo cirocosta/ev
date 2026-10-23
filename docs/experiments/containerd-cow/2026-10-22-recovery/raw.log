@@ -1,0 +1,394 @@
+=== RUN   TestCOWOwnedDaemonRestart
+COW_FILESYSTEM {"available_bytes":31453675520,"available_inodes":4045044,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work/ev-cow-daemon-4021582440/root/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453675520,"available_inodes":4045044,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+    cow_daemon_linux_test.go:65: owned containerd restart retained active snapshot and dirty data
+--- PASS: TestCOWOwnedDaemonRestart (0.10s)
+=== RUN   TestCOWPrivateGitAndDirtyResume
+COW_FILESYSTEM {"available_bytes":31453814784,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453814784,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+--- PASS: TestCOWPrivateGitAndDirtyResume (0.16s)
+=== RUN   TestCOWLeaseHandoffAndDeletion
+COW_FILESYSTEM {"available_bytes":31453814784,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453814784,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+--- PASS: TestCOWLeaseHandoffAndDeletion (0.06s)
+=== RUN   TestCOWMeasurements
+=== RUN   TestCOWMeasurements/100
+COW_FILESYSTEM {"available_bytes":31453814784,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453814784,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+COW_SAMPLE {"phase":"100/source_acquisition","sample":0,"elapsed_ns":38106449}
+COW_SAMPLE {"phase":"100/base_prepare_sync_commit","sample":0,"elapsed_ns":75180924}
+COW_SAMPLE {"phase":"100/directory_create","sample":0,"elapsed_ns":74136743}
+COW_SAMPLE {"phase":"100/cow_create","sample":0,"elapsed_ns":24246861}
+COW_SAMPLE {"phase":"100/cow_resume","sample":0,"elapsed_ns":2498828}
+COW_SAMPLE {"phase":"100/directory_create","sample":1,"elapsed_ns":64905855}
+COW_SAMPLE {"phase":"100/cow_create","sample":1,"elapsed_ns":25991685}
+COW_SAMPLE {"phase":"100/cow_resume","sample":1,"elapsed_ns":3247777}
+COW_SAMPLE {"phase":"100/directory_create","sample":2,"elapsed_ns":71153365}
+COW_SAMPLE {"phase":"100/cow_create","sample":2,"elapsed_ns":19607824}
+COW_SAMPLE {"phase":"100/cow_resume","sample":2,"elapsed_ns":3013736}
+COW_SAMPLE {"phase":"100/directory_create","sample":3,"elapsed_ns":67211067}
+COW_SAMPLE {"phase":"100/cow_create","sample":3,"elapsed_ns":22001718}
+COW_SAMPLE {"phase":"100/cow_resume","sample":3,"elapsed_ns":2717427}
+COW_SAMPLE {"phase":"100/directory_create","sample":4,"elapsed_ns":70405848}
+COW_SAMPLE {"phase":"100/cow_create","sample":4,"elapsed_ns":24226291}
+COW_SAMPLE {"phase":"100/cow_resume","sample":4,"elapsed_ns":2468107}
+COW_SAMPLE {"phase":"100/directory_create","sample":5,"elapsed_ns":74291923}
+COW_SAMPLE {"phase":"100/cow_create","sample":5,"elapsed_ns":23593718}
+COW_SAMPLE {"phase":"100/cow_resume","sample":5,"elapsed_ns":2872265}
+COW_SAMPLE {"phase":"100/directory_create","sample":6,"elapsed_ns":66039483}
+COW_SAMPLE {"phase":"100/cow_create","sample":6,"elapsed_ns":21426006}
+COW_SAMPLE {"phase":"100/cow_resume","sample":6,"elapsed_ns":2878145}
+COW_SAMPLE {"phase":"100/directory_create","sample":7,"elapsed_ns":68603180}
+COW_SAMPLE {"phase":"100/cow_create","sample":7,"elapsed_ns":22269687}
+COW_SAMPLE {"phase":"100/cow_resume","sample":7,"elapsed_ns":2503541}
+COW_SAMPLE {"phase":"100/directory_create","sample":8,"elapsed_ns":65600142}
+COW_SAMPLE {"phase":"100/cow_create","sample":8,"elapsed_ns":24480934}
+COW_SAMPLE {"phase":"100/cow_resume","sample":8,"elapsed_ns":3562433}
+COW_SAMPLE {"phase":"100/directory_create","sample":9,"elapsed_ns":63030198}
+COW_SAMPLE {"phase":"100/cow_create","sample":9,"elapsed_ns":20973664}
+COW_SAMPLE {"phase":"100/cow_resume","sample":9,"elapsed_ns":2803512}
+COW_SAMPLE {"phase":"100/directory_create","sample":10,"elapsed_ns":67363066}
+COW_SAMPLE {"phase":"100/cow_create","sample":10,"elapsed_ns":27197782}
+COW_SAMPLE {"phase":"100/cow_resume","sample":10,"elapsed_ns":2673130}
+COW_SAMPLE {"phase":"100/directory_create","sample":11,"elapsed_ns":64125056}
+COW_SAMPLE {"phase":"100/cow_create","sample":11,"elapsed_ns":25027938}
+COW_SAMPLE {"phase":"100/cow_resume","sample":11,"elapsed_ns":2691598}
+COW_SAMPLE {"phase":"100/directory_create","sample":12,"elapsed_ns":69615545}
+COW_SAMPLE {"phase":"100/cow_create","sample":12,"elapsed_ns":20456971}
+COW_SAMPLE {"phase":"100/cow_resume","sample":12,"elapsed_ns":2560637}
+COW_SAMPLE {"phase":"100/directory_create","sample":13,"elapsed_ns":64010871}
+COW_SAMPLE {"phase":"100/cow_create","sample":13,"elapsed_ns":21576589}
+COW_SAMPLE {"phase":"100/cow_resume","sample":13,"elapsed_ns":3633682}
+COW_SAMPLE {"phase":"100/directory_create","sample":14,"elapsed_ns":68306500}
+COW_SAMPLE {"phase":"100/cow_create","sample":14,"elapsed_ns":21759138}
+COW_SAMPLE {"phase":"100/cow_resume","sample":14,"elapsed_ns":2410796}
+COW_SAMPLE {"phase":"100/directory_create","sample":15,"elapsed_ns":63284557}
+COW_SAMPLE {"phase":"100/cow_create","sample":15,"elapsed_ns":27467678}
+COW_SAMPLE {"phase":"100/cow_resume","sample":15,"elapsed_ns":3774611}
+COW_SAMPLE {"phase":"100/directory_create","sample":16,"elapsed_ns":70674310}
+COW_SAMPLE {"phase":"100/cow_create","sample":16,"elapsed_ns":21951615}
+COW_SAMPLE {"phase":"100/cow_resume","sample":16,"elapsed_ns":2668389}
+COW_SAMPLE {"phase":"100/directory_create","sample":17,"elapsed_ns":68557971}
+COW_SAMPLE {"phase":"100/cow_create","sample":17,"elapsed_ns":23177769}
+COW_SAMPLE {"phase":"100/cow_resume","sample":17,"elapsed_ns":2703453}
+COW_SAMPLE {"phase":"100/directory_create","sample":18,"elapsed_ns":63090186}
+COW_SAMPLE {"phase":"100/cow_create","sample":18,"elapsed_ns":20914965}
+COW_SAMPLE {"phase":"100/cow_resume","sample":18,"elapsed_ns":3045947}
+COW_SAMPLE {"phase":"100/directory_create","sample":19,"elapsed_ns":65457671}
+COW_SAMPLE {"phase":"100/cow_create","sample":19,"elapsed_ns":21713940}
+COW_SAMPLE {"phase":"100/cow_resume","sample":19,"elapsed_ns":4039286}
+COW_SAMPLE {"phase":"100/directory_create","sample":20,"elapsed_ns":64631719}
+COW_SAMPLE {"phase":"100/cow_create","sample":20,"elapsed_ns":20705696}
+COW_SAMPLE {"phase":"100/cow_resume","sample":20,"elapsed_ns":2497553}
+COW_SAMPLE {"phase":"100/directory_create","sample":21,"elapsed_ns":74329781}
+COW_SAMPLE {"phase":"100/cow_create","sample":21,"elapsed_ns":20714747}
+COW_SAMPLE {"phase":"100/cow_resume","sample":21,"elapsed_ns":2353457}
+COW_SAMPLE {"phase":"100/directory_create","sample":22,"elapsed_ns":57239156}
+COW_SAMPLE {"phase":"100/cow_create","sample":22,"elapsed_ns":20437347}
+COW_SAMPLE {"phase":"100/cow_resume","sample":22,"elapsed_ns":2466110}
+COW_SAMPLE {"phase":"100/directory_create","sample":23,"elapsed_ns":69139007}
+COW_SAMPLE {"phase":"100/cow_create","sample":23,"elapsed_ns":24289911}
+COW_SAMPLE {"phase":"100/cow_resume","sample":23,"elapsed_ns":2782556}
+COW_SAMPLE {"phase":"100/directory_create","sample":24,"elapsed_ns":63162597}
+COW_SAMPLE {"phase":"100/cow_create","sample":24,"elapsed_ns":29590311}
+COW_SAMPLE {"phase":"100/cow_resume","sample":24,"elapsed_ns":3549784}
+COW_SAMPLE {"phase":"100/directory_create","sample":25,"elapsed_ns":67531883}
+COW_SAMPLE {"phase":"100/cow_create","sample":25,"elapsed_ns":23617824}
+COW_SAMPLE {"phase":"100/cow_resume","sample":25,"elapsed_ns":5371590}
+COW_SAMPLE {"phase":"100/directory_create","sample":26,"elapsed_ns":70978668}
+COW_SAMPLE {"phase":"100/cow_create","sample":26,"elapsed_ns":21908138}
+COW_SAMPLE {"phase":"100/cow_resume","sample":26,"elapsed_ns":2553929}
+COW_SAMPLE {"phase":"100/directory_create","sample":27,"elapsed_ns":57999186}
+COW_SAMPLE {"phase":"100/cow_create","sample":27,"elapsed_ns":22323325}
+COW_SAMPLE {"phase":"100/cow_resume","sample":27,"elapsed_ns":2702201}
+COW_SAMPLE {"phase":"100/directory_create","sample":28,"elapsed_ns":73871138}
+COW_SAMPLE {"phase":"100/cow_create","sample":28,"elapsed_ns":22173873}
+COW_SAMPLE {"phase":"100/cow_resume","sample":28,"elapsed_ns":2467965}
+COW_SAMPLE {"phase":"100/directory_create","sample":29,"elapsed_ns":62852980}
+COW_SAMPLE {"phase":"100/cow_create","sample":29,"elapsed_ns":23025835}
+COW_SAMPLE {"phase":"100/cow_resume","sample":29,"elapsed_ns":2844442}
+=== RUN   TestCOWMeasurements/10000
+COW_FILESYSTEM {"available_bytes":31453806592,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453806592,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+COW_SAMPLE {"phase":"10000/source_acquisition","sample":0,"elapsed_ns":249033386}
+COW_SAMPLE {"phase":"10000/base_prepare_sync_commit","sample":0,"elapsed_ns":3767708345}
+COW_SAMPLE {"phase":"10000/directory_create","sample":0,"elapsed_ns":3955633450}
+COW_SAMPLE {"phase":"10000/cow_create","sample":0,"elapsed_ns":124915440}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":0,"elapsed_ns":4661425}
+COW_SAMPLE {"phase":"10000/directory_create","sample":1,"elapsed_ns":3662645324}
+COW_SAMPLE {"phase":"10000/cow_create","sample":1,"elapsed_ns":35444140}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":1,"elapsed_ns":4209121}
+COW_SAMPLE {"phase":"10000/directory_create","sample":2,"elapsed_ns":3742683374}
+COW_SAMPLE {"phase":"10000/cow_create","sample":2,"elapsed_ns":40293248}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":2,"elapsed_ns":3476794}
+COW_SAMPLE {"phase":"10000/directory_create","sample":3,"elapsed_ns":3858209379}
+COW_SAMPLE {"phase":"10000/cow_create","sample":3,"elapsed_ns":26274981}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":3,"elapsed_ns":3465667}
+COW_SAMPLE {"phase":"10000/directory_create","sample":4,"elapsed_ns":3899445015}
+COW_SAMPLE {"phase":"10000/cow_create","sample":4,"elapsed_ns":31470448}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":4,"elapsed_ns":4254357}
+COW_SAMPLE {"phase":"10000/directory_create","sample":5,"elapsed_ns":3780466321}
+COW_SAMPLE {"phase":"10000/cow_create","sample":5,"elapsed_ns":40172153}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":5,"elapsed_ns":3707960}
+COW_SAMPLE {"phase":"10000/directory_create","sample":6,"elapsed_ns":3881293402}
+COW_SAMPLE {"phase":"10000/cow_create","sample":6,"elapsed_ns":28738976}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":6,"elapsed_ns":3652053}
+COW_SAMPLE {"phase":"10000/directory_create","sample":7,"elapsed_ns":3640233324}
+COW_SAMPLE {"phase":"10000/cow_create","sample":7,"elapsed_ns":27527140}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":7,"elapsed_ns":3510856}
+COW_SAMPLE {"phase":"10000/directory_create","sample":8,"elapsed_ns":3806451667}
+COW_SAMPLE {"phase":"10000/cow_create","sample":8,"elapsed_ns":34562395}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":8,"elapsed_ns":4463758}
+COW_SAMPLE {"phase":"10000/directory_create","sample":9,"elapsed_ns":3837320926}
+COW_SAMPLE {"phase":"10000/cow_create","sample":9,"elapsed_ns":32153705}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":9,"elapsed_ns":3324075}
+COW_SAMPLE {"phase":"10000/directory_create","sample":10,"elapsed_ns":4019313772}
+COW_SAMPLE {"phase":"10000/cow_create","sample":10,"elapsed_ns":27828170}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":10,"elapsed_ns":5561312}
+COW_SAMPLE {"phase":"10000/directory_create","sample":11,"elapsed_ns":3776592200}
+COW_SAMPLE {"phase":"10000/cow_create","sample":11,"elapsed_ns":35157874}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":11,"elapsed_ns":3551864}
+COW_SAMPLE {"phase":"10000/directory_create","sample":12,"elapsed_ns":3736469083}
+COW_SAMPLE {"phase":"10000/cow_create","sample":12,"elapsed_ns":28366778}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":12,"elapsed_ns":4896645}
+COW_SAMPLE {"phase":"10000/directory_create","sample":13,"elapsed_ns":3802466742}
+COW_SAMPLE {"phase":"10000/cow_create","sample":13,"elapsed_ns":32623530}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":13,"elapsed_ns":3166389}
+COW_SAMPLE {"phase":"10000/directory_create","sample":14,"elapsed_ns":3688099733}
+COW_SAMPLE {"phase":"10000/cow_create","sample":14,"elapsed_ns":30387428}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":14,"elapsed_ns":4133424}
+COW_SAMPLE {"phase":"10000/directory_create","sample":15,"elapsed_ns":3709777864}
+COW_SAMPLE {"phase":"10000/cow_create","sample":15,"elapsed_ns":27155816}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":15,"elapsed_ns":3237929}
+COW_SAMPLE {"phase":"10000/directory_create","sample":16,"elapsed_ns":3775727753}
+COW_SAMPLE {"phase":"10000/cow_create","sample":16,"elapsed_ns":40118947}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":16,"elapsed_ns":3511668}
+COW_SAMPLE {"phase":"10000/directory_create","sample":17,"elapsed_ns":3803551078}
+COW_SAMPLE {"phase":"10000/cow_create","sample":17,"elapsed_ns":44911353}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":17,"elapsed_ns":6736926}
+COW_SAMPLE {"phase":"10000/directory_create","sample":18,"elapsed_ns":3850298010}
+COW_SAMPLE {"phase":"10000/cow_create","sample":18,"elapsed_ns":28209251}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":18,"elapsed_ns":3455888}
+COW_SAMPLE {"phase":"10000/directory_create","sample":19,"elapsed_ns":3927548621}
+COW_SAMPLE {"phase":"10000/cow_create","sample":19,"elapsed_ns":28546255}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":19,"elapsed_ns":3146333}
+COW_SAMPLE {"phase":"10000/directory_create","sample":20,"elapsed_ns":4023347822}
+COW_SAMPLE {"phase":"10000/cow_create","sample":20,"elapsed_ns":32827646}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":20,"elapsed_ns":3596864}
+COW_SAMPLE {"phase":"10000/directory_create","sample":21,"elapsed_ns":3888897878}
+COW_SAMPLE {"phase":"10000/cow_create","sample":21,"elapsed_ns":27607354}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":21,"elapsed_ns":3307063}
+COW_SAMPLE {"phase":"10000/directory_create","sample":22,"elapsed_ns":3962765553}
+COW_SAMPLE {"phase":"10000/cow_create","sample":22,"elapsed_ns":31354326}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":22,"elapsed_ns":3213838}
+COW_SAMPLE {"phase":"10000/directory_create","sample":23,"elapsed_ns":3761742198}
+COW_SAMPLE {"phase":"10000/cow_create","sample":23,"elapsed_ns":31889738}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":23,"elapsed_ns":7961834}
+COW_SAMPLE {"phase":"10000/directory_create","sample":24,"elapsed_ns":4013068188}
+COW_SAMPLE {"phase":"10000/cow_create","sample":24,"elapsed_ns":36248848}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":24,"elapsed_ns":3118034}
+COW_SAMPLE {"phase":"10000/directory_create","sample":25,"elapsed_ns":4214955390}
+COW_SAMPLE {"phase":"10000/cow_create","sample":25,"elapsed_ns":34575933}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":25,"elapsed_ns":5065950}
+COW_SAMPLE {"phase":"10000/directory_create","sample":26,"elapsed_ns":4342171073}
+COW_SAMPLE {"phase":"10000/cow_create","sample":26,"elapsed_ns":36321707}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":26,"elapsed_ns":5197949}
+COW_SAMPLE {"phase":"10000/directory_create","sample":27,"elapsed_ns":4116295310}
+COW_SAMPLE {"phase":"10000/cow_create","sample":27,"elapsed_ns":30253760}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":27,"elapsed_ns":2578916}
+COW_SAMPLE {"phase":"10000/directory_create","sample":28,"elapsed_ns":3774862396}
+COW_SAMPLE {"phase":"10000/cow_create","sample":28,"elapsed_ns":39672191}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":28,"elapsed_ns":3471060}
+COW_SAMPLE {"phase":"10000/directory_create","sample":29,"elapsed_ns":3897088977}
+COW_SAMPLE {"phase":"10000/cow_create","sample":29,"elapsed_ns":27854566}
+COW_SAMPLE {"phase":"10000/cow_resume","sample":29,"elapsed_ns":3204137}
+--- PASS: TestCOWMeasurements (130.56s)
+    --- PASS: TestCOWMeasurements/100 (3.36s)
+    --- PASS: TestCOWMeasurements/10000 (127.20s)
+=== RUN   TestCOWParallelRetention
+COW_FILESYSTEM {"available_bytes":31453790208,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453790208,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":0,"elapsed_ns":67359480}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":1,"elapsed_ns":67438874}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":2,"elapsed_ns":73131301}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":3,"elapsed_ns":76379725}
+COW_SAMPLE {"phase":"parallel4/directory_create/batch","sample":0,"elapsed_ns":76408980}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":0,"elapsed_ns":71282587}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":1,"elapsed_ns":72529444}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":2,"elapsed_ns":76377154}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":3,"elapsed_ns":77047478}
+COW_SAMPLE {"phase":"parallel4/cow_create/batch","sample":0,"elapsed_ns":77053885}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":0,"elapsed_ns":5032094}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":1,"elapsed_ns":5083419}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":2,"elapsed_ns":5077178}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":3,"elapsed_ns":5116574}
+COW_SAMPLE {"phase":"parallel4/cow_resume/batch","sample":0,"elapsed_ns":5123795}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":4,"elapsed_ns":37873522}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":5,"elapsed_ns":41643261}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":6,"elapsed_ns":48181376}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":7,"elapsed_ns":49481482}
+COW_SAMPLE {"phase":"parallel4/directory_create/batch","sample":1,"elapsed_ns":49504607}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":4,"elapsed_ns":42416161}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":5,"elapsed_ns":42363767}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":6,"elapsed_ns":42420600}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":7,"elapsed_ns":42445871}
+COW_SAMPLE {"phase":"parallel4/cow_create/batch","sample":1,"elapsed_ns":42472835}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":4,"elapsed_ns":2181013}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":5,"elapsed_ns":2205305}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":6,"elapsed_ns":2194446}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":7,"elapsed_ns":2223282}
+COW_SAMPLE {"phase":"parallel4/cow_resume/batch","sample":1,"elapsed_ns":2228264}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":8,"elapsed_ns":43943541}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":9,"elapsed_ns":47795726}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":10,"elapsed_ns":53401631}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":11,"elapsed_ns":56543138}
+COW_SAMPLE {"phase":"parallel4/directory_create/batch","sample":2,"elapsed_ns":56570828}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":8,"elapsed_ns":44101877}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":9,"elapsed_ns":44667827}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":10,"elapsed_ns":44668148}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":11,"elapsed_ns":44685940}
+COW_SAMPLE {"phase":"parallel4/cow_create/batch","sample":2,"elapsed_ns":44704749}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":8,"elapsed_ns":8308724}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":9,"elapsed_ns":8403515}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":10,"elapsed_ns":8368743}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":11,"elapsed_ns":8353286}
+COW_SAMPLE {"phase":"parallel4/cow_resume/batch","sample":2,"elapsed_ns":8424024}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":12,"elapsed_ns":49568015}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":13,"elapsed_ns":52393433}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":14,"elapsed_ns":53674426}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":15,"elapsed_ns":53674002}
+COW_SAMPLE {"phase":"parallel4/directory_create/batch","sample":3,"elapsed_ns":53697243}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":12,"elapsed_ns":46463836}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":13,"elapsed_ns":46994225}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":14,"elapsed_ns":47014599}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":15,"elapsed_ns":47010993}
+COW_SAMPLE {"phase":"parallel4/cow_create/batch","sample":3,"elapsed_ns":47043052}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":12,"elapsed_ns":3797503}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":13,"elapsed_ns":3777165}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":14,"elapsed_ns":3801607}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":15,"elapsed_ns":3815825}
+COW_SAMPLE {"phase":"parallel4/cow_resume/batch","sample":3,"elapsed_ns":3838938}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":16,"elapsed_ns":49554008}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":17,"elapsed_ns":52240080}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":18,"elapsed_ns":53659733}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":19,"elapsed_ns":53616794}
+COW_SAMPLE {"phase":"parallel4/directory_create/batch","sample":4,"elapsed_ns":53672191}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":16,"elapsed_ns":55327710}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":17,"elapsed_ns":56313622}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":18,"elapsed_ns":57005899}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":19,"elapsed_ns":63447998}
+COW_SAMPLE {"phase":"parallel4/cow_create/batch","sample":4,"elapsed_ns":63458127}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":16,"elapsed_ns":2369147}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":17,"elapsed_ns":2396783}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":18,"elapsed_ns":2351844}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":19,"elapsed_ns":2391892}
+COW_SAMPLE {"phase":"parallel4/cow_resume/batch","sample":4,"elapsed_ns":2443327}
+COW_STORAGE {"children":20,"phase":"retained_unmounted","snapshotter_usage_bytes":1802240,"snapshotter_usage_inodes":380}
+COW_FILESYSTEM {"available_bytes":31448625152,"available_inodes":4043793,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31448625152,"available_inodes":4043793,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+COW_STORAGE {"children":20,"phase":"retained_mounted","snapshotter_usage_bytes":1802240,"snapshotter_usage_inodes":380}
+COW_FILESYSTEM {"available_bytes":31448625152,"available_inodes":4043793,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31448625152,"available_inodes":4043793,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":0,"elapsed_ns":1616358}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":1,"elapsed_ns":2764134}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":2,"elapsed_ns":3502645}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":3,"elapsed_ns":2653848}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":4,"elapsed_ns":9460898}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":5,"elapsed_ns":2772434}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":6,"elapsed_ns":2904437}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":7,"elapsed_ns":2734042}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":8,"elapsed_ns":2588805}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":9,"elapsed_ns":5637048}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":10,"elapsed_ns":3163901}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":11,"elapsed_ns":2564534}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":12,"elapsed_ns":18257065}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":13,"elapsed_ns":1928079}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":14,"elapsed_ns":1883874}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":15,"elapsed_ns":2124484}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":16,"elapsed_ns":1967911}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":17,"elapsed_ns":1840438}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":18,"elapsed_ns":1937618}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":19,"elapsed_ns":3269328}
+COW_STORAGE {"children":0,"phase":"children_logically_removed","snapshotter_usage_bytes":0,"snapshotter_usage_inodes":0}
+COW_FILESYSTEM {"available_bytes":31449702400,"available_inodes":4044057,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31449702400,"available_inodes":4044057,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+COW_COLLECTOR {"synchronous_gc_cycles":29}
+--- PASS: TestCOWParallelRetention (0.86s)
+=== RUN   TestCOWCrashActor
+    cow_recovery_linux_test.go:42: subprocess entry point
+--- SKIP: TestCOWCrashActor (0.00s)
+=== RUN   TestCOWInterruptedLifecycle
+=== RUN   TestCOWInterruptedLifecycle/prepare
+COW_FILESYSTEM {"available_bytes":31453773824,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453773824,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+    cow_recovery_linux_test.go:205: reconciled process exit after prepare without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/mount
+COW_FILESYSTEM {"available_bytes":31453773824,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453773824,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+    cow_recovery_linux_test.go:205: reconciled process exit after mount without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/populate
+COW_FILESYSTEM {"available_bytes":31453773824,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453773824,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+    cow_recovery_linux_test.go:205: reconciled process exit after populate without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/sync
+COW_FILESYSTEM {"available_bytes":31453773824,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453773824,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+    cow_recovery_linux_test.go:205: reconciled process exit after sync without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/unmount
+COW_FILESYSTEM {"available_bytes":31453773824,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453773824,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+    cow_recovery_linux_test.go:205: reconciled process exit after unmount without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/commit
+COW_FILESYSTEM {"available_bytes":31453773824,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453773824,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+    cow_recovery_linux_test.go:205: reconciled process exit after commit without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/lease_attach
+COW_FILESYSTEM {"available_bytes":31453773824,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453773824,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+    cow_recovery_linux_test.go:205: reconciled process exit after lease_attach without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/lease_transfer
+COW_FILESYSTEM {"available_bytes":31453769728,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453769728,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+    cow_recovery_linux_test.go:205: reconciled process exit after lease_transfer without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/readiness
+COW_FILESYSTEM {"available_bytes":31453769728,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453769728,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+    cow_recovery_linux_test.go:205: reconciled process exit after readiness without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/deletion
+COW_FILESYSTEM {"available_bytes":31453769728,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453769728,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+    cow_recovery_linux_test.go:205: reconciled process exit after deletion without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/acknowledgement
+COW_FILESYSTEM {"available_bytes":31453769728,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453769728,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+--- PASS: TestCOWInterruptedLifecycle (0.66s)
+    --- PASS: TestCOWInterruptedLifecycle/prepare (0.05s)
+    --- PASS: TestCOWInterruptedLifecycle/mount (0.05s)
+    --- PASS: TestCOWInterruptedLifecycle/populate (0.06s)
+    --- PASS: TestCOWInterruptedLifecycle/sync (0.05s)
+    --- PASS: TestCOWInterruptedLifecycle/unmount (0.05s)
+    --- PASS: TestCOWInterruptedLifecycle/commit (0.06s)
+    --- PASS: TestCOWInterruptedLifecycle/lease_attach (0.08s)
+    --- PASS: TestCOWInterruptedLifecycle/lease_transfer (0.06s)
+    --- PASS: TestCOWInterruptedLifecycle/readiness (0.08s)
+    --- PASS: TestCOWInterruptedLifecycle/deletion (0.07s)
+    --- PASS: TestCOWInterruptedLifecycle/acknowledgement (0.07s)
+=== RUN   TestCOWMissingReadyStorage
+COW_FILESYSTEM {"available_bytes":31453769728,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453769728,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+COW_RECOVERY missing_ready=unavailable replacement=false
+--- PASS: TestCOWMissingReadyStorage (0.03s)
+=== RUN   TestCOWRuntimeRootLifetime
+COW_FILESYSTEM {"available_bytes":31453769728,"available_inodes":4045069,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453769728,"available_inodes":4045069,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+COW_SAMPLE {"phase":"image_acquire_unpack","sample":0,"elapsed_ns":402970606}
+COW_SAMPLE {"phase":"runtime_first_write_retire","sample":0,"elapsed_ns":75163275}
+COW_SAMPLE {"phase":"runtime_recreate_retire","sample":0,"elapsed_ns":57164452}
+--- PASS: TestCOWRuntimeRootLifetime (0.57s)
+=== RUN   TestCOWLargeCopyUpAndFileAPIs
+COW_FILESYSTEM {"available_bytes":31453761536,"available_inodes":4045068,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453761536,"available_inodes":4045068,"filesystem":"ext4","path":"/root/cow-evidence-396-recovery-final/work"}
+COW_SAMPLE {"phase":"large32m/one_byte_copy_up_sync","sample":0,"elapsed_ns":35483433}
+COW_COPYUP {"logical_file_bytes":33554432,"modified_bytes":1,"upper_after_bytes":33558528,"upper_after_inodes":2,"upper_before_bytes":4096,"upper_before_inodes":1}
+--- PASS: TestCOWLargeCopyUpAndFileAPIs (0.11s)
+PASS

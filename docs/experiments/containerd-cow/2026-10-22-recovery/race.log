@@ -1,0 +1,197 @@
+=== RUN   TestCOWOwnedDaemonRestart
+COW_FILESYSTEM {"available_bytes":31453732864,"available_inodes":4045050,"filesystem":"ext4","path":"/root/ev-cow-daemon-1422598308/root/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453732864,"available_inodes":4045050,"filesystem":"ext4","path":"/root"}
+    cow_daemon_linux_test.go:65: owned containerd restart retained active snapshot and dirty data
+--- PASS: TestCOWOwnedDaemonRestart (0.11s)
+=== RUN   TestCOWPrivateGitAndDirtyResume
+COW_FILESYSTEM {"available_bytes":31453872128,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453872128,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+--- PASS: TestCOWPrivateGitAndDirtyResume (0.21s)
+=== RUN   TestCOWLeaseHandoffAndDeletion
+COW_FILESYSTEM {"available_bytes":31453872128,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453872128,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+--- PASS: TestCOWLeaseHandoffAndDeletion (0.07s)
+=== RUN   TestCOWParallelRetention
+COW_FILESYSTEM {"available_bytes":31453872128,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453872128,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":0,"elapsed_ns":61057761}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":1,"elapsed_ns":62550394}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":2,"elapsed_ns":81652949}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":3,"elapsed_ns":102068645}
+COW_SAMPLE {"phase":"parallel4/directory_create/batch","sample":0,"elapsed_ns":102262331}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":0,"elapsed_ns":46740405}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":1,"elapsed_ns":46724517}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":2,"elapsed_ns":46769969}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":3,"elapsed_ns":46790517}
+COW_SAMPLE {"phase":"parallel4/cow_create/batch","sample":0,"elapsed_ns":46817479}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":0,"elapsed_ns":4993011}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":1,"elapsed_ns":5024399}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":2,"elapsed_ns":5022394}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":3,"elapsed_ns":6606582}
+COW_SAMPLE {"phase":"parallel4/cow_resume/batch","sample":0,"elapsed_ns":6623415}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":4,"elapsed_ns":54029302}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":5,"elapsed_ns":92262623}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":6,"elapsed_ns":95088107}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":7,"elapsed_ns":96454932}
+COW_SAMPLE {"phase":"parallel4/directory_create/batch","sample":1,"elapsed_ns":96467859}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":4,"elapsed_ns":44540232}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":5,"elapsed_ns":45213331}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":6,"elapsed_ns":45322710}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":7,"elapsed_ns":45285230}
+COW_SAMPLE {"phase":"parallel4/cow_create/batch","sample":1,"elapsed_ns":45340142}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":4,"elapsed_ns":3298539}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":5,"elapsed_ns":3316528}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":6,"elapsed_ns":3305637}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":7,"elapsed_ns":3358733}
+COW_SAMPLE {"phase":"parallel4/cow_resume/batch","sample":1,"elapsed_ns":3392225}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":8,"elapsed_ns":44163375}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":9,"elapsed_ns":50409639}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":10,"elapsed_ns":55567666}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":11,"elapsed_ns":65700550}
+COW_SAMPLE {"phase":"parallel4/directory_create/batch","sample":2,"elapsed_ns":65842717}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":8,"elapsed_ns":54686317}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":9,"elapsed_ns":54672544}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":10,"elapsed_ns":54648558}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":11,"elapsed_ns":54718694}
+COW_SAMPLE {"phase":"parallel4/cow_create/batch","sample":2,"elapsed_ns":54730762}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":8,"elapsed_ns":3056607}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":9,"elapsed_ns":4358146}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":10,"elapsed_ns":4285138}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":11,"elapsed_ns":4375670}
+COW_SAMPLE {"phase":"parallel4/cow_resume/batch","sample":2,"elapsed_ns":4396615}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":12,"elapsed_ns":44114301}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":13,"elapsed_ns":57446752}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":14,"elapsed_ns":61775951}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":15,"elapsed_ns":65557711}
+COW_SAMPLE {"phase":"parallel4/directory_create/batch","sample":3,"elapsed_ns":65575457}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":12,"elapsed_ns":46509051}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":13,"elapsed_ns":47025741}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":14,"elapsed_ns":47031713}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":15,"elapsed_ns":47086594}
+COW_SAMPLE {"phase":"parallel4/cow_create/batch","sample":3,"elapsed_ns":47102307}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":12,"elapsed_ns":3168022}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":13,"elapsed_ns":3258870}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":14,"elapsed_ns":3304746}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":15,"elapsed_ns":3770752}
+COW_SAMPLE {"phase":"parallel4/cow_resume/batch","sample":3,"elapsed_ns":3814798}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":16,"elapsed_ns":46478598}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":17,"elapsed_ns":49000959}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":18,"elapsed_ns":53576213}
+COW_SAMPLE {"phase":"parallel4/directory_create","sample":19,"elapsed_ns":62658088}
+COW_SAMPLE {"phase":"parallel4/directory_create/batch","sample":4,"elapsed_ns":62704398}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":16,"elapsed_ns":43713901}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":17,"elapsed_ns":44813330}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":18,"elapsed_ns":44867653}
+COW_SAMPLE {"phase":"parallel4/cow_create","sample":19,"elapsed_ns":44860932}
+COW_SAMPLE {"phase":"parallel4/cow_create/batch","sample":4,"elapsed_ns":44880789}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":16,"elapsed_ns":3853131}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":17,"elapsed_ns":3770921}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":18,"elapsed_ns":3897652}
+COW_SAMPLE {"phase":"parallel4/cow_resume","sample":19,"elapsed_ns":3890915}
+COW_SAMPLE {"phase":"parallel4/cow_resume/batch","sample":4,"elapsed_ns":3921209}
+COW_STORAGE {"children":20,"phase":"retained_unmounted","snapshotter_usage_bytes":1802240,"snapshotter_usage_inodes":380}
+COW_FILESYSTEM {"available_bytes":31448715264,"available_inodes":4043799,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31448715264,"available_inodes":4043799,"filesystem":"ext4","path":"/root"}
+COW_STORAGE {"children":20,"phase":"retained_mounted","snapshotter_usage_bytes":1802240,"snapshotter_usage_inodes":380}
+COW_FILESYSTEM {"available_bytes":31448715264,"available_inodes":4043799,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31448715264,"available_inodes":4043799,"filesystem":"ext4","path":"/root"}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":0,"elapsed_ns":2438783}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":1,"elapsed_ns":3005620}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":2,"elapsed_ns":2931097}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":3,"elapsed_ns":2428337}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":4,"elapsed_ns":8359078}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":5,"elapsed_ns":2263062}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":6,"elapsed_ns":2447137}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":7,"elapsed_ns":2139567}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":8,"elapsed_ns":2167447}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":9,"elapsed_ns":2460506}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":10,"elapsed_ns":3067934}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":11,"elapsed_ns":2467476}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":12,"elapsed_ns":3337360}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":13,"elapsed_ns":17198470}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":14,"elapsed_ns":2255476}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":15,"elapsed_ns":2286007}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":16,"elapsed_ns":2061189}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":17,"elapsed_ns":2077942}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":18,"elapsed_ns":2276525}
+COW_SAMPLE {"phase":"cleanup/logical_snapshot_remove","sample":19,"elapsed_ns":3297194}
+COW_STORAGE {"children":0,"phase":"children_logically_removed","snapshotter_usage_bytes":0,"snapshotter_usage_inodes":0}
+COW_FILESYSTEM {"available_bytes":31449882624,"available_inodes":4044085,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31449882624,"available_inodes":4044085,"filesystem":"ext4","path":"/root"}
+COW_COLLECTOR {"synchronous_gc_cycles":33}
+--- PASS: TestCOWParallelRetention (0.92s)
+=== RUN   TestCOWInterruptedLifecycle
+=== RUN   TestCOWInterruptedLifecycle/prepare
+COW_FILESYSTEM {"available_bytes":31453863936,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453863936,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+    cow_recovery_linux_test.go:205: reconciled process exit after prepare without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/mount
+COW_FILESYSTEM {"available_bytes":31453863936,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453863936,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+    cow_recovery_linux_test.go:205: reconciled process exit after mount without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/populate
+COW_FILESYSTEM {"available_bytes":31453863936,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453863936,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+    cow_recovery_linux_test.go:205: reconciled process exit after populate without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/sync
+COW_FILESYSTEM {"available_bytes":31453863936,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453863936,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+    cow_recovery_linux_test.go:205: reconciled process exit after sync without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/unmount
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+    cow_recovery_linux_test.go:205: reconciled process exit after unmount without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/commit
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+    cow_recovery_linux_test.go:205: reconciled process exit after commit without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/lease_attach
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+    cow_recovery_linux_test.go:205: reconciled process exit after lease_attach without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/lease_transfer
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+    cow_recovery_linux_test.go:205: reconciled process exit after lease_transfer without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/readiness
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+    cow_recovery_linux_test.go:205: reconciled process exit after readiness without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/deletion
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+    cow_recovery_linux_test.go:205: reconciled process exit after deletion without rebuilding retained storage
+=== RUN   TestCOWInterruptedLifecycle/acknowledgement
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+--- PASS: TestCOWInterruptedLifecycle (1.00s)
+    --- PASS: TestCOWInterruptedLifecycle/prepare (0.07s)
+    --- PASS: TestCOWInterruptedLifecycle/mount (0.07s)
+    --- PASS: TestCOWInterruptedLifecycle/populate (0.08s)
+    --- PASS: TestCOWInterruptedLifecycle/sync (0.09s)
+    --- PASS: TestCOWInterruptedLifecycle/unmount (0.08s)
+    --- PASS: TestCOWInterruptedLifecycle/commit (0.09s)
+    --- PASS: TestCOWInterruptedLifecycle/lease_attach (0.10s)
+    --- PASS: TestCOWInterruptedLifecycle/lease_transfer (0.09s)
+    --- PASS: TestCOWInterruptedLifecycle/readiness (0.12s)
+    --- PASS: TestCOWInterruptedLifecycle/deletion (0.11s)
+    --- PASS: TestCOWInterruptedLifecycle/acknowledgement (0.11s)
+=== RUN   TestCOWMissingReadyStorage
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+COW_RECOVERY missing_ready=unavailable replacement=false
+--- PASS: TestCOWMissingReadyStorage (0.03s)
+=== RUN   TestCOWRuntimeRootLifetime
+COW_FILESYSTEM {"available_bytes":31453859840,"available_inodes":4045075,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453855744,"available_inodes":4045075,"filesystem":"ext4","path":"/root"}
+COW_SAMPLE {"phase":"image_acquire_unpack","sample":0,"elapsed_ns":537101735}
+COW_SAMPLE {"phase":"runtime_first_write_retire","sample":0,"elapsed_ns":97053949}
+COW_SAMPLE {"phase":"runtime_recreate_retire","sample":0,"elapsed_ns":74927973}
+--- PASS: TestCOWRuntimeRootLifetime (0.75s)
+=== RUN   TestCOWLargeCopyUpAndFileAPIs
+COW_FILESYSTEM {"available_bytes":31453843456,"available_inodes":4045074,"filesystem":"ext4","path":"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"}
+COW_FILESYSTEM {"available_bytes":31453843456,"available_inodes":4045074,"filesystem":"ext4","path":"/root"}
+COW_SAMPLE {"phase":"large32m/one_byte_copy_up_sync","sample":0,"elapsed_ns":31388012}
+COW_COPYUP {"logical_file_bytes":33554432,"modified_bytes":1,"upper_after_bytes":33558528,"upper_after_inodes":2,"upper_before_bytes":4096,"upper_before_inodes":1}
+--- PASS: TestCOWLargeCopyUpAndFileAPIs (0.14s)
+PASS
