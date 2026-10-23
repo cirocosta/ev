@@ -257,8 +257,8 @@ impl State {
         let mut label = observation.label.clone();
         label.timeline = self
             .label
-            .as_ref()
-            .map(|l| l.timeline.clone())
+            .as_mut()
+            .map(|l| std::mem::take(&mut l.timeline))
             .unwrap_or_default();
         for milestone in &observation.milestones {
             if let Some(old) = label.timeline.iter_mut().find(|old| old.id == milestone.id) {
