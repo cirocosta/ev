@@ -113,6 +113,14 @@ func newClient(base, token, id string, transport *http.Transport) *Client {
 	}
 }
 
+// CloseIdleConnections releases idle HTTP connections in both transport pools.
+// It does not interrupt active requests or streams, and the Client remains usable.
+// Cancel the contexts of active operations before discarding a Client.
+func (c *Client) CloseIdleConnections() {
+	c.http.CloseIdleConnections()
+	c.side.CloseIdleConnections()
+}
+
 // Info describes the server.
 func (c *Client) Info(ctx context.Context) (api.Info, error) {
 	var info api.Info
