@@ -23,6 +23,8 @@ const (
 	machineLogHeadroom   = 64 << 10
 )
 
+var errMachineLogFull = errors.New("machine journal is full; retain it and stop the worker")
+
 // machineJournal has one supervisor owner; its methods are not concurrent.
 // A successful append proves journal durability, never process liveness.
 type machineJournal struct {
@@ -291,7 +293,7 @@ func (j *machineJournal) Append(e event.MachineEvent) error {
 		return err
 	}
 	if j.size+int64(len(data)) > machineAppendLimit(e.Type) {
-		return errors.New("machine journal is full; retain it and stop the worker")
+		return errMachineLogFull
 	}
 	if err := j.persist(data); err != nil {
 		j.broken = fmt.Errorf(
