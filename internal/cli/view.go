@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 )
 
@@ -34,8 +35,8 @@ func (a *app) view(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	// local log exports and dump help do not need a server.
-	if len(args) > 0 && args[0] == "dump" && !slices.Contains(args[1:], "--live") {
+	// the viewer diagnoses malformed dump arguments without starting a server.
+	if len(args) > 0 && args[0] == "dump" && !liveDump(args[1:]) {
 		return a.startViewer(ctx, path, args, replace)
 	}
 	c, err := a.localServer(ctx, !replace)
@@ -51,6 +52,27 @@ func (a *app) view(ctx context.Context, args []string) error {
 		args = []string{"open", "--local", info.ID}
 	}
 	return a.startViewer(ctx, path, args, replace)
+}
+
+// liveDump recognizes the live forms that need discovery. The viewer still
+// owns validation and diagnostics; unknown or malformed forms run offline.
+func liveDump(args []string) bool {
+	rest := slices.Clone(args)
+	if separator := slices.Index(rest, "--"); separator >= 0 {
+		if separator != len(rest)-2 || strings.HasPrefix(rest[separator+1], "-") {
+			return false
+		}
+		rest = slices.Delete(rest, separator, separator+1)
+	}
+	if full := slices.Index(rest, "--full"); full >= 0 {
+		rest = slices.Delete(rest, full, full+1)
+	}
+	live := slices.Index(rest, "--live")
+	if live < 0 {
+		return false
+	}
+	rest = slices.Delete(rest, live, live+1)
+	return len(rest) == 1 && rest[0] != "" && !strings.HasPrefix(rest[0], "-")
 }
 
 // startViewer runs ev-view with args: in place of this process when
