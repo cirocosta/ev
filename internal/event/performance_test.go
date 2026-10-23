@@ -21,7 +21,11 @@ func BenchmarkTitle(b *testing.B) {
 }
 
 func BenchmarkFileEditValidation(b *testing.B) {
-	facts := EditFacts{Path: "/work/main.go", BeforeHash: "0123456789abcdef", AfterHash: "fedcba9876543210"}
+	facts := EditFacts{
+		Path:       "/work/main.go",
+		BeforeHash: "0123456789abcdef",
+		AfterHash:  "fedcba9876543210",
+	}
 	b.ReportAllocs()
 	for b.Loop() {
 		if err := checkEdit(facts); err != nil {

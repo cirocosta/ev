@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/cirocosta/ev/internal/llm"
 )
@@ -515,11 +516,28 @@ func (s *State) dequeue(id string) bool {
 
 // Title returns a one-line title of at most 80 characters for text.
 func Title(text string) string {
-	title := []rune(strings.Join(strings.Fields(text), " "))
-	if len(title) > titleRunes {
-		title = title[:titleRunes]
+	var title [titleRunes]rune
+	n, space := 0, false
+	for _, r := range text {
+		if unicode.IsSpace(r) {
+			space = n > 0
+			continue
+		}
+		if space {
+			title[n] = ' '
+			n++
+			space = false
+		}
+		if n == len(title) {
+			break
+		}
+		title[n] = r
+		n++
+		if n == len(title) {
+			break
+		}
 	}
-	return string(title)
+	return string(title[:n])
 }
 
 func checkSession(info *Session) error {
