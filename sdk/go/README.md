@@ -46,6 +46,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	client := evclient.Socket(os.Args[1], "example-client")
+	defer client.CloseIdleConnections()
 	info, err := client.Check(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -91,6 +92,11 @@ not authorize operations restricted to the local Unix socket.
 | `sdk/go/message` | Provider-neutral conversation values, attachment references and token usage |
 | `sdk/go/skill` | Skill metadata |
 | `sdk/go/presentation` | Shared pure call hints and reply validation |
+
+Reuse a `Client` for requests to the same server. It owns pooled HTTP connections
+and is safe for concurrent calls. When discarding it, cancel and wait for its
+active requests and streams, then call `CloseIdleConnections` to release idle
+connections. That method neither interrupts active work nor prevents later use.
 
 Ordinary HTTP attempts have a 30-second timeout. Side questions use two minutes
 and project creation uses ten minutes. `Follow` runs until its context ends, the
