@@ -86,23 +86,30 @@ not authorize operations restricted to the local Unix socket.
 | Package | Owns |
 |---|---|
 | `sdk/go` (package `client`) | HTTP calls, errors, transport constructors, streaming and reconnects |
-| `sdk/go/api` | Request/response values and API compatibility constants |
-| `sdk/go/event` | Event payloads and the single shared event fold |
+| [`sdk/go/api`](api) | Request/response values and API compatibility constants |
+| [`sdk/go/event`](event) | Event payloads and the single shared event fold |
 | `sdk/go/message` | Provider-neutral conversation values, attachment references and token usage |
 | `sdk/go/skill` | Skill metadata |
 | `sdk/go/presentation` | Shared pure call hints and reply validation |
 
-Ordinary calls have a 30-second deadline. Side questions use a two-minute client
-deadline, project creation uses ten minutes, and event streams have no overall
-timeout.
-Follow callbacks receive persisted events and live frames; pings are consumed by
-the SDK. Set `FollowOptions.After` when resuming from a retained persisted cursor.
-Read the [streaming and retry contract](../../api/streaming.md) before adding your
-own persistence or mutation retries.
+Ordinary HTTP attempts have a 30-second timeout. Side questions use two minutes
+and project creation uses ten minutes. `Follow` runs until its context ends, the
+server refuses the stream, or its callback returns an error.
 
-The [HTTP contract](../../api/README.md) also documents raw-body operations,
-local-only access, capabilities, and browser limitations. SDK methods cover the
-existing Go client's operations; OpenAPI describes the complete server route set.
+`Follow` reconnects after a connection loss and checks persisted sequence order.
+It delivers persisted events and transient frames such as `live` and `text`,
+while consuming pings itself. Persisted events have positive `Seq` values;
+transient frames do not advance the cursor. Save a checkpoint after processing a
+persisted event, then pass it as `FollowOptions.After` when starting again.
+`Claim: true` takes control initially; after receiving `live`, reconnections stop
+claiming. The example observes without taking control.
+
+`Submit`, `Answer`, and `Decide` can retry until the caller context ends, keeping
+their original request values. Reuse input
+IDs after ambiguous failures. Other mutations have different rules: file saves
+use version tokens and project creation requires the identical request and ID.
+Avoid a general retry policy for every POST. See the methods and public types
+for details and [`internal/server`](../../internal/server) for HTTP handlers.
 
 Run standalone checks from `sdk/go`:
 

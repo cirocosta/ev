@@ -3,7 +3,6 @@ package term
 import (
 	"testing"
 
-	"github.com/cirocosta/ev/internal/tool"
 	"github.com/cirocosta/ev/sdk/go/event"
 	llm "github.com/cirocosta/ev/sdk/go/message"
 )
@@ -14,7 +13,7 @@ func TestExperimentDisplaysObservedProcessStatus(t *testing.T) {
 		{`{"id":"sh1","running":false,"exit_code":7}`, "exit 7"},
 	} {
 		status, _ := toolStatus(
-			llm.ToolCall{Name: tool.ExperimentTool},
+			llm.ToolCall{Name: "experiment"},
 			&event.Message{Message: llm.Message{Text: test.text}},
 		)
 		if status != test.status {

@@ -348,7 +348,7 @@ func toolStatus(call llm.ToolCall, m *event.Message) (string, string) {
 	if m.Skipped {
 		return "skipped: new input", grey
 	}
-	if call.Name != "shell" && call.Name != tool.ExperimentTool {
+	if call.Name != "shell" && call.Name != "experiment" {
 		return "done", green
 	}
 	var observation shellObservation

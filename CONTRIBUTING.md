@@ -125,6 +125,9 @@ The Go targets run separately in the root, `sdk/go`, and `cli` modules with
 `GOWORK=off`. A root `go test ./...` does not include the two nested modules.
 Use the Make targets before submitting a change.
 
+`make check` also checks module boundaries and builds an external SDK consumer.
+See the [SDK guide](sdk/go/README.md) for client usage and stream behavior.
+
 The repository contains three Go modules:
 
 | Directory | Responsibility | Allowed ev dependencies |
