@@ -14,7 +14,7 @@ use ev_protocol::{Entry, Event, Item, TYPE_TURN_START, Transcript};
 use gpui::{App, AppContext as _, Entity, WindowHandle, px};
 use serde_json::{Value, json};
 
-use super::rows::{Folds, Row, ToolCache, rows_with, shape, wanted_children};
+use super::rows::{Folds, Row, ToolCache, rows_with, shape_with, wanted_children};
 use super::{Child, Key, SessionView};
 use crate::bench::{self, Case, Sample, Timer};
 use crate::feed::Followed;
@@ -1877,7 +1877,7 @@ fn layout(
 ) -> Vec<(Row, u64)> {
     rows_with(t, folds, children, views, 0)
         .into_iter()
-        .map(|row| (row, shape(t, folds, children, row)))
+        .map(|row| (row, shape_with(t, folds, children, row, Some(views))))
         .collect()
 }
 
