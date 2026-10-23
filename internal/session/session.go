@@ -854,6 +854,7 @@ func durable(kind string) bool {
 		return true
 	case event.TypeAsideClose, event.TypeArchiveReview, event.TypeArchive,
 		event.TypeCompact,
+		event.TypePrompt,
 		event.TypePlanning,
 		event.TypeFileEdit,
 		event.TypeSession,

@@ -68,6 +68,23 @@ Persisted events carry a positive `seq`; transient frames such as `live`, `text`
 `control`, and the 15-second `ping` have no sequence. Reconnect with the last
 persisted `seq` as `after`. A cursor beyond the log returns `409` / `cursor`.
 
+The durable `prompt` event records `turn`, `instructions`, `scope`, and optional
+`tools` before a turn's provider request. Native requests use scope `system`;
+Claude Code uses `append`, containing only ev's additions, not Claude's hidden
+system prompt or native tool definitions. Identical prompts are omitted within a
+turn; the first prompt is always recorded each turn, and changed MCP tool sets
+produce another event. A persistence failure prevents the request. The fold
+retains the latest prompt, including after the turn ends. This records preparation
+for dispatch, not proof of delivery. Auxiliary compaction and companion requests
+are outside this event's scope; recalled memory, planning guidance and skill bodies
+are separately recorded conversation context, not system instruction text.
+
+Session headers and `workspace_ready` may include `instruction_sources`, an
+ordered list of `{path,text}` for successfully loaded instruction files. Text is
+normalized exactly as embedded in the recorded project instructions. Missing or
+rejected files are not sources. Forks and asides retain this frozen metadata;
+legacy logs may have instructions without structured sources.
+
 API errors contain `{"error":"explanation","code":"machine_readable_code"}`.
 Common statuses are `400` (invalid request), `401` (token), `403` (forbidden),
 `404` (not found), `409` (conflict, including `not_controller`), and `410` (closed).

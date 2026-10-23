@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/cirocosta/ev/internal/agent"
@@ -114,13 +115,14 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 		call.SessionFacts, call.Project = s.sessionFacts, s.project
 	}
 	return runtime.Run(tool.WithCall(ctx, call), agent.Turn{
-		Host:         host,
-		Session:      info,
-		Env:          s.env,
-		Blob:         s.blobs.get,
-		Prepare:      host.prepare,
-		Tools:        tools,
-		Instructions: s.deps.instructions(info),
+		Host:          host,
+		Session:       info,
+		Env:           s.env,
+		Blob:          s.blobs.get,
+		Prepare:       host.prepare,
+		Tools:         tools,
+		Instructions:  s.deps.instructions(info),
+		CapturePrompt: s.capturePrompt(id),
 	})
 }
 
@@ -495,4 +497,20 @@ func (s *Session) deliverTurnLocked(queue []event.Input) error {
 	}
 	_, err := s.deliverDelegationsLocked(true)
 	return err
+}
+
+// capturePrompt persists the first prompt each turn and subsequent changes.
+func (s *Session) capturePrompt(id string) func(event.Prompt) error {
+	return func(p event.Prompt) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.state.Turn != id {
+			return errors.New("prompt requires its active turn")
+		}
+		p.Turn = id
+		if reflect.DeepEqual(s.state.Prompt, &p) {
+			return nil
+		}
+		return s.appendLocked(event.Event{Type: event.TypePrompt, Prompt: &p})
+	}
 }

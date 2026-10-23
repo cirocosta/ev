@@ -18,6 +18,7 @@ const titleRunes = 80
 // State is the fold of a session log. Its zero value is ready for the
 // first event.
 type State struct {
+	Prompt             *Prompt
 	BugReports         []BugReport
 	AsideClosing       bool
 	Review             *ArchiveReview
@@ -89,6 +90,7 @@ type State struct {
 }
 
 var appliers = map[string]func(*State, Event) error{
+	TypePrompt:            (*State).applyPrompt,
 	TypeBugReport:         (*State).applyBugReport,
 	TypeAsideClose:        (*State).applyAsideClose,
 	TypeArchiveReview:     (*State).applyArchiveReview,

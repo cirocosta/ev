@@ -19,6 +19,7 @@ const (
 	TypeInput          = "input"
 	TypeDiscard        = "discard"
 	TypeTurnStart      = "turn.start"
+	TypePrompt         = "prompt"
 	TypeMessage        = "message"
 	TypeApproval       = "approval"
 	TypeDecision       = "decision"
@@ -74,6 +75,7 @@ func ValidPermissions(p string) bool {
 // Event is one entry of a session log, or a live frame when Seq is zero.
 // Exactly one payload field is set, matching Type.
 type Event struct {
+	Prompt            *Prompt            `json:"prompt,omitzero"`
 	BugReport         *BugReportChange   `json:"bug_report,omitzero"`
 	Review            *ArchiveReview     `json:"review,omitzero"`
 	DiagramRepair     *DiagramRepair     `json:"diagram_repair,omitzero"`
@@ -166,8 +168,9 @@ type Session struct {
 	Discovery *DiscoveryContext `json:"discovery,omitzero"`
 	// Instructions are the project instructions read when the session
 	// started, so that a resumed session sees the same ones.
-	Instructions string   `json:"instructions,omitzero"`
-	Settings     Settings `json:"settings"`
+	InstructionSources []InstructionSource `json:"instruction_sources,omitzero"`
+	Instructions       string              `json:"instructions,omitzero"`
+	Settings           Settings            `json:"settings"`
 	// Skills is the catalog discovered when the session started.
 	Skills []skill.Skill `json:"skills,omitzero"`
 	// Parent links a subagent's session to the session that started it.

@@ -94,12 +94,12 @@ func (m *Manager) loadOrInitializeGeneral(
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	cwd, instructions, catalog, err := m.prepareGeneral(id)
+	cwd, instructions, sources, catalog, err := m.prepareGeneral(id)
 	if err != nil {
 		return nil, err
 	}
 	return m.initializeSession(id, cwd, env, settings,
-		&event.Session{General: true}, nil, instructions, catalog)
+		&event.Session{General: true}, nil, instructions, sources, catalog)
 }
 
 func (m *Manager) generalPublicationLocked(id string, s *Session) error {
@@ -124,32 +124,34 @@ func matchGeneral(s *Session, general bool, err error) (*Session, error) {
 	return s, nil
 }
 
-func (m *Manager) prepareGeneral(id string) (string, string, []skill.Skill, error) {
+func (m *Manager) prepareGeneral(
+	id string,
+) (string, string, []event.InstructionSource, []skill.Skill, error) {
 	root, err := os.OpenRoot(m.deps.Dir)
 	if err != nil {
-		return "", "", nil, err
+		return "", "", nil, nil, err
 	}
 	defer func() { _ = root.Close() }()
 	general, err := privateGeneralRoot(root, "general")
 	if err != nil {
-		return "", "", nil, err
+		return "", "", nil, nil, err
 	}
 	defer func() { _ = general.Close() }()
 	allocated, err := privateGeneralRoot(general, id)
 	if err != nil {
-		return "", "", nil, err
+		return "", "", nil, nil, err
 	}
 	defer func() { _ = allocated.Close() }()
 	cwd, err := filepath.Abs(filepath.Join(m.deps.Dir, "general", id))
 	if err != nil {
-		return "", "", nil, err
+		return "", "", nil, nil, err
 	}
-	instructions := managedInstructions(cwd, m.deps.ConfigDir)
+	instructions, sources := managedInstructionSources(cwd, m.deps.ConfigDir)
 	catalog, warnings := skill.DiscoverManaged(cwd, m.deps.ConfigDir)
 	for _, warning := range warnings {
 		instructions += "\nSkill discovery warning (skipped): " + warning
 	}
-	return cwd, instructions, catalog, nil
+	return cwd, instructions, sources, catalog, nil
 }
 
 func privateGeneralRoot(root *os.Root, name string) (*os.Root, error) {

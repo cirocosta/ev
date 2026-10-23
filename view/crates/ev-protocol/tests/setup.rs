@@ -74,7 +74,7 @@ fn managed_setup_tracks_base_failure_and_retry_ready() {
     assert!(!setup.failed);
     assert_eq!(setup.error, None);
     assert_eq!(setup.end, Some(ready.time));
-    assert!(!format!("{setup:?}").contains("SECRET"));
+    assert_eq!(setup.instructions, "SECRET");
     assert_eq!(transcript.turns().count(), 0);
 }
 
@@ -118,7 +118,7 @@ fn ready_setup_keeps_skill_metadata_without_loading_bodies() {
     );
     assert!(metadata.contains("Query customer data"));
     assert!(metadata.contains("/home/user/.ev/skills/review/SKILL.md"));
-    assert!(!metadata.contains("PRIVATE_INSTRUCTIONS"));
+    assert_eq!(setup.instructions, "PRIVATE_INSTRUCTIONS");
     assert!(!metadata.contains("PRIVATE_BODY"));
 }
 

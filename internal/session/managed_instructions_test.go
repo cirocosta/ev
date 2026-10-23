@@ -67,3 +67,26 @@ func TestManagedInstructionsFileBound(t *testing.T) {
 		}
 	}
 }
+
+func TestInstructionSourcesPreserveLoadedNormalizedText(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "AGENTS.md")
+	if err := os.WriteFile(path, []byte("  exact rules\n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	text, sources := managedInstructionSources(root, "")
+	if len(sources) != 1 || sources[0].Path != path || sources[0].Text != "exact rules" ||
+		!strings.HasSuffix(text, sources[0].Text) {
+		t.Fatalf("bad sources: %+v", sources)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	_, missing := managedInstructionSources(root, "")
+	if len(missing) != 0 {
+		t.Fatal("missing file reported as loaded")
+	}
+	if sources[0].Text != "exact rules" {
+		t.Fatal("frozen text changed")
+	}
+}

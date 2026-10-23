@@ -223,6 +223,7 @@ pub fn turn_header(
     collapsed: Option<&str>,
     view: &Entity<SessionView>,
 ) -> AnyElement {
+    let prompt_view = view.clone();
     let view = view.clone();
     let state = match &turn.end {
         None => Some(("running", theme::accent())),
@@ -278,7 +279,29 @@ pub fn turn_header(
                 .child(div().ml_1p5().child(label)),
         );
     }
-    row.into_any_element()
+    row.child(
+        clickable(ElementId::NamedInteger(
+            "inspect-prompt".into(),
+            entry as u64,
+        ))
+        .debug_selector(move || format!("inspect-prompt-{entry}"))
+        .ml_3()
+        .text_color(theme::faint())
+        .hover(|s| s.text_color(theme::text()))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            prompt_view.update(cx, |v, cx| {
+                v.inspect_prompt(
+                    Some(entry),
+                    crate::session::prompts::Page::Instructions,
+                    window,
+                    cx,
+                );
+            });
+        })
+        .child("Prompt"),
+    )
+    .into_any_element()
 }
 
 /// The line under a finished turn: how long it took, what it cost, and
@@ -2552,6 +2575,8 @@ mod setup_tests {
             branch: "ev/task/s".into(),
             commit: "abc".into(),
             skills: Vec::new(),
+            instructions: String::new(),
+            instruction_sources: Vec::new(),
             failed: false,
             error: None,
         };
@@ -2664,7 +2689,13 @@ fn setup_detail(label: &'static str, value: &str) -> Option<Div> {
     })
 }
 
-fn setup_step(setup: &ev_protocol::Setup, index: usize, step: String, cwd: &str) -> Div {
+fn setup_step(
+    setup: &ev_protocol::Setup,
+    index: usize,
+    step: String,
+    cwd: &str,
+    view: &Entity<SessionView>,
+) -> Div {
     let confirmed = if index == 0 {
         !setup.commit.is_empty()
     } else {
@@ -2699,11 +2730,65 @@ fn setup_step(setup: &ev_protocol::Setup, index: usize, step: String, cwd: &str)
                         &crate::inspector::workspace_path(&setup.path, cwd),
                     ))
                     .children(setup_detail("Branch", &setup.branch))
+                })
+                .when(index == 2 && confirmed, |s| {
+                    s.child(setup_context(setup, cwd, view))
                 }),
         )
 }
 
-pub fn setup_details(setup: &ev_protocol::Setup, cwd: &str) -> AnyElement {
+fn setup_context(setup: &ev_protocol::Setup, cwd: &str, view: &Entity<SessionView>) -> Div {
+    let owner = view.clone();
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .children(setup.instruction_sources.iter().take(50).map(|source| {
+            div()
+                .text_color(theme::muted())
+                .whitespace_normal()
+                .child(crate::inspector::workspace_path(&source.path, cwd))
+        }))
+        .when(setup.instruction_sources.len() > 50, |s| {
+            s.child(format!(
+                "{} more instruction files",
+                setup.instruction_sources.len() - 50
+            ))
+        })
+        .when(setup.instruction_sources.is_empty(), |s| {
+            s.child(
+                div()
+                    .text_color(theme::faint())
+                    .child(if setup.instructions.is_empty() {
+                        "No instruction files recorded"
+                    } else {
+                        "Frozen project instructions · source metadata unavailable"
+                    }),
+            )
+        })
+        .child(div().text_color(theme::muted()).child(format!(
+            "{} skills available · catalog, not loaded bodies",
+            setup.skills.len()
+        )))
+        .child(
+            clickable("inspect-setup-prompt")
+                .debug_selector(|| "inspect-setup-prompt".into())
+                .text_color(theme::muted())
+                .hover(|s| s.text_color(theme::text()))
+                .on_click(move |_, window, cx| {
+                    owner.update(cx, |v, cx| {
+                        v.inspect_prompt(None, crate::session::prompts::Page::Sources, window, cx);
+                    });
+                })
+                .child("Inspect instructions and prompt"),
+        )
+}
+
+pub fn setup_details(
+    setup: &ev_protocol::Setup,
+    cwd: &str,
+    view: &Entity<SessionView>,
+) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -2713,7 +2798,7 @@ pub fn setup_details(setup: &ev_protocol::Setup, cwd: &str) -> AnyElement {
             setup_steps(setup)
                 .into_iter()
                 .enumerate()
-                .map(|(index, step)| setup_step(setup, index, step, cwd)),
+                .map(|(index, step)| setup_step(setup, index, step, cwd, view)),
         )
         .children(setup.error.as_ref().map(|error| {
             div()

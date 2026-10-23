@@ -261,7 +261,12 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
                 .as_ref()
                 .map(|plan| section.make("Plan", None, || plan_rows(plan, false))),
         )
-        .child(section.make("Session", None, || session(d, voice)));
+        .child(section.make("Session", None, || session(d, voice)))
+        .child(section.make(
+            "Instructions",
+            Some(d.transcript.instructions().1.len()).filter(|n| *n > 0),
+            || vec![instruction_button(view)],
+        ));
     if let Some(memory) = d.memory {
         let count = Some(d.transcript.memory.len()).filter(|n| *n > 0);
         body = body.child(section.make("Memory", count, || {
@@ -299,6 +304,19 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
         .overflow_y_scroll()
         .pt_3()
         .child(body)
+        .into_any_element()
+}
+
+fn instruction_button(view: &Entity<SessionView>) -> AnyElement {
+    let owner = view.clone();
+    row_button("inspect-session-prompt", 24.)
+        .text_color(theme::muted())
+        .on_click(move |_, window, cx| {
+            owner.update(cx, |v, cx| {
+                v.inspect_prompt(None, crate::session::prompts::Page::Sources, window, cx);
+            });
+        })
+        .child("Inspect loaded context and prompt")
         .into_any_element()
 }
 

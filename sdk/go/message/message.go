@@ -97,3 +97,10 @@ type Stats struct {
 	// RetryWait is the time spent waiting between requests.
 	RetryWait time.Duration
 }
+
+// ToolSpec describes a tool supplied to the model.
+type ToolSpec struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Parameters  json.RawMessage `json:"parameters"`
+}
