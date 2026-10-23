@@ -258,3 +258,53 @@ fn private_temp() -> std::io::Result<tempfile::TempDir> {
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn non_utf8_git_names_remain_independent_and_do_not_block_safe_removal() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    let source = private_temp().unwrap();
+    repository(source.path());
+    let filename = OsString::from_vec(b"raw-\xff".to_vec());
+    fs::write(source.path().join(&filename), "original bytes\n").unwrap();
+    git(source.path(), &["add", "--all"], None);
+    git(source.path(), &["commit", "-m", "byte path"], None);
+    let state = private_temp().unwrap();
+    let provisioner = Provisioner::new(state.path()).unwrap();
+    let cancellation = CancellationToken::new();
+    let intent = provisioner
+        .intent(
+            &"a".repeat(32),
+            "ev",
+            &definition(source.path()),
+            &"b".repeat(64),
+            None,
+        )
+        .unwrap();
+    let commit = provisioner.select(&intent, &cancellation).await.unwrap();
+    let recipe = recipe_key(&intent, &commit);
+    provisioner
+        .checkout(&intent, &commit, &recipe, &cancellation)
+        .await
+        .unwrap();
+    provisioner.verify(&intent, &recipe).unwrap();
+    let materialized = Path::new(&intent.path).join(&filename);
+    assert_eq!(fs::read(&materialized).unwrap(), b"original bytes\n");
+    fs::write(&materialized, "local edit\n").unwrap();
+    assert_eq!(
+        fs::read(source.path().join(&filename)).unwrap(),
+        b"original bytes\n"
+    );
+    assert!(matches!(
+        provisioner
+            .remove(&intent, &recipe, false, &cancellation)
+            .await,
+        Err(Error::Dirty(_))
+    ));
+    fs::write(&materialized, "original bytes\n").unwrap();
+    provisioner
+        .remove(&intent, &recipe, false, &cancellation)
+        .await
+        .unwrap();
+    assert!(!Path::new(&intent.path).exists());
+}

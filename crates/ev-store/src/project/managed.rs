@@ -383,7 +383,7 @@ impl Provisioner {
             cancellation,
         )
         .await?;
-        let tree = run_git(
+        let tree = run_git_bytes(
             stage,
             &["ls-tree", "-r", "-z", "--full-tree", commit],
             true,
@@ -712,26 +712,37 @@ fn write_config(path: &Path, endpoint: &str) -> Result<()> {
     );
     fs::replace(&path.join(".git/config"), config.as_bytes())
 }
-fn check_tree(tree: &str, stage: &Path) -> Result<()> {
+fn check_tree(tree: &[u8], stage: &Path) -> Result<()> {
     let probe = stage.join(".git/CaseProbe");
     stdfs::write(&probe, [])?;
     let insensitive = stage.join(".git/caseprobe").try_exists()?;
     stdfs::remove_file(probe)?;
     let mut folded = HashMap::new();
-    for entry in tree.split('\0').filter(|entry| !entry.is_empty()) {
-        let (metadata, path) = entry
-            .split_once('\t')
+    for entry in tree
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        let tab = entry
+            .iter()
+            .position(|byte| *byte == b'\t')
             .ok_or_else(|| invalid("invalid Git tree"))?;
-        if metadata.starts_with("160000 ") {
+        let (metadata, path) = (&entry[..tab], &entry[tab + 1..]);
+        if metadata.starts_with(b"160000 ") {
             return Err(invalid("managed workspace trees cannot contain submodules"));
         }
         if insensitive {
-            for (index, _) in path
-                .match_indices('/')
-                .chain(std::iter::once((path.len(), "")))
+            for index in path
+                .iter()
+                .enumerate()
+                .filter_map(|(index, byte)| (*byte == b'/').then_some(index))
+                .chain(std::iter::once(path.len()))
             {
                 let part = &path[..index];
-                if let Some(previous) = folded.insert(part.to_lowercase(), part)
+                let key = match std::str::from_utf8(part) {
+                    Ok(part) => part.to_lowercase().into_bytes(),
+                    Err(_) => part.to_ascii_lowercase(),
+                };
+                if let Some(previous) = folded.insert(key, part)
                     && previous != part
                 {
                     return Err(invalid(
@@ -748,8 +759,8 @@ async fn clean(path: &Path, cancellation: &CancellationToken) -> Result<()> {
     safe_admin(&path.join(".git"), true)?;
     let index = removal_git(path, &["ls-files", "-v", "-z"], cancellation).await?;
     if index
-        .split('\0')
-        .filter_map(|entry| entry.as_bytes().first())
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| entry.first())
         .any(|first| *first == b'S' || first.is_ascii_lowercase())
     {
         return Err(Error::Dirty(
@@ -789,7 +800,7 @@ async fn clean(path: &Path, cancellation: &CancellationToken) -> Result<()> {
         cancellation,
     )
     .await?;
-    if !commits.trim().is_empty() {
+    if commits.iter().any(|byte| !byte.is_ascii_whitespace()) {
         return Err(Error::Dirty(
             "the workspace has unpushed commits; confirm discard to remove it".into(),
         ));
@@ -809,14 +820,14 @@ async fn removal_git(
     path: &Path,
     args: &[&str],
     cancellation: &CancellationToken,
-) -> Result<String> {
+) -> Result<Vec<u8>> {
     // inspect the exact tree we will delete, regardless of core.worktree, and
     // never permit a modified clone to fetch missing objects during inspection.
     let admin = format!("--git-dir={}", path.join(".git").display());
     let tree = format!("--work-tree={}", path.display());
     let mut exact = vec![admin.as_str(), tree.as_str(), "-c", "protocol.allow=never"];
     exact.extend_from_slice(args);
-    run_git(path, &exact, true, cancellation).await
+    run_git_bytes(path, &exact, true, cancellation).await
 }
 
 struct ProcessGroup(Option<u32>);
@@ -835,6 +846,16 @@ async fn run_git(
     fixed: bool,
     cancellation: &CancellationToken,
 ) -> Result<String> {
+    String::from_utf8(run_git_bytes(directory, args, fixed, cancellation).await?)
+        .map_err(|_| invalid("Git output is not UTF-8"))
+}
+
+async fn run_git_bytes(
+    directory: &Path,
+    args: &[&str],
+    fixed: bool,
+    cancellation: &CancellationToken,
+) -> Result<Vec<u8>> {
     cancellation_check(cancellation)?;
     let mut command = Command::new("git");
     command
@@ -924,5 +945,5 @@ async fn run_git(
         group.0 = None;
     }
     result?;
-    String::from_utf8(bytes).map_err(|_| invalid("Git output is not UTF-8"))
+    Ok(bytes)
 }
