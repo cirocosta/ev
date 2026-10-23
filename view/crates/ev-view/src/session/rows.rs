@@ -439,8 +439,10 @@ fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool, scratch: &mut 
     steps.clear();
     let plan = first_plan(turn).filter(|_| turn.plan().is_some());
     let mut item = 0;
+    let mut run = 0;
     while item < turn.items.len() {
-        if let Some(&(start, end)) = runs.iter().find(|r| r.0 == item) {
+        if let Some(&(start, end)) = runs.get(run).filter(|r| r.0 == item) {
+            run += 1;
             steps.push(Step::Run(entry, start));
             if open(start) {
                 let calls = (start..end).filter(|i| !is_plan(&turn.items[*i]));
@@ -2171,6 +2173,63 @@ mod workload_perf {
                     },
                 );
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn run_steps_keep_item_order_when_boundaries_advance() {
+        for count in [0, 1, 2, 1000] {
+            let mut transcript =
+                Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+            let Entry::Turn(turn) = transcript
+                .entries
+                .iter_mut()
+                .find(|e| matches!(e, Entry::Turn(_)))
+                .unwrap()
+            else {
+                panic!("turn")
+            };
+            let mut tool = turn
+                .items
+                .iter()
+                .find(|item| matches!(item, Item::Tool(_)))
+                .unwrap()
+                .clone();
+            if let Item::Tool(call) = &mut tool {
+                call.result = None;
+            }
+            turn.items = (0..count)
+                .flat_map(|_| {
+                    [
+                        tool.clone(),
+                        tool.clone(),
+                        Item::Assistant {
+                            seq: 0,
+                            time: turn.start,
+                            text: "next group".into(),
+                            interrupted: false,
+                            marks: Vec::new(),
+                        },
+                    ]
+                })
+                .collect();
+            let mut scratch = Scratch::default();
+            steps(turn, 0, |start| start % 2 == 0, &mut scratch);
+            let mut expected = Vec::new();
+            for group in 0..count {
+                let start = group * 3;
+                expected.push(Step::Run(0, start));
+                if start % 2 == 0 {
+                    expected.extend([Step::Nested(0, start), Step::Nested(0, start + 1)]);
+                }
+                expected.push(Step::Item(0, start + 2));
+            }
+            assert_eq!(scratch.steps, expected);
         }
     }
 }
