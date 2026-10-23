@@ -44,3 +44,18 @@ func TestShellZeroYield(t *testing.T) {
 		})
 	}
 }
+
+func TestShellNegativeYieldDoesNotStartCommand(t *testing.T) {
+	shells := shell.New(nil)
+	defer shells.Close()
+	_, err := shellTool(
+		t.TempDir(),
+		shells,
+	).Run(context.Background(), json.RawMessage(`{"action":"run","command":"printf should-not-run","yield_ms":-1}`))
+	if err == nil || err.Error() != "yield_ms must be at least 0; use 0 to return immediately" {
+		t.Errorf("negative yield error = %v", err)
+	}
+	if processes := shells.List(); len(processes) != 0 {
+		t.Errorf("invalid arguments started processes: %+v", processes)
+	}
+}
