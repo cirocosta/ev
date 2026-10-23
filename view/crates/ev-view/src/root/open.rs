@@ -111,7 +111,7 @@ impl Root {
 
     /// Opens a session just created on a machine whose client is known,
     /// before any listing names it.
-    pub(super) fn open_new(&mut self, request: &OpenSession, cx: &mut Context<Self>) {
+    pub(crate) fn open_new(&mut self, request: &OpenSession, cx: &mut Context<Self>) {
         let client = self.clients.borrow().get(&request.machine).cloned();
         match client {
             Some(client) => {
@@ -148,13 +148,19 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         if self.selected.as_ref() == Some(&(machine.clone(), id.clone())) {
+            self.show_tab(&(machine, id));
+            self.reveal_focused_column();
+            cx.notify();
             if let Some(session) = &self.session {
                 session.update(cx, SessionView::refresh_services);
             }
             return;
         }
         if let Some(session) = &self.session {
-            session.update(cx, SessionView::cancel_dictation);
+            session.update(cx, |view, cx| {
+                view.cancel_dictation(cx);
+                view.workbench_mode(false, cx);
+            });
         }
         self.page = None;
         self.page_events.clear();
@@ -164,6 +170,8 @@ impl Root {
         self.open = None;
         let key = (machine, id);
         let session = self.ensure_tab(key.clone(), client, cx);
+        self.workbench.focus(&key);
+        self.reveal_focused_column();
         self.show_tab(&key);
         self.session = Some(session);
         self.mark_shown(cx);
@@ -171,6 +179,13 @@ impl Root {
         self.sync_focus(cx);
         self.sync_notification(cx);
         cx.notify();
+    }
+
+    pub(super) fn reveal_focused_column(&self) {
+        self.column_reveal.borrow_mut().clone_from(&self.selected);
+        self.companion_reveal
+            .borrow_mut()
+            .clone_from(&self.selected);
     }
 
     /// Retains one view and one set of listeners per conversation, even off screen.
@@ -184,6 +199,7 @@ impl Root {
             self.tabs.push(key.clone());
             self.trim_tabs(&key, cx);
         }
+        self.workbench.ensure(&key);
         let (machine, id) = key.clone();
         let session = self
             .retained
@@ -192,13 +208,69 @@ impl Root {
                 cx.new(|cx| SessionView::new(machine, id, client.clone(), self.clients.clone(), cx))
             })
             .clone();
+        session.update(cx, |view, cx| {
+            view.workbench_mode(self.selected.as_ref() == Some(&key), cx);
+        });
+        self.restore_surface(&key, &session, cx);
         if self.session_events.contains_key(&key) {
             session.update(cx, SessionView::refresh_services);
             return session;
         }
-        let events = vec![
+        let mut events = Self::companion_events(&session, cx);
+        events.extend(Self::navigation_events(&session, cx));
+        self.session_events.insert(key, events);
+        session
+    }
+
+    fn companion_events(
+        session: &Entity<SessionView>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        let mut child_keys = session.read(cx).direct_child_keys();
+        vec![
             cx.subscribe(
-                &session,
+                session,
+                |root, _, request: &crate::session::PersistMutation, cx| {
+                    root.persist_mutation(request.0.clone(), cx);
+                },
+            ),
+            cx.observe(session, move |_, view, cx| {
+                let next = view.read(cx).direct_child_keys();
+                if next != child_keys {
+                    child_keys = next;
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(session, |root, view, _: &crate::session::CloseAside, cx| {
+                let view = view.read(cx);
+                let key = (view.machine.clone(), view.id.clone());
+                root.close_recorded_aside(&key, cx);
+            }),
+            cx.subscribe(
+                session,
+                |root, source, created: &crate::session::CompanionCreated, cx| {
+                    let source = source.read(cx);
+                    let owner = (source.machine.clone(), source.id.clone());
+                    let target = (created.0.machine.clone(), created.0.session.clone());
+                    if let Some(client) = root.client_for(&target.0) {
+                        root.ensure_tab(target.clone(), &client, cx);
+                        if root
+                            .workbench
+                            .columns
+                            .iter()
+                            .any(|column| column.tabs.contains(&owner))
+                            || root.workbench.owner_of(&owner).is_some()
+                        {
+                            root.workbench.companion(&owner, &target);
+                        }
+                        root.reveal_focused_column();
+                        // completion changes presentation, never the reader's focus.
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe(
+                session,
                 |root, view, settled: &crate::session::ForkSettled, cx| {
                     let key = {
                         let view = view.read(cx);
@@ -207,20 +279,29 @@ impl Root {
                     if !root.tabs.contains(&key)
                         && let Some(error) = &settled.0
                     {
-                        root.report("failed", "Could not fork session", error.clone(), cx);
+                        root.report("failed", "Could not open companion", error.clone(), cx);
+                        root.workbench.ensure(&key);
                         root.tabs.push(key);
                     }
                     root.drop_hidden(None, cx);
                     cx.notify();
                 },
             ),
-            cx.subscribe(&session, |root, _, request: &OpenSession, cx| {
+        ]
+    }
+
+    fn navigation_events(
+        session: &Entity<SessionView>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        vec![
+            cx.subscribe(session, |root, _, request: &OpenSession, cx| {
                 if !root.settings.visible {
                     root.open_session(request, cx);
                 }
             }),
             cx.subscribe(
-                &session,
+                session,
                 |root, _, request: &crate::session::RequestNew, cx| {
                     if root.settings.visible {
                         return;
@@ -235,22 +316,22 @@ impl Root {
                     );
                 },
             ),
-            cx.subscribe(&session, |root, view, NewSession(request), cx| {
+            cx.subscribe(session, |root, view, NewSession(request), cx| {
                 root.created_from(&view, request, cx);
             }),
-            cx.subscribe(&session, |root, _, reveal: &Reveal, cx| {
+            cx.subscribe(session, |root, _, reveal: &Reveal, cx| {
                 if !root.settings.visible {
                     root.reveal_place(reveal.clone(), cx);
                 }
             }),
-            cx.subscribe(&session, |root, view, Named(meta), cx| {
+            cx.subscribe(session, |root, view, Named(meta), cx| {
                 let key = {
                     let view = view.read(cx);
                     (view.machine.clone(), view.id.clone())
                 };
                 root.named(&key, meta, cx);
             }),
-            cx.subscribe(&session, |root, _, request: &JevContinue, cx| {
+            cx.subscribe(session, |root, _, request: &JevContinue, cx| {
                 if root.settings.visible {
                     return;
                 }
@@ -261,9 +342,7 @@ impl Root {
                 root.inbox
                     .update(cx, |inbox, cx| inbox.act(&key, "continue", cx));
             }),
-        ];
-        self.session_events.insert(key, events);
-        session
+        ]
     }
 
     fn created_from(
@@ -406,7 +485,10 @@ impl Root {
     ) {
         self.hide_settings(cx);
         if let Some(session) = &self.session {
-            session.update(cx, SessionView::cancel_dictation);
+            session.update(cx, |view, cx| {
+                view.cancel_dictation(cx);
+                view.workbench_mode(false, cx);
+            });
         }
         self.open = None;
         self.page = Some(page);

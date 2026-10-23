@@ -22,6 +22,22 @@ fn key_with(id: &str, values: &Overrides) -> Option<Cow<'static, str>> {
 fn label(key: &str) -> Cow<'static, str> {
     let default = match key {
         "cmd-q" => "Cmd-Q",
+        "cmd-ctrl-alt-right" => "Cmd-Ctrl-Alt-Right",
+        "cmd-ctrl-alt-left" => "Cmd-Ctrl-Alt-Left",
+        "cmd-alt-shift-r" => "Cmd-Alt-Shift-R",
+        "cmd-alt-shift-left" => "Cmd-Alt-Shift-Left",
+        "cmd-alt-shift-right" => "Cmd-Alt-Shift-Right",
+        "cmd-alt-w" => "Cmd-Alt-W",
+        "cmd-alt-down" => "Cmd-Alt-Down",
+        "cmd-alt-s" => "Cmd-Alt-S",
+        "cmd-alt-up" => "Cmd-Alt-Up",
+        "cmd-alt-g" => "Cmd-Alt-G",
+        "cmd-alt-=" => "Cmd-Alt-=",
+        "cmd-alt--" => "Cmd-Alt--",
+        "cmd-alt-right" => "Cmd-Alt-Right",
+        "cmd-alt-]" => "Cmd-Alt-]",
+        "cmd-alt-[" => "Cmd-Alt-[",
+
         "cmd-," => "Cmd-,",
         "cmd-j" => "Cmd-J",
         "cmd-b" => "Cmd-B",
@@ -63,6 +79,10 @@ fn custom_label(key: &str) -> String {
             "escape" => label.push_str("Esc"),
             "space" => label.push_str("Space"),
             "tab" => label.push_str("Tab"),
+            "left" => label.push_str("Left"),
+            "right" => label.push_str("Right"),
+            "up" => label.push_str("Up"),
+            "down" => label.push_str("Down"),
             other => label.extend(other.chars().flat_map(char::to_uppercase)),
         }
     }

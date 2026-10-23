@@ -41,6 +41,18 @@ pub const CASES: &[Case] = &[
     // cycling through 12 open tabs over 2000 sessions, as Cmd-Shift-] does:
     // each draws the tab strip and a session view drawn before.
     Case::new("window.tabs", 50_000, tabs),
+    // retained live transcripts in peer columns, drawn through the real root.
+    Case::new("workbench.two_peers", 16_667, |cx| peer_scroll(cx, 2)),
+    Case::new("workbench.three_peers", 16_667, |cx| peer_scroll(cx, 3)),
+    // focus changes the one inspector, not the mounted transcript owners.
+    Case::new("workbench.focus", 16_667, workbench_focus),
+    Case::new("workbench.resize", 16_667, workbench_resize),
+    Case::new("workbench.companion", 16_667, |cx| {
+        auxiliary_scroll(cx, super::workbench::Auxiliary::Companion)
+    }),
+    Case::new("workbench.child_deck", 16_667, |cx| {
+        auxiliary_scroll(cx, super::workbench::Auxiliary::Children)
+    }),
     // Cmd-K over 2000 sessions: the frame that opens the palette, and
     // then keys typed into its query, each filtering every item.
     Case::new("palette.open", 16_667, palette_open),
@@ -882,4 +894,171 @@ fn question_context(cx: &mut App) -> Vec<Sample> {
         .collect();
     bench::close(cx, window);
     samples
+}
+
+/// Retained views with replay complete before any measured frame. The live
+/// marker opens the arrived-to history, rather than timing folded replay rows.
+fn workbench_window(cx: &mut App, count: usize) -> (WindowHandle<Root>, Vec<super::Key>) {
+    let root = root(cx, true);
+    let keys: Vec<super::Key> = root.read_with(cx, |root, _| {
+        let machine = &root.machines.as_ref().unwrap()[0];
+        machine
+            .sessions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .take(count)
+            .map(|session| (machine.server.machine.clone(), session.id.clone()))
+            .collect()
+    });
+    let mut events = crate::session::perf::long_session(20);
+    let seq = events.last().map_or(0, |event| event.seq) + 1;
+    events.push(
+        serde_json::from_value(serde_json::json!({
+            "type": "live", "seq": seq, "time": "2026-10-18T12:00:00Z", "live": {}
+        }))
+        .unwrap(),
+    );
+    for key in &keys {
+        let view = crate::session::perf::replayed_view(cx, &events);
+        root.update(cx, |root, cx| {
+            root.retained.insert(key.clone(), view);
+            root.select_tab(key, cx);
+        });
+    }
+    // every peer must be in view: clipping a third column would undercount its frame.
+    let width = if count > 2 { 2232. } else { 1672. };
+    let bounds = gpui::Bounds::centered(None, gpui::size(px(width), px(900.)), cx);
+    let window = cx
+        .open_window(
+            gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                show: false,
+                focus: false,
+                ..Default::default()
+            },
+            |_, _| root,
+        )
+        .expect("open the workbench performance window");
+    (window, keys)
+}
+
+/// Scroll one transcript at a time while the other peer surfaces stay mounted.
+fn peer_scroll(cx: &mut App, count: usize) -> Vec<Sample> {
+    let (window, keys) = workbench_window(cx, count);
+    window
+        .update(cx, |root, _, cx| {
+            for key in keys.iter().skip(1) {
+                root.workbench.beside(key);
+            }
+            root.select_tab(&keys[0], cx);
+        })
+        .unwrap();
+    scroll_workbench(cx, window, &keys)
+}
+
+fn scroll_workbench(cx: &mut App, window: WindowHandle<Root>, keys: &[super::Key]) -> Vec<Sample> {
+    bench::draw(cx, window);
+    let samples = (0..SCROLL_FRAMES)
+        .map(|i| {
+            let start = Timer::start();
+            window
+                .update(cx, |root, _, cx| {
+                    let view = root.retained.get(&keys[i % keys.len()]).unwrap().clone();
+                    view.update(cx, |view, cx| view.scroll_transcript(px(-SCROLL_STEP), cx));
+                })
+                .unwrap();
+            bench::draw(cx, window);
+            start.stop()
+        })
+        .collect();
+    bench::close(cx, window);
+    samples
+}
+
+/// The same path as clicking another surface: selection also moves the single
+/// inspector and the column reveal, without recreating retained views.
+fn workbench_focus(cx: &mut App) -> Vec<Sample> {
+    let (window, keys) = workbench_window(cx, 3);
+    window
+        .update(cx, |root, _, cx| {
+            for key in keys.iter().skip(1) {
+                root.workbench.beside(key);
+            }
+            root.select_tab(&keys[0], cx);
+        })
+        .unwrap();
+    bench::draw(cx, window);
+    let samples = (0..FRAMES)
+        .map(|i| {
+            let start = Timer::start();
+            window
+                .update(cx, |root, _, cx| {
+                    root.select_tab(&keys[(i + 1) % keys.len()], cx);
+                })
+                .unwrap();
+            bench::draw(cx, window);
+            start.stop()
+        })
+        .collect();
+    bench::close(cx, window);
+    samples
+}
+
+/// Apply the divider handler's width change, including transcript relayout at
+/// each new width; pointer dispatch itself is outside this frame benchmark.
+fn workbench_resize(cx: &mut App) -> Vec<Sample> {
+    let (window, keys) = workbench_window(cx, 2);
+    window
+        .update(cx, |root, _, cx| {
+            root.workbench.beside(&keys[1]);
+            root.select_tab(&keys[0], cx);
+        })
+        .unwrap();
+    bench::draw(cx, window);
+    let samples = (0..SCROLL_FRAMES)
+        .map(|i| {
+            #[allow(clippy::cast_precision_loss)] // at most fifty steps
+            let step = ((i + 1) % 50) as f32;
+            let start = Timer::start();
+            window
+                .update(cx, |root, _, cx| {
+                    root.workbench.columns[0].width =
+                        560. + 4. * if step < 25. { step } else { 50. - step };
+                    cx.notify();
+                })
+                .unwrap();
+            bench::draw(cx, window);
+            start.stop()
+        })
+        .collect();
+    bench::close(cx, window);
+    samples
+}
+
+/// Both auxiliary layouts reuse retained transcripts. Child provenance belongs
+/// only to this synthetic listing; no server request creates a conversation.
+fn auxiliary_scroll(cx: &mut App, mode: super::workbench::Auxiliary) -> Vec<Sample> {
+    use super::workbench::Auxiliary;
+    let (window, keys) = workbench_window(cx, 2);
+    window
+        .update(cx, |root, _, cx| {
+            root.select_tab(&keys[0], cx);
+            if mode == Auxiliary::Companion {
+                root.workbench.companion(&keys[0], &keys[1]);
+            } else {
+                root.listed_mut(&keys[1]).unwrap().parent = Some(ev_protocol::Parent {
+                    machine: keys[0].0.clone(),
+                    session: keys[0].1.clone(),
+                    call: "perf-child".into(),
+                });
+                root.workbench.remove(&keys[1]);
+                let group = root.workbench.group(&keys[0]);
+                group.child = Some(keys[1].clone());
+                group.mode = mode;
+            }
+            cx.notify();
+        })
+        .unwrap();
+    scroll_workbench(cx, window, &keys)
 }

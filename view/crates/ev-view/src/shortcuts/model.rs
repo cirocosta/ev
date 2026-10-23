@@ -144,6 +144,96 @@ pub const CATALOG: &[Entry] = &[
         "cmd-e",
         crate::root::FocusComposer
     ),
+    entry!(
+        "app.move_tab_left",
+        "Move Tab Left",
+        "cmd-alt-shift-left",
+        crate::root::MoveTabLeft
+    ),
+    entry!(
+        "app.move_tab_right",
+        "Move Tab Right",
+        "cmd-alt-shift-right",
+        crate::root::MoveTabRight
+    ),
+    entry!(
+        "app.close_column",
+        "Close Column (Move Tabs)",
+        "cmd-alt-w",
+        crate::root::CloseColumn
+    ),
+    entry!(
+        "app.collapse_auxiliary",
+        "Collapse Auxiliary",
+        "cmd-alt-down",
+        crate::root::CollapseAuxiliary
+    ),
+    entry!(
+        "app.swap_companion",
+        "Swap Companion",
+        "cmd-alt-s",
+        crate::root::SwapCompanion
+    ),
+    entry!(
+        "app.promote_surface",
+        "Promote Auxiliary",
+        "cmd-alt-up",
+        crate::root::PromoteSurface
+    ),
+    entry!(
+        "app.expand_children",
+        "Expand Child Deck",
+        "cmd-alt-g",
+        crate::root::ExpandChildren
+    ),
+    entry!(
+        "app.widen_pane",
+        "Widen Pane",
+        "cmd-alt-=",
+        crate::root::WidenPane
+    ),
+    entry!(
+        "app.narrow_pane",
+        "Narrow Pane",
+        "cmd-alt--",
+        crate::root::NarrowPane
+    ),
+    entry!(
+        "app.move_beside",
+        "Move Session Beside",
+        "cmd-alt-right",
+        crate::root::MoveBeside
+    ),
+    entry!(
+        "app.next_pane",
+        "Focus Next Pane",
+        "cmd-alt-]",
+        crate::root::FocusNextPane
+    ),
+    entry!(
+        "app.previous_pane",
+        "Focus Previous Pane",
+        "cmd-alt-[",
+        crate::root::FocusPreviousPane
+    ),
+    entry!(
+        "app.move_next_column",
+        "Move Tab to Next Column",
+        "cmd-ctrl-alt-right",
+        crate::root::MoveTabToNextColumn
+    ),
+    entry!(
+        "app.move_previous_column",
+        "Move Tab to Previous Column",
+        "cmd-ctrl-alt-left",
+        crate::root::MoveTabToPreviousColumn
+    ),
+    entry!(
+        "app.recovery_drafts",
+        "Recovery Drafts",
+        "cmd-alt-shift-r",
+        crate::root::RecoveryDrafts
+    ),
 ];
 
 pub fn effective<'a>(entry: &'a Entry, values: &'a Overrides) -> Option<&'a str> {

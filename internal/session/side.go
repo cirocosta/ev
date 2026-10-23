@@ -94,6 +94,8 @@ func (s *Session) sideAvailableLocked() error {
 		return ErrNotFound
 	}
 	switch {
+	case s.state.Session.Aside != nil:
+		return errors.New("send a normal input to continue this recorded aside")
 	case s.broken != nil:
 		return s.broken
 	case s.closing || s.state.Closed:

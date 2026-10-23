@@ -477,6 +477,11 @@ fn header_confirmation_cannot_confirm_a_composer_goal_action() {
             Some(revision),
             cx,
         );
+        assert!(matches!(
+            v.confirm,
+            Some(super::composing::Confirm::Run { composer: true, .. })
+        ));
+        assert!(v.notice.as_deref().unwrap().contains("take control"));
         assert!(
             v.notice
                 .as_deref()

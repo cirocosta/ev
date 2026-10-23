@@ -25,6 +25,7 @@ const TAB: f32 = 200.;
 pub(super) struct Strip {
     root: WeakEntity<Root>,
     shown: u64,
+    column: Option<u64>,
     #[cfg(test)]
     pub(super) renders: usize,
 }
@@ -36,7 +37,21 @@ impl Render for Strip {
             self.renders += 1;
         }
         self.root
-            .update(cx, |root, cx| root.tab_strip(cx).into_any_element())
+            .update(cx, |root, cx| {
+                if let Some(id) = self.column {
+                    if let Some(column) = root
+                        .workbench
+                        .columns
+                        .iter()
+                        .find(|column| column.id == id)
+                        .cloned()
+                    {
+                        return root.peer_tabs(&column, cx);
+                    }
+                    return div().into_any_element();
+                }
+                root.tab_strip(cx).into_any_element()
+            })
             .unwrap_or_else(|_| div().into_any_element())
     }
 }
@@ -51,6 +66,46 @@ impl Root {
                 cx.new(|_| Strip {
                     root,
                     shown: !shown,
+                    column: None,
+                    #[cfg(test)]
+                    renders: 0,
+                })
+            })
+            .clone();
+        if view.read(cx).shown != shown {
+            view.update(cx, |strip, cx| {
+                strip.shown = shown;
+                cx.notify();
+            });
+        }
+        AnyView::from(view)
+    }
+
+    pub(super) fn peer_strip_view(
+        &mut self,
+        column: &super::workbench::Column,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyView {
+        self.peer_tab_scroll.entry(column.id).or_default();
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (window.appearance() as u8).hash(&mut hash);
+        column.active.hash(&mut hash);
+        for key in &column.tabs {
+            key.hash(&mut hash);
+            self.tab_title(key).hash(&mut hash);
+            self.tab_mark(key).hash(&mut hash);
+        }
+        let shown = hash.finish();
+        let view = self
+            .peer_tab_views
+            .entry(column.id)
+            .or_insert_with(|| {
+                let root = cx.weak_entity();
+                cx.new(|_| Strip {
+                    root,
+                    shown: !shown,
+                    column: Some(column.id),
                     #[cfg(test)]
                     renders: 0,
                 })
@@ -71,7 +126,7 @@ impl Root {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (window.appearance() as u8).hash(&mut hash);
         self.selected.hash(&mut hash);
-        for key in &self.tabs {
+        for key in self.workbench.local_tabs() {
             key.hash(&mut hash);
             self.tab_title(key).hash(&mut hash);
             self.tab_mark(key).hash(&mut hash);
@@ -79,14 +134,17 @@ impl Root {
         hash.finish()
     }
 
-    fn tab_title<'a>(&'a self, key: &'a Key) -> &'a str {
+    pub(super) fn tab_title<'a>(&'a self, key: &'a Key) -> &'a str {
         match self.listed(key).map(ev_client::SessionInfo::display_title) {
             Some(title) if !title.trim().is_empty() => title,
             _ => crate::session::short(&key.1),
         }
     }
 
-    fn tab_mark(&self, key: &Key) -> crate::attention::Mark {
+    pub(super) fn tab_mark(&self, key: &Key) -> crate::attention::Mark {
+        if self.workbench.pending_closes.contains(key) {
+            return crate::attention::Mark::Failed;
+        }
         self.listed(key)
             .map_or(crate::attention::Mark::Quiet, |session| {
                 crate::attention::mark(&key.0, session, Some(&self.seen))
@@ -121,7 +179,8 @@ impl Root {
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_scroll)
                     .children(
-                        self.tabs
+                        self.workbench
+                            .local_tabs()
                             .iter()
                             .enumerate()
                             .map(|(index, key)| self.conversation_tab(index, key, cx)),
@@ -207,6 +266,14 @@ impl Root {
             .into_any_element()
     }
 
+    pub(crate) fn move_beside(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.selected.clone() {
+            self.workbench.beside(&key);
+            self.reveal_focused_column();
+            self.focus_composer(cx);
+        }
+    }
+
     pub(super) fn select_tab(&mut self, key: &Key, cx: &mut Context<Self>) {
         if let Some(client) = self.client_for(&key.0) {
             self.navigate_session(key.0.clone(), key.1.clone(), &client, cx);
@@ -232,7 +299,11 @@ impl Root {
             return;
         };
         if self.selected.as_ref() == Some(&key)
-            && let Some(index) = self.tabs.iter().position(|tab| tab == &key)
+            && let Some(index) = self
+                .workbench
+                .local_tabs()
+                .iter()
+                .position(|tab| tab == &key)
             && let Some(strip) = self.tab_view.as_ref().map(gpui::Entity::downgrade)
         {
             self.tab_scroll.scroll_to_item(index);
@@ -240,6 +311,25 @@ impl Root {
             cx.defer(move |cx| {
                 let _ = strip.update(cx, |_, cx| cx.notify());
             });
+        }
+    }
+
+    pub(super) fn reveal_peer_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(key) = self.tab_reveal.as_ref() else {
+            return;
+        };
+        let Some(column) = self.workbench.columns.iter().find(|column| column.id == id) else {
+            return;
+        };
+        let Some(index) = column.tabs.iter().position(|tab| tab == key) else {
+            return;
+        };
+        if let Some(scroll) = self.peer_tab_scroll.get(&id) {
+            scroll.scroll_to_item(index);
+        }
+        self.tab_reveal = None;
+        if let Some(view) = self.peer_tab_views.get(&id).cloned() {
+            cx.defer(move |cx| view.update(cx, |_, cx| cx.notify()));
         }
     }
 
@@ -256,7 +346,12 @@ impl Root {
             let unused = self.tabs.iter().filter(|tab| !self.tab_used.contains(tab));
             let Some(oldest) = unused
                 .chain(&self.tab_used)
-                .find(|tab| *tab != keep && Some(*tab) != self.selected.as_ref() && idle(tab))
+                .find(|tab| {
+                    *tab != keep
+                        && Some(*tab) != self.selected.as_ref()
+                        && !self.workbench.visible(tab)
+                        && idle(tab)
+                })
                 .cloned()
             else {
                 return;
@@ -269,17 +364,18 @@ impl Root {
         if self.tabs.is_empty() {
             return;
         }
+        let tabs = self.workbench.local_tabs();
         let current = self
             .selected
             .as_ref()
-            .and_then(|key| self.tabs.iter().position(|tab| tab == key));
+            .and_then(|key| tabs.iter().position(|tab| tab == key));
         let index = match current {
-            Some(index) if backwards => (index + self.tabs.len() - 1) % self.tabs.len(),
-            Some(index) => (index + 1) % self.tabs.len(),
-            None if backwards => self.tabs.len() - 1,
+            Some(index) if backwards => (index + tabs.len() - 1) % tabs.len(),
+            Some(index) => (index + 1) % tabs.len(),
+            None if backwards => tabs.len() - 1,
             None => 0,
         };
-        let key = self.tabs[index].clone();
+        let key = tabs[index].clone();
         self.select_tab(&key, cx);
         self.composer_focus = self.session.as_ref().map(gpui::Entity::entity_id);
     }
@@ -288,13 +384,32 @@ impl Root {
         let Some(index) = self.tabs.iter().position(|tab| tab == key) else {
             return;
         };
+        let neighbour = self.workbench.owner_of(key).or_else(|| {
+            let column = self
+                .workbench
+                .columns
+                .iter()
+                .find(|column| column.tabs.contains(key))?;
+            let position = column.tabs.iter().position(|tab| tab == key)?;
+            column
+                .tabs
+                .get(position + 1)
+                .or_else(|| position.checked_sub(1).and_then(|i| column.tabs.get(i)))
+                .cloned()
+        });
         self.tabs.remove(index);
+        self.workbench.detach(key);
+        self.workbench.remove(key);
         self.tab_used.retain(|used| used != key);
         if self.selected.as_ref() == Some(key) {
             self.selected = None;
             self.session = None;
             self.composer_focus = None;
-            self.select_neighbour(index, cx);
+            if let Some(neighbour) = neighbour {
+                self.select_tab(&neighbour, cx);
+            } else {
+                self.select_neighbour(index, cx);
+            }
         }
         // hidden local work still participates in quit and deletion safeguards.
         self.drop_hidden(None, cx);
@@ -305,6 +420,15 @@ impl Root {
     /// Closed Tab; tabs closed for them, such as deleted sessions, are not.
     pub(super) fn close_tab_by_reader(&mut self, key: &Key, cx: &mut Context<Self>) {
         if !self.tabs.contains(key) {
+            return;
+        }
+        let aside = self
+            .retained
+            .get(key)
+            .is_some_and(|view| view.read(cx).is_recorded_aside())
+            || self.listed(key).is_some_and(|info| info.aside.is_some());
+        if aside {
+            self.close_recorded_aside(key, cx);
             return;
         }
         self.closed_tabs.retain(|closed| closed != key);
@@ -357,10 +481,8 @@ impl Root {
     /// Selects the tab at `index`; past the end, nothing. `None` is the
     /// last tab, as Cmd-9 is in browsers.
     pub(super) fn select_tab_at(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
-        let Some(key) = index
-            .map_or_else(|| self.tabs.last(), |i| self.tabs.get(i))
-            .cloned()
-        else {
+        let tabs = self.workbench.local_tabs();
+        let Some(key) = index.map_or_else(|| tabs.last(), |i| tabs.get(i)).cloned() else {
             return;
         };
         self.select_tab(&key, cx);
@@ -445,6 +567,48 @@ pub(super) fn window_keys(
         CloseTab, NewDirectorySession, NewSession, ReopenClosedTab, SelectLastTab, SelectTab1,
         SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8,
     };
+    on::<super::MoveTabToNextColumn>(root, cx, |r, cx| {
+        r.workbench.move_to_column(false);
+        r.reveal_focused_column();
+        r.focus_composer(cx);
+    });
+    on::<super::MoveTabToPreviousColumn>(root, cx, |r, cx| {
+        r.workbench.move_to_column(true);
+        r.reveal_focused_column();
+        r.focus_composer(cx);
+    });
+    on::<super::MoveTabLeft>(root, cx, |r, cx| {
+        r.workbench.reorder(true);
+        cx.notify();
+    });
+    on::<super::MoveTabRight>(root, cx, |r, cx| {
+        r.workbench.reorder(false);
+        cx.notify();
+    });
+    on::<super::RecoveryDrafts>(root, cx, Root::show_recovery_drafts);
+    on::<super::CloseColumn>(root, cx, |r, cx| {
+        r.workbench.close_column();
+        cx.notify();
+    });
+    on::<super::CollapseAuxiliary>(root, cx, Root::collapse_auxiliary);
+    on::<super::SwapCompanion>(root, cx, Root::swap_companion);
+    on::<super::PromoteSurface>(root, cx, Root::promote_surface);
+    on::<super::ExpandChildren>(root, cx, Root::expand_children);
+    on::<super::WidenPane>(root, cx, |r, cx| r.resize_focused(40., cx));
+    on::<super::NarrowPane>(root, cx, |r, cx| r.resize_focused(-40., cx));
+    on::<super::MoveBeside>(root, cx, Root::move_beside);
+    on::<super::FocusNextPane>(root, cx, |r, cx| {
+        if let Some(key) = r.workbench.adjacent(false) {
+            r.select_tab(&key, cx);
+            r.focus_composer(cx);
+        }
+    });
+    on::<super::FocusPreviousPane>(root, cx, |r, cx| {
+        if let Some(key) = r.workbench.adjacent(true) {
+            r.select_tab(&key, cx);
+            r.focus_composer(cx);
+        }
+    });
     on::<NewSession>(root, cx, Root::new_session_here);
     on::<NewDirectorySession>(root, cx, Root::show_directory);
     on::<CloseTab>(root, cx, Root::close_selected_tab);

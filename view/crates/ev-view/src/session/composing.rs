@@ -65,7 +65,8 @@ impl SessionView {
     /// file or message draft (a failed send is back in the box), or a
     /// send still on its way.
     pub(crate) fn has_local_work(&self, cx: &gpui::App) -> bool {
-        self.file_blocks_close(cx)
+        !self.aside_attempts.is_empty()
+            || self.file_blocks_close(cx)
             || !self.editor.read(cx).text().trim().is_empty()
             || !self.attaching.pending.is_empty()
             || !self.sending.is_empty()
@@ -161,22 +162,7 @@ impl SessionView {
         if self.dictation.is_some() || self.composer_hidden() || self.submitting.is_some() {
             return;
         }
-        // a command runs instead; the button that takes control
-        // confirms it as a second Enter would.
-        if let Some(items) = &self.slash.items {
-            if let Some(Suggestion {
-                pick: Pick::Run(command),
-                ..
-            }) = items.get(self.slash.at)
-                && take
-            {
-                self.confirm = Some(Confirm::Run {
-                    command: *command,
-                    value: None,
-                    composer: true,
-                });
-            }
-            self.slash_key(EditorEvent::Send, cx);
+        if self.send_slash(take, cx) {
             return;
         }
         let text = self.editor.read(cx).text().trim().to_string();
@@ -262,6 +248,28 @@ impl SessionView {
             },
         );
         cx.notify();
+    }
+
+    fn send_slash(&mut self, take: bool, cx: &mut Context<Self>) -> bool {
+        // a command runs instead; the button that takes control
+        // confirms it as a second Enter would.
+        if let Some(items) = &self.slash.items {
+            if let Some(Suggestion {
+                pick: Pick::Run(command),
+                ..
+            }) = items.get(self.slash.at)
+                && take
+            {
+                self.confirm = Some(Confirm::Run {
+                    command: *command,
+                    value: None,
+                    composer: true,
+                });
+            }
+            self.slash_key(EditorEvent::Send, cx);
+            return true;
+        }
+        false
     }
 
     // a failed send keeps its id if its content is unchanged, so a request
@@ -497,6 +505,9 @@ impl SessionView {
             self.notice = Some(reason.into());
             return;
         }
+        if self.aside_command(command, draft, cx) {
+            return;
+        }
         // starting the voice takes control: it sends what is asked as us.
         let starts_voice = command == Command::Voice
             && matches!(value.as_deref().map(str::trim), None | Some("" | "on"))
@@ -586,6 +597,35 @@ impl SessionView {
             (Command::Voice, value) => self.voice_command(value.as_deref(), claim, draft, cx),
             _ => {}
         }
+    }
+
+    fn aside_command(
+        &mut self,
+        command: Command,
+        draft: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_recorded_aside() {
+            return false;
+        }
+        if command == Command::Close {
+            self.finish_draft(draft, true, cx);
+            cx.emit(super::CloseAside);
+            return true;
+        }
+        if matches!(
+            command,
+            Command::Goal
+                | Command::Plan
+                | Command::Voice
+                | Command::Files
+                | Command::Changes
+                | Command::Fork
+        ) {
+            self.notice = Some("This is a tool-free aside. Start a normal session in a workspace for tools, files, goals, or voice.".into());
+            return true;
+        }
+        false
     }
 
     /// Clears only the accepted revision; typing while a request runs is never lost.
@@ -842,7 +882,9 @@ impl SessionView {
         } else {
             self.chips(empty)
         };
-        let voice = if self.dictation.is_some() {
+        let voice = if self.is_recorded_aside() {
+            None
+        } else if self.dictation.is_some() {
             self.dictation_bar(view, cx)
         } else {
             self.voice_bar(view, cx)
@@ -870,7 +912,7 @@ impl SessionView {
                 self.notice.clone()
             },
             aside: self.aside_card(view, cx),
-            closed: self.transcript.state.closed,
+            closed: self.transcript.state.closed || self.transcript.state.aside_closing,
             empty: empty
                 || self.dictation.is_some()
                 || self.submitting.is_some()

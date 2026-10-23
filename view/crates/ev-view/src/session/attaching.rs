@@ -56,6 +56,50 @@ impl Attaching {
         }
     }
 
+    pub(super) fn capture(&self) -> (Vec<Attachment>, Vec<String>) {
+        let mut ready = Vec::new();
+        let mut interrupted = Vec::new();
+        for pending in &self.pending {
+            match &pending.state {
+                Upload::Ready(a) => ready.push(a.clone()),
+                _ => interrupted.push(pending.name.clone()),
+            }
+        }
+        (ready, interrupted)
+    }
+
+    pub(super) fn restore(&mut self, attachments: &[Attachment]) {
+        for attachment in attachments {
+            self.next_key += 1;
+            self.pending.push(Pending {
+                key: self.next_key,
+                name: attachment.name.clone(),
+                size: 0,
+                icon: None,
+                state: Upload::Ready(attachment.clone()),
+                source: Source::Bytes(Arc::new(Vec::new())),
+                prepared: None,
+            });
+        }
+    }
+
+    pub(super) fn restore_interrupted(&mut self, names: &[String]) {
+        for name in names {
+            self.next_key += 1;
+            self.pending.push(Pending {
+                key: self.next_key,
+                name: name.clone(),
+                size: 0,
+                icon: None,
+                state: Upload::Failed(
+                    "Upload interrupted. Remove this selection and select the file again.".into(),
+                ),
+                source: Source::Interrupted,
+                prepared: None,
+            });
+        }
+    }
+
     /// Frees the textures of every thumbnail and chip from the GPU.
     fn free(&mut self, cx: &mut gpui::App) {
         let thumbs = self.thumbs.drain().filter_map(|(_, loaded)| match loaded {
@@ -146,6 +190,7 @@ pub enum Upload {
 /// Where an image comes from, kept for a retry.
 #[derive(Clone)]
 enum Source {
+    Interrupted,
     Bytes(Arc<Vec<u8>>),
     Path(PathBuf),
 }
@@ -198,6 +243,7 @@ impl SessionView {
         let key = self.attaching.next_key;
         self.attaching.next_key += 1;
         let size = match &source {
+            Source::Interrupted => 0,
             Source::Bytes(bytes) => bytes.len() as u64,
             Source::Path(path) => std::fs::metadata(path).map_or(0, |m| m.len()),
         };
@@ -222,6 +268,9 @@ impl SessionView {
                 .background_executor()
                 .spawn(async move {
                     let raw = match source {
+                        Source::Interrupted => {
+                            return Err("Upload interrupted. Select the file again.".into());
+                        }
                         Source::Bytes(bytes) => bytes,
                         Source::Path(path) => Arc::new(
                             std::fs::read(&path)
@@ -341,6 +390,11 @@ impl SessionView {
         let Some(p) = self.pending_mut(key) else {
             return;
         };
+        if matches!(p.source, Source::Interrupted) {
+            self.notice = Some("This upload was interrupted. Remove the selection and select the original file again.".into());
+            cx.notify();
+            return;
+        }
         if let Some(prepared) = p.prepared.clone() {
             self.upload(key, prepared, cx);
         } else {

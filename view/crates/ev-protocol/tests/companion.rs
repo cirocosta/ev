@@ -345,3 +345,23 @@ fn distinct_milestones_share_evidence_and_amend_without_losing_identity() {
     assert_eq!((timeline[0].id.as_str(), timeline[0].seq), ("first:0", 4));
     assert_eq!((timeline[1].id.as_str(), timeline[1].seq), ("first:1", 2));
 }
+
+#[test]
+fn recorded_asides_reject_dynamic_observations() {
+    let mut state = State::default();
+    state.apply(&event(1, "session", json!({"id":ROOT,"cwd":"",
+        "fork":{"session":"source","seq":3},
+        "aside":{"policy_version":1,"policy":"fixed","request_hash":"hash","display_cwd":"/work"}
+    }))).unwrap();
+    source(&mut state, 2);
+    assert!(
+        state
+            .apply(&event(
+                3,
+                "observation",
+                observation(0, 2, "observer", "observer:0")
+            ))
+            .is_err()
+    );
+    assert!(state.label.is_none());
+}

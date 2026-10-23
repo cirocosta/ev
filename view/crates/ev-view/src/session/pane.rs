@@ -16,6 +16,12 @@ use gpui::{
 
 use super::SessionView;
 
+pub(super) struct Presentation {
+    pub managed: bool,
+    pub external: bool,
+    pub focused: bool,
+}
+
 type Draw = fn(
     &mut SessionView,
     &Entity<SessionView>,
@@ -48,6 +54,40 @@ impl Render for Pane {
 }
 
 impl SessionView {
+    pub(crate) fn workbench_mode(&mut self, focused: bool, cx: &mut Context<Self>) {
+        self.presentation.managed = true;
+        self.surface_mode(true, focused, cx);
+    }
+
+    pub(crate) fn surface_mode(&mut self, external: bool, focused: bool, cx: &mut Context<Self>) {
+        if self.presentation.external != external || self.presentation.focused != focused {
+            if self.presentation.external != external {
+                self.surface_width.set(None);
+            }
+            self.presentation.external = external;
+            self.presentation.focused = focused;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn workbench_inspector(&self, cx: &App) -> Option<AnyElement> {
+        self.panes
+            .inspector(crate::layout::Panes::inspector_width(cx))
+    }
+
+    pub(crate) fn measured_surface(
+        &self,
+        child: AnyElement,
+        session: WeakEntity<SessionView>,
+    ) -> AnyElement {
+        Surface {
+            child,
+            session,
+            width: self.surface_width.clone(),
+        }
+        .into_any_element()
+    }
+
     pub(crate) fn set_tab_strip(&mut self, strip: Option<AnyView>, cx: &mut Context<Self>) {
         if self.tab_strip != strip {
             self.tab_strip = strip;
@@ -105,7 +145,11 @@ impl Panes {
             })
         };
         let bar = pane(|view, _, window, cx| {
-            let width = f32::from(window.viewport_size().width);
+            let width = f32::from(
+                view.surface_width
+                    .get()
+                    .unwrap_or(window.viewport_size().width),
+            );
             view.bar(view.title(), width, cx)
                 .w_full()
                 .into_any_element()
@@ -193,10 +237,15 @@ impl Panes {
 
     /// The box: cached at the height it last took while nothing it shows
     /// or its width changed, else drawn in place to take its new height.
-    pub(super) fn composer(&self, window: &Window, cx: &App) -> AnyElement {
+    pub(super) fn composer(
+        &self,
+        window: &Window,
+        cx: &App,
+        surface_width: Option<Pixels>,
+    ) -> AnyElement {
         let size = &self.size;
         let widths = [
-            window.viewport_size().width,
+            surface_width.unwrap_or(window.viewport_size().width),
             px(crate::layout::Panes::sidebar_width(cx)),
             px(crate::layout::Panes::inspector_width(cx)),
         ];
@@ -355,6 +404,67 @@ impl Element for Measure {
         cx: &mut App,
     ) {
         SessionView::paint_dictation_keys(&self.session, window);
+        self.child.paint(window, cx);
+    }
+}
+
+// measured geometry belongs to this surface, not to the window.
+struct Surface {
+    child: AnyElement,
+    session: WeakEntity<SessionView>,
+    width: Rc<Cell<Option<Pixels>>>,
+}
+impl IntoElement for Surface {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+impl Element for Surface {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.width.replace(Some(bounds.size.width)) != Some(bounds.size.width) {
+            let session = self.session.clone();
+            cx.defer(move |cx| {
+                let _ = session.update(cx, |_, cx| cx.notify());
+            });
+        }
+        self.child.prepaint(window, cx);
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         self.child.paint(window, cx);
     }
 }

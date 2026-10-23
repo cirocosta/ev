@@ -18,9 +18,18 @@ const maxSideAnswer = 64 << 10
 
 // SideQuestion answers directly, without the normal tool or compaction loop.
 func (n Native) SideQuestion(ctx context.Context, request llm.Request) (llm.Response, error) {
+	return n.RecordedAside(ctx, request, nil)
+}
+
+// RecordedAside streams a bounded answer without constructing tools.
+func (n Native) RecordedAside(
+	ctx context.Context,
+	request llm.Request,
+	output llm.Stream,
+) (llm.Response, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream := sideStream{cancel: cancel}
+	stream := sideStream{cancel: cancel, output: output}
 	request.Tools = nil
 	response, err := n.Provider.Complete(ctx, request, &stream)
 	if stream.bytes > maxSideAnswer || len(response.Message.Text) > maxSideAnswer {
@@ -53,15 +62,23 @@ func checkSideAnswer(message llm.Message) error {
 
 // sideStream bounds streamed text without broadcasting into the main turn.
 type sideStream struct {
+	output llm.Stream
 	bytes  int
 	cancel context.CancelFunc
 }
 
 func (s *sideStream) Text(delta string) {
 	s.bytes += len(delta)
+	if s.output != nil && s.bytes <= maxSideAnswer {
+		s.output.Text(delta)
+	}
 	if s.bytes > maxSideAnswer {
 		s.cancel()
 	}
 }
 
-func (*sideStream) Thinking() {}
+func (s *sideStream) Thinking() {
+	if s.output != nil {
+		s.output.Thinking()
+	}
+}

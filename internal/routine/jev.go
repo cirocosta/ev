@@ -125,7 +125,7 @@ func (j *Jev) targetLocked(log sessionLog) *Target {
 	path := filepath.Join(j.Dir, id+".jsonl")
 	child, known := j.child[id]
 	if !known {
-		child = isChild(path)
+		child = excludesAudit(path)
 		j.child[id] = child
 	}
 	var target *Target
@@ -835,8 +835,8 @@ func lastLogEvent(path string, size int64) (event.Event, error) {
 	return event.Event{}, errors.New("no event at the end of the log")
 }
 
-// isChild reports whether a log's first event names a parent session.
-func isChild(path string) bool {
+// excludesaudit keeps children and tool-free asides out of continuation audits.
+func excludesAudit(path string) bool {
 	file, err := os.Open(path)
 	if err != nil {
 		return false
@@ -847,5 +847,6 @@ func isChild(path string) bool {
 		return false
 	}
 	var e event.Event
-	return json.Unmarshal(line, &e) == nil && e.Session != nil && e.Session.Parent != nil
+	return json.Unmarshal(line, &e) == nil && e.Session != nil &&
+		(e.Session.Parent != nil || e.Session.Aside != nil)
 }

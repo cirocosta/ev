@@ -417,6 +417,9 @@ mod tests {
     fn session(id: &str, cwd: &str, repo: &str, parent: Option<(&str, &str)>) -> SessionInfo {
         SessionInfo {
             general: false,
+            fork: None,
+            aside: None,
+            aside_closing: false,
             workspace: None,
             provisioning: None,
             archive: None,
