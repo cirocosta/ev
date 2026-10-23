@@ -96,15 +96,16 @@ fn scan(source: &str, query: &str, cancelled: impl Fn() -> bool) -> Vec<Range<us
         while !source.is_char_boundary(lookahead) {
             lookahead += 1;
         }
-        if let Some(found) = source[at..lookahead].find(query) {
+        let mut next = end;
+        for (found, _) in source[at..lookahead].match_indices(query) {
             let found = at + found;
-            if found < end {
-                ranges.push(found..found + query.len());
-                at = found + query.len();
-                continue;
+            if found >= end {
+                break;
             }
+            ranges.push(found..found + query.len());
+            next = next.max(found + query.len());
         }
-        at = end;
+        at = next;
     }
     ranges
 }
