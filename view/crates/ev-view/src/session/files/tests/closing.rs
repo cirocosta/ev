@@ -133,3 +133,30 @@ fn async_close_with_unchanged_focus_restores_composer(cx: &mut gpui::TestAppCont
     worker.join().unwrap();
     assert_composer_focused(&view, cx);
 }
+
+#[gpui::test]
+fn overflow_actions_return_the_keys_to_the_file(cx: &mut gpui::TestAppContext) {
+    let view = view(cx);
+    view.update(cx, |v, cx| v.surface_mode(true, true, cx));
+    let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
+    cx.simulate_resize(gpui::size(gpui::px(360.), gpui::px(500.)));
+    cx.run_until_parked();
+    for action in ["file-copy", "file-save", "file-claim", "file-reload"] {
+        click(cx, "file-more");
+        click(cx, action);
+        cx.update(|window, cx| {
+            let v = view.read(cx);
+            assert!(v.files.menu.is_none());
+            assert!(
+                v.files
+                    .editor
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window),
+                "{action}"
+            );
+        });
+    }
+}

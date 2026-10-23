@@ -843,6 +843,12 @@ impl SessionView {
             )
     }
 
+    fn dismiss_file_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.menu = None;
+        self.focus_open_file(window, cx);
+        cx.notify();
+    }
+
     fn file_secondary_actions(&self, cx: &mut Context<Self>) -> Div {
         let idle = self.files.operation == Operation::Idle;
         div()
@@ -851,16 +857,16 @@ impl SessionView {
             .when(idle, |menu| {
                 menu.child(
                     file_button("file-claim", "Take control to save", false).on_click(cx.listener(
-                        |v, _, _, cx| {
-                            v.files.menu = None;
+                        |v, _, window, cx| {
+                            v.dismiss_file_menu(window, cx);
                             v.claim_file_control(cx);
                         },
                     )),
                 )
                 .child(
                     file_button("file-reload", "Reload from disk", false).on_click(cx.listener(
-                        |v, _, _, cx| {
-                            v.files.menu = None;
+                        |v, _, window, cx| {
+                            v.dismiss_file_menu(window, cx);
                             v.finish_file(Discard::Reload, false, cx);
                         },
                     )),
@@ -869,8 +875,8 @@ impl SessionView {
             .when(self.files.editor.is_some(), |menu| {
                 menu.child(
                     file_button("file-copy", "Copy draft", false).on_click(cx.listener(
-                        |v, _, _, cx| {
-                            v.files.menu = None;
+                        |v, _, window, cx| {
+                            v.dismiss_file_menu(window, cx);
                             if let Some(editor) = &v.files.editor {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     editor.read(cx).text().to_owned(),
@@ -916,8 +922,8 @@ impl SessionView {
                 menu.when(idle, |menu| {
                     menu.child(
                         file_button("file-save", "Save", self.dirty_file(cx)).on_click(
-                            cx.listener(|v, _, _, cx| {
-                                v.files.menu = None;
+                            cx.listener(|v, _, window, cx| {
+                                v.dismiss_file_menu(window, cx);
                                 v.save_file(cx);
                             }),
                         ),
