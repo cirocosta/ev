@@ -1,0 +1,198 @@
+use crate::{App, api::ServerError};
+use axum::body::{Body, Bytes};
+use axum::response::{IntoResponse, Response};
+use serde_json::{Value, json};
+use std::convert::Infallible;
+use std::time::Duration;
+use tokio_stream::wrappers::ReceiverStream;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(crate) enum Source {
+    Session(ev_session::Subscription),
+    Memory(ev_store::memory::Watcher),
+    Notifications(ev_store::notify::Subscription),
+}
+impl Source {
+    async fn next(&mut self) -> Result<Value, ()> {
+        match self {
+            Self::Session(subscription) => subscription.receiver.recv_async().await.map_err(|_| ()),
+            Self::Memory(watcher) => {
+                serde_json::to_value(watcher.receiver.recv_async().await.map_err(|_| ())?)
+                    .map_err(|_| ())
+            }
+            Self::Notifications(subscription) => {
+                serde_json::to_value(subscription.receiver.recv_async().await.map_err(|_| ())?)
+                    .map_err(|_| ())
+            }
+        }
+    }
+}
+pub(crate) async fn events(
+    app: App,
+    id: String,
+    after: u64,
+    claim: Option<String>,
+) -> Result<Response, ServerError> {
+    let sessions = app.sessions.clone();
+    let mut subscription = tokio::task::spawn_blocking(move || {
+        sessions
+            .get(&id)?
+            .subscribe(after, claim.as_deref().unwrap_or(""))
+    })
+    .await
+    .map_err(|error| ServerError::internal(error.to_string()))??;
+    let mut replay = std::mem::take(&mut subscription.replay);
+    replay.push(subscription.live.clone());
+    Ok(values(
+        app,
+        replay,
+        Source::Session(subscription),
+        crate::frame("ping", Value::Null),
+    ))
+}
+pub(crate) async fn memory(app: App, after: u64) -> Result<Response, ServerError> {
+    let store = app.memory.clone();
+    let mut watcher = tokio::task::spawn_blocking(move || store.watch(after))
+        .await
+        .map_err(|error| ServerError::internal(error.to_string()))??;
+    let mut replay = std::mem::take(&mut watcher.replay)
+        .into_iter()
+        .map(|version| json!(version))
+        .collect::<Vec<_>>();
+    replay.push(json!({"seq":0}));
+    Ok(values(
+        app,
+        replay,
+        Source::Memory(watcher),
+        json!({"seq":0}),
+    ))
+}
+pub(crate) fn values(app: App, replay: Vec<Value>, mut source: Source, ping: Value) -> Response {
+    let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
+    tokio::spawn(async move {
+        let mut shutdown = app.shutdown.subscribe();
+        let mut buffer = Vec::with_capacity(64 << 10);
+        for event in replay {
+            let Ok(bytes) = line(&event) else {
+                return;
+            };
+            buffer.extend_from_slice(&bytes);
+            if buffer.len() >= 64 << 10 && !send(&sender, std::mem::take(&mut buffer)).await {
+                return;
+            }
+        }
+        if !buffer.is_empty() && !send(&sender, buffer).await {
+            return;
+        }
+        if *shutdown.borrow() {
+            return;
+        }
+        let mut heartbeat = tokio::time::interval_at(
+            tokio::time::Instant::now() + Duration::from_secs(15),
+            Duration::from_secs(15),
+        );
+        loop {
+            let frame = tokio::select! {
+                ()=sender.closed()=>return,
+                _=shutdown.changed()=>return,
+                _=heartbeat.tick()=>ping.clone(),
+                frame=source.next()=>match frame {Ok(frame)=>frame,Err(())=>return},
+            };
+            let Ok(bytes) = line(&frame) else {
+                return;
+            };
+            if !send(&sender, bytes).await {
+                return;
+            }
+        }
+    });
+    (
+        [
+            ("Content-Type", "application/x-ndjson"),
+            ("Cache-Control", "no-store"),
+        ],
+        Body::from_stream(ReceiverStream::new(receiver)),
+    )
+        .into_response()
+}
+async fn send(
+    sender: &tokio::sync::mpsc::Sender<Result<Bytes, Infallible>>,
+    bytes: Vec<u8>,
+) -> bool {
+    tokio::time::timeout(WRITE_TIMEOUT, sender.send(Ok(Bytes::from(bytes))))
+        .await
+        .is_ok_and(|result| result.is_ok())
+}
+fn line(value: &Value) -> Result<Vec<u8>, serde_json::Error> {
+    let mut bytes = serde_json::to_vec(value)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+pub(crate) fn project(app: App, request: Value, environment: Vec<String>) -> Response {
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let work_cancel = cancel.clone();
+    let manager = app.sessions.clone();
+    let mut worker = tokio::task::spawn_blocking(move || {
+        manager.create_project_cancel(request, environment, &work_cancel)
+    });
+    let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
+    tokio::spawn(async move {
+        let mut shutdown = app.shutdown.subscribe();
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
+        let deadline = tokio::time::sleep(Duration::from_secs(600));
+        tokio::pin!(deadline);
+        let initial = json!({"type":"progress","message":"Preparing project workspace"});
+        if sender
+            .send(Ok(Bytes::from(line(&initial).unwrap_or_default())))
+            .await
+            .is_err()
+        {
+            cancel.cancel();
+            let _ = (&mut worker).await;
+            return;
+        }
+        loop {
+            let next = tokio::select! {
+                result=&mut worker=>{
+                    let frame=match result {
+                        Ok(Ok(session))=>json!({"type":"result","result":session.info()}),
+                        Ok(Err(error))=>json!({"type":"error","message":error.to_string(),"code":error.code}),
+                        Err(_)=>json!({"type":"error","message":"project worker failed","code":"unavailable"}),
+                    };
+                    if let Ok(bytes)=line(&frame){let _=tokio::time::timeout(WRITE_TIMEOUT,sender.send(Ok(Bytes::from(bytes)))).await;}
+                    return;
+                },
+                ()=sender.closed()=>{cancel.cancel();let _=(&mut worker).await;return;},
+                _=shutdown.changed()=>{cancel.cancel();let _=(&mut worker).await;return;},
+                ()=&mut deadline=>{cancel.cancel();let _=(&mut worker).await;json!({"type":"error","message":"project provisioning timed out; retry the same request","code":"unavailable"})},
+                _=heartbeat.tick()=>json!({"type":"heartbeat"}),
+            };
+            let terminal = next["type"] == "error";
+            let Ok(bytes) = line(&next) else {
+                cancel.cancel();
+                let _ = (&mut worker).await;
+                return;
+            };
+            if !tokio::time::timeout(WRITE_TIMEOUT, sender.send(Ok(Bytes::from(bytes))))
+                .await
+                .is_ok_and(|r| r.is_ok())
+            {
+                cancel.cancel();
+                let _ = (&mut worker).await;
+                return;
+            }
+            if terminal {
+                return;
+            }
+        }
+    });
+    (
+        [
+            ("Content-Type", "application/x-ndjson"),
+            ("Cache-Control", "no-store"),
+        ],
+        Body::from_stream(ReceiverStream::new(receiver)),
+    )
+        .into_response()
+}

@@ -1,0 +1,223 @@
+[
+  {
+    "name": "create",
+    "method": "POST",
+    "path": "/v1/sessions",
+    "body": {
+      "id": "22222222222222222222222222222222",
+      "cwd": "/tmp"
+    },
+    "client": "owner",
+    "status": 200,
+    "response": {
+      "id": "22222222222222222222222222222222",
+      "cwd": "/tmp",
+      "title": "",
+      "status": "idle",
+      "model": "gpt-6.1-sol",
+      "effort": "low"
+    }
+  },
+  {
+    "name": "create_retry",
+    "method": "POST",
+    "path": "/v1/sessions",
+    "body": {
+      "id": "22222222222222222222222222222222",
+      "cwd": "/tmp"
+    },
+    "client": "owner",
+    "status": 200,
+    "response": {
+      "id": "22222222222222222222222222222222",
+      "cwd": "/tmp",
+      "title": "",
+      "status": "idle",
+      "model": "gpt-6.1-sol",
+      "effort": "low"
+    }
+  },
+  {
+    "name": "unknown_create_field",
+    "method": "POST",
+    "path": "/v1/sessions",
+    "body": {
+      "id": "33333333333333333333333333333333",
+      "cwd": "/tmp",
+      "bogus": true
+    },
+    "client": "owner",
+    "status": 400,
+    "response": {
+      "error": "invalid request: json: unknown field \"bogus\"",
+      "code": "invalid"
+    }
+  },
+  {
+    "name": "invalid_id",
+    "method": "POST",
+    "path": "/v1/sessions",
+    "body": {
+      "id": "bad",
+      "cwd": "/tmp"
+    },
+    "client": "owner",
+    "status": 400,
+    "response": {
+      "error": "session ids are 32 lowercase hex characters",
+      "code": "invalid"
+    }
+  },
+  {
+    "name": "claim",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/claim",
+    "body": {},
+    "client": "owner",
+    "status": 200,
+    "response": {}
+  },
+  {
+    "name": "foreign_settings",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/settings",
+    "body": {
+      "model": "fixture"
+    },
+    "client": "foreign",
+    "status": 409,
+    "response": {
+      "error": "another client controls this session",
+      "code": "not_controller"
+    }
+  },
+  {
+    "name": "invalid_input",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/input",
+    "body": {
+      "id": "44444444444444444444444444444444",
+      "mode": "queue",
+      "text": ""
+    },
+    "client": "owner",
+    "status": 200,
+    "response": {}
+  },
+  {
+    "name": "invalid_permissions",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/settings",
+    "body": {
+      "permissions": "invalid"
+    },
+    "client": "owner",
+    "status": 400,
+    "response": {
+      "error": "invalid request: json: unknown field \"permissions\"",
+      "code": "invalid"
+    }
+  },
+  {
+    "name": "settings",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/settings",
+    "body": {
+      "effort": "high"
+    },
+    "client": "owner",
+    "status": 200,
+    "response": {}
+  },
+  {
+    "name": "meta",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/meta",
+    "body": {
+      "title": "Fixture title"
+    },
+    "client": "owner",
+    "status": 200,
+    "response": {}
+  },
+  {
+    "name": "changes",
+    "method": "GET",
+    "path": "/v1/sessions/22222222222222222222222222222222/changes",
+    "body": null,
+    "client": "owner",
+    "status": 200,
+    "response": {
+      "files": []
+    }
+  },
+  {
+    "name": "discard_missing",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/discard",
+    "body": {
+      "input": "55555555555555555555555555555555"
+    },
+    "client": "owner",
+    "status": 400,
+    "response": {
+      "error": "no such input",
+      "code": "invalid"
+    }
+  },
+  {
+    "name": "invalid_cursor",
+    "method": "GET",
+    "path": "/v1/sessions/22222222222222222222222222222222/events?after=100000",
+    "body": null,
+    "client": "owner",
+    "status": 409,
+    "response": {
+      "error": "the session log is shorter than the client's; attach again",
+      "code": "cursor"
+    }
+  },
+  {
+    "name": "close",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/close",
+    "body": {},
+    "client": "owner",
+    "status": 200,
+    "response": {}
+  },
+  {
+    "name": "close_retry",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/close",
+    "body": {},
+    "client": "owner",
+    "status": 200,
+    "response": {}
+  },
+  {
+    "name": "closed_input",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/input",
+    "body": {
+      "id": "66666666666666666666666666666666",
+      "mode": "queue",
+      "text": "hello"
+    },
+    "client": "owner",
+    "status": 410,
+    "response": {
+      "error": "the session is closed",
+      "code": "closed"
+    }
+  },
+  {
+    "name": "delete",
+    "method": "POST",
+    "path": "/v1/sessions/22222222222222222222222222222222/delete",
+    "body": {},
+    "client": "owner",
+    "status": 200,
+    "response": {}
+  }
+]
