@@ -32,8 +32,8 @@ child and independently acquired the data-disk lock.
 
 This verifies the process and file ownership layer of the
 [managed worker plan](../cluster-plan.md). It does not provide an `ev cluster`
-command, ev guest readiness, integration with machine journals, network
-enrollment, graceful shutdown, or session confinement. `Runtime.Close` and
+command, detached supervisor operation, ev guest readiness, network enrollment,
+graceful shutdown, or session confinement. `Runtime.Close` and
 `TerminateOrphan` forcefully terminate the VM.
 The restart assertion covers previously synced data, not unsynced write recovery
 or host power loss.
@@ -130,6 +130,29 @@ entire group, then reaps the leader. This prevents PID reuse during teardown.
 Logs use regular files so a surviving descendant cannot hold a pipe open and
 block the test runner. Ordinary failure paths also kill and join the directly
 owned runtime before removing its endpoints.
+
+## In-process machine owner
+
+`TestLiveMachineOwnerRetainsStorage` exercised the machine journal, supervisor
+owner, verified asset cache and prepared launch callbacks with real Firecracker.
+Two start/forced-stop generations retained the same storage identities. The
+synthetic guest's synced data-disk boot count advanced from 1 to 2, and each stop
+was recorded as unclean. After pending work drained, journal replay matched the
+owner's `Recorded` state.
+
+Both disks excluded competing writers while running and released their locks
+after stopping. The test also refused a second journal writer and a fresh
+duplicate start operation. Status remained `Fenced`, and no `MachineReady` event
+was written. This is an in-process owner test; it does not verify detached
+supervisor restart or reattachment, ev guest readiness, or network enrollment.
+
+After preparing the fixture above, run:
+
+```sh
+EV_MICROVM_ASSETS="$PWD/.agi.local/microvm-assets" \
+EV_MICROVM_ROOTFS="$PWD/.agi.local/microvm-fixture/rootfs.ext4" \
+  go test -race ./internal/cluster -run '^TestLiveMachineOwnerRetainsStorage$' -count=1 -v
+```
 
 ## Transport constraint
 
