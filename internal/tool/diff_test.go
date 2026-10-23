@@ -158,3 +158,38 @@ func TestDiffFactsCountsDiscardedMixedLines(t *testing.T) {
 		t.Fatalf("wrong bounded ranges: %+v", hunk)
 	}
 }
+
+func TestDiffFactsCutsAtExactByteBoundary(t *testing.T) {
+	x := func(n int) string { return strings.Repeat("x", n) }
+	for _, c := range []struct {
+		name, raw, want string
+	}{
+		{"998 bytes", x(998), x(998)},
+		{"999 bytes", x(999), x(999)},
+		{"1000 bytes", x(1000), x(999)},
+		{"rune fits", x(996) + "界\r\n", x(996) + "界"},
+		{"rune crosses", x(998) + "界\n", x(998)},
+		{"invalid continuation boundary", x(998) + "\x80\x81x\r\n", x(997)},
+		{"invalid byte retained", x(997) + "\xffyz", x(997) + "\xffy"},
+		{"CRLF only", "\r\n", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, op := range []byte{same, remove, add} {
+				d := differ{
+					before: []string{c.raw},
+					after:  []string{c.raw},
+					script: []byte{op},
+					room:   maxDiffLines,
+				}
+				hunk := d.hunk(span{0, 1})
+				prefix := string(op)
+				if op == same {
+					prefix = " "
+				}
+				if len(hunk.Lines) != 1 || hunk.Lines[0] != prefix+c.want {
+					t.Fatalf("op=%c: lines=%q, want %q", op, hunk.Lines, prefix+c.want)
+				}
+			}
+		})
+	}
+}
