@@ -869,15 +869,47 @@ Use a private network; the server speaks plain HTTP.
 
 ### SSH workers
 
-Use existing SSH access when a machine is not on your tailnet. Install a modern
-OpenSSH client with Unix-socket forwarding and multiplexing support. Ev must already
-be running on the worker, with a Unix socket accessible to the SSH account.
-Ev does not install, deploy, start, or configure the remote service. Enroll its
-host key and verify noninteractive authentication outside Ev first (`ssh ALIAS`).
-Ev never prompts or accepts unknown host keys automatically.
+Connect a machine through existing SSH access, with or without Tailscale.
+Use a modern OpenSSH client with Unix-socket forwarding and multiplexing support.
+Enroll the host key and verify authentication in a terminal first (`ssh ALIAS`).
+Ev never accepts unknown host keys or copies credentials automatically.
 
-Add workers in ev-view **Settings > General > SSH workers**, or edit the local
-`$EV_HOME/settings.json` (`~/.ev/settings.json` by default):
+In ev-view, use **Find SSH hosts** (the search icon) or **Add machine manually**
+(the plus icon) beside a machine selector or in the sidebar's **Cluster** header:
+
+1. Choose a suggested SSH alias, or enter an alias or `user@host`.
+2. Select **Connect**. Ev checks only the selected host and discovers its socket.
+3. If Ev is missing or stopped, review the separate setup confirmation before
+   installing or starting it. A running remote server is never replaced.
+
+![Find SSH hosts in the native connection dialog](docs/images/ev-view-ssh-find.png)
+
+See the [desktop walkthrough](docs/ssh-workers-design.md#native-desktop-walkthrough)
+for Advanced fields, setup confirmation, and the connected machine.
+
+Finding hosts reads local SSH configuration, including bounded `Include` files.
+It does not run SSH, evaluate `Match exec`, or connect to the listed machines.
+Suggestions are aliases, not verified Ev servers. Open **Advanced** for a custom
+connection name, SSH config file, or absolute remote socket path. Socket discovery
+uses the SSH command environment; a service with a custom `EV_STATE` may need an
+override. A connection is saved only after a compatible Ev API answers. In the
+new-session machine selector, the newly connected machine is selected without
+starting a chat or clearing your directory draft.
+
+Optional installation transfers a locally cross-compiled worker binary matching
+Linux or macOS on amd64 or arm64. `make install` builds the worker bundle beside
+Ev; the remote machine needs neither Go nor a download. Ev verifies the binary's
+SHA-256 before execution and installs it under
+`~/.local/share/ev/ssh/bin/<sha256>/ev`, with separate state under
+`~/.local/share/ev/ssh/state`. It uses no sudo, does not overwrite a PATH binary,
+and starts only a Unix listener, with Tailscale disabled. Worker bundles contain
+the Go CLI, not optional helper binaries. Provider credentials and configuration
+remain the remote account's responsibility. Cancelled or failed
+setup can leave an installed binary or a running service; inspect the host before
+retrying. Removing a connection stops its tunnel, not the remote service.
+
+Use **Settings > General > SSH workers** to edit or remove saved connections, or
+edit the local `$EV_HOME/settings.json` (`~/.ev/settings.json` by default):
 
 ```json
 {

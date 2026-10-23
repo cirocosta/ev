@@ -32,7 +32,7 @@ impl Root {
         );
     }
 
-    fn directory_places(&self) -> Vec<crate::project_manager::Place> {
+    pub(super) fn directory_places(&self) -> Vec<crate::project_manager::Place> {
         self.machines
             .as_ref()
             .map(|machines| {
@@ -90,6 +90,10 @@ impl Root {
             }),
             cx.subscribe(&page, |root, _, _: &crate::directory_session::Back, cx| {
                 root.back(cx);
+            }),
+            cx.subscribe(&page, |root, _, request: &super::ConnectRequest, cx| {
+                root.connection_wanted = Some(request.0);
+                cx.notify();
             }),
         ];
         self.show_page(Page::Directory(page), events, cx);

@@ -34,6 +34,7 @@ pub struct DirectorySession {
     _edits: [gpui::Subscription; 2],
 }
 impl EventEmitter<Submit> for DirectorySession {}
+impl EventEmitter<crate::root::ConnectRequest> for DirectorySession {}
 
 /// Esc: leave the form; its draft stays.
 pub struct Back;
@@ -133,6 +134,33 @@ impl DirectorySession {
         cx.notify();
     }
 
+    pub(crate) fn select_machine(&mut self, machine: &str, cx: &mut Context<Self>) {
+        if let Some(index) = self.places.iter().position(|p| p.machine == machine) {
+            self.selected = Some(index);
+            self.error = None;
+            self.focus_path(cx);
+        }
+    }
+
+    fn connection_controls(cx: &mut Context<Self>) -> Div {
+        crate::root::connect::controls(cx, |_, scan, _, cx| {
+            cx.emit(crate::root::ConnectRequest(scan));
+        })
+    }
+
+    fn unavailable(cx: &mut Context<Self>) -> Div {
+        div()
+            .debug_selector(|| "directory-unavailable".into())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(projects::note(NO_SERVER))
+            .child(faint(
+                "Connect a machine over SSH, or run ev serve locally.",
+            ))
+            .child(Self::connection_controls(cx))
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
         self.start(request(self.path.read(cx).text()), cx);
     }
@@ -206,15 +234,7 @@ impl Render for DirectorySession {
             return page(
                 bars,
                 "New directory session",
-                body.child(
-                    div()
-                        .debug_selector(|| "directory-unavailable".into())
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(projects::note(NO_SERVER))
-                        .child(faint("Run ev serve on the machine where you want to work. This window discovers reachable servers automatically.")),
-                ),
+                body.child(Self::unavailable(cx)),
                 cx,
             );
         }
@@ -222,7 +242,14 @@ impl Render for DirectorySession {
             .flex()
             .flex_col()
             .gap_4()
-            .child(projects::heading("Machine", String::new()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(projects::heading("Machine", String::new()))
+                    .child(Self::connection_controls(cx)),
+            )
             .child(self.machines(cx))
             .child(faint(
                 "The session runs there, with that server's model and permission defaults.",
@@ -386,6 +413,42 @@ mod form_tests {
         assert_eq!(requests[0].0.cwd, "");
         assert_eq!(requests[0].1.as_deref(), Some("Edited context"));
         form.read_with(cx, |form, cx| assert!(!form.has_draft(cx)));
+    }
+
+    #[gpui::test]
+    fn connection_controls_work_without_reachable_servers(cx: &mut TestAppContext) {
+        let (form, cx) = cx.add_window_view(|_, cx| DirectorySession::new(Vec::new(), cx));
+        let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = requests.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&form, move |_, request: &crate::root::ConnectRequest, _| {
+                seen.borrow_mut().push(request.0);
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        for selector in ["find-ssh-hosts", "add-machine"] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        }
+        assert_eq!(*requests.borrow(), [true, false]);
+    }
+
+    #[test]
+    fn newly_connected_machine_is_selected_without_erasing_directory_draft() {
+        let mut cx = TestAppContext::single();
+        let form = cx.new(|cx| DirectorySession::new(vec![place("local", "/local")], cx));
+        form.update(&mut cx, |form, cx| {
+            form.write_path("~/draft", cx);
+            form.refresh_places(
+                vec![place("local", "/local"), place("ssh:build", "/build")],
+                cx,
+            );
+            form.select_machine("ssh:build", cx);
+            assert_eq!(form.selected, Some(1));
+            assert_eq!(form.path.read(cx).text(), "~/draft");
+        });
     }
 
     #[gpui::test]

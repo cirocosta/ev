@@ -14,7 +14,14 @@ case "$arch" in arm64|x86_64) ;; *) fail "unsupported native architecture: $arch
 root=$(CDPATH= cd -- "${0%/*}/../.." && pwd)
 cd "$root"
 viewer=${VIEW_BIN-view/target/dist/ev-view}
-for binary in bin/ev bin/ev-validate "$viewer"; do
+mkdir -p dist
+work=$(mktemp -d "$root/dist/.macos.XXXXXX")
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+# install only into private staging, never into the user's GOBIN.
+make install INSTALL_VIEW= INSTALL_VALIDATE=validate-install GOBIN="$work/bin"
+cli=$work/bin/ev
+validator=$work/bin/ev-validate
+for binary in "$cli" "$validator" "$viewer"; do
     [ -f "$binary" ] || fail "missing $binary; run make macos-app"
     [ "$(lipo -archs "$binary")" = "$arch" ] || fail "$binary must contain only the native $arch slice"
     # the bundled Go CLI currently sets the floor, not GPUI's older target.
@@ -26,13 +33,15 @@ for binary in bin/ev bin/ev-validate "$viewer"; do
     fi
 done
 [ -f packaging/macos/ev.icns ] || fail 'missing packaging/macos/ev.icns; run make macos-icon'
-mkdir -p dist
-work=$(mktemp -d "$root/dist/.macos.XXXXXX")
-trap 'rm -rf "$work"' EXIT HUP INT TERM
 app=$work/ev.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp bin/ev bin/ev-validate "$viewer" packaging/macos/ev-launch "$app/Contents/MacOS/"
-chmod 755 "$app/Contents/MacOS/"*
+cp "$cli" "$validator" "$viewer" packaging/macos/ev-launch "$app/Contents/MacOS/"
+# macOS treats directories in MacOS as nested code, including Linux workers.
+# seal the immutable bundle as resources and expose it beside the CLI.
+cp -R "$work/bin/ev-workers" "$app/Contents/Resources/"
+ln -s ../Resources/ev-workers "$app/Contents/MacOS/ev-workers"
+chmod 755 "$app/Contents/MacOS/ev" "$app/Contents/MacOS/ev-validate" "$app/Contents/MacOS/ev-view" "$app/Contents/MacOS/ev-launch"
+# worker bytes are bound by the manifest; do not re-sign or mutate them.
 cp packaging/macos/Info.plist "$app/Contents/Info.plist"
 cp packaging/macos/ev.icns "$app/Contents/Resources/"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist"

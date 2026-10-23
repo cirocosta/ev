@@ -436,7 +436,7 @@ impl Root {
                 cx.new(|cx| crate::project_manager::ProjectManager::new(places, cx))
             });
         self.project_manager = Some(page.clone());
-        let events = vec![cx.subscribe(
+        let mut events = vec![cx.subscribe(
             &page,
             |root, _, changed: &crate::project_manager::ProjectChanged, cx| {
                 if let Ok(machines) = &mut root.machines
@@ -450,6 +450,12 @@ impl Root {
                 cx.notify();
             },
         )];
+        events.push(
+            cx.subscribe(&page, |root, _, request: &super::ConnectRequest, cx| {
+                root.connection_wanted = Some(request.0);
+                cx.notify();
+            }),
+        );
         self.show_page(Page::Projects(page), events, cx);
     }
 
@@ -483,6 +489,7 @@ impl Root {
         events: Vec<Subscription>,
         cx: &mut Context<Self>,
     ) {
+        self.connection_selection = None;
         self.hide_settings(cx);
         if let Some(session) = &self.session {
             session.update(cx, |view, cx| {

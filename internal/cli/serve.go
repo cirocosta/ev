@@ -126,6 +126,7 @@ func (a *app) serverConfig(
 	})
 	config := server.Config{
 		MCPDir: a.paths.ConfigDir, MCPGetenv: a.io.Getenv,
+		SSHBundleID:     a.workerBundleID,
 		ProjectSettings: filepath.Join(a.paths.ConfigDir, "settings.json"),
 		Sessions:        manager, Defaults: defaults, Dir: dir, Build: a.build,
 		Results:          results,

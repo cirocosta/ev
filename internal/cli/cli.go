@@ -76,9 +76,10 @@ type IO struct {
 
 // app is one invocation of ev.
 type app struct {
-	io      IO
-	paths   paths
-	version string
+	io             IO
+	paths          paths
+	version        string
+	workerBundleID string
 	// build identifies this binary, so a client notices an older server.
 	build string
 	// clientID identifies this process to servers, which give control
@@ -133,14 +134,20 @@ func (o *options) validate() error {
 
 // Run runs ev with args and returns its exit code.
 func Run(ctx context.Context, args []string, streams IO, version string) int {
+	return RunWithBundle(ctx, args, streams, version, "")
+}
+
+// RunWithBundle runs ev with the installed worker bundle identity.
+func RunWithBundle(ctx context.Context, args []string, streams IO, version, bundleID string) int {
 	p, err := findPaths(streams.Getenv)
 	if err == nil {
 		a := &app{
-			io:       streams,
-			paths:    p,
-			version:  version,
-			build:    buildID(version),
-			clientID: event.NewID(),
+			io:             streams,
+			paths:          p,
+			version:        version,
+			workerBundleID: bundleID,
+			build:          buildID(version),
+			clientID:       event.NewID(),
 		}
 		err = a.dispatch(ctx, args)
 	}

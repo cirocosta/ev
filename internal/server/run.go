@@ -61,6 +61,8 @@ func Run(ctx context.Context, o Options) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	o.Shutdown = cancel
+	o.sshOnboarding = newSSHOnboarding(ctx, o.SSHBundleID)
+	defer func() { cancel(); o.sshOnboarding.close() }()
 	o.learned = new(atomic.Pointer[string])
 	workers := &sshWorkers{machines: make(map[string]Machine), report: o.Report}
 	o.Workers = workers.snapshot

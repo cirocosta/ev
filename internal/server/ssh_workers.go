@@ -299,6 +299,7 @@ func masterArgs(w SSHWorker, control string) []string {
 		"ForwardX11=no", "ControlMaster=yes", "ControlPersist=no",
 		"ClearAllForwardings=yes", "PermitLocalCommand=no", "StreamLocalBindMask=0177",
 		"StreamLocalBindUnlink=no", "ForkAfterAuthentication=no",
+		"RemoteCommand=none", "RequestTTY=no",
 	} {
 		args = append(args, "-o", option)
 	}

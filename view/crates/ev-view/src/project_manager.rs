@@ -59,6 +59,7 @@ pub struct ProjectManager {
 }
 
 impl EventEmitter<ProjectChanged> for ProjectManager {}
+impl EventEmitter<crate::root::ConnectRequest> for ProjectManager {}
 
 impl ProjectManager {
     pub fn has_draft(&self) -> bool {
@@ -488,6 +489,36 @@ impl ProjectManager {
         cx.notify();
     }
 
+    pub(crate) fn refresh_places(&mut self, places: Vec<Place>, cx: &mut Context<Self>) {
+        if self.has_draft() {
+            return;
+        }
+        let previous = self.places.get(self.selected).cloned();
+        let selected = previous.as_ref().map(|p| p.machine.clone());
+        self.selected = selected
+            .as_ref()
+            .and_then(|name| places.iter().position(|p| &p.machine == name))
+            .unwrap_or(0);
+        let current = places.get(self.selected);
+        let changed = previous.as_ref().map(|p| (&p.machine, p.client.endpoint()))
+            != current.map(|p| (&p.machine, p.client.endpoint()));
+        self.places = places;
+        if changed {
+            self.generation += 1;
+            self.projects.clear();
+            self.error = None;
+            self.catalog = Catalog::Unsupported;
+            self.load(cx);
+        }
+        cx.notify();
+    }
+
+    fn connection_controls(cx: &mut Context<Self>) -> Div {
+        crate::root::connect::controls(cx, |_, scan, _, cx| {
+            cx.emit(crate::root::ConnectRequest(scan));
+        })
+    }
+
     fn machines(&self, locked: bool, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
@@ -526,9 +557,8 @@ impl Render for ProjectManager {
                 ["projects-bar", "projects-page"],
                 "Manage projects",
                 body.child(projects::note(
-                    "No ev server is reachable. Start ev serve on the machine where you want \
-                     to run sessions, then reopen Manage projects.",
-                )),
+                    "No ev server is reachable. Connect a machine over SSH, or start ev serve locally.",
+                )).child(Self::connection_controls(cx)),
                 cx,
             );
         }
@@ -536,7 +566,14 @@ impl Render for ProjectManager {
             .flex()
             .flex_col()
             .gap_4()
-            .child(projects::heading("Machine", String::new()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(projects::heading("Machine", String::new()))
+                    .child(Self::connection_controls(cx)),
+            )
             .child(self.machines(locked, cx))
             .child(faint(if locked {
                 "Save or cancel the draft before changing machines."
