@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -262,12 +263,26 @@ func transcript(messages []llm.Message) string {
 
 // writeMessage renders one message, its images, and its tool calls.
 func writeMessage(out *strings.Builder, m llm.Message) {
-	fmt.Fprintf(out, "[%s] %s\n", m.Role, tool.CapAt(m.Text, maxQuoted))
+	out.WriteByte('[')
+	out.WriteString(m.Role)
+	out.WriteString("] ")
+	out.WriteString(tool.CapAt(m.Text, maxQuoted))
+	out.WriteByte('\n')
 	for _, a := range m.Attachments {
-		fmt.Fprintf(out, "[image %s, %dx%d]\n", a.Name, a.Width, a.Height)
+		out.WriteString("[image ")
+		out.WriteString(a.Name)
+		out.WriteString(", ")
+		out.WriteString(strconv.Itoa(a.Width))
+		out.WriteByte('x')
+		out.WriteString(strconv.Itoa(a.Height))
+		out.WriteString("]\n")
 	}
 	for _, call := range m.ToolCalls {
-		fmt.Fprintf(out, "[call %s] %s\n", call.Name, tool.CapAt(string(call.Arguments), maxQuoted))
+		out.WriteString("[call ")
+		out.WriteString(call.Name)
+		out.WriteString("] ")
+		out.WriteString(tool.CapAt(string(call.Arguments), maxQuoted))
+		out.WriteByte('\n')
 	}
 }
 
