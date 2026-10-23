@@ -322,14 +322,6 @@ impl SessionView {
 
     /// Puts the cursor in the message box, for a session just started.
     pub fn focus_box(&self, window: &mut Window, cx: &gpui::App) {
-        if let Some(search) = &self.feed_search {
-            if search.editing {
-                gpui::Focusable::focus_handle(search.editor.read(cx), cx).focus(window);
-            } else {
-                self.feed_focus.focus(window);
-            }
-            return;
-        }
         if self.files.visible {
             self.focus_open_file(window, cx);
             return;
@@ -338,6 +330,12 @@ impl SessionView {
             self.changing.focus.focus(window);
         } else if let Some(draft) = &self.draft {
             draft.focus(window, cx);
+        } else if let Some(search) = &self.feed_search {
+            if search.editing {
+                gpui::Focusable::focus_handle(search.editor.read(cx), cx).focus(window);
+            } else {
+                self.feed_focus.focus(window);
+            }
         } else {
             gpui::Focusable::focus_handle(self.editor.read(cx), cx).focus(window);
         }

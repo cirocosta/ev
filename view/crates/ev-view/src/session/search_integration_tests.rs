@@ -651,3 +651,34 @@ fn feed_search_centers_in_the_pane_not_the_whole_window(cx: &mut TestAppContext)
         );
     });
 }
+
+#[gpui::test]
+fn files_shortcut_leaves_search_before_toggling_files(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx);
+    cx.update(|_, cx| crate::shortcuts::init(cx));
+    frame(cx);
+    let original = view.read_with(cx, |view, cx| view.editor.read(cx).text().to_owned());
+    for confirmed in [false, true] {
+        find(&view, cx, "allocations");
+        if confirmed {
+            cx.simulate_keystrokes("enter");
+            frame(cx);
+        }
+        let before = cx.update(|_, cx| crate::layout::Panes::of(cx).inspector_open);
+        cx.simulate_keystrokes("cmd-e");
+        frame(cx);
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert!(view.feed_search.is_none(), "Cmd-E must leave search");
+            assert_eq!(view.editor.read(cx).text(), original);
+            assert!(gpui::Focusable::focus_handle(&view.editor, cx).is_focused(window));
+            assert_eq!(crate::layout::Panes::of(cx).inspector_open, before);
+        });
+    }
+    cx.simulate_keystrokes("cmd-e");
+    frame(cx);
+    view.read_with(cx, |view, cx| {
+        assert!(view.exploring.files);
+        assert!(crate::layout::Panes::of(cx).inspector_open);
+    });
+}

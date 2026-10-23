@@ -611,6 +611,15 @@ impl SessionView {
     }
 
     pub(crate) fn toggle_explorer(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.feed_search.is_some()
+            && !self.files.visible
+            && !self.changing.open
+            && self.draft.is_none()
+        {
+            self.leave_feed_search(cx);
+            self.focus_box(window, cx);
+            return;
+        }
         if crate::layout::Panes::of(cx).inspector_open && self.exploring.files {
             crate::layout::Panes::toggle(cx);
             self.focus_box(window, cx);

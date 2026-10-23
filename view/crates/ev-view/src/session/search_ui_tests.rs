@@ -133,3 +133,47 @@ fn no_match_keeps_editing_and_restores_fixed_origin(cx: &mut TestAppContext) {
         assert!(view.search_restore.is_some());
     });
 }
+
+#[gpui::test]
+fn retained_search_does_not_take_focus_from_visible_file(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.start_feed_search(window, cx);
+            view.stage_file_draft(cx);
+            view.files.visible = true;
+            view.focus_open_file(window, cx);
+            let file_focus = window.focused(cx).expect("file editor takes focus");
+            for editing in [true, false] {
+                view.feed_search.as_mut().unwrap().editing = editing;
+                window.focus(&cx.focus_handle());
+                view.focus_box(window, cx);
+                assert_eq!(
+                    window.focused(cx),
+                    Some(file_focus.clone()),
+                    "visible file keeps focus when retained search editing={editing}"
+                );
+            }
+        });
+    });
+}
+
+#[gpui::test]
+fn retained_search_does_not_take_focus_from_visible_changes(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.start_feed_search(window, cx);
+            view.changing.open = true;
+            for editing in [true, false] {
+                view.feed_search.as_mut().unwrap().editing = editing;
+                window.focus(&cx.focus_handle());
+                view.focus_box(window, cx);
+                assert!(
+                    view.changing.focus.is_focused(window),
+                    "visible Changes keeps focus when retained search editing={editing}"
+                );
+            }
+        });
+    });
+}
