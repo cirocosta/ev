@@ -268,6 +268,7 @@ func (s *State) rememberObservationSource(e Event) {
 	if !ObservationSource(e) {
 		return
 	}
+	s.sourceSeq = e.Seq
 	if s.observationSources == nil {
 		s.observationSources = make(map[uint64]time.Time)
 	}

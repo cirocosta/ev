@@ -80,6 +80,9 @@ type State struct {
 	memory      map[string]Fact
 	memoryOrder []string
 	voice       voiceFold
+	// sourceSeq and updated are derived listing cursors from accepted events.
+	sourceSeq uint64
+	updated   time.Time
 }
 
 var appliers = map[string]func(*State, Event) error{
@@ -136,9 +139,19 @@ func (s *State) Apply(e Event) error {
 		}
 	}
 	s.rememberObservationSource(e)
+	if e.Type != TypeMeta && e.Type != TypeObservation {
+		s.updated = e.Time
+	}
 	s.LastSeq = e.Seq
 	return nil
 }
+
+// SourceSeq is the sequence of the latest accepted observation source event.
+func (s *State) SourceSeq() uint64 { return s.sourceSeq }
+
+// Updated is the time of the latest accepted event other than metadata or
+// observation.
+func (s *State) Updated() time.Time { return s.updated }
 
 // Known reports whether this fold understands events of type t.
 func Known(t string) bool {

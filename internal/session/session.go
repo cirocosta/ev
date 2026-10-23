@@ -259,7 +259,7 @@ func (s *Session) Info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	info := Info{
-		SourceSeq:  latestObservationSource(s.events),
+		SourceSeq:  s.state.SourceSeq(),
 		Label:      cloneCompanionLabel(s.state.Label),
 		ID:         s.state.Session.ID,
 		Fork:       s.state.Session.Fork,
@@ -293,7 +293,7 @@ func (s *Session) Info() Info {
 	if info.Meta != nil && info.Meta.Title != nil {
 		info.Title = info.Meta.Title.Text
 	}
-	info.Updated = updated(s.events)
+	info.Updated = s.state.Updated()
 	info.managed(s.state)
 	info.Archive = copyArchive(s.state.Archive)
 	info.Review = s.state.Review.Copy()
@@ -321,16 +321,6 @@ func meta(m event.Meta) *event.Meta {
 		return nil
 	}
 	return &m
-}
-
-// sidebar edits and observations do not move a session in operational listings.
-func updated(events []event.Event) time.Time {
-	for i := len(events) - 1; i >= 0; i-- {
-		if events[i].Type != event.TypeMeta && events[i].Type != event.TypeObservation {
-			return events[i].Time
-		}
-	}
-	return time.Time{}
 }
 
 func ended(end *event.TurnEnd, at time.Time) *Ended {

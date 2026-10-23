@@ -34,15 +34,6 @@ func observationInfoMarker(info Info) string {
 	return fmt.Sprintf("%s:%d:%d", event.CompanionID(info.ID), through, info.SourceSeq)
 }
 
-func latestObservationSource(events []event.Event) uint64 {
-	for i := len(events) - 1; i >= 0; i-- {
-		if event.ObservationSource(events[i]) {
-			return events[i].Seq
-		}
-	}
-	return 0
-}
-
 func (tail *logTail) readSourceSequence(kind string, line []byte) {
 	if !event.ObservationSource(event.Event{Type: kind}) {
 		return
