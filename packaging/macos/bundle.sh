@@ -17,14 +17,14 @@ viewer=${VIEW_BIN-target/dist/ev-view}
 mkdir -p dist
 work=$(mktemp -d "$root/dist/.macos.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM
-# install only into private staging, never into the user's GOBIN.
-make install INSTALL_VIEW= INSTALL_VALIDATE=validate-install GOBIN="$work/bin"
+# install only into private staging, never into the user install directory.
+make install INSTALL_VIEW= INSTALL_VALIDATE=validate-install BINDIR="$work/bin"
 cli=$work/bin/ev
 validator=$work/bin/ev-validate
 for binary in "$cli" "$validator" "$viewer"; do
     [ -f "$binary" ] || fail "missing $binary; run make macos-app"
     [ "$(lipo -archs "$binary")" = "$arch" ] || fail "$binary must contain only the native $arch slice"
-    # the bundled Go CLI currently sets the floor, not GPUI's older target.
+    # all bundled binaries must support the declared deployment target.
     minimum=$(otool -l "$binary" | awk '/LC_BUILD_VERSION/ { build=1 } build && /minos/ { print $2; exit } /LC_VERSION_MIN_MACOSX/ { legacy=1 } legacy && /version/ { print $2; exit }')
     [ -n "$minimum" ] || fail "cannot read $binary deployment target"
     awk -v version="$minimum" 'BEGIN { split(version, v, "."); exit !(v[1] < 13 || (v[1] == 13 && v[2] == 0 && v[3] == 0)) }' || fail "$binary requires macOS $minimum; update the plist, cask, and release checks"
@@ -38,8 +38,10 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$cli" "$validator" "$viewer" packaging/macos/ev-launch "$app/Contents/MacOS/"
 # macOS treats directories in MacOS as nested code, including Linux workers.
 # seal the immutable bundle as resources and expose it beside the CLI.
-cp -R "$work/bin/ev-workers" "$app/Contents/Resources/"
-ln -s ../Resources/ev-workers "$app/Contents/MacOS/ev-workers"
+if [ -d "$work/bin/ev-workers" ]; then
+    cp -R "$work/bin/ev-workers" "$app/Contents/Resources/"
+    ln -s ../Resources/ev-workers "$app/Contents/MacOS/ev-workers"
+fi
 chmod 755 "$app/Contents/MacOS/ev" "$app/Contents/MacOS/ev-validate" "$app/Contents/MacOS/ev-view" "$app/Contents/MacOS/ev-launch"
 # worker bytes are bound by the manifest; do not re-sign or mutate them.
 cp packaging/macos/Info.plist "$app/Contents/Info.plist"

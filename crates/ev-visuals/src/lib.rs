@@ -544,7 +544,7 @@ mod tests {
 
     #[test]
     fn generation_instruction_example_renders_with_bundled_text() {
-        let instructions = include_str!("../../../internal/session/instructions.go");
+        let instructions = include_str!("../../ev-session/prompts/system.md");
         let source = instructions
             .split_once("~~~svg\n")
             .unwrap()
