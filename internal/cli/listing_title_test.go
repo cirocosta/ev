@@ -1,10 +1,11 @@
 package cli
 
 import (
-	"github.com/cirocosta/ev/internal/event"
-	"github.com/cirocosta/ev/internal/session"
 	"strings"
 	"testing"
+
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/session"
 )
 
 func TestListingTitlePolicy(t *testing.T) {
@@ -21,7 +22,8 @@ func TestListingTitlePolicy(t *testing.T) {
 		if err := writeSessions(&out, tag("local", []session.Info{tt.info})); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasSuffix(out.String(), tt.want+"\n") || strings.Count(out.String(), "\n") != 2 {
+		if !strings.HasSuffix(out.String(), tt.want+"\n") ||
+			strings.Count(out.String(), "\n") != 2 {
 			t.Errorf("want title %q: %q", tt.want, out.String())
 		}
 	}

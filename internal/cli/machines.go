@@ -49,7 +49,15 @@ func printMachines(out io.Writer, machines []server.Machine) error {
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "MACHINE\tOS\tCPUS\tLOAD\tFREE\tRUNNING\tEV\tBUILD")
 	for _, m := range machines {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", singleLine(m.Name), singleLine(m.OS), hostColumns(m.Host), singleLine(serves(m)), machineBuild(m))
+		_, _ = fmt.Fprintf(
+			w,
+			"%s\t%s\t%s\t%s\t%s\n",
+			singleLine(m.Name),
+			singleLine(m.OS),
+			hostColumns(m.Host),
+			singleLine(serves(m)),
+			machineBuild(m),
+		)
 	}
 	return w.Flush()
 }
