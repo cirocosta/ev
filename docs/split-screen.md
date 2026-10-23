@@ -3,7 +3,7 @@
 The workbench shows full conversations in peer columns. Each column has its
 own tabs, transcript, and message box. Sessions can belong to different
 projects or machines. The inspector on the right follows the focused session,
-including a companion or selected subagent.
+including a companion or subagent.
 
 Click a session surface to focus it. Background answers, questions, and
 approvals do not move the keyboard focus. Check the focused session before
@@ -22,12 +22,7 @@ A tool-free side conversation beside its source:
 
 ![A recorded aside in the companion area](images/split-screen/S06-aside-light.png)
 
-A parent's selected subagent in the lower deck:
-
-![Parent and child conversations in a partial-height deck](images/split-screen/S10-child-deck-light.png)
-
-[Expanded child deck](images/split-screen/S11-child-max-light.png),
-[three columns](images/split-screen/S03-three-columns-light.png), and
+[Three columns](images/split-screen/S03-three-columns-light.png) and
 [dark companion](images/split-screen/S06-aside-dark.png).
 
 ## Arrange peer columns
@@ -90,28 +85,37 @@ continue an inherited goal. Unread skill files are not available to it. It
 works with supported native providers; an older server must be upgraded to
 support recorded asides. It never falls back to an unrestricted fork.
 
-Use the companion controls to collapse it, swap its visual position with the
-source, or promote it into a peer column. These actions keep its session ID,
-history, and editing state. Promotion does not grant tools to a `/btw`
-conversation. While swapped, the original session still owns the group's
-subagent deck.
+The companion bar appears only when the group has a companion. It contains
+companion links and controls to collapse the companion, swap its visual
+position with the source, or promote it into a peer column. These actions
+keep its session ID, history, and editing state. Promotion does not grant
+tools to a `/btw` conversation.
 
-## Follow subagents in the lower deck
+## Follow subagents
 
-A session's direct subagents appear as tabs at the bottom of its group.
-Select a child to show its full conversation below the parent. Drag the
-separator upward to expand the deck. At maximum expansion, the parent keeps
-a compact header so you can return to it.
+A parent with subagents keeps its composer at the bottom, without a subagent bar:
 
-The selected child has its own message box and inspector content. Existing
-session-control safeguards still apply when steering a child. Collapsing or
-promoting a child does not stop its work or change its parent relationship.
-To inspect a deeper child's own subagents, promote that conversation into a
-peer column instead of nesting another deck.
+![Parent conversation with a subagent in the sidebar and no bottom bar](images/split-screen/subagents-parent-no-bar.png)
 
-A group shows one auxiliary area at a time: its companion or its child deck.
-Switching between them preserves both states. A promoted session appears as a
-navigation link from its old group rather than a duplicate editor.
+Open a subagent through its existing session links or the project sidebar.
+It opens in the focused pane, not a dedicated right-hand pane. If its
+conversation is already visible, opening it reveals that surface instead of
+creating a second editor.
+
+The same sidebar navigation works with either column focused:
+
+![Subagent opened in the focused left column](images/split-screen/subagents-focused-left.png)
+
+![Another subagent opened in the focused right column while the left stays unchanged](images/split-screen/subagents-focused-right.png)
+
+These three captures show native macOS interactions with synthetic sessions in
+private state. The sidebar clicks open each child after focusing its destination
+column; no provider or remote service is used.
+
+A subagent has its own message box and inspector content. Existing
+session-control safeguards still apply when steering it. Use the peer-column
+actions to arrange it beside another conversation. Changing its placement
+does not stop its work or change its parent relationship.
 
 ## Close a surface without losing work
 
@@ -120,7 +124,7 @@ navigation link from its old group rather than a duplicate editor.
 | Close its tab or companion            | Hide the surface; keep the session running | Finish the current answer, then archive         |
 | Close another session's owning group  | Hide that group's surfaces                 | Preserve the aside for reopening with its owner |
 | Close a column                        | Move its tabs into a neighbor              | Move it; do not archive                         |
-| Collapse or switch the auxiliary area | Preserve the hidden state                  | Preserve the hidden state                       |
+| Collapse the companion               | Preserve the hidden state                  | Preserve the hidden state                       |
 | Quit the viewer                       | Leave sessions running                     | Leave an open aside available for restoration   |
 
 An accepted aside-close request is irreversible. It rejects new input and
@@ -139,7 +143,7 @@ The viewer stores placement and local editing state under
 `$EV_STATE/view-workbench`, separate from session event logs. Restoration does
 not send a draft, upload a file, or resume an interrupted model turn.
 
-Composer text, uploaded attachment references, selected tabs, auxiliary
+Composer text, uploaded attachment references, selected tabs, companion
 placement, and reading positions can be restored. Incomplete uploads require
 explicit retry or file selection. Missing sessions or machines must not be
 replaced by an unrelated conversation.
@@ -166,8 +170,7 @@ Defaults can be changed under **Settings > Shortcuts**.
 | Cmd-Alt-= / Cmd-Alt--                    | Widen / narrow pane                       |
 | Cmd-Alt-W                                | Close column and move its tabs            |
 | Cmd-Alt-S                                | Swap companion placement                  |
-| Cmd-Alt-Up                               | Promote auxiliary into a peer column      |
-| Cmd-Alt-Down                             | Collapse auxiliary                        |
-| Cmd-Alt-G                                | Expand child deck                         |
+| Cmd-Alt-Up                               | Promote companion into a peer column      |
+| Cmd-Alt-Down                             | Collapse companion                        |
 | Cmd-Shift-\] / Cmd-Shift-\[              | Next / previous tab in the focused column |
 | Cmd-W / Cmd-Shift-T                      | Close / reopen a tab                      |

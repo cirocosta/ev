@@ -120,6 +120,21 @@ fn malformed_unknown_and_unsafe_preferences_are_rejected() {
 }
 
 #[test]
+fn retired_child_deck_shortcut_preserves_other_preferences() {
+    for retired in [serde_json::Value::Null, serde_json::json!("cmd-alt-g")] {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "app.expand_children": retired,
+            "app.quit": null,
+        }))
+        .unwrap();
+        assert_eq!(
+            model::decode(Some(&bytes)).unwrap(),
+            Overrides::from([("app.quit".into(), None)])
+        );
+    }
+}
+
+#[test]
 fn persistence_roundtrip_and_external_change_guard() {
     let dir = std::env::temp_dir().join(format!("ev-shortcut-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

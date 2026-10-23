@@ -80,7 +80,6 @@ actions!(
         CollapseAuxiliary,
         SwapCompanion,
         PromoteSurface,
-        ExpandChildren,
         WidenPane,
         NarrowPane,
         FocusNextPane,

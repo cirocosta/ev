@@ -611,7 +611,6 @@ pub(super) fn window_keys(
     on::<super::CollapseAuxiliary>(root, cx, Root::collapse_auxiliary);
     on::<super::SwapCompanion>(root, cx, Root::swap_companion);
     on::<super::PromoteSurface>(root, cx, Root::promote_surface);
-    on::<super::ExpandChildren>(root, cx, Root::expand_children);
     on::<super::WidenPane>(root, cx, |r, cx| r.resize_focused(40., cx));
     on::<super::NarrowPane>(root, cx, |r, cx| r.resize_focused(-40., cx));
     on::<super::MoveBeside>(root, cx, Root::move_beside);

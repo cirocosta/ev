@@ -271,7 +271,6 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Collapse Auxiliary", root::CollapseAuxiliary),
                 MenuItem::action("Swap Companion", root::SwapCompanion),
                 MenuItem::action("Promote Auxiliary", root::PromoteSurface),
-                MenuItem::action("Expand Child Deck", root::ExpandChildren),
                 MenuItem::action("Widen Pane", root::WidenPane),
                 MenuItem::action("Narrow Pane", root::NarrowPane),
                 MenuItem::action("Focus Next Pane", root::FocusNextPane),
