@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use ev_client::{Client, SESSION_CLOSED, SESSION_IDLE, SESSION_RUNNING, SessionInfo};
+use ev_protocol::{STEP_DONE, STEP_IN_PROGRESS, STEP_PENDING, Step};
 use gpui::{
     AnyElement, App, Context, Corner, Div, Font, FontWeight, LineFragment, MouseButton, Pixels,
     Point, SharedString, Stateful, anchored, deferred, div, prelude::*, px, relative,
@@ -378,13 +379,13 @@ impl Root {
                 attention::Tone::Failed | attention::Tone::Waiting
             );
         let card = Self::card_panel("hover-card", cx)
-            .child(heading(s, cx))
+            .child(heading(s, cx).flex_none())
             .children((!attention).then(|| briefing(s, cx)).flatten())
-            .child(live_status(&status, cx))
+            .child(live_status(&status, cx).flex_none())
             .children(decision)
             .children(notification)
-            .children((!attention).then(|| plan_progress(s)).flatten())
-            .child(self.footer(key, s, cx));
+            .children((!attention).then(|| plan_progress(s, cx)).flatten())
+            .child(self.footer(key, s, cx).flex_none());
         Some(beside_row(card))
     }
 
@@ -596,6 +597,7 @@ impl Root {
             .flex()
             .flex_wrap()
             .items_center()
+            .justify_between()
             .gap_1()
             .child(self.ghost(key, Act::Open, Icon::ArrowUpRight, "Open", cx));
         if s.status != SESSION_CLOSED && !s.turn.is_empty() && s.status != SESSION_IDLE {
@@ -1024,6 +1026,9 @@ fn live_status(status: &attention::Status, cx: &App) -> Div {
 }
 
 fn briefing(s: &SessionInfo, cx: &App) -> Option<Div> {
+    if s.plan.as_ref().is_some_and(|p| !p.steps.is_empty()) {
+        return None;
+    }
     let text = s.label.as_ref()?.briefing.trim();
     if text.is_empty() {
         return None;
@@ -1038,7 +1043,130 @@ fn briefing(s: &SessionInfo, cx: &App) -> Option<Div> {
 }
 
 /// The session plan can span turns; it is not a live activity claim.
-fn plan_progress(s: &SessionInfo) -> Option<Div> {
+fn plan_progress(s: &SessionInfo, cx: &App) -> Option<Div> {
+    let plan = s.plan.as_ref()?;
+    if plan.steps.is_empty() {
+        return legacy_progress(s);
+    }
+    Some(
+        div()
+            .debug_selector(|| "card-plan".into())
+            .flex_none()
+            .py_1()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(
+                [
+                    (STEP_IN_PROGRESS, "Current step", "current"),
+                    (STEP_PENDING, "Up next", "next"),
+                    (STEP_DONE, "Completed", "completed"),
+                ]
+                .into_iter()
+                .filter_map(|(status, title, name)| {
+                    plan_section(&plan.steps, status, title, name, cx)
+                }),
+            ),
+    )
+}
+
+/// Groups are a status view; step numbers keep their original plan position.
+fn plan_section(
+    steps: &[Step],
+    status: &str,
+    title: &'static str,
+    name: &'static str,
+    cx: &App,
+) -> Option<Div> {
+    let first = steps.iter().position(|s| s.status == status)?;
+    let detail = match status {
+        STEP_IN_PROGRESS => format!("Step {} of {}", first + 1, steps.len()),
+        STEP_DONE => format!(
+            "{} of {}",
+            steps.iter().filter(|s| s.status == STEP_DONE).count(),
+            steps.len()
+        ),
+        _ => String::new(),
+    };
+    let heading = div()
+        .debug_selector(move || format!("card-plan-{name}"))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .text_size(px(11.))
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if status == STEP_IN_PROGRESS {
+                    theme::accent()
+                } else {
+                    theme::muted()
+                })
+                .child(title),
+        )
+        .child(div().flex_none().text_color(theme::faint()).child(detail));
+    Some(
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .when(
+                status == STEP_DONE && steps.iter().any(|s| s.status != STEP_DONE),
+                |d| d.pt_2().border_t_1().border_color(theme::border()),
+            )
+            .child(heading)
+            .children(
+                steps
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.status == status)
+                    .map(|(index, step)| plan_row(index, step, cx)),
+            ),
+    )
+}
+
+fn plan_row(index: usize, step: &Step, cx: &App) -> Div {
+    let (icon, icon_color, text_color) = match step.status.as_str() {
+        STEP_IN_PROGRESS => (Icon::CircleDot, theme::accent(), theme::text()),
+        STEP_DONE => (Icon::CircleCheck, theme::faint(), theme::faint()),
+        _ => (Icon::Circle, theme::faint(), theme::muted()),
+    };
+    div()
+        .debug_selector(move || format!("card-plan-step-{index}"))
+        .flex_none()
+        .flex()
+        .items_start()
+        .gap_2()
+        .child(
+            div()
+                .flex_none()
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .child(icons::icon(icon, 13., icon_color)),
+        )
+        .child(
+            div()
+                .debug_selector(move || format!("card-plan-text-{index}"))
+                .flex_1()
+                .min_w_0()
+                .text_color(text_color)
+                .line_clamp(2)
+                .child(clamp_width(
+                    &step.text,
+                    FontWeight::NORMAL,
+                    13.,
+                    2,
+                    px(CARD_WIDTH - 47.),
+                    cx,
+                )),
+        )
+}
+
+/// Older servers supply only counts and the current step, not a task list.
+fn legacy_progress(s: &SessionInfo) -> Option<Div> {
     let plan = s.plan.as_ref().filter(|p| p.total > 0)?;
     let done = plan.done.min(plan.total);
     let fallback = s
@@ -1128,7 +1256,17 @@ fn current_notification(s: &SessionInfo, n: &ev_client::Notification) -> bool {
 /// would hide it.
 fn clamp(text: &str, weight: FontWeight, size: f32, lines: usize, cx: &App) -> SharedString {
     // the panel's padding and border on both sides.
-    let width = px(CARD_WIDTH - 26.);
+    clamp_width(text, weight, size, lines, px(CARD_WIDTH - 26.), cx)
+}
+
+fn clamp_width(
+    text: &str,
+    weight: FontWeight,
+    size: f32,
+    lines: usize,
+    width: Pixels,
+    cx: &App,
+) -> SharedString {
     let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let text = normalized.as_str();
     let font = Font {
@@ -1414,9 +1552,154 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn running_card_shows_briefing_and_progress_without_metadata(cx: &mut TestAppContext) {
+    fn detailed_session(steps: &serde_json::Value) -> SessionInfo {
         let mut s = session(2);
+        s.plan = Some(
+            serde_json::from_value(serde_json::json!({
+                "title": "Ship", "done": 99, "total": 99, "current": "Stale summary",
+                "steps": steps,
+            }))
+            .unwrap(),
+        );
+        s
+    }
+
+    #[gpui::test]
+    fn detailed_plan_groups_by_status_not_summary_or_original_position(cx: &mut TestAppContext) {
+        let mut s = detailed_session(&serde_json::json!([
+            {"text": "Review and merge", "status": "pending"},
+            {"text": "Inspect existing layout", "status": "done"},
+            {"text": "Rerun tests and screenshot checks", "status": "in_progress"},
+            {"text": "Build split-screen shell", "status": "done"},
+            {"text": "Prepare handoff", "status": "pending"},
+        ]));
+        s.label = Some(
+            serde_json::from_value(serde_json::json!({
+                "briefing": "Outdated generated prose"
+            }))
+            .unwrap(),
+        );
+        let cx = fixture(cx, s, false);
+        let content = content(cx);
+        assert!(cx.debug_bounds("card-briefing").is_none());
+        let mut previous = content.top();
+        for selector in [
+            "card-live",
+            "card-plan-current",
+            "card-plan-step-2",
+            "card-plan-next",
+            "card-plan-step-0",
+            "card-plan-step-4",
+            "card-plan-completed",
+            "card-plan-step-1",
+            "card-plan-step-3",
+            "card-action-Open",
+        ] {
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            inside(content, bounds, selector);
+            assert!(bounds.top() >= previous, "{selector}: {bounds:?}");
+            previous = bounds.bottom();
+        }
+    }
+
+    #[gpui::test]
+    fn detailed_plan_omits_empty_sections_and_never_calls_pending_work_current(
+        cx: &mut TestAppContext,
+    ) {
+        for status in ["pending", "done"] {
+            let s = detailed_session(&serde_json::json!([
+                {"text": "One step", "status": status}
+            ]));
+            let cx = fixture(cx, s, false);
+            assert!(cx.debug_bounds("card-plan-current").is_none());
+            assert_eq!(
+                cx.debug_bounds("card-plan-next").is_some(),
+                status == "pending"
+            );
+            assert_eq!(
+                cx.debug_bounds("card-plan-completed").is_some(),
+                status == "done"
+            );
+            assert!(cx.debug_bounds("card-plan-step-0").is_some());
+        }
+    }
+
+    #[gpui::test]
+    fn detailed_plan_text_fits_the_width_left_by_its_icon(cx: &mut TestAppContext) {
+        for text in [
+            "Run tests and screenshot checks ".repeat(20),
+            "unbroken".repeat(100),
+            "日本語の進捗を確認しています ".repeat(30),
+        ] {
+            let s = detailed_session(&serde_json::json!([
+                {"text": text, "status": "in_progress"},
+                {"text": text, "status": "pending"},
+                {"text": text, "status": "done"},
+            ]));
+            let cx = fixture(cx, s, false);
+            let content = content(cx);
+            for selector in ["card-plan-text-0", "card-plan-text-1", "card-plan-text-2"] {
+                let bounds = cx.debug_bounds(selector).expect("step text");
+                inside(content, bounds, selector);
+                assert!(bounds.left() >= content.left() + px(21.));
+                assert!(bounds.size.height <= px(40.), "{selector}: {bounds:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn long_plan_scrolls_to_last_completed_step_and_footer_in_short_window(
+        cx: &mut TestAppContext,
+    ) {
+        let steps: Vec<_> = (0..30).map(|i| serde_json::json!({
+            "text": format!("Step {i}: verify the implementation and preserve its behavior"),
+            "status": match i { 0 => "in_progress", 1 => "pending", _ => "done" },
+        })).collect();
+        let cx = fixture(cx, detailed_session(&serde_json::json!(steps)), false);
+        cx.simulate_resize(gpui::size(px(780.), px(340.)));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        let panel = cx.debug_bounds("session-card").expect("bounded card");
+        assert!(panel.top() >= px(0.));
+        assert!(panel.bottom() <= px(340.));
+        let title = cx.debug_bounds("card-title").expect("title at scroll top");
+        assert!(
+            title.size.height >= px(20.),
+            "title must not shrink away: {title:?}"
+        );
+        inside(panel, title, "title at scroll top");
+        let before = cx.debug_bounds("card-plan-step-29").expect("last step");
+        assert!(before.bottom() > panel.bottom());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: panel.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-4000.))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        let after = cx
+            .debug_bounds("card-plan-step-29")
+            .expect("last step after scroll");
+        assert!(before.top() - after.top() > px(100.));
+        inside(panel, after, "last completed step");
+        for selector in ["card-action-Open", "card-action-Stop"] {
+            inside(
+                panel,
+                cx.debug_bounds(selector).expect("reachable control"),
+                selector,
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn legacy_card_shows_briefing_and_progress_without_metadata(cx: &mut TestAppContext) {
+        let mut s = session(2);
+        s.plan.as_mut().unwrap().steps.clear();
         s.label = Some(
             serde_json::from_value(serde_json::json!({
                 "briefing": "The layouts are implemented. Checking them live."
@@ -1448,6 +1731,7 @@ mod tests {
     fn missing_briefing_falls_back_to_session_plan(cx: &mut TestAppContext) {
         for briefing in ["", " \n\t "] {
             let mut s = session(2);
+            s.plan.as_mut().unwrap().steps.clear();
             s.label =
                 Some(serde_json::from_value(serde_json::json!({"briefing": briefing})).unwrap());
             let cx = fixture(cx, s, false);
@@ -1488,6 +1772,7 @@ mod tests {
     fn empty_and_completed_plans_do_not_show_fallback_work(cx: &mut TestAppContext) {
         for total in [0, 5] {
             let mut s = session(2);
+            s.plan.as_mut().unwrap().steps.clear();
             let p = s.plan.as_mut().unwrap();
             p.total = total;
             p.done = total;
@@ -1527,6 +1812,7 @@ mod tests {
             "日本語の進捗を確認しています ".repeat(30),
         ] {
             let mut s = session(2);
+            s.plan.as_mut().unwrap().steps.clear();
             s.title = text.clone();
             s.cwd = format!("/workspace/{}", "unbroken".repeat(60));
             s.model = "model".repeat(80);
@@ -1626,6 +1912,7 @@ mod tests {
     #[gpui::test]
     fn huge_plan_counts_and_long_fallback_stay_inside_the_card(cx: &mut TestAppContext) {
         let mut s = session(2);
+        s.plan.as_mut().unwrap().steps.clear();
         let plan = s.plan.as_mut().unwrap();
         plan.total = u32::MAX;
         plan.done = u32::MAX / 2;

@@ -374,8 +374,8 @@ pub struct PendingApproval {
     pub hint: String,
 }
 
-/// How far a session's plan has come: the done and total steps, and the
-/// step in progress, or else the next one.
+/// Ordered plan steps, with summary fields retained for older servers.
+/// Detailed steps are authoritative when present.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct PlanProgress {
@@ -383,6 +383,7 @@ pub struct PlanProgress {
     pub done: u32,
     pub total: u32,
     pub current: String,
+    pub steps: Vec<ev_protocol::Step>,
 }
 
 /// `POST /v1/sessions`: a new session. Empty settings take the server's
@@ -2179,6 +2180,72 @@ mod tests {
             refusal(502, b"bad gateway\n").to_string(),
             "bad gateway (502)"
         );
+    }
+
+    #[test]
+    fn decodes_plan_steps_in_listings() {
+        let info: SessionInfo = serde_json::from_value(serde_json::json!({
+            "id": "a", "cwd": "/w", "status": "idle", "updated": "2026-10-18T10:00:00Z",
+            "plan": {"title": "Ship", "done": 1, "total": 3, "current": "test",
+                "steps": [
+                    {"text": "build", "status": "done"},
+                    {"text": "test", "status": "in_progress"},
+                    {"text": "tag 世界", "status": "pending"}
+                ]}
+        }))
+        .unwrap();
+        let plan = info.plan.unwrap();
+        assert_eq!(
+            (
+                plan.title.as_str(),
+                plan.done,
+                plan.total,
+                plan.current.as_str()
+            ),
+            ("Ship", 1, 3, "test")
+        );
+        assert_eq!(
+            plan.steps,
+            vec![
+                ev_protocol::Step {
+                    text: "build".into(),
+                    status: "done".into()
+                },
+                ev_protocol::Step {
+                    text: "test".into(),
+                    status: "in_progress".into()
+                },
+                ev_protocol::Step {
+                    text: "tag 世界".into(),
+                    status: "pending".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn decodes_legacy_plan_summary_in_listings() {
+        let info: SessionInfo = serde_json::from_value(serde_json::json!({
+            "id": "a", "cwd": "/w", "status": "idle", "updated": "2026-10-18T10:00:00Z",
+            "plan": {"title": "Ship", "done": 1, "total": 3, "current": "test"}
+        }))
+        .unwrap();
+        let plan = info.plan.unwrap();
+        assert_eq!(plan.steps, []);
+        assert_eq!(
+            (
+                plan.title.as_str(),
+                plan.done,
+                plan.total,
+                plan.current.as_str()
+            ),
+            ("Ship", 1, 3, "test")
+        );
+        let empty: SessionInfo = serde_json::from_value(serde_json::json!({
+            "id": "a", "cwd": "/w", "status": "idle", "updated": "2026-10-18T10:00:00Z"
+        }))
+        .unwrap();
+        assert!(empty.plan.is_none());
     }
 
     #[test]
