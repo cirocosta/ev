@@ -246,6 +246,9 @@ func (s *Scheduler) runDue(ctx context.Context, r Routine, target Target) bool {
 		return false
 	}
 	defer s.release()
+	if enabled, _ := s.policy(); !enabled {
+		return false
+	}
 	previous, err := s.Store.Get(r.Name(), target.ID)
 	if err != nil {
 		s.report(err)
