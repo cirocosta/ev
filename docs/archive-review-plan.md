@@ -1,5 +1,12 @@
 # In-pane archive review
 
+## Selected compact layout
+
+The user selected compact document option 1 after reviewing the first live layout. Replace the tall form with a single reading column: compact status/title header, Summary / Full record / Timeline navigation, summary body, one metadata row, one contextual cleanup notice, and a short footer. Remove the slogan, disabled read-only controls, verbose keyboard legend, and duplicated warning/raw error panels. Keep editable summary, labels and learning available before approval; after approval show metadata as plain text. Raw failure details remain available inside the single notice through an explicit disclosure. Natural-height sections must scroll rather than compress or clip safety text.
+
+For dirty cleanup, the footer offers Inspect changes and Discard changes…; opening discard is not consent to removal. A separate compact confirmation explicitly names permanent loss, focuses the safe return action, rejects modified/held activation, and requires focused unmodified confirmation. Escape first leaves confirmation, then returns from review. Ordinary retry never silently forces deletion. Inspection preserves the exact review entity and returns through the existing banner. The inspection action opens current workspace files with git-status badges, not merely the conversation's recorded-edit list (which can omit manually changed or untracked files). When cleanup reports a dirty descendant, inspect that target rather than an already-removed owner; retain the affected target identities in the notice details.
+
+
 - Rename the viewer slash command `/close` to `/archive`. Emit a UI event instead of calling close; normal sessions and the sidebar enter the same review. Recorded asides retain their existing close-only behavior under the renamed command.
 - Render the existing review entity in the main pane rather than an overlay. Preserve draft/approval uncertainty, descendant ordering, explicit dirty-workspace consent, and retry receipts. Cancellation returns to the existing chat/page without cleanup.
 - Give review an editorial layout with stable title, summary first, labels and learning controls, explicit workspace-removal copy, and access to full record/timeline without discarding the review. Show the archive library detail on success, with approved summary and quiet cleanup receipt.

@@ -1531,8 +1531,11 @@ its call. Flame graph adds the same time up by what ran.
   `/help`. `/archive` opens a review in the main pane: approve the summary,
   labels, and learning choice before removing the managed workspace. The
   full record stays available. Tab and Shift-Tab navigate the review;
-  Escape returns without submitting. After submission, leaving the review
-  does not undo approval or cleanup already completed. Up and Down pick a
+  Escape returns without submitting. If cleanup is blocked, inspect the
+  workspace or choose Discard changes… for a separate, explicit permanent
+  removal confirmation; Escape backs out of that confirmation first.
+  After submission, leaving the review does not undo approval or cleanup
+  already completed. Up and Down pick a
   command, Enter or Tab runs
   it; `/effort` and `/model` list their values. The model and
   the effort also have menus under the box. The model menu groups the

@@ -115,7 +115,6 @@ impl Root {
     fn frame_actions(&self, frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         let inspecting = self.archive_presentation
             == super::archive_review::Presentation::Inspecting
-            && self.selected == self.archive_review_key
             && self.page.is_none()
             && !self.settings.visible;
         let frame = frame.when(inspecting, |frame| {

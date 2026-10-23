@@ -181,6 +181,39 @@ impl Root {
         }
         cx.notify();
     }
+    fn inspect_archive_workspace(
+        &mut self,
+        view: &Entity<Review>,
+        owner: &Key,
+        cx: &mut Context<Self>,
+    ) {
+        let target = view.read(cx).dirty_keys.first().unwrap_or(owner).clone();
+        if self.client(&target.0).is_none() {
+            self.report(
+                "failed",
+                "Could not inspect workspace",
+                "The owning machine is unavailable. Reconnect and try again.",
+                cx,
+            );
+            return;
+        }
+        self.open_archived_record(&target.0, &target.1, false, cx);
+        if let Some(session) = &self.session {
+            session.update(cx, crate::session::SessionView::show_files_tab);
+        }
+        self.mark_archive_inspection(cx);
+    }
+
+    fn mark_archive_inspection(&mut self, cx: &mut Context<Self>) {
+        self.archive_presentation = Presentation::Inspecting;
+        let focus = self.archive_return_focus.clone();
+        cx.defer(move |cx| {
+            if let Some(window) = cx.active_window() {
+                let _ = window.update(cx, |_, window, _| window.focus(&focus));
+            }
+        });
+    }
+
     fn archive_review_event(
         &mut self,
         view: &Entity<Review>,
@@ -201,14 +234,9 @@ impl Root {
             }
             ReviewEvent::Open { timeline } => {
                 self.open_archived_record(&owner.0, &owner.1, *timeline, cx);
-                self.archive_presentation = Presentation::Inspecting;
-                let focus = self.archive_return_focus.clone();
-                cx.defer(move |cx| {
-                    if let Some(window) = cx.active_window() {
-                        let _ = window.update(cx, |_, window, _| window.focus(&focus));
-                    }
-                });
+                self.mark_archive_inspection(cx);
             }
+            ReviewEvent::InspectChanges => self.inspect_archive_workspace(view, owner, cx),
             ReviewEvent::Refresh => Self::refresh_archive_suggestion(view, targets, cx),
             ReviewEvent::Submit { review, force } => Self::send_archive_review(
                 view.clone(),
@@ -355,12 +383,8 @@ impl Root {
                         if let Some(stored) = applied.stored_review {
                             v.approved = Some(stored);
                         }
-                        v.failed(
-                            approved,
-                            !applied.owner_known,
-                            applied.failures.join("\n"),
-                            cx,
-                        );
+                        let uncertain = !applied.owner_known && v.approved.is_none();
+                        v.failed(approved, uncertain, applied.failures.join("\n"), cx);
                     });
                 }
                 cx.notify();
@@ -373,6 +397,37 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn inspection_targets_dirty_workspace_and_keeps_review(cx: &mut gpui::TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        root.update(cx, |root, cx| {
+            let owner = super::super::fixture::session(5);
+            let dirty = super::super::fixture::session(8);
+            let owner_key = ("mac".to_string(), owner.id.clone());
+            let dirty_key = ("mac".to_string(), dirty.id.clone());
+            root.machines = Ok(super::super::fixture::listing([owner, dirty].into_iter()));
+            root.begin_archive_review(&owner_key, cx);
+            let review = root.archive_review.clone().unwrap();
+            review.update(cx, |review, _| review.dirty_keys = vec![dirty_key.clone()]);
+            root.inspect_archive_workspace(&review, &owner_key, cx);
+            assert_eq!(root.selected, Some(dirty_key));
+            assert_eq!(root.archive_review.as_ref(), Some(&review));
+            assert!(root.archive_presentation == Presentation::Inspecting);
+            root.resume_archive_review(cx);
+            assert_eq!(root.selected, Some(owner_key));
+            assert!(root.archive_review_visible());
+            assert_eq!(root.archive_review.as_ref(), Some(&review));
+        });
+    }
 
     #[gpui::test]
     fn confirmed_approval_survives_cancellation_before_feed(cx: &mut gpui::TestAppContext) {
