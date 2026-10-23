@@ -73,6 +73,8 @@ impl History {
 pub struct MachineView {
     pub machine: String,
     host: Option<Host>,
+    build: String,
+    build_disconnected: bool,
     client: ev_client::Client,
     refresh: Option<feed::Refresh>,
     refreshing: bool,
@@ -128,6 +130,8 @@ impl MachineView {
             refresh_task: None,
             machine: server.machine.clone(),
             host: server.host.clone(),
+            build: server.build.clone(),
+            build_disconnected: false,
             error: None,
             history: History::default(),
             commands: processes::Expanded::default(),
@@ -166,6 +170,8 @@ impl MachineView {
             refresh_task: None,
             machine: "fixture-machine".into(),
             host: None,
+            build: String::new(),
+            build_disconnected: false,
             error: None,
             history: History::default(),
             commands: processes::Expanded::default(),
@@ -192,6 +198,10 @@ impl MachineView {
             self.activity = update.activity;
         }
         self.refreshing = false;
+        self.build_disconnected = update.build.is_err();
+        if let Ok(build) = update.build {
+            self.build = build;
+        }
         match update.host {
             Ok(host) => {
                 self.history.push(Sample {
@@ -245,6 +255,8 @@ impl MachineView {
     fn finish_discovery(&mut self, answer: Result<Server, String>, cx: &mut Context<Self>) {
         match answer {
             Ok(server) => {
+                self.build = server.build;
+                self.build_disconnected = false;
                 self.client = server.client;
                 self.memory
                     .update(cx, |panel, cx| panel.set_client(self.client.clone(), cx));
@@ -252,6 +264,7 @@ impl MachineView {
             Err(why) => {
                 self.refreshing = false;
                 self.refresh_error = Some(why);
+                self.build_disconnected = true;
             }
         }
         self.poll = feed::deliver(feed::health(self.client.clone()), cx, Self::apply);
@@ -266,9 +279,25 @@ impl MachineView {
         self.sessions = sessions;
     }
 
+    fn build_label(&self) -> String {
+        let build = if self.build.is_empty() {
+            "unknown"
+        } else {
+            &self.build
+        };
+        let suffix = if self.build_disconnected && !self.build.is_empty() {
+            " · last-known (disconnected)"
+        } else if self.build_disconnected {
+            " · disconnected"
+        } else {
+            ""
+        };
+        format!("Server build {build}{suffix}")
+    }
+
     /// The bar's crumbs, `Cluster > name`, then what the machine runs.
     fn bar(&self, cx: &mut Context<Self>) -> Div {
-        let detail = self.host.as_ref().map(|h| {
+        let host_detail = self.host.as_ref().map(|h| {
             let mut parts = vec![format!("{}/{}", h.os, h.arch)];
             if h.uptime > 0 {
                 parts.push(format!("up {}", uptime(h.uptime)));
@@ -294,15 +323,18 @@ impl MachineView {
                     .font_weight(FontWeight::MEDIUM)
                     .child(self.machine.clone()),
             )
-            .children(detail.map(|d| {
+            .child(
                 div()
                     .ml_3()
                     .min_w_0()
                     .truncate()
                     .text_xs()
                     .text_color(theme::faint())
-                    .child(d)
-            }))
+                    .child(match host_detail {
+                        Some(host) => format!("{host} · {}", self.build_label()),
+                        None => self.build_label(),
+                    }),
+            )
             .child(div().flex_1())
             .children(
                 self.refresh_error
@@ -829,11 +861,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn build_refreshes_without_host_and_failure_marks_last_known(cx: &mut gpui::TestAppContext) {
+        let view = cx.new(MachineView::commands_fixture);
+        view.update(cx, |view, cx| {
+            assert_eq!(view.build_label(), "Server build unknown");
+            view.apply(
+                Health {
+                    build: Ok("v-new".into()),
+                    host: Err("no host metadata".into()),
+                    report: Ok(None),
+                    activity: None,
+                },
+                cx,
+            );
+            assert_eq!(view.build_label(), "Server build v-new");
+            view.apply(
+                Health {
+                    build: Err("offline".into()),
+                    host: Err("offline".into()),
+                    report: Err("offline".into()),
+                    activity: None,
+                },
+                cx,
+            );
+            assert_eq!(
+                view.build_label(),
+                "Server build v-new · last-known (disconnected)"
+            );
+            view.apply(
+                Health {
+                    build: Ok(String::new()),
+                    host: Ok(Host::default()),
+                    report: Ok(None),
+                    activity: None,
+                },
+                cx,
+            );
+            assert_eq!(view.build_label(), "Server build unknown");
+        });
+    }
+
+    #[gpui::test]
     fn failed_health_preserves_last_machine_report(cx: &mut gpui::TestAppContext) {
         let view = cx.new(MachineView::commands_fixture);
         view.update(cx, |view, cx| {
             view.apply(
                 Health {
+                    build: Ok(String::new()),
                     host: Ok(Host::default()),
                     report: Ok(Some(
                         serde_json::from_value(serde_json::json!({
@@ -847,6 +921,7 @@ mod tests {
             );
             view.apply(
                 Health {
+                    build: Ok(String::new()),
                     host: Err("offline".into()),
                     report: Err("offline".into()),
                     activity: None,
@@ -954,15 +1029,17 @@ mod tests {
                     client: client.clone(),
                     local: false,
                     host: None,
-                    build: String::new(),
+                    build: "discovered-build".into(),
                 }),
                 cx,
             );
             assert_eq!(view.client.endpoint(), client.endpoint());
+            assert_eq!(view.build_label(), "Server build discovered-build");
             assert!(view.refreshing, "discovery alone is not a health check");
             view.poll = Task::ready(());
             view.apply(
                 Health {
+                    build: Ok(String::new()),
                     host: Ok(Host::default()),
                     report: Err("could not refresh processes; try again".into()),
                     activity: None,

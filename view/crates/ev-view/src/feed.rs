@@ -318,6 +318,8 @@ fn remember(
 /// sessions did.
 #[derive(Debug)]
 pub struct Health {
+    /// The running server build; an empty answer means unknown.
+    pub build: Result<String, String>,
     pub host: Result<Host, String>,
     /// `Ok(None)` from a server without the machine report.
     pub report: Result<Option<MachineReport>, String>,
@@ -341,6 +343,10 @@ pub fn health(client: Client) -> Receiver<Health> {
                 Ok(_) => client.activity(ACTIVITY_WINDOW).ok().flatten(),
                 Err(_) => None,
             };
+            let build = info
+                .as_ref()
+                .map(|info| info.build.clone())
+                .map_err(ToString::to_string);
             let host = match info {
                 Ok(info) => info
                     .host
@@ -354,6 +360,7 @@ pub fn health(client: Client) -> Receiver<Health> {
             };
             reports = !matches!(report, Ok(None));
             let update = Health {
+                build,
                 host,
                 report,
                 activity,
