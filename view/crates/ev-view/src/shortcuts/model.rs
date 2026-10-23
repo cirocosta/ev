@@ -296,6 +296,7 @@ fn fixed_conflict(key: &str, composer: bool) -> bool {
     bindings
         .iter()
         .chain(fixed_bindings().iter())
+        .chain(crate::session::search_bindings().iter())
         .any(|binding| binding.keystrokes()[0].as_keystroke().unparse() == key)
 }
 
@@ -359,6 +360,7 @@ pub fn bindings(values: &Overrides) -> Vec<KeyBinding> {
     let mut bindings = editor::bindings();
     bindings.extend(file_editor::bindings());
     bindings.extend(crate::draft_editor::bindings());
+    bindings.extend(crate::session::search_bindings());
     bindings.extend(fixed_bindings());
     bindings.extend(
         CATALOG

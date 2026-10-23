@@ -244,6 +244,11 @@ impl SessionView {
 
     /// The plan of a turn, at its first plan call `key`.
     fn plan_card(&self, ix: usize, turn: &Turn, key: Key, view: &Entity<Self>) -> AnyElement {
+        if let Some(Item::Tool(tool)) = turn.items.get(key.item)
+            && let Some(card) = self.search_tool_card(ix, key, tool, view)
+        {
+            return card;
+        }
         match turn.plan() {
             Some(plan) => {
                 let steps = self.plan_steps(ix, key, view);
@@ -457,7 +462,15 @@ impl SessionView {
             .map(|key| self.diagrams(key, view))
             .unwrap_or_default()
             .grouped(&[kept, tail]);
-        let markdown = stream_part(stream_key(&self.transcript), part, blocks, &diagrams);
+        let search = stream_key(&self.transcript)
+            .and_then(|key| self.stream_search_decoration(key, part, kept, tail));
+        let markdown = stream_part(
+            stream_key(&self.transcript),
+            part,
+            blocks,
+            &diagrams,
+            search,
+        );
         if part > 0 {
             return markdown;
         }
@@ -471,6 +484,9 @@ impl SessionView {
         tool: &ev_protocol::ToolCallItem,
         view: &Entity<Self>,
     ) -> AnyElement {
+        if let Some(card) = self.search_tool_card(ix, key, tool, view) {
+            return card;
+        }
         let shown = self.tool_view(key, tool);
         let (status, body, outcome) = (&shown.status, &shown.body, shown.outcome.as_ref());
         let raw = self.folds.raw.contains(&key);
@@ -531,7 +547,7 @@ impl SessionView {
         );
         let attachments = tool.result.as_ref().and_then(|r| r.attachments.as_deref());
         if !expanded || attachments.is_none() {
-            return card;
+            return self.search_tool_badge(key, card);
         }
         div()
             .flex()
@@ -891,9 +907,10 @@ fn stream_part(
     part: usize,
     blocks: &[markdown::Block],
     diagrams: &markdown::Diagrams,
+    search: Option<crate::selection::Search>,
 ) -> AnyElement {
     let id = cards::hashed("stream-selection", (key, part));
-    crate::selection::scope_as(id, |selection| {
+    crate::selection::scope_as_search(id, search, |selection| {
         markdown::render_parts(&[blocks], &diagrams.selectable(selection))
     })
     .into_any_element()
@@ -916,6 +933,7 @@ mod selection_identity_tests {
                         part,
                         &markdown::parse(&format!("stream part {part}")),
                         &markdown::Diagrams::default(),
+                        None,
                     ))
             }))
         }

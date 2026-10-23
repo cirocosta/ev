@@ -212,6 +212,9 @@ pub struct Preview {
 impl SessionView {
     /// Takes the images pasted into the box.
     pub(super) fn attach_pasted(&mut self, cx: &mut Context<Self>) {
+        if self.composer_hidden() {
+            return;
+        }
         let images = self.editor.update(cx, |editor, _| editor.take_pasted());
         for image in images {
             self.attaching.pasted += 1;
@@ -222,6 +225,9 @@ impl SessionView {
 
     /// Takes the image files dropped on the session.
     pub fn attach_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if self.composer_hidden() {
+            return;
+        }
         let mut skipped = 0;
         for path in paths {
             if !images::is_image_path(path) {
@@ -678,13 +684,13 @@ impl SessionView {
             .collect();
         let full = self.folds.full.contains(&key);
         cards::user(
-            ix,
-            key,
+            (ix, key),
             text,
             &shots,
             self.fork_button(ix, key, view),
             full,
             view,
+            self.search_decoration(key, super::search::Kind::User),
         )
     }
 

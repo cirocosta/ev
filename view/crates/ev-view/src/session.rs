@@ -25,7 +25,11 @@ use crate::summary;
 use crate::theme;
 use crate::timeline;
 
-gpui::actions!(ev_view, [ToggleChanges, OpenExplorer]);
+gpui::actions!(ev_view, [ToggleChanges, OpenExplorer, FindFeed]);
+
+pub fn search_bindings() -> Vec<gpui::KeyBinding> {
+    vec![gpui::KeyBinding::new("cmd-f", FindFeed, None)]
+}
 
 /// Asks the window to open another session, such as a subagent's.
 #[derive(Debug, Clone)]
@@ -127,6 +131,14 @@ pub struct SessionView {
     restore_anchor: Option<local::LocalState>,
     /// Whether the last row is in view, so that new rows keep it there.
     at_tail: Rc<Cell<bool>>,
+    feed_search: Option<search_ui::State>,
+    feed_focus: gpui::FocusHandle,
+    search_follow: Rc<Cell<bool>>,
+    search_restore: Option<search_ui::Reading>,
+    search_generation: u64,
+    search_restore_epoch: u64,
+    search_ranges: RefCell<search_drawing::Ranges>,
+    search_reveal_attempts: u8,
     /// The move answer columns ask of the list, to keep the reader's
     /// place as they measure blocks above the view.
     shift: crate::markdown::column::Pending,
@@ -302,11 +314,22 @@ impl SessionView {
     /// Whether the file editor or Changes hides the message box; its draft
     /// stays, but nothing may send, dictate or attach into it unseen.
     pub(crate) fn composer_hidden(&self) -> bool {
-        self.files.visible || self.changing.open || self.draft.is_some()
+        self.files.visible
+            || self.changing.open
+            || self.draft.is_some()
+            || self.feed_search.is_some()
     }
 
     /// Puts the cursor in the message box, for a session just started.
     pub fn focus_box(&self, window: &mut Window, cx: &gpui::App) {
+        if let Some(search) = &self.feed_search {
+            if search.editing {
+                gpui::Focusable::focus_handle(search.editor.read(cx), cx).focus(window);
+            } else {
+                self.feed_focus.focus(window);
+            }
+            return;
+        }
         if self.files.visible {
             self.focus_open_file(window, cx);
             return;
@@ -332,6 +355,8 @@ impl SessionView {
     }
 
     /// A view of a session whose events come from `rx`.
+    // initialization keeps the session-owned fields together.
+    #[allow(clippy::too_many_lines)]
     pub fn with_feed(
         machine: String,
         id: String,
@@ -343,7 +368,13 @@ impl SessionView {
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         let at_tail = Rc::new(Cell::new(true));
         let tail = at_tail.clone();
-        list.set_scroll_handler(move |e, _, _| tail.set(e.visible_range.end >= e.count));
+        let search_follow = Rc::new(Cell::new(false));
+        let paused = search_follow.clone();
+        list.set_scroll_handler(move |e, _, _| {
+            if !paused.get() {
+                tail.set(e.visible_range.end >= e.count);
+            }
+        });
         let editor = cx.new(|cx| Editor::new(PLACEHOLDER, cx).composer().with_images());
         let asking = Asking::new(cx);
         let reviewing = reviewing::Reviewing::new(&machine, &id, cx);
@@ -368,6 +399,14 @@ impl SessionView {
             surface_height: Rc::default(),
             restore_anchor: None,
             at_tail,
+            feed_search: None,
+            feed_focus: cx.focus_handle(),
+            search_follow,
+            search_restore: None,
+            search_generation: 0,
+            search_restore_epoch: 0,
+            search_ranges: RefCell::default(),
+            search_reveal_attempts: 0,
             shift: Rc::default(),
             svg_revision: Cell::new(0),
             activity: String::new(),
@@ -538,9 +577,9 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        self.prepare_search(window, cx);
         let view: Entity<Self> = cx.entity();
-        let file_open = self.files.visible;
-        let conversation = !file_open && !self.changing.open;
+        let conversation = !self.files.visible && !self.changing.open;
         if self.presentation.focused && conversation && self.draft.is_none() {
             self.asking.focus_now(window);
         }
@@ -672,6 +711,12 @@ mod listing;
 mod local;
 mod naming;
 mod pane;
+mod search;
+mod search_drawing;
+#[cfg(test)]
+mod search_integration_tests;
+mod search_text;
+mod search_ui;
 pub(crate) use local::LocalState;
 #[cfg(feature = "perf")]
 pub mod perf;

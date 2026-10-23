@@ -323,13 +323,13 @@ pub type Shot<'a> = (
 );
 
 pub fn user(
-    row: usize,
-    key: Key,
+    (row, key): (usize, Key),
     text: &str,
     shots: &[Shot],
     fork: Option<AnyElement>,
     full: bool,
     view: &Entity<SessionView>,
+    search: Option<crate::selection::Search>,
 ) -> AnyElement {
     let text = text.trim();
     if let Some(reason) = crate::jev::continuation(text) {
@@ -355,7 +355,14 @@ pub fn user(
         .rounded(px(8.))
         .text_size(px(theme::SMALL))
         .bg(theme::bubble());
-    if shown.contains('`') {
+    if let Some(search) = search {
+        let inline = crate::markdown::code_spans(&shown);
+        bubble = bubble.child(crate::selection::scope_as_search(
+            hashed("search-user", key),
+            Some(search),
+            |selection| crate::markdown::render_text_selected(&inline, selection),
+        ));
+    } else if shown.contains('`') {
         let inline = crate::markdown::code_spans(&shown);
         bubble = bubble.child(
             div()
@@ -2210,17 +2217,20 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
                 .child(user(
-                    0,
-                    Key {
-                        call: None,
-                        entry: 0,
-                        item: 0,
-                    },
+                    (
+                        0,
+                        Key {
+                            call: None,
+                            entry: 0,
+                            item: 0,
+                        },
+                    ),
                     &self.text,
                     &[],
                     None,
                     false,
                     &self.view,
+                    None,
                 ))
                 .debug_selector(|| "user-bubble".into())
         }

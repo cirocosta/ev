@@ -389,6 +389,7 @@ pub fn review_prompt(
     text: &str,
     full: bool,
     view: &Entity<SessionView>,
+    search: Option<crate::selection::Search>,
 ) -> AnyElement {
     let view = view.clone();
     let toggle = link_button(ElementId::NamedInteger("review-text".into(), row as u64))
@@ -429,7 +430,24 @@ pub fn review_prompt(
                     .font_family(theme::MONO)
                     .text_xs()
                     .text_color(theme::muted())
-                    .child(text.trim().to_string()),
+                    .child(match search {
+                        Some(search) => {
+                            let text: gpui::SharedString = text.trim().to_string().into();
+                            crate::selection::scope_as_search(
+                                crate::cards::hashed("search-review", key),
+                                Some(search),
+                                |selection| {
+                                    selection.text(
+                                        gpui::StyledText::new(text.clone()),
+                                        text,
+                                        crate::selection::Join::BLOCK,
+                                    )
+                                },
+                            )
+                            .into_any_element()
+                        }
+                        None => text.trim().to_string().into_any_element(),
+                    }),
             )
         })
         .child(div().flex().child(toggle))

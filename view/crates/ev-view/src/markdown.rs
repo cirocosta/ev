@@ -218,6 +218,10 @@ pub fn render_text(inline: &Inline) -> AnyElement {
     render_inline(inline, &Diagrams::default())
 }
 
+pub(crate) fn render_text_selected(inline: &Inline, selection: Selection) -> AnyElement {
+    render_inline(inline, &Diagrams::default().selectable(selection))
+}
+
 /// Whether a fenced code block's source, from its opening fence, ends in
 /// a closing fence.
 fn fence_closed(block: &str) -> bool {
@@ -1192,6 +1196,18 @@ fn selectable_text_exact(
                 )
             })
         }));
+    }
+    if source.is_none()
+        && diagrams
+            .selection
+            .as_ref()
+            .is_some_and(Selection::searching)
+    {
+        // isolate diagram source only while searching; ordinary cross-block copy stays intact.
+        return selection::scope_as("search-diagram-source".into(), |selection| {
+            selection.text(styled, text, Join::BLOCK)
+        })
+        .into_any_element();
     }
     match &diagrams.selection {
         Some(selection) => selection.text(styled, text, selection.join()),

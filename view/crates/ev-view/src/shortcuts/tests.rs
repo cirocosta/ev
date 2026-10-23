@@ -1053,3 +1053,9 @@ fn platform_key(key: &str) -> String {
         key.replace("cmd-", "super-")
     }
 }
+
+#[test]
+fn feed_search_key_cannot_be_shadowed_by_an_app_override() {
+    let values = Overrides::from([("app.settings".to_string(), Some("cmd-f".to_string()))]);
+    assert!(model::validate(&values).is_err());
+}

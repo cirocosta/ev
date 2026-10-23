@@ -39,6 +39,7 @@ impl Render for Root {
                 // the centralized guard updates Root, after this listener releases it.
                 cx.defer(crate::settings::quit);
             }))
+            .on_action(cx.listener(Self::find_feed))
             .on_key_down(cx.listener(Self::page_escape))
             .when(!self.tabs.is_empty(), |frame| {
                 frame
@@ -128,6 +129,20 @@ impl Root {
             }))
     }
 
+    fn find_feed(
+        &mut self,
+        action: &crate::session::FindFeed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page.is_some() || self.settings.visible || self.connection.is_some() {
+            return;
+        }
+        if let Some(session) = &self.session {
+            session.update(cx, |view, cx| view.find_feed(action, window, cx));
+        }
+    }
+
     fn connection_actions(&self, frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         if self.connection.is_none() && self.connection_selection.is_none() {
             return frame;
@@ -161,7 +176,8 @@ impl Root {
             super::SelectTab5, super::SelectTab6, super::SelectTab7, super::SelectTab8,
             super::SelectLastTab, super::Back, super::FocusComposer,
             super::TogglePalette, super::OpenFilePicker, super::NextNeedingYou,
-            crate::session::ToggleChanges, crate::session::OpenExplorer, crate::voice::ToggleVoice,
+            crate::session::ToggleChanges, crate::session::OpenExplorer,
+            crate::session::FindFeed, crate::voice::ToggleVoice,
         )
     }
 

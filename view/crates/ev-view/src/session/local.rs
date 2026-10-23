@@ -57,6 +57,12 @@ impl SessionView {
             folds: self.folds.clone(),
             ..LocalState::default()
         });
+        if let Some(search) = &self.feed_search {
+            local.row = search.original.top.item_ix;
+            local.offset = f32::from(search.original.top.offset_in_item);
+            local.tail = search.original.tail;
+            local.folds = search.original.folds.clone();
+        }
         local.fork_attempts = self.forking.attempts();
         local.aside_attempts.clone_from(&self.aside_attempts);
         local.aside_attempt = self.aside.as_ref().map(|aside| aside.attempt.clone());

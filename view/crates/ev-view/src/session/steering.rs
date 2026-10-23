@@ -158,6 +158,9 @@ impl SessionView {
 
     /// Esc in the box stops the running turn, but never takes control.
     pub(super) fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.feed_search.is_some() {
+            return;
+        }
         // Esc leaves an overlay first; a second Esc stops the turn.
         if self.close_overlay(cx) {
             return;
