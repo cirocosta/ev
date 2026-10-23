@@ -16,7 +16,7 @@ struct Update {
 
 #[test]
 #[ignore = "manual scoped performance comparison"]
-fn bench_agave_follow_lines() {
+fn bench_workload_follow_lines() {
     for (count, capacity, large_bytes) in [
         (1, 8192, 0),
         (256, 8192, 0),
@@ -65,7 +65,7 @@ fn bench_agave_follow_lines() {
         println!(
             "EV_BENCH {}",
             serde_json::json!({
-                "workload": format!("agave.client.follow.lines{count}.capacity{capacity}.large{large_bytes}"),
+                "workload": format!("viewer.client.follow.lines{count}.capacity{capacity}.large{large_bytes}"),
                 "input_bytes": text.len(), "ops": ops, "ns_total": elapsed,
                 "ns_per_op": elapsed / u128::from(ops),
             })

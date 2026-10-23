@@ -6,7 +6,7 @@ use super::{Framing, read_headers, read_status};
 
 #[test]
 #[ignore = "manual scoped performance comparison"]
-fn bench_agave_http_metadata() {
+fn bench_workload_http_metadata() {
     for (count, value_bytes) in [(1, 8), (32, 64), (1, 8192)] {
         let mut text = "HTTP/1.1 200 OK\r\nContent-Length: 42\r\nETag: fixture\r\n".to_string();
         for _ in 0..count {
@@ -34,7 +34,7 @@ fn bench_agave_http_metadata() {
         println!(
             "EV_BENCH {}",
             serde_json::json!({
-                "workload": format!("agave.client.http.headers{count}.value_bytes{value_bytes}"),
+                "workload": format!("viewer.client.http.headers{count}.value_bytes{value_bytes}"),
                 "input_bytes": text.len(), "ops": ops, "ns_total": elapsed,
                 "ns_per_op": elapsed / u128::from(ops),
             })

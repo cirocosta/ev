@@ -338,4 +338,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "follow_perf.rs"]
-mod agave_perf;
+mod workload_perf;

@@ -4,7 +4,7 @@ use std::hint::black_box;
 
 #[test]
 #[ignore = "manual headless performance comparison"]
-fn bench_agave_buffer_operations() {
+fn bench_workload_buffer_operations() {
     for (name, rows) in [("small", 2), ("large", 4096)] {
         let source = "abc\t😀e\u{301}\r\n".repeat(rows);
         let mut buffer = Buffer::new(source.clone());

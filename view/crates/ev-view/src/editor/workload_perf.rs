@@ -4,7 +4,7 @@ use std::hint::black_box;
 
 #[gpui::test]
 #[ignore = "manual headless performance comparison"]
-fn bench_agave_editor_navigation(cx: &mut gpui::TestAppContext) {
+fn bench_workload_editor_navigation(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext as _;
     for (name, text) in [
         ("small", "abc".to_owned()),
@@ -48,7 +48,7 @@ fn bench_agave_editor_navigation(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 #[ignore = "manual headless performance comparison"]
-fn bench_agave_editor_hit_test(cx: &mut gpui::TestAppContext) {
+fn bench_workload_editor_hit_test(cx: &mut gpui::TestAppContext) {
     for (name, text) in [
         ("small", "abc".to_owned()),
         ("wrapped", "long text 😀 ".repeat(1024)),

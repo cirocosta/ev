@@ -762,14 +762,14 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "perf"))]
-mod agave_perf {
+mod workload_perf {
     use super::*;
     use crate::bench::{Timer, headless};
     use std::hint::black_box;
 
     #[test]
     #[ignore = "manual headless performance comparison"]
-    fn bench_agave_nest() {
+    fn bench_workload_nest() {
         for count in [8, 300, 2000] {
             for style in ["roots", "family", "orphans"] {
                 let sessions: Vec<_> = (0..count)
@@ -792,7 +792,7 @@ mod agave_perf {
                     })
                     .collect();
                 let entries: Vec<_> = sessions.iter().map(|s| ("local", s)).collect();
-                headless::measure(&format!("agave.nest.{count}.{style}"), count, || {
+                headless::measure(&format!("viewer.nest.{count}.{style}"), count, || {
                     let timer = Timer::start();
                     black_box(nest(black_box(&entries)));
                     (timer.stop(), 1)
