@@ -143,14 +143,16 @@ func (s *Session) CloseAside(client string) error {
 	if s.state.Session.Aside == nil {
 		return errors.New("session is not an aside")
 	}
-	if s.state.AsideClosing {
-		return s.finishAsideLocked()
-	}
-	if err := s.actionLocked(client); err != nil {
+	if err := s.recoverJournalLocked(client); err != nil {
 		return err
 	}
-	if err := s.endLocked(event.Event{Type: event.TypeAsideClose}); err != nil {
-		return err
+	if !s.state.AsideClosing {
+		if err := s.actionLocked(client); err != nil {
+			return err
+		}
+		if err := s.endLocked(event.Event{Type: event.TypeAsideClose}); err != nil {
+			return err
+		}
 	}
 	if err := s.discardLocked("aside is closing"); err != nil {
 		return err

@@ -128,6 +128,13 @@ records unfinished work as interrupted. Inspect results before repeating an
 action whose response was lost. Child-result delivery resumes after new
 accepted input; see [subagents](subagents-and-routines.md).
 
+If a session cannot write its journal (for example, the disk is full), it stops
+its current turn. After fixing storage, send again to retry the uncertain log
+write and record the failed turn. Recovery preserves queued input and does not
+rerun tools from the failed turn. A retry with the same input ID is not
+acknowledged until that input's pending write is repaired. Other sessions need
+no restart. If an aside was closing, retry closing it instead; it is not reopened.
+
 Native context compaction reduces what the model receives while retaining the
 recorded transcript. The journal has a 64 MiB limit; when it is full, start a
 new session. Logs can contain prompts, file contents, tool output, and private

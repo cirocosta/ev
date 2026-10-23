@@ -94,6 +94,7 @@ type Session struct {
 	closeErr   error
 	closing    bool
 	broken     error
+	recovery   *journalRecovery
 	// tracker holds the spans of the first tracked events, for activity.
 	tracker *tracker
 	tracked int
@@ -399,13 +400,13 @@ func (s *Session) Blob(ref string) ([]byte, error) {
 	return s.blobs.get(ref)
 }
 
-// Submit accepts input from client. A retried input with a known id is
-// accepted again without effect, even from a client that lost control
+// Submit accepts input from client. A retried input with a durably accepted id
+// is accepted again without effect, even from a client that lost control
 // since. Input with a review gets the review's text. An idle session
 // starts a turn.
 func (s *Session) Submit(client string, input event.Input) error {
 	s.mu.Lock()
-	known := s.state.Seen(input.ID)
+	known := s.knownInputLocked(client, input.ID)
 	s.mu.Unlock()
 	if known {
 		return nil
@@ -419,7 +420,37 @@ func (s *Session) Submit(client string, input event.Input) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.submitLocked(client, input)
+}
+
+func (s *Session) knownInputLocked(client, id string) bool {
+	if !s.state.Seen(id) {
+		return false
+	}
+	if s.recovery == nil {
+		return true
+	}
+	if s.journal.pending != nil {
+		pending := s.events[len(s.events)-1].Input
+		if pending != nil && pending.ID == id {
+			return false
+		}
+	}
+	// losing control cannot undo accepted input, but cannot authorize recovery.
+	return s.controller != "" && s.controller != client
+}
+
+func (s *Session) submitLocked(client string, input event.Input) error {
+	if s.knownInputLocked(client, input.ID) {
+		return nil
+	}
+	if err := s.recoverSubmitLocked(client); err != nil {
+		return err
+	}
 	if s.state.Seen(input.ID) {
+		if s.state.Turn == "" {
+			s.startTurnLocked()
+		}
 		return nil
 	}
 	if err := s.actionLocked(client); err != nil {
@@ -823,16 +854,21 @@ func (s *Session) appendWithin(e event.Event, limit int64) error {
 	// a session that is not listed yet is read from its log.
 	s.deps.touch()
 	if err != nil {
-		s.broken = err
+		s.journalFailedLocked(err)
 		return err
 	}
+	s.publishLocked(e)
+	return nil
+}
+
+// publishLocked delivers an already folded event after its journal write succeeds.
+func (s *Session) publishLocked(e event.Event) {
 	close(s.changed)
 	s.changed = make(chan struct{})
 	s.broadcastLocked(e)
 	if s.deps.Changed != nil && notable(e.Type) {
 		s.deps.Changed(s.state.Session.ID, e.Type)
 	}
-	return nil
 }
 
 // notable reports whether an event of kind changes what a session asks
@@ -899,7 +935,12 @@ type Subscription struct {
 func (s *Session) Subscribe(after uint64, claim string) (*Subscription, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if after > s.state.LastSeq {
+	last := len(s.events)
+	if s.journal.pending != nil {
+		// the folded tail is not replayable until its uncertain write is repaired.
+		last = len(s.journal.ends)
+	}
+	if after > uint64(last) {
 		return nil, ErrCursor
 	}
 	if claim != "" {
@@ -908,7 +949,7 @@ func (s *Session) Subscribe(after uint64, claim string) (*Subscription, error) {
 	ch := make(chan event.Event, subscriberBuffer)
 	sub := &Subscription{
 		// events in the log never change, so the replay shares them.
-		Replay: slices.Clip(s.events[after:]),
+		Replay: slices.Clip(s.events[after:last]),
 		Live: event.Live{
 			Status:     event.Status{Activity: s.activity, Compaction: s.compaction},
 			Controller: s.controller,
