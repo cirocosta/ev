@@ -1,10 +1,11 @@
 //! Local disk settings; independent of the selected server.
 mod providers;
 pub(crate) mod store;
+mod workers;
 use crate::{editor::Editor, theme};
 use gpui::{
-    App, Bounds, Context, Entity, Global, Subscription, TitlebarOptions, Window, WindowBounds,
-    WindowHandle, WindowOptions, actions, div, prelude::*, px, size,
+    App, Bounds, Context, Entity, Focusable, Global, Subscription, TitlebarOptions, Window,
+    WindowBounds, WindowHandle, WindowOptions, actions, div, prelude::*, px, size,
 };
 actions!(settings, [OpenSettings]);
 #[derive(Default)]
@@ -80,6 +81,13 @@ enum CloseIntent {
 #[allow(clippy::struct_excessive_bools)]
 pub struct Settings {
     embedded: bool,
+    workers: Vec<[Entity<Editor>; 4]>,
+    worker_controls: Vec<gpui::FocusHandle>,
+    worker_subscriptions: Vec<Vec<Subscription>>,
+    worker_add: gpui::FocusHandle,
+    workers_toggle: gpui::FocusHandle,
+    workers_open: bool,
+    ssh_invalid: Option<String>,
     visible: bool,
     tab: Tab,
     providers: Entity<providers::Providers>,
@@ -134,6 +142,13 @@ impl Settings {
     fn build(embedded: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             embedded,
+            workers: Vec::new(),
+            worker_controls: Vec::new(),
+            worker_subscriptions: Vec::new(),
+            worker_add: cx.focus_handle(),
+            workers_toggle: cx.focus_handle(),
+            workers_open: false,
+            ssh_invalid: None,
             visible: !embedded,
             tab: Tab::General,
             providers: cx.new(providers::Providers::new),
@@ -164,14 +179,16 @@ impl Settings {
         self.providers
             .update(cx, |p, cx| p.set_machines(machines, cx));
     }
-    fn dirty(&self) -> bool {
-        self.snapshot
-            .as_ref()
-            .is_some_and(|s| s.form.sounds_off != self.sounds_off)
+    fn dirty(&self, cx: &App) -> bool {
+        self.snapshot.as_ref().is_some_and(|s| {
+            s.form.sounds_off != self.sounds_off
+                || s.form.ssh_workers != self.worker_form(cx)
+                || s.form.ssh_invalid != self.ssh_invalid
+        })
     }
     pub fn blocks_close(&self, cx: &App) -> bool {
         self.busy
-            || self.dirty()
+            || self.dirty(cx)
             || self.shortcuts.read(cx).busy(cx)
             || self.providers.read(cx).blocked(cx)
     }
@@ -183,6 +200,7 @@ impl Settings {
         }
         if self.blocks_close(cx) {
             self.confirming = true;
+            self.sync_workers(cx);
             cx.notify();
             false
         } else {
@@ -231,6 +249,7 @@ impl Settings {
             return;
         }
         self.tab = tab;
+        self.sync_workers(cx);
         window.focus(&self.controls[0]);
         cx.notify();
     }
@@ -257,24 +276,39 @@ impl Settings {
             return;
         }
         self.providers.update(cx, providers::Providers::discard);
-        if let Some(s) = &self.snapshot {
+        if let Some(s) = self.snapshot.clone() {
             self.sounds_off = s.form.sounds_off;
+            self.reset_workers(&s.form, cx);
         }
         self.confirming = false;
         self.finish_close(window, cx);
+    }
+    fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        self.busy = busy;
+        self.sync_workers(cx);
+    }
+    fn sync_workers(&mut self, cx: &mut Context<Self>) {
+        let enabled = !self.busy && !self.confirming && self.snapshot.is_some();
+        let tab_stop = enabled && self.tab == Tab::General && self.workers_open;
+        for field in self.workers.iter().flatten() {
+            field.update(cx, |e, cx| {
+                e.set_enabled(enabled, cx);
+                e.set_tab_stop(tab_stop);
+            });
+        }
     }
     fn load(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        if self.dirty() && !self.reload_confirm {
+        if self.dirty(cx) && !self.reload_confirm {
             self.reload_confirm = true;
             self.status =
-                "Reload discards notification edits. Click Reload again to confirm.".into();
+                "Reload discards local settings edits. Click Reload again to confirm.".into();
             cx.notify();
             return;
         }
-        self.busy = true;
+        self.set_busy(true, cx);
         let path = self.snapshot.as_ref().map(|s| s.path.clone());
         let task = cx
             .background_executor()
@@ -286,10 +320,11 @@ impl Settings {
         .detach();
     }
     fn finish(&mut self, result: Result<store::Snapshot, String>, cx: &mut Context<Self>) {
-        self.busy = false;
+        self.set_busy(false, cx);
         match result {
             Ok(s) => {
                 self.sounds_off = s.form.sounds_off;
+                self.reset_workers(&s.form, cx);
                 self.snapshot = Some(s);
                 self.status.clear();
                 self.conflict = false;
@@ -297,10 +332,11 @@ impl Settings {
             }
             Err(e) => self.status = e,
         }
+        self.sync_workers(cx);
         cx.notify();
     }
     fn save(&mut self, cx: &mut Context<Self>) {
-        if self.busy || !self.dirty() {
+        if self.busy || !self.dirty(cx) {
             return;
         }
         let Some(snapshot) = self.snapshot.clone() else {
@@ -308,7 +344,9 @@ impl Settings {
         };
         let mut form = snapshot.form.clone();
         form.sounds_off = self.sounds_off;
-        self.busy = true;
+        form.ssh_workers = self.worker_form(cx);
+        form.ssh_invalid = self.ssh_invalid.clone();
+        self.set_busy(true, cx);
         let task = cx
             .background_executor()
             .spawn(async move { store::save(&snapshot, &form) });
@@ -347,6 +385,7 @@ impl Settings {
             8 => {
                 self.confirming = false;
                 self.close_intent = CloseIntent::Settings;
+                self.sync_workers(cx);
             }
             9 => self.discard_close(window, cx),
             _ => {}
@@ -367,6 +406,7 @@ impl Settings {
             if self.confirming {
                 self.confirming = false;
                 self.close_intent = CloseIntent::Settings;
+                self.sync_workers(cx);
             } else if self.allow_close(cx) {
                 self.finish_close(window, cx);
             }
@@ -376,6 +416,10 @@ impl Settings {
             self.save(cx);
             cx.stop_propagation();
         } else if matches!(key, "enter" | "space") {
+            if self.tab == Tab::General && !self.confirming && self.activate_worker(window, cx) {
+                cx.stop_propagation();
+                return;
+            }
             if let Some(i) = self.controls.iter().position(|h| h.is_focused(window)) {
                 self.activate(i, window, cx);
                 cx.stop_propagation();
@@ -385,6 +429,31 @@ impl Settings {
         }
     }
     fn traverse(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == Tab::General && !self.confirming {
+            let mut handles: Vec<_> = self.controls[..8].to_vec();
+            if !self.busy && self.snapshot.is_some() {
+                handles.push(self.workers_toggle.clone());
+                if self.workers_open {
+                    for (fields, remove) in self.workers.iter().zip(&self.worker_controls) {
+                        handles.extend(fields.iter().map(|field| field.focus_handle(cx)));
+                        handles.push(remove.clone());
+                    }
+                    handles.push(self.worker_add.clone());
+                }
+            }
+            let at = handles
+                .iter()
+                .position(|h| h.is_focused(window))
+                .unwrap_or(0);
+            let next = if reverse {
+                (at + handles.len() - 1) % handles.len()
+            } else {
+                (at + 1) % handles.len()
+            };
+            window.focus(&handles[next]);
+            cx.stop_propagation();
+            return;
+        }
         let focused = self.controls.iter().position(|h| h.is_focused(window));
         if self.tab == Tab::Shortcuts
             && self.shortcuts.read(cx).search_focused(window, cx)
@@ -462,7 +531,7 @@ impl Render for Settings {
         div().size_full().flex().flex_col().font_family(theme::SANS).text_size(px(13.)).bg(theme::ground()).text_color(theme::text()).capture_key_down(cx.listener(Self::key))
             .child(div().px_8().py_3().when(self.embedded,|s|s.pt(px(crate::layout::Panes::chrome_inset(cx)))).child(div().text_size(px(18.)).child("Settings")).child(div().flex().flex_wrap().gap_2().mt_3().children([(0,"General",Tab::General),(1,"Providers",Tab::Providers),(2,"Defaults",Tab::Defaults),(3,"Shortcuts",Tab::Shortcuts)].into_iter().map(|(i,label,tab)|self.button(i,label,!self.confirming,cx).when(self.tab==tab,|s|s.bg(theme::selected())))).child(self.button(4,if self.embedded{"Back"}else{"Close"},true,cx))))
             .when(self.confirming,|s|s.child(div().p_4().bg(theme::raised()).child("Unsaved settings. Keep editing to save in each tab, or discard all edits.").child(div().flex().gap_2().child(self.button(8,"Keep editing",true,cx)).child(self.button(9,"Discard and close",!self.busy&&!self.providers.read(cx).is_busy(),cx)))))
-            .when(self.tab==Tab::General,|s|s.child(div().id("settings-form").debug_selector(||"settings-form".into()).flex_1().p_8().flex().flex_col().gap_4().child(div().text_size(px(16.)).child("Notifications")).child("Sounds for other sessions, at the alert volume. These preferences belong to this viewer.").child(self.button(5,if self.sounds_off{"Sounds: Off"}else{"Sounds: On"},!self.busy&&self.snapshot.is_some(),cx)).child(self.status.clone()).child(div().flex().gap_2().child(self.button(6,"Save",!self.busy&&self.dirty(),cx)).child(self.button(7,if self.conflict{"Reload (conflict)"}else{"Reload"},!self.busy,cx)))))
+            .when(self.tab==Tab::General,|s|s.child(div().id("settings-form").debug_selector(||"settings-form".into()).overflow_y_scroll().flex_1().p_8().flex().flex_col().gap_4().child(div().text_size(px(16.)).child("Notifications")).child("Sounds for other sessions, at the alert volume. These preferences belong to this viewer.").child(self.button(5,if self.sounds_off{"Sounds: Off"}else{"Sounds: On"},!self.busy&&self.snapshot.is_some(),cx)).child(self.workers_section(cx)).child(self.status.clone()).child(div().flex().gap_2().child(self.button(6,"Save",!self.busy&&self.dirty(cx),cx)).child(self.button(7,if self.conflict{"Reload (conflict)"}else{"Reload"},!self.busy,cx)))))
             .when(matches!(self.tab,Tab::Providers|Tab::Defaults),|s|s.child(self.providers.clone()))
             .when(self.tab==Tab::Shortcuts,|s|s.child(self.shortcuts.clone()))
     }
@@ -510,6 +579,55 @@ mod tests {
         assert!(saved.form.sounds_off);
         std::fs::remove_file(path).unwrap();
     }
+    #[gpui::test]
+    fn workers_save_preserves_other_settings_and_drafts(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(Settings::embedded);
+        cx.run_until_parked();
+        let path =
+            std::env::temp_dir().join(format!("ev-worker-settings-{}.json", std::process::id()));
+        std::fs::write(&path,r#"{"provider":"openrouter","model":"legacy","routines":{"provider":"openrouter","budget":9},"notification_sounds":false}"#).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |s, cx| {
+                s.finish(store::load(path.clone()), cx);
+                window.focus(&s.workers_toggle);
+                assert!(s.activate_worker(window, cx));
+                window.focus(&s.worker_add);
+                s.activate_worker(window, cx);
+                for (field, value) in
+                    s.workers[0]
+                        .iter()
+                        .zip(["mini", "mini", "", "/remote/ev.sock"])
+                {
+                    field.update(cx, |e, cx| e.set_text(value, cx));
+                }
+                assert!(s.blocks_close(cx));
+                s.save(cx);
+                assert!(s.busy);
+                window.focus(&s.worker_controls[0]);
+                s.activate_worker(window, cx);
+                assert_eq!(s.workers.len(), 1, "pending writes freeze worker removal");
+            })
+        });
+        cx.run_until_parked();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["provider"], "openrouter");
+        assert_eq!(saved["model"], "legacy");
+        assert_eq!(saved["routines"]["provider"], "openrouter");
+        assert_eq!(saved["notification_sounds"], false);
+        assert_eq!(saved["ssh_workers"][0]["name"], "mini");
+        cx.update(|window, cx| {
+            view.update(cx, |s, cx| {
+                assert!(!s.dirty(cx));
+                s.workers[0][0].update(cx, |e, cx| e.set_text("unsaved", cx));
+                assert!(!s.allow_close(cx));
+                s.discard_close(window, cx);
+                assert_eq!(s.worker_form(cx)[0].name, "mini");
+            })
+        });
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[gpui::test]
     fn embedded_close_emits_event(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(Settings::embedded);

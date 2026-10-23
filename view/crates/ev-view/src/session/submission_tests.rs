@@ -113,7 +113,7 @@ fn make_session(client: Client, cx: &mut gpui::Context<SessionView>) -> SessionV
         rx,
         cx,
     );
-    view.steering = Steering::new(client.clone(), "session".into(), cx);
+    view.steering = Steering::new(cx);
     view.client = client;
     view.goals = GoalSupport::Available;
     let event = json!({
