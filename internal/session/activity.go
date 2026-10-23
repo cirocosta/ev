@@ -79,6 +79,9 @@ func (t *tracker) end(index int, at time.Time) {
 }
 
 func (t *tracker) add(e event.Event) {
+	if e.Type == event.TypeObservation {
+		return
+	}
 	switch {
 	case e.TurnStart != nil:
 		t.turn = t.open(Span{Kind: SpanTurn, Start: e.Time})
