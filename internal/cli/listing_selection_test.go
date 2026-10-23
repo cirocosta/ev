@@ -2,16 +2,22 @@ package cli
 
 import (
 	"context"
-	"github.com/cirocosta/ev/internal/event"
-	"github.com/cirocosta/ev/internal/session"
 	"strings"
 	"testing"
+
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/session"
 )
 
 func TestStatusRejectedBeforeConnecting(t *testing.T) {
 	for _, value := range []string{"", "active", "running,", " running"} {
 		var out strings.Builder
-		code := Run(context.Background(), []string{"sessions", "--status", value, "--remote", "missing"}, IO{Out: &out, Err: &out, Getenv: func(string) string { return "" }}, "test")
+		code := Run(
+			context.Background(),
+			[]string{"sessions", "--status", value, "--remote", "missing"},
+			IO{Out: &out, Err: &out, Getenv: func(string) string { return "" }},
+			"test",
+		)
 		if code != 2 || !strings.Contains(out.String(), "invalid --status") {
 			t.Errorf("%q: exit %d: %s", value, code, out.String())
 		}
@@ -20,7 +26,14 @@ func TestStatusRejectedBeforeConnecting(t *testing.T) {
 
 func TestSessionSelectionIndependentAndStable(t *testing.T) {
 	rows := []row{
-		{machine: "one", Info: session.Info{ID: "same", Status: "running", Parent: &event.Parent{Session: "absent"}}},
+		{
+			machine: "one",
+			Info: session.Info{
+				ID:     "same",
+				Status: "running",
+				Parent: &event.Parent{Session: "absent"},
+			},
+		},
 		{machine: "two", Info: session.Info{ID: "same", Status: "closed"}},
 		{machine: "two", Info: session.Info{ID: "idle", Status: "idle"}},
 	}
