@@ -1060,3 +1060,7 @@ mod gzip_tests {
         let _ = std::fs::remove_file(path);
     }
 }
+
+#[cfg(test)]
+#[path = "http_perf.rs"]
+mod agave_perf;

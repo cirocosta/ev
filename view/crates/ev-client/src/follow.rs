@@ -335,3 +335,7 @@ mod tests {
         assert_eq!(unreadable_seq(b"not json"), None);
     }
 }
+
+#[cfg(test)]
+#[path = "follow_perf.rs"]
+mod agave_perf;

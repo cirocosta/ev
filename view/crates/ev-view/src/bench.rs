@@ -30,6 +30,8 @@ mod alloc;
 #[cfg(test)]
 pub(crate) mod headless;
 mod history;
+#[cfg(test)]
+mod model_agave;
 #[cfg(feature = "alloc-sites")]
 mod sites;
 /// Without the `alloc-sites` feature, sampling is off and costs the
