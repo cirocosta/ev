@@ -662,27 +662,44 @@ fn rectangles(layout: &TextLayout, text: &str, range: Range<usize>) -> Vec<Bound
             break;
         };
         if offset + logical.len() > range.start {
-            let content = logical.strip_suffix('\n').unwrap_or(logical);
-            let mut positions = line_positions(&line, content, origin, layout.line_height());
-            let mut from = positions.next().unwrap();
-            for to in positions {
-                if offset + from.0 >= range.end {
-                    break;
-                }
-                if offset + from.0 >= range.start {
-                    append_rectangle(&mut rectangles, layout, from.1, to.1, false);
-                }
-                from = to;
-            }
-            let newline = offset + content.len();
-            if logical.ends_with('\n') && range.contains(&newline) {
-                append_rectangle(&mut rectangles, layout, from.1, from.1, true);
-            }
+            append_line_rectangles(
+                &mut rectangles,
+                layout,
+                &line,
+                logical,
+                origin,
+                range.start.saturating_sub(offset)..range.end - offset,
+            );
         }
         offset += logical.len();
         origin.y += line.size(layout.line_height()).height;
     }
     rectangles
+}
+
+fn append_line_rectangles(
+    rectangles: &mut Vec<Bounds<Pixels>>,
+    layout: &TextLayout,
+    line: &gpui::WrappedLineLayout,
+    logical: &str,
+    origin: Point<Pixels>,
+    range: Range<usize>,
+) {
+    let content = logical.strip_suffix('\n').unwrap_or(logical);
+    let mut positions = line_positions(line, content, origin, layout.line_height());
+    let mut from = positions.next().unwrap();
+    for to in positions {
+        if from.0 >= range.end {
+            break;
+        }
+        if from.0 >= range.start {
+            append_rectangle(rectangles, layout, from.1, to.1, false);
+        }
+        from = to;
+    }
+    if logical.ends_with('\n') && range.contains(&content.len()) {
+        append_rectangle(rectangles, layout, from.1, from.1, true);
+    }
 }
 
 fn line_positions<'a>(
