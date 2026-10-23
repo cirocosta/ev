@@ -18,6 +18,7 @@ mkdir "$output/work"
 "$binary" -test.list '^TestCOW' > "$output/tests.txt"
 for name in TestCOWPrivateGitAndDirtyResume TestCOWLeaseHandoffAndDeletion TestCOWMeasurements TestCOWRuntimeRootLifetime \
     TestCOWInterruptedLifecycle TestCOWMissingReadyStorage TestCOWParallelRetention \
+    TestCOWHighEntryParallelRetention \
     TestCOWLargeCopyUpAndFileAPIs TestCOWOwnedDaemonRestart; do
     if ! grep -Fxq "$name" "$output/tests.txt"; then
         echo "missing $name: build the test binary with -tags cowexperiment" >&2

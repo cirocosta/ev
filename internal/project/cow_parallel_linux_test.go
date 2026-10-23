@@ -22,8 +22,29 @@ import (
 // TestCOWParallelRetention measures a bounded four-worker lane. It deliberately
 // keeps all children, then compares retained unmounted storage with live mounts.
 func TestCOWParallelRetention(t *testing.T) {
+	testCOWParallelRetention(t, 0, "parallel4/")
+}
+
+func TestCOWHighEntryParallelRetention(t *testing.T) {
+	testCOWParallelRetention(t, 10000, "parallel4/10000/")
+}
+
+func testCOWParallelRetention(t *testing.T, entries int, prefix string) {
 	l := newCOWLab(t)
 	p, w, _ := fixture(t)
+	if entries > 0 {
+		for i := range entries {
+			l.check(
+				os.WriteFile(
+					filepath.Join(w.Endpoint, fmt.Sprintf("entry-%05d", i)),
+					[]byte("retained source\n"),
+					0o600,
+				),
+			)
+		}
+		fixtureGit(t, w.Endpoint, "add", ".")
+		fixtureGit(t, w.Endpoint, "commit", "-m", "high-entry parallel source")
+	}
 	commit, err := p.Select(l.ctx, w)
 	l.check(err)
 	base := l.base(p, w, commit)
@@ -42,11 +63,11 @@ func TestCOWParallelRetention(t *testing.T) {
 	}
 	for batch := range batches {
 		offset := batch * width
-		measureCOWParallel(l, "parallel4/directory_create", batch, width, func(i int) error {
+		measureCOWParallel(l, prefix+"directory_create", batch, width, func(i int) error {
 			r := &requests[offset+i]
 			return p.Checkout(l.ctx, r, commit, RecipeKey(r, commit))
 		})
-		measureCOWParallel(l, "parallel4/cow_create", batch, width, func(i int) error {
+		measureCOWParallel(l, prefix+"cow_create", batch, width, func(i int) error {
 			return cowCreateChild(
 				l.ctx,
 				l.snaps,
@@ -56,7 +77,7 @@ func TestCOWParallelRetention(t *testing.T) {
 				commit,
 			)
 		})
-		measureCOWParallel(l, "parallel4/cow_resume", batch, width, func(i int) error {
+		measureCOWParallel(l, prefix+"cow_resume", batch, width, func(i int) error {
 			return cowResumeChild(l.ctx, l.snaps, requests[offset+i].ID, paths[offset+i])
 		})
 	}
@@ -73,7 +94,7 @@ func TestCOWParallelRetention(t *testing.T) {
 	for i, r := range requests {
 		measureCOW(
 			t,
-			"cleanup/logical_snapshot_remove",
+			prefix+"logical_snapshot_remove",
 			i,
 			func() { l.check(l.snaps.Remove(l.ctx, r.ID)) },
 		)
