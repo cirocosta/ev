@@ -760,3 +760,44 @@ mod tests {
         assert_eq!(t.parents.len(), 1, "a cycle of links ends");
     }
 }
+
+#[cfg(all(test, feature = "perf"))]
+mod agave_perf {
+    use super::*;
+    use crate::bench::{Timer, headless};
+    use std::hint::black_box;
+
+    #[test]
+    #[ignore = "manual headless performance comparison"]
+    fn bench_agave_nest() {
+        for count in [8, 300, 2000] {
+            for style in ["roots", "family", "orphans"] {
+                let sessions: Vec<_> = (0..count)
+                    .map(|i| {
+                        let mut session = super::super::fixture::session(i);
+                        if style != "roots" && i % 4 != 0 {
+                            let parent = if style == "family" {
+                                format!("{:032x}", i / 4 * 4)
+                            } else {
+                                format!("missing-{i}")
+                            };
+                            session.parent = Some(
+                                serde_json::from_value(
+                                    serde_json::json!({"session":parent,"call":"c"}),
+                                )
+                                .unwrap(),
+                            );
+                        }
+                        session
+                    })
+                    .collect();
+                let entries: Vec<_> = sessions.iter().map(|s| ("local", s)).collect();
+                headless::measure(&format!("agave.nest.{count}.{style}"), count, || {
+                    let timer = Timer::start();
+                    black_box(nest(black_box(&entries)));
+                    (timer.stop(), 1)
+                });
+            }
+        }
+    }
+}
