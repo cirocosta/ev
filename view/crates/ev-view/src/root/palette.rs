@@ -171,7 +171,9 @@ impl Palette {
         } else {
             narrow(&self.items, 0..self.items.len(), &query)
         };
-        self.shown = if query.is_empty() {
+        self.shown = if self.matched.is_empty() {
+            Vec::new()
+        } else if query.is_empty() {
             self.matched.iter().take(SHOWN).map(|&(_, i)| i).collect()
         } else {
             let mut scored = self.matched.clone();
