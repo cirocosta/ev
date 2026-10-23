@@ -28,6 +28,8 @@ import (
 	"github.com/cirocosta/ev/internal/session"
 	"github.com/cirocosta/ev/internal/subagent"
 	"github.com/cirocosta/ev/internal/tailnet"
+	"github.com/cirocosta/ev/internal/tool"
+	"github.com/cirocosta/ev/internal/typesafe"
 )
 
 func (a *app) serve(ctx context.Context, args []string) error {
@@ -102,6 +104,7 @@ func (a *app) serverConfig(
 	audits.Done = func(r routine.Result) { center.Changed(r.Target) }
 	hooks := sessionHooks{
 		changed: changed(center, audits),
+		decide:  serviceDecider(services, audits, typesafe.Client{}),
 		auditGoal: func(ctx context.Context, events []event.Event, goal event.GoalState) (*event.Verdict, error) {
 			return audits.CheckGoal(
 				ctx,
@@ -212,6 +215,7 @@ func startRun(manager *session.Manager, defaults event.Settings, job routine.Job
 // sessionHooks are what sessions call back into: the notifications'
 // note of each change, and Jev's audit of a goal's turns.
 type sessionHooks struct {
+	decide         tool.Decider
 	changed        func(id, kind string)
 	auditGoal      session.GoalAuditor
 	auditAvailable func() bool
@@ -247,6 +251,7 @@ func (a *app) manager(
 		Memory:         store,
 		Changed:        hooks.changed,
 		AuditGoal:      hooks.auditGoal,
+		Decide:         hooks.decide,
 		AuditAvailable: hooks.auditAvailable,
 	})
 	return manager, store, err

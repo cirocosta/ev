@@ -1033,7 +1033,7 @@ func (s *Session) makeTools(
 	project string,
 	deps *Deps,
 ) (*tool.Set, string) {
-	tools := tool.New(cwd, shells, subagents)
+	tools := tool.New(cwd, shells, subagents).Deciding(deps.Decide)
 	// a child session has no reader to answer questions.
 	if parent == nil {
 		tools = tools.Asking()

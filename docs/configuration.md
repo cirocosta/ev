@@ -40,7 +40,7 @@ session environment.
 | `EV_MODEL` | Overrides Work's model |
 | `EV_EFFORT` | Overrides Work's reasoning effort |
 | `EV_ROUTINE_MODEL` | Overrides Background's model |
-| `EV_ROUTINES=off` | Disables Background and Decisions, not user workflows |
+| `EV_ROUTINES=off` | Disables Background and Decisions (including decision tools), not user workflows |
 | `EV_JEV=on` or `off` | Overrides Decisions' enabled state |
 | `EV_MEMORY=off` | Disables memory |
 | `EV_VOICE` | Selects the Realtime voice |

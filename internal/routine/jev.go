@@ -20,16 +20,17 @@ import (
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/typesafe"
 )
 
 // JevName names the completion audit routine and its results.
 const JevName = "jev"
 
 // JevModel is the model of Jev's completion audits.
-const JevModel = "jev-1.14.0"
+const JevModel = typesafe.Model
 
 // JevEndpoint is where Jev answers.
-const JevEndpoint = "https://api.typesafe.ai/v1/systemone"
+const JevEndpoint = typesafe.Endpoint
 
 const (
 	// jevConfident is the least confidence that Jev's choice counts at,
@@ -623,40 +624,14 @@ type choice struct {
 
 // ask sends one audit and validates the answer as gx does.
 func (j *jevAuditor) ask(ctx context.Context, key string, evidence Evidence) (jevAnswer, error) {
-	body, err := json.Marshal(map[string]any{
-		"model": JevModel, "state": evidence, "questions": jevQuestions,
-	})
+	data, err := (typesafe.Client{Endpoint: j.Endpoint, HTTP: j.Client}).Ask(
+		ctx,
+		key,
+		evidence,
+		jevQuestions,
+	)
 	if err != nil {
 		return jevAnswer{}, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	endpoint := JevEndpoint
-	if j.Endpoint != "" {
-		endpoint = j.Endpoint
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return jevAnswer{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("Content-Type", "application/json")
-	client := http.Client{}
-	if j.Client != nil {
-		client = *j.Client
-	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	response, err := client.Do(req)
-	if err != nil {
-		return jevAnswer{}, errors.Join(errors.New("jev did not answer"), ctx.Err())
-	}
-	defer func() { _ = response.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(response.Body, 64<<10+1))
-	if err != nil || len(data) > 64<<10 {
-		return jevAnswer{}, errors.New("jev sent an unreadable answer")
-	}
-	if response.StatusCode != http.StatusOK {
-		return jevAnswer{}, fmt.Errorf("jev answered with HTTP status %d", response.StatusCode)
 	}
 	return parseJev(data)
 }

@@ -14,17 +14,29 @@ func (s *Scheduler) CheckGoal(
 	ctx context.Context,
 	check func(context.Context) (*event.Verdict, error),
 ) (*event.Verdict, error) {
+	var verdict *event.Verdict
+	err := s.RunExplicit(ctx, func(ctx context.Context) error {
+		var err error
+		verdict, err = check(ctx)
+		return err
+	})
+	return verdict, err
+}
+
+// RunExplicit shares the scheduler slot and budget with an on-demand call.
+// Disabling the policy prevents new calls but does not cancel one in flight.
+func (s *Scheduler) RunExplicit(ctx context.Context, run func(context.Context) error) error {
 	if !s.acquire(ctx) {
-		return nil, ctx.Err()
+		return ctx.Err()
 	}
 	defer s.release()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	if !s.spend() {
-		return nil, errors.New(
-			"goal auditing is disabled or its hourly budget is exhausted; enable Decisions or try again later",
+		return errors.New(
+			"decisions is disabled or its hourly budget is exhausted; enable Decisions or try again later",
 		)
 	}
-	return check(ctx)
+	return run(ctx)
 }
