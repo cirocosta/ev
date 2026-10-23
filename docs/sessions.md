@@ -31,6 +31,9 @@ For a private Git workspace per task, use [projects](projects.md). Ordinary
 sessions in the same directory share files, including conversations forked
 from one another.
 
+Native agents can use [experiments](experiments.md) to record a hypothesis and
+expected observation before running a check.
+
 ## Terminal controls
 
 | Key | Action |

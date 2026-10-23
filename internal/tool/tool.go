@@ -65,6 +65,7 @@ func New(dir string, shells *shell.Manager, subagents Subagents) *Set {
 	f := files{dir: dir}
 	tools := []Tool{
 		shellTool(dir, shells),
+		experimentTool(dir, shells),
 		f.read(),
 		f.write(),
 		f.edit(),
