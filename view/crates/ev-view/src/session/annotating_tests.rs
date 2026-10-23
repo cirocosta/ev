@@ -696,3 +696,46 @@ async fn markup_blocks_direct_pane_entrypoints_without_search(cx: &mut TestAppCo
 async fn markup_blocks_direct_pane_entrypoints_with_search(cx: &mut TestAppContext) {
     annotation_blocks_pane_entrypoints(cx, true).await;
 }
+
+#[gpui::test]
+fn annotation_copy_preserves_restored_attachments(cx: &mut TestAppContext) {
+    let (view, cx) = setup(
+        cx,
+        ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test"),
+    );
+    view.update(cx, |v, _| {
+        v.attaching.restore(&[attachment("restored")]);
+        let (prepared, bytes, copy) = saved("copy");
+        assert!(v.commit_markup(None, &prepared, bytes, copy));
+        assert_eq!(v.attaching.pending.len(), 2);
+        assert_eq!(
+            v.attaching.pending[0].state,
+            Upload::Ready(attachment("restored"))
+        );
+        assert_ne!(v.attaching.pending[0].key, v.attaching.pending[1].key);
+        assert_eq!(
+            v.attaching.pending[1].state,
+            Upload::Ready(attachment("copy"))
+        );
+    });
+}
+
+#[gpui::test]
+fn annotation_copy_preserves_interrupted_uploads(cx: &mut TestAppContext) {
+    let (view, cx) = setup(
+        cx,
+        ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test"),
+    );
+    view.update(cx, |v, _| {
+        v.attaching.restore_interrupted(&["interrupted.png".into()]);
+        let (prepared, bytes, copy) = saved("copy");
+        assert!(v.commit_markup(None, &prepared, bytes, copy));
+        assert_eq!(v.attaching.pending.len(), 2);
+        assert!(matches!(v.attaching.pending[0].state, Upload::Failed(_)));
+        assert_ne!(v.attaching.pending[0].key, v.attaching.pending[1].key);
+        assert_eq!(
+            v.attaching.pending[1].state,
+            Upload::Ready(attachment("copy"))
+        );
+    });
+}
