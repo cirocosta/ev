@@ -52,7 +52,7 @@ pub fn sessions() -> Result<(), String> {
     Ok(())
 }
 
-pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.";
+pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
 
 #[derive(Debug, PartialEq)]
 pub struct DumpArgs<'a> {
@@ -71,11 +71,13 @@ pub fn parse_dump<'a>(args: &[&'a str]) -> Result<Option<DumpArgs<'a>>, String> 
         live: false,
         full: false,
     };
+    let mut literal = false;
     for arg in args {
         match *arg {
-            "--full" if !parsed.full => parsed.full = true,
-            "--live" if !parsed.live => parsed.live = true,
-            flag if flag.starts_with('-') => {
+            "--" if !literal => literal = true,
+            "--full" if !literal && !parsed.full => parsed.full = true,
+            "--live" if !literal && !parsed.live => parsed.live = true,
+            flag if !literal && flag.starts_with('-') => {
                 return Err(format!("unexpected dump option {flag:?}"));
             }
             target if parsed.target.is_empty() && !target.is_empty() => parsed.target = target,
@@ -197,6 +199,28 @@ mod dump_args_tests {
         }
         assert!(!parse_dump(&["log"]).unwrap().unwrap().full);
         assert!(parse_dump(&["--live", "abc"]).unwrap().unwrap().live);
+    }
+
+    #[test]
+    fn full_dump_args_allow_literal_filenames() {
+        assert_eq!(
+            parse_dump(&["--full", "--", "--live"]),
+            Ok(Some(DumpArgs {
+                target: "--live",
+                live: false,
+                full: true
+            }))
+        );
+        assert_eq!(
+            parse_dump(&["--live", "--", "abc"]),
+            Ok(Some(DumpArgs {
+                target: "abc",
+                live: true,
+                full: false
+            }))
+        );
+        assert!(parse_dump(&["--"]).is_err());
+        assert!(parse_dump(&["--", "one", "two"]).is_err());
     }
 
     #[test]
