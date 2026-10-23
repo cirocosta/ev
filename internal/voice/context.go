@@ -154,25 +154,57 @@ func tailBytes(s string, n int) string {
 var escape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
 func escapeField(s string, tail bool) string {
-	if v := escape.Replace(s); len(v) <= 4096 {
-		return v
-	}
-	runes := []rune(s)
-	used, count := 0, 0
-	for count < len(runes) {
-		i := count
-		if tail {
-			i = len(runes) - 1 - count
+	if len(s) <= 4096 {
+		if v := escape.Replace(s); len(v) <= 4096 {
+			return v
 		}
-		n := len(escape.Replace(string(runes[i])))
+	}
+	start, end := fieldBoundary(s, tail)
+	if tail {
+		return "..." + escapedRunes(s[end:])
+	}
+	return escapedRunes(s[:start]) + "..."
+}
+
+func fieldBoundary(s string, tail bool) (start, end int) {
+	end = len(s)
+	used := 0
+	for start < end {
+		width, n := escapedRuneSize(s[start:end], tail)
 		if used+n > 4093 {
 			break
 		}
 		used += n
-		count++
+		if tail {
+			end -= width
+		} else {
+			start += width
+		}
 	}
+	return start, end
+}
+
+func escapedRuneSize(s string, tail bool) (width, size int) {
+	var r rune
 	if tail {
-		return "..." + escape.Replace(string(runes[len(runes)-count:]))
+		r, width = utf8.DecodeLastRuneInString(s)
+	} else {
+		r, width = utf8.DecodeRuneInString(s)
 	}
-	return escape.Replace(string(runes[:count])) + "..."
+	switch r {
+	case '&':
+		return width, 5
+	case '<', '>':
+		return width, 4
+	default:
+		return width, utf8.RuneLen(r)
+	}
+}
+
+// truncated fields historically replace each invalid byte with RuneError.
+func escapedRunes(s string) string {
+	if !utf8.ValidString(s) {
+		s = string([]rune(s))
+	}
+	return escape.Replace(s)
 }
