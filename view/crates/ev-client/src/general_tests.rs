@@ -50,7 +50,7 @@ fn server(
             requests.push((first, serde_json::from_slice(&body).unwrap_or_default()));
             write!(
                 conn,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                 reply.len()
             )
             .unwrap();
