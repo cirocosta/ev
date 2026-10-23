@@ -1,0 +1,70 @@
+mod app;
+mod args;
+mod paths;
+mod terminal;
+
+use std::fmt;
+
+const BUILD: &str = env!("EV_BUILD");
+const USAGE: &str = "ev: a coding agent whose sessions live on a server\n\nUsage:\n  ev [flags] [PROMPT]\n  ev ask [flags] PROMPT\n  ev resume [flags] [ID|last]\n  ev sessions [--remote NAME] [--project ALIAS] [--status STATUSES] [--top-level]\n  ev projects [show ALIAS] [--remote NAME]\n  ev mcp list|show|add|remove|enable|disable|trust|auth|logout\n  ev machines\n  ev view [open ID | DIR [--resume ID]]\n  ev close [--remote NAME] [--keep-workspace|--discard-workspace] ID\n  ev serve [--listen ADDR] [--tailscale=false]\n  ev stop | restart\n  ev remote add NAME --url URL --token-stdin [--default]\n  ev remote list | remove NAME\n  ev dictate [--stdio]\n  ev version | --version | -v\n\nSession flags:\n  --remote NAME  --cwd DIR  --provider NAME  --model ID\n  --effort LEVEL  --permissions full-access|ask\n  --project ALIAS  --base BRANCH  --project-retry ID\n";
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug)]
+enum Error {
+    Help,
+    Usage(String),
+    Message(String),
+    Child(i32),
+    Io(std::io::Error),
+    Client(ev_client::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Help => f.write_str(USAGE),
+            Self::Usage(message) | Self::Message(message) => f.write_str(message),
+            Self::Child(code) => write!(f, "exit status {code}"),
+            Self::Io(error) => error.fmt(f),
+            Self::Client(error) => error.fmt(f),
+        }
+    }
+}
+impl std::error::Error for Error {}
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+impl From<ev_client::Error> for Error {
+    fn from(error: ev_client::Error) -> Self {
+        Self::Client(error)
+    }
+}
+impl From<serde_json::Error> for Error {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Message(error.to_string())
+    }
+}
+
+fn main() {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let code = match app::run(&args) {
+        Ok(()) => 0,
+        Err(Error::Help) => {
+            print!("{USAGE}");
+            0
+        }
+        Err(Error::Usage(message)) => {
+            eprintln!("ev: {message}\n\n{USAGE}");
+            2
+        }
+        Err(Error::Child(code)) => code,
+        Err(error) => {
+            eprintln!("ev: {error}");
+            1
+        }
+    };
+    std::process::exit(code);
+}
