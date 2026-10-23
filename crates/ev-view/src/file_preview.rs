@@ -8,7 +8,7 @@ use gpui::{
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 
 use crate::{
-    markdown::{self, Block, Diagrams},
+    markdown::{self, Block, Diagrams, document},
     selection, theme,
 };
 
@@ -192,9 +192,7 @@ impl Render for FilePreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut diagrams =
             Diagrams::new(self.sources.clone(), Some(self.toggle.clone())).grouped(&[&self.blocks]);
-        diagrams.preview_width = self
-            .width
-            .map(|width| (width - 32.).clamp(1., theme::MEASURE));
+        diagrams.document = true;
         diagrams.highlights = Some(self.highlights.clone());
         diagrams.images = Some(self.images.clone());
         diagrams.expand = Some(self.expand.clone());
@@ -204,18 +202,34 @@ impl Render for FilePreview {
             let diagrams = diagrams.selectable(selection);
             list(state, move |index, _, cx| {
                 me.update(cx, |preview, _| {
+                    let block = &preview.blocks[index];
+                    let mut diagrams = diagrams.clone();
+                    diagrams.preview_width =
+                        Some(preview.width.map_or(document::measure(block), |width| {
+                            document::width(width, block)
+                        }));
                     div()
                         .w_full()
                         .flex()
                         .justify_center()
-                        .px_4()
-                        .py_2()
+                        .px(px(document::GUTTER))
+                        .pt(px(document::space_before(
+                            block,
+                            index.checked_sub(1).map(|i| &preview.blocks[i]),
+                        )))
+                        .pb(px(if index + 1 == preview.blocks.len() {
+                            document::BOTTOM
+                        } else {
+                            0.
+                        }))
                         .child(
                             div()
+                                .debug_selector(move || format!("preview-block-{index}"))
                                 .w_full()
-                                .max_w(px(theme::MEASURE))
-                                .line_height(gpui::relative(1.5))
-                                .child(markdown::render_block(&preview.blocks[index], &diagrams)),
+                                .min_w_0()
+                                .max_w(px(document::measure(block)))
+                                .line_height(gpui::relative(document::LINE_HEIGHT))
+                                .child(markdown::render_block(block, &diagrams)),
                         )
                         .into_any_element()
                 })
@@ -257,10 +271,10 @@ impl Render for FilePreview {
             .size_full()
             .min_h_0()
             .track_focus(&self.focus)
-            .bg(theme::panel())
+            .bg(theme::ground())
             .text_color(theme::text())
             .font_family(theme::SANS)
-            .text_size(px(12.5))
+            .text_size(px(document::TEXT))
             .children(
                 self.status
                     .as_ref()

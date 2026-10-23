@@ -269,13 +269,16 @@ pub const READING_MEASURE: f32 = 720.;
 pub const ACTIVITY_TEXT: f32 = 12.;
 
 /// The bundled fonts, so text looks the same on every machine.
-pub const FONTS: [&[u8]; 6] = [
+pub const FONTS: [&[u8]; 9] = [
     include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf"),
     include_bytes!("../assets/fonts/IBMPlexSans-Medium.ttf"),
     include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf"),
     include_bytes!("../assets/fonts/IBMPlexSans-Italic.ttf"),
     include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
     include_bytes!("../assets/fonts/IBMPlexMono-Medium.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexSerif-Regular.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexSerif-Italic.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexSerif-SemiBold.ttf"),
 ];
 
 /// A server's time in this machine's zone, so that sessions on machines

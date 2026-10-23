@@ -137,10 +137,8 @@ fn rendered_link_launches_only_safe_destination(cx: &mut TestAppContext) {
     let (_, cx) =
         cx.add_window_view(|_, cx| ready("[documentation](https://example.com/docs)", cx));
     cx.update(|window, cx| window.draw(cx).clear());
-    // a full-width row centers its readable column in the test viewport.
-    let width = cx.update(|window, _| f32::from(window.viewport_size().width));
-    let x = ((width - theme::MEASURE).max(32.) / 2.) + 4.;
-    cx.simulate_click(point(px(x), px(14.)), Modifiers::default());
+    let bounds = cx.debug_bounds("preview-block-0").unwrap();
+    cx.simulate_click(bounds.origin + point(px(4.), px(15.)), Modifiers::default());
     cx.run_until_parked();
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/docs"));
 }
@@ -149,9 +147,8 @@ fn rendered_link_launches_only_safe_destination(cx: &mut TestAppContext) {
 fn rendered_unsafe_link_never_opens(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, cx| ready("[documentation](javascript:alert)", cx));
     cx.update(|window, cx| window.draw(cx).clear());
-    let width = cx.update(|window, _| f32::from(window.viewport_size().width));
-    let x = ((width - theme::MEASURE).max(32.) / 2.) + 4.;
-    cx.simulate_click(point(px(x), px(14.)), Modifiers::default());
+    let bounds = cx.debug_bounds("preview-block-0").unwrap();
+    cx.simulate_click(bounds.origin + point(px(4.), px(15.)), Modifiers::default());
     cx.run_until_parked();
     assert_eq!(cx.opened_url(), None);
 }
@@ -174,20 +171,20 @@ fn selection_spans_virtualized_rows(cx: &mut TestAppContext) {
     let (_, cx) =
         cx.add_window_view(|_, cx| ready("**First** paragraph.\n\nSecond paragraph.", cx));
     cx.update(|window, cx| window.draw(cx).clear());
-    let width = cx.update(|window, _| f32::from(window.viewport_size().width));
-    let x = (width - theme::MEASURE).max(32.) / 2.;
+    let first = cx.debug_bounds("preview-block-0").unwrap();
+    let last = cx.debug_bounds("preview-block-1").unwrap();
     cx.simulate_mouse_down(
-        point(px(x), px(14.)),
+        first.origin + point(px(0.5), px(15.)),
         gpui::MouseButton::Left,
         Modifiers::default(),
     );
     cx.simulate_mouse_move(
-        point(px(width - 20.), px(100.)),
+        point(last.right(), last.bottom() + px(4.)),
         Some(gpui::MouseButton::Left),
         Modifiers::default(),
     );
     cx.simulate_mouse_up(
-        point(px(width - 20.), px(100.)),
+        point(last.right(), last.bottom() + px(4.)),
         gpui::MouseButton::Left,
         Modifiers::default(),
     );
@@ -236,16 +233,16 @@ fn diagram_expansion_escape_and_backdrop_restore_preview(cx: &mut TestAppContext
     let (preview, cx) =
         cx.add_window_view(|_, cx| ready("```mermaid\nflowchart LR\nA --> B\n```", cx));
     cx.update(|window, cx| window.draw(cx).clear());
-    let width = cx.update(|window, _| f32::from(window.viewport_size().width));
-    let x = (width - theme::MEASURE).max(32.) / 2. + 100.;
-    cx.simulate_click(point(px(x), px(65.)), Modifiers::default());
+    let bounds = cx.debug_bounds("preview-block-0").unwrap();
+    let inside = bounds.origin + point(px(100.), px(60.));
+    cx.simulate_click(inside, Modifiers::default());
     preview.read_with(cx, |p, _| assert!(p.expanded.is_some()));
     cx.update(|window, cx| assert!(preview.read(cx).modal_focus.is_focused(window)));
     cx.simulate_keystrokes("escape");
     preview.read_with(cx, |p, _| assert!(p.expanded.is_none()));
     cx.update(|window, cx| assert!(preview.read(cx).focus.is_focused(window)));
     cx.update(|window, cx| window.draw(cx).clear());
-    cx.simulate_click(point(px(x), px(65.)), Modifiers::default());
+    cx.simulate_click(inside, Modifiers::default());
     preview.read_with(cx, |p, _| assert!(p.expanded.is_some()));
     cx.simulate_click(point(px(1.), px(1.)), Modifiers::default());
     preview.read_with(cx, |p, _| assert!(p.expanded.is_none()));
@@ -311,7 +308,7 @@ fn identical_fence_text_keeps_language_specific_highlights() {
 }
 
 #[gpui::test]
-fn rendered_table_aligns_with_prose_and_refits_on_resize(cx: &mut TestAppContext) {
+fn rendered_table_uses_a_wider_measure_and_refits_on_resize(cx: &mut TestAppContext) {
     let description = "A long description with spaces that should fill the preview pane instead of wrapping in a narrow column. ".repeat(4);
     let source = format!("| Work | Description |\n|---|---|\n| PREVIEW-1 | {description} |\n");
     let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
@@ -322,22 +319,87 @@ fn rendered_table_aligns_with_prose_and_refits_on_resize(cx: &mut TestAppContext
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
         let table = cx.debug_bounds("table").unwrap();
-        let column = (width - 32.).min(theme::MEASURE);
+        let column = (width - 48.).min(960.);
         assert!(
             (f32::from(table.size.width) - column).abs() < 3.,
             "pane {width}: table {table:?}, column {column}"
         );
         assert!(
             (f32::from(table.left()) - (width - column) / 2.).abs() < 1.,
-            "table starts at the prose margin in pane {width}: {table:?}"
+            "table starts at the technical margin in pane {width}: {table:?}"
         );
         preview.read_with(cx, |preview, _| assert_eq!(preview.width, Some(width)));
     }
 }
 
 #[gpui::test]
+fn document_prose_has_a_reading_measure_and_responsive_gutters(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, cx| ready("# A document\n\nReadable prose.", cx));
+    for width in [1440., 900., 500., 280.] {
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let heading = cx.debug_bounds("preview-block-0").unwrap();
+        let prose = cx.debug_bounds("preview-block-1").unwrap();
+        let measure = (width - 48.).min(680.);
+        assert_eq!(f32::from(prose.size.width), measure, "pane {width}");
+        assert_eq!(heading.left(), prose.left());
+        assert_eq!(f32::from(prose.left()), (width - measure) / 2.);
+        assert_eq!(f32::from(heading.top()), 48.);
+    }
+}
+
+#[gpui::test]
+fn nested_table_uses_only_the_room_inside_its_quote_and_list(cx: &mut TestAppContext) {
+    let source = "> - | Field |\n>   |---|\n>   | A description with spaces that wraps in its own container |\n";
+    let (_, cx) = cx.add_window_view(|_, cx| ready(source, cx));
+    for width in [1400., 500., 280.] {
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let parent = cx.debug_bounds("preview-block-0").unwrap();
+        let viewport = cx.debug_bounds("table-viewport").unwrap();
+        let table = cx.debug_bounds("table").unwrap();
+        assert_eq!(table.left(), parent.left() + px(40.));
+        assert!(viewport.right() <= parent.right() + px(2.));
+        assert!((f32::from(table.size.width) - (f32::from(parent.size.width) - 40.)).abs() < 2.);
+    }
+}
+
+#[gpui::test]
+fn document_copy_preserves_structure_without_code_labels(cx: &mut TestAppContext) {
+    let source = "# Title\n\nIntro `code`.\n\n- First\n  - Nested\n\n```rust\nlet x = 1;\n```\n\n> Quoted.\n\n| Field | Value |\n|---|---|\n| name | reader |\n";
+    let (_, cx) = cx.add_window_view(|_, cx| ready(source, cx));
+    cx.simulate_resize(gpui::size(px(1000.), px(1400.)));
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    let first = cx.debug_bounds("preview-block-0").unwrap();
+    let last = cx.debug_bounds("table").unwrap();
+    cx.simulate_mouse_down(
+        first.origin + point(px(0.5), px(15.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    let end = point(last.right(), last.bottom() + px(4.));
+    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some(
+            "Title\n\nIntro code.\n\n- First\n  - Nested\n\nlet x = 1;\n\nQuoted.\n\nField\tValue\nname\treader"
+        )
+    );
+}
+
+#[gpui::test]
 fn pane_width_change_preserves_reader_position(cx: &mut TestAppContext) {
-    let (preview, cx) = cx.add_window_view(|_, cx| ready(&"paragraph\n\n".repeat(100), cx));
+    let (preview, cx) = cx.add_window_view(|_, cx| ready(&"## Heading\n\nparagraph\n\n```rust\nlet x = 1;\n```\n\n| Field | Value |\n|---|---|\n| a | b |\n\n".repeat(25), cx));
     cx.simulate_resize(gpui::size(px(1200.), px(600.)));
     cx.update(|window, cx| window.draw(cx).clear());
     cx.run_until_parked();

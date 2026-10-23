@@ -129,6 +129,7 @@ pub struct Widths(Rc<RefCell<Measured>>);
 
 #[derive(Default)]
 struct Measured {
+    document: bool,
     head: Vec<Size>,
     /// The size of each cell of each row, with the length of the row's
     /// text when it was measured.
@@ -185,6 +186,14 @@ impl Widths {
         room: Option<f32>,
     ) -> Vec<f32> {
         let mut m = self.0.borrow_mut();
+        let document = room.is_some();
+        if m.document != document {
+            *m = Measured {
+                document,
+                ..Measured::default()
+            };
+        }
+        let (head_text, cell_text, _) = typography(document);
         let row_len = |row: &[Inline]| row.iter().map(|cell| cell.text.len()).sum::<usize>();
         let last = rows.last().map_or(0, |row| row_len(row));
         if let Some((count, len, fitted_room, columns)) = &m.columns
@@ -198,7 +207,7 @@ impl Widths {
         if m.head.len() != head.len() {
             m.head = head
                 .iter()
-                .map(|cell| measure(cell, Face::Medium, HEAD_TEXT))
+                .map(|cell| measure(cell, Face::Medium, head_text))
                 .collect();
             m.rows.clear();
         }
@@ -211,7 +220,7 @@ impl Widths {
             let widths = (
                 len,
                 row.iter()
-                    .map(|c| measure(c, Face::Regular, CELL_TEXT))
+                    .map(|c| measure(c, Face::Regular, cell_text))
                     .collect(),
             );
             if i < m.rows.len() {
@@ -522,6 +531,14 @@ fn rule(strong: bool) -> Rgba {
     color
 }
 
+fn typography(document: bool) -> (f32, f32, f32) {
+    if document {
+        (14., 16., 10.)
+    } else {
+        (HEAD_TEXT, CELL_TEXT, ROW_PAD)
+    }
+}
+
 /// Draws a table: a quiet head over a slightly stronger rule, rows of the
 /// body under hairline rules, and columns of measured widths that scroll
 /// sideways when they do not fit.
@@ -533,6 +550,7 @@ pub(super) fn render(
     selection: Option<&crate::selection::Selection>,
     preview_width: Option<f32>,
 ) -> AnyElement {
+    let (head_text, cell_text, row_pad) = typography(preview_width.is_some());
     let columns = match preview_width {
         Some(room) => widths.columns_at(head, rows, room),
         None => widths.columns(head, rows),
@@ -550,9 +568,9 @@ pub(super) fn render(
     };
     let row = |cells: &[Inline], header: bool, rule_below: bool| {
         let (base, color, size) = if header {
-            (Face::Medium, theme::muted(), HEAD_TEXT)
+            (Face::Medium, theme::muted(), head_text)
         } else {
-            (Face::Regular, theme::text(), CELL_TEXT)
+            (Face::Regular, theme::text(), cell_text)
         };
         crate::border::single(
             div()
@@ -568,7 +586,7 @@ pub(super) fn render(
                             let cell_div = div()
                                 .flex_none()
                                 .w(px(*w))
-                                .py(px(ROW_PAD))
+                                .py(px(row_pad))
                                 .when(c > 0, |d| d.pl(px(GAP / 2.)))
                                 .when(c + 1 < count, |d| d.pr(px(GAP / 2.)));
                             let (cell_div, align) = match aligns.get(c) {
@@ -585,6 +603,7 @@ pub(super) fn render(
     let key = widths.key(head, rows);
     let mut scroller = div()
         .id(ElementId::NamedInteger("table".into(), key))
+        .debug_selector(|| "table-viewport".into())
         .max_w_full()
         // the scroller clips: it reaches into the margin by as much as a
         // code fill reaches past its text, so the first column's shows.
@@ -776,6 +795,22 @@ mod tests {
             );
             assert_eq!(widths.columns(&head, &rows), conversation);
         }
+    }
+
+    #[test]
+    fn document_typography_invalidates_measurements_without_changing_conversation() {
+        let (_, head, rows, widths) = table(
+            "| **Heading** |\n|---|\n| **strong** *emphasis* `code` [link](https://example.com) |\n",
+        );
+        let conversation = widths.columns(&head, &rows);
+        let before = widths.0.borrow().rows.clone();
+        widths.columns_at(&head, &rows, 680.);
+        let document = widths.0.borrow().rows.clone();
+        assert!(document[0].1[0].line > before[0].1[0].line);
+        assert_eq!(widths.columns(&head, &rows), conversation);
+        assert_eq!(widths.0.borrow().rows, before);
+        widths.columns_at(&head, &rows, 400.);
+        assert_eq!(widths.0.borrow().rows, document);
     }
 
     #[test]
