@@ -25,8 +25,12 @@ func (a *app) servers(machines []server.Machine) []target {
 }
 
 func (a *app) machines(ctx context.Context, args []string) error {
-	if _, err := a.parse("machines", args, nil, nil); err != nil {
+	rest, err := a.parse("machines", args, nil, nil)
+	if err != nil {
 		return err
+	}
+	if len(rest) != 0 {
+		return errUsage
 	}
 	local, err := a.local(ctx)
 	if err != nil {

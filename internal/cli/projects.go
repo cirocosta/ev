@@ -72,19 +72,20 @@ func (a *app) projects(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	show := len(rest) == 2 && rest[0] == "show"
+	if len(rest) != 0 && !show {
+		return errUsage
+	}
 	t, err := a.connect(ctx, &o)
 	if err != nil {
 		return err
 	}
-	if len(rest) == 2 && rest[0] == "show" {
+	if show {
 		p, err := t.client.Project(ctx, rest[1])
 		if err != nil {
 			return err
 		}
 		return a.writeProject(t, p)
-	}
-	if len(rest) != 0 {
-		return errUsage
 	}
 	return a.listProjects(ctx, t)
 }
