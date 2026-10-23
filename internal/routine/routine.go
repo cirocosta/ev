@@ -213,6 +213,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 // Tick runs every routine on the targets that are due, in order, until
 // the budget runs out or ctx ends.
 func (s *Scheduler) Tick(ctx context.Context) {
+	if enabled, _ := s.policy(); !enabled {
+		return
+	}
 	for _, r := range s.Routines {
 		if !s.tick(ctx, r) {
 			return
