@@ -94,20 +94,29 @@ fn busy(activity: &Activity, buckets: i32) -> Vec<f32> {
         .collect();
     turns.sort();
     // merge overlaps, so that two sessions at once count once.
-    let mut merged: Vec<(Time, Time)> = Vec::new();
-    for (start, end) in turns {
-        match merged.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
-            _ => merged.push((start, end)),
+    let mut merged = 0;
+    for index in 0..turns.len() {
+        let (start, end) = turns[index];
+        if merged > 0 && start <= turns[merged - 1].1 {
+            turns[merged - 1].1 = turns[merged - 1].1.max(end);
+        } else {
+            turns[merged] = (start, end);
+            merged += 1;
         }
     }
+    turns.truncate(merged);
     let step = (now - since) / buckets.max(1);
+    let mut next = 0;
     (0..buckets)
         .map(|i| {
             let from = since + step * i;
             let to = from + step;
-            let covered: i64 = merged
+            while next < turns.len() && turns[next].1 <= from {
+                next += 1;
+            }
+            let covered: i64 = turns[next..]
                 .iter()
+                .take_while(|(start, _)| *start < to)
                 .map(|(start, end)| ((*end).min(to) - (*start).max(from)).num_milliseconds())
                 .filter(|ms| *ms > 0)
                 .sum();
