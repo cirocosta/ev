@@ -259,13 +259,26 @@ func (m *Manager) recoverClosingAsides() error {
 		return err
 	}
 	for _, id := range ids {
-		info, err := m.peek(id)
-		if err != nil || !info.AsideClosing || (info.Archive != nil && info.Archive.Complete) {
-			continue
-		}
-		if _, err := m.Get(id); err != nil {
+		if err := m.recoverClosingAside(id); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (m *Manager) recoverClosingAside(id string) error {
+	header, err := readInitial(m.path(id))
+	if err != nil {
+		return nil
+	}
+	// ordinary histories stay lazy; an unreadable header needs the full check.
+	if header.Type == event.TypeSession && header.Session != nil && header.Session.Aside == nil {
+		return nil
+	}
+	info, err := m.peek(id)
+	if err != nil || !info.AsideClosing || (info.Archive != nil && info.Archive.Complete) {
+		return nil
+	}
+	_, err = m.Get(id)
+	return err
 }
