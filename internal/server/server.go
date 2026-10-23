@@ -401,6 +401,16 @@ type handler struct {
 	listing *listing
 }
 
+func (h *handler) serverName() string {
+	name := h.config.Name
+	if h.config.learned != nil {
+		if learned := h.config.learned.Load(); learned != nil {
+			name = *learned
+		}
+	}
+	return name
+}
+
 func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 	defaults, err := h.currentDefaults()
 	if err != nil {
@@ -412,12 +422,7 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 		providerUnavailable(w)
 		return
 	}
-	name := h.config.Name
-	if h.config.learned != nil {
-		if learned := h.config.learned.Load(); learned != nil {
-			name = *learned
-		}
-	}
+	name := h.serverName()
 	capabilities := []string{
 		"session-archive",
 		"session-delete",
