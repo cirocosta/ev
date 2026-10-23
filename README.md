@@ -80,7 +80,7 @@ and [remote machines](docs/remote.md) to run work elsewhere.
 | Render and validate visual output | [Diagrams](docs/diagrams.md) |
 | Locate settings and stored data | [Configuration](docs/configuration.md) |
 | Diagnose setup and runtime failures | [Troubleshooting](docs/troubleshooting.md) |
-| Integrate another client | [Go SDK](sdk/go/README.md), [HTTP API](api/openapi.yaml), [Event streams](api/streaming.md) |
+| Integrate another client | [Go SDK](sdk/go/README.md) |
 | Understand the implementation | [Architecture](docs/architecture.md) |
 
 For build checks, integration testing, and development practices, read

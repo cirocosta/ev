@@ -51,11 +51,10 @@ Neither module imports the server implementation. The root `cmd/ev` entry point
 links the CLI and server into one executable. Root-owned host hooks provide
 server startup, local dictation, and terminal-local MCP authentication.
 
-The [OpenAPI contract](../api/openapi.yaml) describes the existing HTTP API.
-The [streaming contract](../api/streaming.md) specifies event ordering, cursor
-recovery, and retry behavior. Contract generation runs during development and
-adds no work to request handling. Network handlers currently reject browser
-Origin headers; publishing the contract does not enable browser access.
+The [Go SDK guide](../sdk/go/README.md) shows how another client connects and
+follows a session. HTTP handlers live in `internal/server`; public Go request,
+response, and event types live in the SDK. Network handlers currently reject
+browser Origin headers.
 
 The viewer folds events into a transcript in `ev-protocol`. The sidebar reads
 session summaries instead of following every journal. Blocking requests and
@@ -91,7 +90,6 @@ session state.
 | `sdk/go/event`, `sdk/go/message`, `sdk/go/skill` | Shared Go fold, events, and portable metadata |
 | `internal/server`, `internal/session` | HTTP handlers and session lifecycle |
 | `internal/client`, `internal/event` | Internal compatibility aliases for the public SDK |
-| `api`, `internal/apicontract`, `cmd/ev-api` | Generated API contract and development checks |
 | `internal/agent`, `internal/llm`, `internal/claude` | Turns and provider execution |
 | `internal/tool`, `internal/shell` | Agent tools and background processes |
 | `internal/project` | Repository acquisition and workspace ownership |

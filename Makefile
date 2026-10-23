@@ -1,4 +1,4 @@
-.PHONY: build install validate validate-install validate-skip view-skip test test-short check check-modules api api-check api-validate fmt view view-run view-install view-check view-test view-perf view-perf-baseline macos-app macos-icon macos-test
+.PHONY: build install validate validate-install validate-skip view-skip test test-short check check-modules fmt view view-run view-install view-check view-test view-perf view-perf-baseline macos-app macos-icon macos-test
 
 VERSION := $(shell git describe --always --dirty 2>/dev/null || echo dev)
 GOFLAGS := -trimpath -ldflags "-X main.version=$(VERSION)"
@@ -45,7 +45,7 @@ test-short:
 		(cd "$$module" && GOWORK=off go test -race -short ./...); \
 	done
 
-check: check-modules api-check api-validate
+check: check-modules
 	@set -e; for module in $(GO_MODULE_DIRS); do \
 		(cd "$$module" && GOWORK=off go vet ./... && \
 		 GOWORK=off golangci-lint run --config "$(CURDIR)/.golangci.yml" ./...); \
@@ -53,15 +53,6 @@ check: check-modules api-check api-validate
 
 check-modules:
 	GOWORK=off go run ./scripts/check-modules.go
-
-api:
-	GOWORK=off go run ./cmd/ev-api
-
-api-check:
-	GOWORK=off go run ./cmd/ev-api -check
-
-api-validate:
-	uv run api/validate.py
 
 fmt:
 	@set -e; for module in $(GO_MODULE_DIRS); do \
