@@ -215,12 +215,7 @@ impl SessionView {
         };
         self.confirm = None;
         self.notice = None;
-        // text that failed to send keeps its id, so a send that reached
-        // the server after all is not recorded twice.
-        let id = match self.unsent.take() {
-            Some(unsent) if unsent.text == text && unsent.attachments == attachments => unsent.id,
-            _ => ev_client::new_input_id(),
-        };
+        let id = self.send_id(&text, &attachments);
         let input = Input {
             id,
             text,
@@ -267,6 +262,15 @@ impl SessionView {
             },
         );
         cx.notify();
+    }
+
+    // a failed send keeps its id if its content is unchanged, so a request
+    // that reached the server after all is not recorded twice.
+    fn send_id(&mut self, text: &str, attachments: &[ev_protocol::Attachment]) -> String {
+        match self.unsent.take() {
+            Some(unsent) if unsent.text == text && unsent.attachments == attachments => unsent.id,
+            _ => ev_client::new_input_id(),
+        }
     }
 
     /// Takes a failed send back into the box, unless the server recorded it.
