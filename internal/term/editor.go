@@ -431,11 +431,23 @@ func lineRows(text string, width int) int {
 }
 
 func fit(text string, width int) string {
+	if printableASCII(text) {
+		return text[:min(len(text), max(width-1, 0))]
+	}
 	runes := []rune(text)
 	for uniseg.StringWidth(string(runes)) > width-1 && len(runes) > 0 {
 		runes = runes[:len(runes)-1]
 	}
 	return string(runes)
+}
+
+func printableASCII(text string) bool {
+	for i := range len(text) {
+		if text[i] < 0x20 || text[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func oneLine(text string) string {
