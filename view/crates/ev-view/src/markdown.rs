@@ -168,8 +168,9 @@ fn build(source: &str, mut builder: Builder) -> Vec<Block> {
 /// emphasis, and links of its one paragraph. Text that is not one
 /// paragraph, such as a list, stays plain.
 pub fn inline(source: &str) -> Inline {
-    match parse(source).as_slice() {
-        [Block::Paragraph(inline)] => inline.clone(),
+    let mut blocks = parse(source).into_iter();
+    match (blocks.next(), blocks.next()) {
+        (Some(Block::Paragraph(inline)), None) => inline,
         _ => Inline {
             text: source.to_string().into(),
             spans: Vec::new(),
@@ -2203,3 +2204,6 @@ mod tests {
 
 #[cfg(all(test, feature = "perf"))]
 mod workload_perf;
+
+#[cfg(test)]
+mod regression_tests;
