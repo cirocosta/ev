@@ -22,10 +22,10 @@ import (
 // stop; a stop waits for background commands to end.
 const serverTimeout = 15 * time.Second
 
-// target is a connected evapi.
+// target is a connected server.
 type target struct {
 	client *client.Client
-	// name is the remote name, empty for the local evapi.
+	// name is the remote name, empty for the local server.
 	name string
 }
 
@@ -71,7 +71,7 @@ func (a *app) connect(ctx context.Context, o *options) (target, error) {
 }
 
 // tailnetTarget connects to the ev server of the tailnet machine called
-// name; this machine's own name means the local evapi.
+// name; this machine's own name means the local server.
 func (a *app) tailnetTarget(ctx context.Context, name string) (target, error) {
 	var machines []evapi.Machine
 	local, err := a.local(ctx)
@@ -115,6 +115,9 @@ func (a *app) local(ctx context.Context) (*client.Client, error) {
 // server a terminal started.
 func (a *app) localServer(ctx context.Context, upgrade bool) (*client.Client, error) {
 	c := a.socketClient()
+	if a.host.Serve == nil {
+		return connectExisting(ctx, c)
+	}
 	info, err := c.Info(ctx)
 	switch {
 	case err == nil && a.keeps(info, upgrade):
@@ -139,9 +142,24 @@ func (a *app) localServer(ctx context.Context, upgrade bool) (*client.Client, er
 	return c, nil
 }
 
+// a client without server hooks neither owns the server build nor can replace it.
+func connectExisting(ctx context.Context, c *client.Client) (*client.Client, error) {
+	_, err := c.Check(ctx)
+	if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+		return nil, missingHost("server startup")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
 // restartLocal replaces the local server of info with this build, and says
 // so: a silent switch hides which code runs the user's sessions.
 func (a *app) restartLocal(ctx context.Context, c *client.Client, info evapi.Info) error {
+	if a.host.Serve == nil {
+		return missingHost("server restart")
+	}
 	if err := a.stopLocal(ctx, c); err != nil {
 		return err
 	}
@@ -204,7 +222,7 @@ func (a *app) replaceable(ctx context.Context, c *client.Client) bool {
 
 // restart stops the local server and starts one from this binary. The
 // user asked for this build, so it replaces a dirty one too; it refuses
-// when a turn or shells would die with the old evapi.
+// when a turn or shells would die with the old server.
 func (a *app) restart(ctx context.Context, args []string) error {
 	if _, err := a.parse("restart", args, nil, nil); err != nil {
 		return err
@@ -276,6 +294,9 @@ func wait(ctx context.Context, timeout time.Duration, done func(context.Context)
 
 // spawn starts `ev serve` detached from this terminal.
 func (a *app) spawn() error {
+	if a.host.Serve == nil {
+		return missingHost("server startup")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
