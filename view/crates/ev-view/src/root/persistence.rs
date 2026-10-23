@@ -201,12 +201,27 @@ impl Root {
                 self.ensure_tab(key, &client, cx);
             }
         }
+        self.bind_context_docks(cx);
         if self.selected.is_none()
             && self.page.is_none()
             && let Some(key) = self.workbench.focused.clone()
             && let Some(client) = self.client_for(&key.0)
         {
             self.select(key.0, key.1, &client, cx);
+        }
+    }
+
+    pub(super) fn bind_context_docks(&self, cx: &mut Context<Self>) {
+        for (key, view) in &self.retained {
+            let target = self
+                .workbench
+                .groups
+                .iter()
+                .find(|group| &group.owner == key)
+                .and_then(|group| group.dock.as_ref())
+                .and_then(|target| self.retained.get(target))
+                .cloned();
+            view.update(cx, |view, cx| view.set_context_dock(target, cx));
         }
     }
 

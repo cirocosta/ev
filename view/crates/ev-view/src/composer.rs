@@ -102,6 +102,9 @@ pub struct Composer<'a> {
     pub notice: Option<String>,
     /// A side question and its answer, above the box.
     pub aside: Option<AnyElement>,
+    /// A recorded conversation attached to this session's input.
+    pub context: Option<AnyElement>,
+    pub surface_height: f32,
     pub closed: bool,
     pub empty: bool,
     /// Whether a dictation holds the box: nothing sends until it ends.
@@ -165,8 +168,17 @@ impl Composer<'_> {
         };
         let hint = self.hint(cx);
         let footer = footer(&self.control, self.empty, send, pickers(&self.choice), hint);
-        let chips = chips(&self.chips, self.choice.view, cx);
-        let field = field(self.editor);
+        let docked = self.context.is_some();
+        let chips = if docked && matches!(self.chips, Chips::Next(_)) {
+            next_step(&self.chips, self.choice.view)
+        } else {
+            chips(&self.chips, self.choice.view, cx)
+        };
+        let field = if docked {
+            field_with_height(self.editor, (self.surface_height * 0.22).clamp(66., 160.))
+        } else {
+            field(self.editor)
+        };
         let column = column.children(waiting);
         let mut column = column.children(unavailable.map(unavailable_hint));
         if let Some(plan) = self.planning {
@@ -209,6 +221,15 @@ impl Composer<'_> {
                     .child(notice),
             );
         }
+        if let Some(context) = self.context {
+            return center(column.children(chips).child(dock_shell(
+                context,
+                self.attachments,
+                self.voice,
+                field,
+                footer,
+            )));
+        }
         center(
             column
                 .children(self.attachments)
@@ -218,6 +239,34 @@ impl Composer<'_> {
                 .child(footer),
         )
     }
+}
+
+/// One shared outline joins the reference panel to the main session's input.
+fn dock_shell(
+    context: AnyElement,
+    attachments: Option<AnyElement>,
+    voice: Option<AnyElement>,
+    field: gpui::Div,
+    footer: gpui::Div,
+) -> gpui::Div {
+    div()
+        .debug_selector(|| "context-dock-shell".into())
+        .w_full()
+        .min_w_0()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(theme::border())
+        .overflow_hidden()
+        .child(context)
+        .child(
+            div()
+                .px_3()
+                .pb_2()
+                .children(attachments)
+                .children(voice)
+                .child(field.border_0())
+                .child(footer.mt_0()),
+        )
 }
 
 /// Unavailable commands explain their prerequisite without pushing the send button offscreen.
@@ -323,6 +372,45 @@ fn chips(chips: &Chips, view: &Entity<SessionView>, cx: &gpui::App) -> Option<gp
                 .h_full()
                 .w(px(40.))
                 .bg(fade),
+        ),
+    )
+}
+
+/// A suggested direction stays outside the dock; it never sends without editing.
+fn next_step(chips: &Chips, view: &Entity<SessionView>) -> Option<gpui::Div> {
+    let Chips::Next(text) = chips else {
+        return None;
+    };
+    let text = text.to_string();
+    let line = text.lines().next().unwrap_or_default().to_string();
+    let view = view.clone();
+    Some(
+        div().mb_3().child(
+            clickable("dock-next-step")
+                .debug_selector(|| "dock-next-step".into())
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .py_1()
+                .text_sm()
+                .text_color(theme::muted())
+                .hover(|row| row.text_color(theme::accent()))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme::faint())
+                        .child("Continue with"),
+                )
+                .child(div().min_w_0().truncate().child(line))
+                .child(icons::icon(Icon::ArrowUpRight, 13., theme::accent()))
+                .on_click(move |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        view.use_next(&text, cx);
+                        view.focus_box(window, cx);
+                    });
+                }),
         ),
     )
 }
@@ -673,7 +761,8 @@ fn footer(
             div()
                 .debug_selector(|| "composer-shortcut-hint".into())
                 .pl_3()
-                .flex_none()
+                .min_w_0()
+                .truncate()
                 .text_color(theme::faint())
                 .child(hint),
         )
@@ -692,6 +781,10 @@ pub fn stack(top: &str, below: &str) -> String {
 /// The box: an open line between two rules, with a prompt mark, as a
 /// terminal agent's input reads.
 pub fn field(editor: &Entity<Editor>) -> gpui::Div {
+    field_with_height(editor, 220.)
+}
+
+fn field_with_height(editor: &Entity<Editor>, height: f32) -> gpui::Div {
     div()
         .flex()
         .flex_col()
@@ -715,7 +808,7 @@ pub fn field(editor: &Entity<Editor>) -> gpui::Div {
                         .text_size(px(theme::TEXT))
                         .flex_1()
                         .min_w_0()
-                        .max_h(px(220.))
+                        .max_h(px(height))
                         .overflow_y_scroll()
                         .child(editor.clone()),
                 ),

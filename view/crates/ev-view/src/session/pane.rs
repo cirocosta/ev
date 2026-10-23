@@ -63,6 +63,7 @@ impl SessionView {
         if self.presentation.external != external || self.presentation.focused != focused {
             if self.presentation.external != external {
                 self.surface_width.set(None);
+                self.surface_height.set(None);
             }
             self.presentation.external = external;
             self.presentation.focused = focused;
@@ -84,6 +85,7 @@ impl SessionView {
             child,
             session,
             width: self.surface_width.clone(),
+            height: self.surface_height.clone(),
         }
         .into_any_element()
     }
@@ -127,9 +129,8 @@ struct BoxSize {
     stale: Cell<bool>,
     /// The height it is cached at this frame, if it is.
     slot: Cell<Option<Pixels>>,
-    /// The widths that place the box: the window, the sidebar and the
-    /// inspector, when it was last drawn.
-    widths: Cell<[Pixels; 3]>,
+    /// The available width and surface and viewport heights constrain the dock and draft.
+    widths: Cell<[Pixels; 5]>,
 }
 
 impl Panes {
@@ -183,8 +184,8 @@ impl Panes {
                 .unwrap_or_else(|| div().into_any_element())
         });
         let size = Rc::new(BoxSize::default());
-        let composer = pane(|view, entity, _, cx| {
-            let mut child = view.composer(entity, cx);
+        let composer = pane(|view, entity, window, cx| {
+            let mut child = view.composer(entity, window, cx);
             let size = view.panes.size.clone();
             if size.slot.get().is_some() {
                 // a cached view's root lays out at its content's width: lay
@@ -230,6 +231,11 @@ impl Panes {
         self.transcript.read(cx).renders
     }
 
+    #[cfg(test)]
+    pub(super) fn composer_renders(&self, cx: &App) -> usize {
+        self.composer.read(cx).renders
+    }
+
     /// Notes a change of the box's text, which may change its height.
     pub(super) fn box_changed(&self) {
         self.size.stale.set(true);
@@ -242,12 +248,15 @@ impl Panes {
         window: &Window,
         cx: &App,
         surface_width: Option<Pixels>,
+        surface_height: Option<Pixels>,
     ) -> AnyElement {
         let size = &self.size;
         let widths = [
             surface_width.unwrap_or(window.viewport_size().width),
             px(crate::layout::Panes::sidebar_width(cx)),
             px(crate::layout::Panes::inspector_width(cx)),
+            window.viewport_size().height,
+            surface_height.unwrap_or(window.viewport_size().height),
         ];
         let moved = size.widths.replace(widths) != widths;
         let slot = size.height.get().filter(|_| !size.stale.get() && !moved);
@@ -413,6 +422,7 @@ struct Surface {
     child: AnyElement,
     session: WeakEntity<SessionView>,
     width: Rc<Cell<Option<Pixels>>>,
+    height: Rc<Cell<Option<Pixels>>>,
 }
 impl IntoElement for Surface {
     type Element = Self;
@@ -447,7 +457,10 @@ impl Element for Surface {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if self.width.replace(Some(bounds.size.width)) != Some(bounds.size.width) {
+        let width_changed = self.width.replace(Some(bounds.size.width)) != Some(bounds.size.width);
+        let height_changed =
+            self.height.replace(Some(bounds.size.height)) != Some(bounds.size.height);
+        if width_changed || height_changed {
             let session = self.session.clone();
             cx.defer(move |cx| {
                 let _ = session.update(cx, |_, cx| cx.notify());
@@ -576,6 +589,106 @@ mod tests {
                 assert!(transcript.bottom() <= composer.top());
                 redraw_transcript(&view, cx);
                 assert_eq!(cx.debug_bounds("session-composer").unwrap(), composer);
+            }
+        }
+    }
+
+    struct VerticalSplit {
+        session: Entity<SessionView>,
+        height: Pixels,
+    }
+
+    impl Render for VerticalSplit {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let surface = self.session.read(cx).measured_surface(
+                div()
+                    .debug_selector(|| "split-session-surface".into())
+                    .w_full()
+                    .h(self.height)
+                    .flex_shrink_0()
+                    .child(self.session.clone())
+                    .into_any_element(),
+                self.session.downgrade(),
+            );
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(surface)
+                .child(div().flex_1().min_h_0())
+        }
+    }
+
+    #[gpui::test]
+    fn dock_and_draft_controls_stay_inside_a_vertically_split_surface(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        let target = cx.new(|cx| {
+            let (_, rx) = async_channel::unbounded();
+            let mut target = SessionView::with_feed(
+                "test".into(),
+                "aside".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            let reply = "A long recorded reply with enough content to scroll.\n\n".repeat(80);
+            for (i, value) in [
+                serde_json::json!({"type":"session","session":{"id":"aside","cwd":"","fork":{"session":"source","seq":1},"aside":{"policy":"v1","request_hash":"fixture","display_cwd":"/tmp"}}}),
+                serde_json::json!({"type":"turn.start","turn_start":{"id":"t"}}),
+                serde_json::json!({"type":"message","message":{"role":"user","text":"Explain the details"}}),
+                serde_json::json!({"type":"message","message":{"role":"assistant","text":reply}}),
+                serde_json::json!({"type":"turn.end","turn_end":{"id":"t","status":"done"}}),
+            ].into_iter().enumerate() {
+                let mut value = value;
+                value["seq"] = (i as u64 + 1).into();
+                value["time"] = "2026-10-23T12:00:00Z".into();
+                target.apply_workbench_event(serde_json::from_value(value).unwrap(), cx);
+            }
+            target.replayed = true;
+            target.connection = super::super::Connection::Live;
+            assert_eq!(target.transcript.state.last_seq, 5);
+            assert!(target.is_recorded_aside());
+            target
+        });
+        view.update(cx, |view, cx| {
+            view.workbench_mode(true, cx);
+            view.set_context_dock(Some(target.clone()), cx);
+            view.editor.update(cx, |editor, cx| {
+                editor.set_text("First line\nSecond line\nThird line\nFourth line", cx);
+            });
+            cx.notify();
+        });
+        let split = cx.update(|window, cx| {
+            window.replace_root(cx, |_, _| VerticalSplit {
+                session: view.clone(),
+                height: px(440.),
+            })
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(900.)));
+        for height in [440., 360., 440.] {
+            split.update(cx, |split, cx| {
+                split.height = px(height);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.surface_height.get(), Some(px(height)));
+                assert_eq!(view.panes.size.widths.get()[4], px(height));
+            });
+            for selector in [
+                "context-dock-open",
+                "context-dock-hide",
+                "composer-send-button",
+            ] {
+                let surface = cx.debug_bounds("split-session-surface").unwrap();
+                let control = cx.debug_bounds(selector).unwrap();
+                assert!(control.top() >= surface.top(), "{selector}: {control:?}");
+                assert!(
+                    control.bottom() <= surface.bottom(),
+                    "{selector}: {control:?}"
+                );
+                assert!(control.size.height > px(0.), "{selector}: {control:?}");
             }
         }
     }

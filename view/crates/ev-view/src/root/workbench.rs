@@ -33,6 +33,8 @@ pub(super) struct Group {
     pub owner: Key,
     pub companions: Vec<Key>,
     pub companion: Option<Key>,
+    #[serde(default)]
+    pub dock: Option<Key>,
     pub child: Option<Key>,
     pub mode: Auxiliary,
     pub swapped: bool,
@@ -108,20 +110,25 @@ impl Workbench {
 
     pub fn references(&self) -> Vec<Key> {
         let mut keys: Vec<Key> = self.columns.iter().flat_map(|c| c.tabs.clone()).collect();
-        let owners = keys.clone();
-        for group in &self.groups {
-            if !owners.contains(&group.owner) {
-                continue;
+        loop {
+            let before = keys.len();
+            for group in &self.groups {
+                if !keys.contains(&group.owner) {
+                    continue;
+                }
+                let auxiliary = match group.mode {
+                    Auxiliary::Hidden => None,
+                    Auxiliary::Companion => group.companion.as_ref(),
+                    Auxiliary::Children => group.child.as_ref(),
+                };
+                for target in [auxiliary, group.dock.as_ref()].into_iter().flatten() {
+                    if !keys.contains(target) {
+                        keys.push(target.clone());
+                    }
+                }
             }
-            let target = match group.mode {
-                Auxiliary::Hidden => None,
-                Auxiliary::Companion => group.companion.as_ref(),
-                Auxiliary::Children => group.child.as_ref(),
-            };
-            if let Some(target) = target
-                && !keys.contains(target)
-            {
-                keys.push(target.clone());
+            if keys.len() == before {
+                break;
             }
         }
         keys
@@ -129,6 +136,15 @@ impl Workbench {
 
     pub fn ensure(&mut self, key: &Key) {
         if self.owner_of(key).is_some() || self.columns.iter().any(|c| c.tabs.contains(key)) {
+            return;
+        }
+        // only dock targets need the transitive reference walk; ordinary tabs allocate nothing.
+        if self
+            .groups
+            .iter()
+            .any(|group| group.dock.as_ref() == Some(key))
+            && self.references().contains(key)
+        {
             return;
         }
         if self.columns.is_empty() {
@@ -162,6 +178,16 @@ impl Workbench {
     }
 
     pub fn focus(&mut self, key: &Key) {
+        if self.owner_of(key).is_none()
+            && !self.columns.iter().any(|column| column.tabs.contains(key))
+            && let Some(source) = self
+                .groups
+                .iter()
+                .find(|group| group.dock.as_ref() == Some(key))
+                .map(|group| group.owner.clone())
+        {
+            self.companion(&source, key);
+        }
         let owner = self.owner_of(key).unwrap_or_else(|| key.clone());
         self.ensure(&owner);
         if let Some(column) = self.columns.iter_mut().find(|c| c.tabs.contains(&owner)) {
@@ -218,6 +244,7 @@ impl Workbench {
                 owner: owner.clone(),
                 companions: Vec::new(),
                 companion: None,
+                dock: None,
                 child: None,
                 mode: Auxiliary::Hidden,
                 swapped: false,
@@ -277,6 +304,29 @@ impl Workbench {
         group.mode = Auxiliary::Companion;
         group.swapped = false;
         self.focused = focused;
+    }
+
+    pub fn dock(&mut self, source: &Key, target: &Key) {
+        if source == target {
+            return;
+        }
+        let focused = self.focused.clone();
+        self.detach(target);
+        self.remove(target);
+        let group = self.group(source);
+        if !group.companions.contains(target) {
+            group.companions.push(target.clone());
+        }
+        group.dock = Some(target.clone());
+        self.focused = focused;
+    }
+
+    pub fn clear_dock(&mut self, target: &Key) {
+        for group in &mut self.groups {
+            if group.dock.as_ref() == Some(target) {
+                group.dock = None;
+            }
+        }
     }
 
     pub fn close_column(&mut self) {
@@ -398,6 +448,74 @@ mod transition_tests {
         assert_eq!(bench.columns.len(), 1);
         assert!(bench.visible(&key("b")) && bench.visible(&key("c")));
     }
+    #[test]
+    fn dock_survives_restore_without_mounting_or_replacing_child_deck() {
+        let mut bench = Workbench::default();
+        bench.focus(&key("a"));
+        bench.group(&key("a")).child = Some(key("child"));
+        bench.group(&key("a")).mode = Auxiliary::Children;
+        bench.dock(&key("a"), &key("aside"));
+        let mut restored: Workbench =
+            serde_json::from_slice(&serde_json::to_vec(&bench).unwrap()).unwrap();
+        restored.validate();
+        restored.ensure(&key("aside"));
+        assert_eq!(restored, bench);
+        assert_eq!(
+            restored.references(),
+            vec![key("a"), key("child"), key("aside")]
+        );
+        assert!(!restored.visible(&key("aside")));
+        assert_eq!(restored.owner_of(&key("aside")), None);
+        assert_eq!(restored.focused, Some(key("a")));
+    }
+
+    #[test]
+    fn dock_from_auxiliary_keeps_columns_focus_and_fork_routing() {
+        let mut bench = Workbench::default();
+        bench.focus(&key("a"));
+        bench.companion(&key("a"), &key("b"));
+        bench.focus(&key("b"));
+        let columns = bench.columns.clone();
+        bench.dock(&key("b"), &key("aside"));
+        assert_eq!(bench.columns, columns);
+        assert_eq!(bench.focused, Some(key("b")));
+        assert!(bench.references().contains(&key("aside")));
+        bench.companion(&key("b"), &key("fork"));
+        assert_eq!(bench.columns.len(), 2);
+        assert_eq!(bench.owner_of(&key("fork")), Some(key("b")));
+    }
+
+    #[test]
+    fn dock_replacement_and_hide_preserve_recorded_membership() {
+        let mut bench = Workbench::default();
+        bench.focus(&key("a"));
+        bench.dock(&key("a"), &key("old"));
+        bench.dock(&key("a"), &key("new"));
+        assert!(!bench.references().contains(&key("old")));
+        assert!(bench.references().contains(&key("new")));
+        bench.clear_dock(&key("new"));
+        assert_eq!(
+            bench.group(&key("a")).companions,
+            vec![key("old"), key("new")]
+        );
+        assert_eq!(
+            bench.pending_closes,
+            [] as [(std::string::String, std::string::String); 0]
+        );
+        assert_eq!(bench.focused, Some(key("a")));
+    }
+
+    #[test]
+    fn legacy_group_without_dock_restores() {
+        let mut bench = Workbench::default();
+        bench.focus(&key("a"));
+        bench.group(&key("a"));
+        let mut saved = serde_json::to_value(&bench).unwrap();
+        saved["groups"][0].as_object_mut().unwrap().remove("dock");
+        let restored: Workbench = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored, bench);
+    }
+
     #[test]
     fn restore_rejects_duplicate_mounts_and_repairs_unreadable_dimensions() {
         let mut bench = Workbench::default();

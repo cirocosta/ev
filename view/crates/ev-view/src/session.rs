@@ -40,7 +40,12 @@ pub struct OpenSession {
 pub struct NewSession(pub OpenSession);
 
 #[derive(Debug, Clone)]
-pub(crate) struct CompanionCreated(pub OpenSession);
+pub(crate) struct CompanionCreated {
+    pub session: OpenSession,
+    pub dock: bool,
+}
+pub(crate) struct OpenContextDock;
+pub(crate) struct HideContextDock;
 pub(crate) struct CloseAside;
 pub(crate) struct PersistMutation(pub std::sync::mpsc::Sender<Result<(), String>>);
 
@@ -118,6 +123,7 @@ pub struct SessionView {
     tab_strip: Option<AnyView>,
     presentation: pane::Presentation,
     surface_width: Rc<Cell<Option<Pixels>>>,
+    surface_height: Rc<Cell<Option<Pixels>>>,
     restore_anchor: Option<local::LocalState>,
     /// Whether the last row is in view, so that new rows keep it there.
     at_tail: Rc<Cell<bool>>,
@@ -195,6 +201,7 @@ pub struct SessionView {
     /// The side question asked with /btw and its answer, if any.
     aside: Option<aside::Aside>,
     aside_attempts: Vec<aside::Attempt>,
+    context_dock: Option<context_dock::Dock>,
     /// Whether the box takes the focus back at the next frame, as after a
     /// rename.
     refocus: naming::Refocus,
@@ -267,6 +274,9 @@ pub struct JevContinue {
 impl EventEmitter<OpenSession> for SessionView {}
 impl EventEmitter<NewSession> for SessionView {}
 impl EventEmitter<CompanionCreated> for SessionView {}
+impl EventEmitter<OpenContextDock> for SessionView {}
+impl EventEmitter<HideContextDock> for SessionView {}
+impl EventEmitter<context_dock::Updated> for SessionView {}
 impl EventEmitter<CloseAside> for SessionView {}
 impl EventEmitter<PersistMutation> for SessionView {}
 impl EventEmitter<ForkSettled> for SessionView {}
@@ -336,12 +346,10 @@ impl SessionView {
         list.set_scroll_handler(move |e, _, _| tail.set(e.visible_range.end >= e.count));
         let editor = cx.new(|cx| Editor::new(PLACEHOLDER, cx).composer().with_images());
         let asking = Asking::new(cx);
-        let question_events = Self::question_events(&asking.editor, cx);
         let reviewing = reviewing::Reviewing::new(&machine, &id, cx);
         Self::fetch_models(client.clone(), 0, cx);
         Self::fetch_goal_support(client.clone(), 0, cx);
         Self::fetch_verdicts(client.clone(), id.clone(), cx);
-        let editor_events = Self::box_events(&editor, cx);
         let voice = Self::voice_events(cx);
         Self {
             machine,
@@ -357,6 +365,7 @@ impl SessionView {
                 focused: true,
             },
             surface_width: Rc::default(),
+            surface_height: Rc::default(),
             restore_anchor: None,
             at_tail,
             shift: Rc::default(),
@@ -382,6 +391,7 @@ impl SessionView {
             clients,
             children: HashMap::new(),
             full_surfaces: Rc::new(HashSet::new()),
+            _editor: Self::box_events(&editor, cx),
             editor,
             draft: None,
             dictation: None,
@@ -392,6 +402,7 @@ impl SessionView {
             submitting: None,
             notice: None,
             confirm: None,
+            _question: Self::question_events(&asking.editor, cx),
             asking,
             replayed: false,
             memory: None,
@@ -404,6 +415,7 @@ impl SessionView {
             refocus: naming::Refocus::Kept,
             aside: None,
             aside_attempts: Vec::new(),
+            context_dock: None,
             pending_naming: None,
             named: ev_protocol::Meta::default(),
             titles: Rc::default(),
@@ -417,8 +429,6 @@ impl SessionView {
             trail: Trail::default(),
             crumbs_open: None,
             follow_task: Self::follow(rx, cx),
-            _editor: editor_events,
-            _question: question_events,
             _panes: cx.observe_global::<crate::layout::Panes>(|_, cx| cx.notify()),
             reviewing,
             changing: changing::Changing::new(cx),
@@ -539,8 +549,14 @@ impl SessionView {
         } else {
             self.panes.transcript()
         };
-        let composer = (conversation && self.draft.is_none())
-            .then(|| self.panes.composer(window, cx, self.surface_width.get()));
+        let composer = (conversation && self.draft.is_none()).then(|| {
+            self.panes.composer(
+                window,
+                cx,
+                self.surface_width.get(),
+                self.surface_height.get(),
+            )
+        });
         let goal = conversation.then(|| self.goal_line(&view)).flatten();
         let body = div()
             .debug_selector(|| "session-body".into())
@@ -634,6 +650,7 @@ mod changing_tests;
 mod compacting_tests;
 mod compaction;
 mod composing;
+mod context_dock;
 mod dictating;
 #[cfg(test)]
 mod draft_tests;
