@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -24,7 +25,9 @@ func TestFileDumpAndHelpDoNotStartServer(t *testing.T) {
 	}
 	if err := os.WriteFile(
 		filepath.Join(dir, viewerName),
-		[]byte("#!/bin/sh\ncase \"$*\" in *--live*) exit 2;; esac\necho offline-dump\n"),
+		[]byte(
+			"#!/bin/sh\ncase \"$*\" in *--live*) echo dump-usage-diagnostic >&2; exit 2;; esac\necho offline-dump\n",
+		),
 		0o755,
 	); err != nil {
 		t.Fatal(err)
@@ -52,6 +55,7 @@ func TestFileDumpAndHelpDoNotStartServer(t *testing.T) {
 		{"view", "dump", "--full", "session.jsonl"},
 		{"view", "dump", "--live"},
 		{"view", "dump", "--live", "--unknown"},
+		{"view", "dump", "--live", "--help"},
 		{"view", "dump", "--live", "id", "extra"},
 		{"view", "dump", "--live", "--full", "--full", "id"},
 	} {
@@ -64,6 +68,9 @@ func TestFileDumpAndHelpDoNotStartServer(t *testing.T) {
 		}
 		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != want {
 			t.Fatalf("%v: want exit %d, got %v\n%s", args, want, err, out)
+		}
+		if want == 2 && strings.Count(string(out), "dump-usage-diagnostic") != 1 {
+			t.Fatalf("%v: diagnostic must appear once: %s", args, out)
 		}
 		if _, err := os.Stat(filepath.Join(state, "ev.sock")); !os.IsNotExist(err) {
 			t.Fatalf("%v started a server: %v", args, err)
