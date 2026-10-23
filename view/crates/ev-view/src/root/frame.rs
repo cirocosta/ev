@@ -30,7 +30,7 @@ impl Render for Root {
         let context = self.question_context(cx).map(crate::question::ContextPanel);
         let bell = crate::notify::center::bell_bounds(width);
         self.show_meter(cx);
-        self.connection_actions(div(), cx)
+        self.connection_actions(Self::session_actions(div(), cx), cx)
             .track_focus(&self.focus)
             .when(self.deletion.is_some(), |frame| {
                 frame.capture_key_down(cx.listener(Self::delete_key))
@@ -45,24 +45,6 @@ impl Render for Root {
                     .on_action(cx.listener(|root, _: &NextTab, _, cx| root.cycle_tab(false, cx)))
                     .on_action(cx.listener(|root, _: &PreviousTab, _, cx| root.cycle_tab(true, cx)))
             })
-            // the session view takes it while it holds the focus.
-            .on_action(
-                cx.listener(|root, _: &crate::session::ToggleChanges, window, cx| {
-                    if let Some(session) = root.session.as_ref().filter(|_| !root.settings.visible)
-                    {
-                        session.update(cx, |v, cx| v.toggle_changes(window, cx));
-                    }
-                }),
-            )
-            .on_action(cx.listener(|root, _: &crate::voice::ToggleVoice, _, cx| {
-                if let Some(session) = root
-                    .session
-                    .as_ref()
-                    .filter(|_| root.page.is_none() && !root.settings.visible)
-                {
-                    session.update(cx, crate::session::SessionView::toggle_voice);
-                }
-            }))
             .on_drag_move(|e: &DragMoveEvent<SidebarEdge>, _, cx| {
                 let width = f32::from(e.event.position.x - e.bounds.left());
                 crate::layout::Panes::drag_sidebar_to(width, e.drag(cx).from, cx);
@@ -113,6 +95,39 @@ impl Render for Root {
 }
 
 impl Root {
+    fn session_actions(frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        frame
+            // the session view takes it while it holds the focus.
+            .on_action(
+                cx.listener(|root, _: &crate::session::ToggleChanges, window, cx| {
+                    if let Some(session) = root.session.as_ref().filter(|_| !root.settings.visible)
+                    {
+                        session.update(cx, |v, cx| v.toggle_changes(window, cx));
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|root, _: &crate::session::OpenExplorer, window, cx| {
+                    if let Some(session) = root
+                        .session
+                        .as_ref()
+                        .filter(|_| root.page.is_none() && !root.settings.visible)
+                    {
+                        session.update(cx, |v, cx| v.toggle_explorer(window, cx));
+                    }
+                }),
+            )
+            .on_action(cx.listener(|root, _: &crate::voice::ToggleVoice, _, cx| {
+                if let Some(session) = root
+                    .session
+                    .as_ref()
+                    .filter(|_| root.page.is_none() && !root.settings.visible)
+                {
+                    session.update(cx, crate::session::SessionView::toggle_voice);
+                }
+            }))
+    }
+
     fn connection_actions(&self, frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         if self.connection.is_none() && self.connection_selection.is_none() {
             return frame;
@@ -146,7 +161,7 @@ impl Root {
             super::SelectTab5, super::SelectTab6, super::SelectTab7, super::SelectTab8,
             super::SelectLastTab, super::Back, super::FocusComposer,
             super::TogglePalette, super::OpenFilePicker, super::NextNeedingYou,
-            crate::session::ToggleChanges, crate::voice::ToggleVoice,
+            crate::session::ToggleChanges, crate::session::OpenExplorer, crate::voice::ToggleVoice,
         )
     }
 
@@ -440,6 +455,34 @@ mod tests {
                     assert_eq!(root.selected.as_ref(), Some(&keys[index]), "{key}");
                 });
             }
+        }
+    }
+
+    #[gpui::test]
+    fn files_shortcut_dispatches_from_root_focus(cx: &mut gpui::TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(super::super::fixture::at(150)),
+                cx,
+            );
+            root.machines = Ok(super::super::fixture::listing(std::iter::once(
+                super::super::fixture::session(5),
+            )));
+            root.select_tab(&("mac".into(), format!("{:032x}", 5)), cx);
+            root
+        });
+        cx.update(|_, cx| {
+            crate::shortcuts::init(cx);
+            crate::layout::Panes::toggle(cx);
+        });
+        cx.run_until_parked();
+        for open in [true, false, true] {
+            cx.update(|window, cx| window.focus(&root.read(cx).focus));
+            cx.simulate_keystrokes("cmd-e");
+            cx.update(|_, cx| assert_eq!(crate::layout::Panes::of(cx).inspector_open, open));
         }
     }
 

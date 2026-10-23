@@ -25,7 +25,7 @@ use crate::summary;
 use crate::theme;
 use crate::timeline;
 
-gpui::actions!(ev_view, [ToggleChanges]);
+gpui::actions!(ev_view, [ToggleChanges, OpenExplorer]);
 
 /// Asks the window to open another session, such as a subagent's.
 #[derive(Debug, Clone)]
@@ -520,6 +520,19 @@ impl SessionView {
         Some(self.inspector_shell(body, view, width))
     }
 
+    fn session_actions(frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        frame
+            .on_action(cx.listener(|view, _: &OpenExplorer, window, cx| {
+                view.toggle_explorer(window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &ToggleChanges, window, cx| {
+                view.toggle_changes(window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &crate::voice::ToggleVoice, _, cx| {
+                view.toggle_voice(cx);
+            }))
+    }
+
     fn render_traced(
         &mut self,
         window: &mut Window,
@@ -586,15 +599,7 @@ impl SessionView {
                 .children(composer),
         };
         let preview = self.preview_overlay(window, &view);
-        div()
-            .flex()
-            .size_full()
-            .on_action(cx.listener(|view, _: &ToggleChanges, window, cx| {
-                view.toggle_changes(window, cx);
-            }))
-            .on_action(cx.listener(|view, _: &crate::voice::ToggleVoice, _, cx| {
-                view.toggle_voice(cx);
-            }))
+        Self::session_actions(div().flex().size_full(), cx)
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
                 if !view.composer_hidden() {
                     view.attach_paths(paths.paths(), cx);
