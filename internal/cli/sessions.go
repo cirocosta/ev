@@ -142,8 +142,12 @@ func resumable(info session.Info) bool {
 
 func (a *app) sessions(ctx context.Context, args []string) error {
 	var o options
-	if _, err := a.parse("sessions", args, &o, nil); err != nil {
+	rest, err := a.parse("sessions", args, &o, nil)
+	if err != nil {
 		return err
+	}
+	if len(rest) != 0 {
+		return errUsage
 	}
 	t, err := a.connect(ctx, &o)
 	if err != nil {
