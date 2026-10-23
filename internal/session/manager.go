@@ -57,6 +57,8 @@ type Deps struct {
 	// Memory keeps the machine and project facts; nil turns memory off,
 	// so that sessions offer no memory tool and see no facts.
 	Memory *memory.Store
+	// Decide evaluates explicit model questions; nil omits the tool.
+	Decide tool.Decider
 	// AuditGoal judges each chunk of a goal's work; nil refuses goals.
 	AuditGoal GoalAuditor
 	// AuditAvailable checks dynamic decisions availability before taking the session lock.

@@ -17,7 +17,7 @@ used by the CLI and display names used by the viewer.
 | `openrouter` | ev's loop through Chat Completions | OpenRouter API key |
 | Chat Completions | ev's loop at a configured endpoint | Saved API key |
 | `claude` | External Claude Code CLI and its tools | Claude CLI login |
-| Typesafe | Jev completion audits | Typesafe API key |
+| Typesafe | Jev decision tools and completion audits | Typesafe API key |
 
 For a custom Chat Completions connection, provide a base URL and model IDs.
 The URL must be HTTPS, except loopback HTTP. It cannot contain credentials,
@@ -55,7 +55,7 @@ in base URLs, prompts, or project settings.
 | --- | --- | --- |
 | Work | New sessions, subagents, workflows | Codex, `gpt-6.1-sol`, low effort |
 | Background | Companion summaries and memory consolidation | Codex, `gpt-6-luna`, 60 calls/hour |
-| Decisions | Jev completion audits and goal checks | Typesafe, disabled, 20 audits/hour |
+| Decisions | [Decision tools](decisions.md), completion audits, and goal checks | Typesafe, disabled, 20 calls/hour |
 | Realtime | Spoken conversation | Codex subscription, enabled |
 | Dictation | Speech inserted into the message draft | Codex subscription, enabled |
 
