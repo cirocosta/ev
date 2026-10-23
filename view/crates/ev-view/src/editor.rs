@@ -889,7 +889,11 @@ impl Shaped {
         let local = (offset - start).min(line.len());
         let rows = row_starts(line);
         let row = rows.clone().filter(|&start| start <= local).count();
-        let row_start = if row == 0 { 0 } else { rows.clone().nth(row - 1).unwrap_or(0) };
+        let row_start = if row == 0 {
+            0
+        } else {
+            rows.clone().nth(row - 1).unwrap_or(0)
+        };
         let layout = &line.unwrapped_layout;
         let x = layout.x_for_index(local) - layout.x_for_index(row_start);
         #[allow(clippy::cast_precision_loss)] // a row count
@@ -912,7 +916,11 @@ impl Shaped {
         let row_count = rows.clone().count();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a row count
         let row = (((at.y - *top) / self.line_height).max(0.) as usize).min(row_count);
-        let row_start = if row == 0 { 0 } else { rows.clone().nth(row - 1).unwrap_or(0) };
+        let row_start = if row == 0 {
+            0
+        } else {
+            rows.clone().nth(row - 1).unwrap_or(0)
+        };
         let row_end = rows.clone().nth(row).unwrap_or(line.len());
         let layout = &line.unwrapped_layout;
         let index = layout
