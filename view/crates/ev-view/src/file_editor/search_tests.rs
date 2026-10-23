@@ -345,3 +345,36 @@ fn search_pending_commands_remain_visible(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("escape");
     }
 }
+
+#[gpui::test]
+fn unmatched_or_empty_preview_restores_origin_before_enter(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.bind_keys(bindings());
+        cx.bind_keys(crate::editor::bindings());
+    });
+    for empty in [false, true] {
+        for accept_before_results in [false, true] {
+            let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("x ab".into(), 1, cx));
+            cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+            cx.simulate_input("/a");
+            settle(&editor, cx);
+            editor.read_with(cx, |e, _| assert_eq!(e.cursor(), 2));
+            if empty {
+                cx.simulate_keystrokes("backspace");
+            } else {
+                cx.simulate_input("z");
+            }
+            if !accept_before_results {
+                settle(&editor, cx);
+            }
+            cx.simulate_keystrokes("enter");
+            settle(&editor, cx);
+            editor.read_with(cx, |e, _| {
+                assert_eq!(e.cursor(), 0);
+                assert_eq!(e.text(), "x ab");
+                assert!(!e.dirty());
+                assert!(e.search.ranges.is_empty());
+            });
+        }
+    }
+}
