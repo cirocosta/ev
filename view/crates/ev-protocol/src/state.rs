@@ -18,6 +18,7 @@ const TITLE_CHARS: usize = 80;
 /// without retaining or hashing assistant text.
 #[derive(Debug, Clone, Default)]
 pub struct State {
+    pub aside_closing: bool,
     pub session: Session,
     pub delegations: Vec<crate::DelegationState>,
     /// The start of the first input; `meta.title`, when set, wins.
@@ -100,7 +101,34 @@ impl State {
                 e.kind
             )));
         }
+        if self.aside_closing
+            && matches!(
+                e.kind.as_str(),
+                TYPE_INPUT | TYPE_SETTINGS | TYPE_TURN_START | crate::TYPE_GOAL
+            )
+        {
+            return Err(fail("aside is closing".into()));
+        }
+        if self.session.aside.is_some()
+            && matches!(
+                e.kind.as_str(),
+                crate::TYPE_GOAL
+                    | crate::TYPE_DELEGATION
+                    | crate::TYPE_VOICE
+                    | crate::TYPE_PLANNING
+            )
+        {
+            return Err(fail("asides cannot run automation or tools".into()));
+        }
         let result = match e.kind.as_str() {
+            crate::TYPE_ASIDE_CLOSE => {
+                if self.session.aside.is_none() || self.closed {
+                    Err("close intent requires an open aside".into())
+                } else {
+                    self.aside_closing = true;
+                    Ok(())
+                }
+            }
             crate::TYPE_DELEGATION => self.apply_delegation(e),
             TYPE_SESSION => self.apply_session(e),
             crate::TYPE_FILE_EDIT => self.apply_file_edit(e),
@@ -213,6 +241,7 @@ impl State {
         let observation = e.observation.as_deref().ok_or("missing observation")?;
         if observation.companion != crate::companion_id(&self.session.id)
             || self.session.companion.is_some()
+            || self.session.aside.is_some()
             || self.session.parent.is_some()
         {
             return Err("invalid observation owner".into());
@@ -445,6 +474,20 @@ impl State {
     fn apply_session(&mut self, e: &Event) -> Result<(), String> {
         let session = e.session.as_ref().filter(|s| !s.id.is_empty());
         let session = session.ok_or("missing session")?;
+        if let Some(aside) = &session.aside
+            && (!session.cwd.is_empty()
+                || session.companion.is_some()
+                || session.parent.is_some()
+                || session.workspace.is_some()
+                || session.discovery.is_some()
+                || session.general
+                || !session.skills.is_empty()
+                || aside.policy.is_empty()
+                || aside.request_hash.is_empty()
+                || session.fork.is_none())
+        {
+            return Err("aside requires fixed policy and provenance without executable workspace or automation".into());
+        }
         if let Some(parent) = &session.parent
             && (!valid_id(&parent.session) || parent.call.is_empty())
         {

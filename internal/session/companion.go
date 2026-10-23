@@ -255,7 +255,8 @@ func (s *Session) observationAvailable() error {
 	if s.closing || s.state.Closed || s.state.Archive != nil || s.state.Delete != nil {
 		return ErrClosed
 	}
-	if s.state.Session.Companion != nil || s.state.Session.Parent != nil ||
+	if s.state.Session.Aside != nil || s.state.Session.Companion != nil ||
+		s.state.Session.Parent != nil ||
 		s.state.Session.General {
 		return errors.New("only ordinary root sessions can be observed")
 	}

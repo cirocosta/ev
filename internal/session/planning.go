@@ -10,7 +10,7 @@ import (
 
 // SetPlanning changes mode only between turns, without creating a draft or work.
 func (s *Session) SetPlanning(client string, enabled bool) error {
-	if err := s.verifyWorkspace(); err != nil {
+	if err := s.executableWorkspace(); err != nil {
 		return err
 	}
 	s.mu.Lock()

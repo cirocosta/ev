@@ -99,7 +99,7 @@ func NewManager(deps Deps) (*Manager, error) {
 	sweepForkStages(deps.Dir)
 	deps.work = &workGate{}
 	deps.listing = &atomic.Uint64{}
-	return &Manager{
+	m := &Manager{
 		deps:        &deps,
 		started:     time.Now(),
 		sessions:    make(map[string]*Session),
@@ -108,7 +108,12 @@ func NewManager(deps Deps) (*Manager, error) {
 		forkSources: make(map[string]*forkAttempt),
 		deleting:    make(map[string]*deletion),
 		archiving:   make(map[string]*deletion),
-	}, nil
+	}
+	if err := m.recoverClosingAsides(); err != nil {
+		_ = m.Shutdown()
+		return nil, err
+	}
+	return m, nil
 }
 
 // SupportsGoals reports whether sessions can accept goals.
@@ -382,7 +387,7 @@ func (m *Manager) getLocked(id string) (*Session, error) {
 // load replays a log and recovers what a stop or crash left unfinished:
 // the open turn ends as interrupted and queued input is discarded, since
 // nobody may be watching. Commands run with the server's environment.
-func (m *Manager) load(id string) (*Session, error) {
+func (m *Manager) load(id string, recoverState ...bool) (*Session, error) {
 	// opening and recovering write to the log, even when loading fails.
 	defer m.deps.touch()
 	j, events, err := openJournal(m.path(id))
@@ -406,14 +411,21 @@ func (m *Manager) load(id string) (*Session, error) {
 		_ = j.close()
 		return nil, err
 	}
-	s := newSession(m.deps, j, state.Session.Cwd, os.Environ(), state.Session.Parent, "")
+	s := newSession(
+		m.deps,
+		j,
+		state.Session.Cwd,
+		os.Environ(),
+		state.Session.Parent,
+		"",
+		state.Session.Aside != nil,
+	)
 	s.blobs = newBlobs(m.blobDir(id))
 	s.state, s.events = state, events
-	if err := s.recoverRuntimeState(); err != nil {
+	if err := s.recoverLoaded(recoverState); err != nil {
 		_ = j.close()
 		return nil, err
 	}
-
 	return s, nil
 }
 
@@ -504,7 +516,7 @@ func (m *Manager) LoadedFacts() []FactsOf {
 	var out []FactsOf
 	for _, s := range sessions {
 		s.mu.Lock()
-		facts, idle := s.state.SessionFacts(), s.state.Turn == ""
+		facts, idle := s.state.SessionFacts(), s.state.Turn == "" && s.state.Session.Aside == nil
 		id := s.state.Session.ID
 		s.mu.Unlock()
 		if len(facts) > 0 && idle {
@@ -625,6 +637,13 @@ func (m *Manager) creationDiscovery(
 	}
 
 	return discovery, instructions, catalog, nil
+}
+
+func (s *Session) recoverLoaded(recoverState []bool) error {
+	if len(recoverState) > 0 && !recoverState[0] {
+		return nil
+	}
+	return s.recoverRuntimeState()
 }
 
 func ordinaryLoadedState(state event.State) error {

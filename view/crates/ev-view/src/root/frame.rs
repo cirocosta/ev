@@ -22,6 +22,7 @@ impl Render for Root {
             self.focus_pending_composer(window, cx);
         }
         let main = self.conversation_pane(window, cx);
+        let recovery = self.recovery_panel(cx);
         let width = crate::layout::Panes::sidebar_width(cx);
         let mut style = StyleRefinement::default();
         style.size.width = Some(px(width).into());
@@ -108,6 +109,7 @@ impl Render for Root {
             .children(menu)
             .children(placing)
             .children(deletion)
+            .children(recovery)
             .children(self.archive_review.clone())
             .children(self.palette_overlay())
             .when(crate::perf::tracing(), |root| root.child(phase_mark(false)))
@@ -116,12 +118,16 @@ impl Render for Root {
 
 impl Root {
     fn conversation_pane(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if !self.settings.visible
-            && self.page.is_none()
-            && let Some(session) = self.session.clone()
-        {
-            let tabs = (self.tabs.len() > 1).then(|| self.tab_strip_view(window, cx));
-            session.update(cx, |view, cx| view.set_tab_strip(tabs, cx));
+        if self.persistence.loading() {
+            return div()
+                .flex_1()
+                .h_full()
+                .p_6()
+                .child("Restoring workbench...")
+                .into_any_element();
+        }
+        if !self.settings.visible && self.page.is_none() && !self.workbench.columns.is_empty() {
+            return self.workbench_pane(window, cx);
         }
         main_pane(self.main_view()).h_full().into_any_element()
     }
@@ -166,7 +172,7 @@ impl Root {
     /// Focuses the box a setup asked for, if its view still shows: a
     /// setup that finished out of sight takes no focus.
     pub(super) fn focus_pending_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.visible {
+        if self.settings.visible || self.persistence.loading() {
             return;
         }
         let Some(target) = self.composer_focus.take() else {
@@ -234,7 +240,7 @@ fn cached(view: AnyView) -> AnyElement {
 
 /// The pane beside the sidebar. Each page's top bar leaves room for the
 /// window's controls itself while the sidebar is hidden.
-fn main_pane(view: AnyElement) -> gpui::Div {
+pub(super) fn main_pane(view: AnyElement) -> gpui::Div {
     div()
         .debug_selector(|| "main-page".into())
         .flex_1()

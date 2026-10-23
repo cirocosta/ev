@@ -18,7 +18,8 @@ func (m *Manager) ObservationMarker(id string) (string, error) {
 }
 
 func observationInfoMarker(info Info) string {
-	if info.Parent != nil || info.General || info.Archive != nil || info.Status == StatusClosed {
+	if info.Aside != nil || info.Parent != nil || info.General || info.Archive != nil ||
+		info.Status == StatusClosed {
 		return ""
 	}
 	if info.Workspace != nil && (info.Provisioning == nil || !info.Provisioning.Ready) {

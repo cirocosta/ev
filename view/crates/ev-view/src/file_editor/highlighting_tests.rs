@@ -20,7 +20,6 @@ fn rejects_stale_viewport_and_revision() {
         ResultSet {
             revision: 2,
             range: 0..10,
-            spans: vec![],
             ..ResultSet::default()
         },
         2
@@ -29,7 +28,6 @@ fn rejects_stale_viewport_and_revision() {
         ResultSet {
             revision: 1,
             range: 10..20,
-            spans: vec![],
             ..ResultSet::default()
         },
         2
@@ -38,7 +36,6 @@ fn rejects_stale_viewport_and_revision() {
         ResultSet {
             revision: 2,
             range: 10..20,
-            spans: vec![],
             ..ResultSet::default()
         },
         2
@@ -59,7 +56,6 @@ fn reset_invalidates_generation_and_request() {
         ResultSet {
             revision: 1,
             range: 0..10,
-            spans: vec![],
             ..ResultSet::default()
         },
         1

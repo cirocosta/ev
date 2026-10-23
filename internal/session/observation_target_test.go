@@ -64,3 +64,17 @@ func TestObservationMarkersDrainBacklogWithoutSelfTriggering(t *testing.T) {
 		t.Fatalf("own observations scheduled more work: %q, %v", marker, err)
 	}
 }
+
+func TestRecordedAsideCannotBecomeObservationTarget(t *testing.T) {
+	info := Info{ID: event.NewID(), SourceSeq: 3, Aside: &event.Aside{Policy: "fixed"}}
+	if marker := observationInfoMarker(info); marker != "" {
+		t.Fatalf("recorded aside scheduled observation: %q", marker)
+	}
+}
+
+func TestRecordedAsideRejectsDirectObservation(t *testing.T) {
+	s := &Session{state: event.State{Session: event.Session{Aside: &event.Aside{Policy: "fixed"}}}}
+	if err := s.observationAvailable(); err == nil {
+		t.Fatal("recorded aside accepted live observer")
+	}
+}

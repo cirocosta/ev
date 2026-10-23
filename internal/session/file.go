@@ -32,7 +32,7 @@ func (e *SavedError) Unwrap() error { return e.Cause }
 // ReadFile permits watchers to open a current file without control.
 func (s *Session) ReadFile(path string) (File, error) {
 	// a managed session's files are its workspace's while it is intact.
-	if err := s.verifyWorkspace(); err != nil {
+	if err := s.executableWorkspace(); err != nil {
 		return File{}, err
 	}
 	s.mu.Lock()
@@ -64,7 +64,7 @@ func readFile(root, path string) (File, error) {
 // turns that would start meanwhile wait for it. Shutdown drains saves
 // before closing logs.
 func (s *Session) SaveFile(client string, file File) (File, error) {
-	if err := s.verifyWorkspace(); err != nil {
+	if err := s.executableWorkspace(); err != nil {
 		return File{}, err
 	}
 	return s.saveFile(client, "", file)

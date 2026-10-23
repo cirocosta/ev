@@ -69,6 +69,7 @@ func forkHeader(header Session, target string, seq uint64) *Session {
 	header.CacheKey = cmp.Or(header.CacheKey, source)
 	header.ID = target
 	header.Fork = &Fork{Session: source, Seq: seq}
+	header.Aside = nil
 	header.Parent = nil
 	header.Routine = nil
 	if w := header.Workspace; w != nil {
@@ -99,7 +100,12 @@ func (b *forkBuilder) append(e Event) error {
 
 func retainForkEvent(e Event, removed map[string]bool) bool {
 	switch e.Type {
-	case TypeObservation, TypeCompanionExchange, TypeCompanionBoundary, TypePlanning, TypeGoal,
+	case TypeAsideClose,
+		TypeObservation,
+		TypeCompanionExchange,
+		TypeCompanionBoundary,
+		TypePlanning,
+		TypeGoal,
 		TypeVoice,
 		TypeDelegation,
 		TypeWorkspaceBase,

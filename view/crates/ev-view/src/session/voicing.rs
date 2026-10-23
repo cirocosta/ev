@@ -177,6 +177,9 @@ impl SessionView {
     /// Starts the voice here, or ends it when it is here. When another
     /// client has control, a second press takes control and starts it.
     pub fn toggle_voice(&mut self, cx: &mut Context<Self>) {
+        if self.is_recorded_aside() {
+            return;
+        }
         if self.dictation.is_some() {
             return;
         }

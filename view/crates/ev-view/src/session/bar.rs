@@ -17,14 +17,27 @@ impl SessionView {
     pub(super) fn bar(&self, title: String, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let running = self.transcript.state.can_stop();
         let inspector_open = crate::layout::Panes::of(cx).inspector_open;
-        let room = width
-            - crate::layout::Panes::sidebar_width(cx)
-            - crate::layout::Panes::inspector_width(cx)
-            - crate::layout::Panes::chrome_inset(cx);
+        let room = if self.presentation.external {
+            width
+        } else {
+            width
+                - crate::layout::Panes::sidebar_width(cx)
+                - crate::layout::Panes::inspector_width(cx)
+                - crate::layout::Panes::chrome_inset(cx)
+        };
         let crumbs = self.crumbs(title, room, &cx.entity(), inspector_open);
         let all_folded = self.folds.open.is_empty() && self.transcript.turns().next().is_some();
         cards::window_bar("session-bar", cx)
             .child(crumbs.debug_selector(|| "bar-crumbs".into()))
+            .when(self.is_recorded_aside(), |bar| {
+                bar.child(div().ml_2().text_xs().text_color(theme::muted()).child(
+                    if self.transcript.state.aside_closing {
+                        "Tool-free aside (closing)"
+                    } else {
+                        "Tool-free aside"
+                    },
+                ))
+            })
             .children(self.transcript.state.session.fork.is_some().then(|| {
                 div().ml_1().flex_none().child(
                     bar_button("fork-source", false, Icon::GitFork, FORKED)

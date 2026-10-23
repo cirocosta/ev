@@ -17,7 +17,8 @@ func (l *Label) companionTargets() ([]Target, error) {
 	}
 	var targets []Target
 	for _, info := range infos {
-		if info.Parent != nil || info.General || info.Archive != nil || info.Status == "closed" {
+		if info.Aside != nil || info.Parent != nil || info.General || info.Archive != nil ||
+			info.Status == "closed" {
 			continue
 		}
 		marker, err := l.Sessions.ObservationMarker(info.ID)

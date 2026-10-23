@@ -57,6 +57,14 @@ fn draft_shortcut_defaults_rebind_unbind_and_noncomposer_scope(cx: &mut TestAppC
 }
 
 #[test]
+fn workbench_defaults_leave_the_macos_dock_shortcut_alone() {
+    assert!(
+        CATALOG.iter().all(|entry| entry.default != "cmd-alt-d"),
+        "macOS consumes cmd-alt-d to toggle the Dock before the viewer receives it"
+    );
+}
+
+#[test]
 fn sidebar_shortcuts_have_configurable_application_defaults() {
     for (id, key) in [("app.inspector", "cmd-r"), ("app.sidebar", "cmd-b")] {
         let entry = CATALOG.iter().find(|entry| entry.id == id).unwrap();

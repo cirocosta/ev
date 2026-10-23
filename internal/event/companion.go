@@ -101,7 +101,7 @@ func checkCompanion(s *Session) error {
 func (s *State) applyObservation(e Event) error {
 	o := e.Observation
 	if o == nil || o.Companion != CompanionID(s.Session.ID) || s.Session.Companion != nil ||
-		s.Session.Parent != nil ||
+		s.Session.Aside != nil || s.Session.Parent != nil ||
 		s.Archive != nil {
 		return errors.New("invalid observation owner")
 	}
@@ -133,7 +133,7 @@ func (s *State) applyObservation(e Event) error {
 // It does not mutate state, so inference can be validated before journal writes.
 func (s *State) ValidateObservation(o Observation) error {
 	if o.Companion != CompanionID(s.Session.ID) || s.Session.Companion != nil ||
-		s.Session.Parent != nil ||
+		s.Session.Aside != nil || s.Session.Parent != nil ||
 		s.Session.General ||
 		s.Archive != nil ||
 		s.Closed {

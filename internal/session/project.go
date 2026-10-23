@@ -473,6 +473,9 @@ func (s *Session) recoverRuntimeState() error {
 	if s.state.Paused == "" {
 		err = errors.Join(err, s.discardLocked("the server restarted before it ran"))
 	}
+	if s.state.Session.Aside != nil {
+		return errors.Join(err, s.finishAsideLocked())
+	}
 	err = errors.Join(err, s.recoverDelegationsLocked())
 	// nobody may be watching: a goal waits for its reader to resume it.
 	s.pauseGoalLocked("The server restarted")
@@ -624,6 +627,19 @@ func notifyProject(listeners []chan<- string, message string) {
 		default:
 		}
 	}
+}
+
+// executableworkspace rejects context-only sessions before any filesystem work.
+func (s *Session) executableWorkspace() error {
+	s.mu.Lock()
+	aside := s.state.Session.Aside != nil
+	s.mu.Unlock()
+	if aside {
+		return errors.New(
+			"asides have no executable workspace; open the source or a normal session",
+		)
+	}
+	return s.verifyWorkspace()
 }
 
 func (r ProjectRequest) initialSettings() (event.Settings, error) {

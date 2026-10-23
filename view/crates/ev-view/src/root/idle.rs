@@ -1379,7 +1379,7 @@ fn conversation_tabs_cache_only_until_presentation_changes(cx: &mut TestAppConte
                         .unwrap()[0]
                         .status = ev_client::SESSION_RUNNING.into();
                 }
-                _ => root.tabs.swap(0, 1),
+                _ => root.workbench.reorder(true),
             }
             cx.notify();
         });

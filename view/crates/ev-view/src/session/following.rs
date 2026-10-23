@@ -228,6 +228,7 @@ impl SessionView {
             return;
         }
         self.refresh_after_events(reset, from, only_activity, cx);
+        self.apply_restored_anchor(cx);
     }
 
     /// Refreshes derived rows and panes after a batch, beyond the text
@@ -390,8 +391,39 @@ impl SessionView {
 
     /// Follows the children the transcript shows, folded while they run
     /// or open, and every child while Changes shows.
+    pub(crate) fn direct_child_keys(&self) -> Vec<(String, String)> {
+        wanted_children(&self.transcript, &self.folds, true, true, true)
+            .into_iter()
+            .map(|(_, link)| {
+                (
+                    if link.machine.is_empty() {
+                        self.machine.clone()
+                    } else {
+                        link.machine
+                    },
+                    link.session,
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn set_full_surfaces(
+        &mut self,
+        mounted: &std::rc::Rc<std::collections::HashSet<(String, String)>>,
+        cx: &mut Context<Self>,
+    ) {
+        if &self.full_surfaces == mounted {
+            return;
+        }
+        self.full_surfaces = std::rc::Rc::clone(mounted);
+        if self.sync_children(cx) {
+            self.relayout(false);
+            cx.notify();
+        }
+    }
+
     pub(super) fn sync_children(&mut self, cx: &mut Context<Self>) -> bool {
-        let wanted = wanted_children(
+        let mut wanted = wanted_children(
             &self.transcript,
             &self.folds,
             self.replayed,
@@ -400,6 +432,20 @@ impl SessionView {
             // with many subagents would otherwise replay them all on open.
             self.changing.open,
         );
+        if !self.changing.open && !self.strip.open {
+            wanted.retain(|(_, link)| {
+                let machine = if link.machine.is_empty() {
+                    &self.machine
+                } else {
+                    &link.machine
+                };
+                !self
+                    .full_surfaces
+                    .contains(&(machine.clone(), link.session.clone()))
+            });
+            // inline cards are previews; full surfaces and Changes own deeper inspection.
+            wanted.truncate(4);
+        }
         let followed = self.children.len();
         self.children
             .retain(|call, _| wanted.iter().any(|(c, _)| c == call));

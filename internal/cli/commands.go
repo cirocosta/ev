@@ -11,7 +11,6 @@ import (
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/session"
-	"github.com/cirocosta/ev/internal/term"
 )
 
 const commandHelp = `Keys: Enter sends (and steers a running turn), Tab queues for a later
@@ -28,7 +27,7 @@ Commands:
                   model or MODEL
   /model NAME     switch the model from the next turn on
   /effort LEVEL   switch the reasoning effort from the next turn on
-  /btw QUESTION   ask from recorded context without steering the main task
+  /btw QUESTION   open a recorded multi-turn, tool-free aside
   /plan [on|off]  focus on an editable workspace plan; off returns to normal
   /goal OBJECTIVE keep working toward it across turns until Jev
                   verifies it; /goal pause, resume, or clear
@@ -77,15 +76,24 @@ func (s *attachment) sideQuestion(question string) {
 		s.ui.print("ev: usage: /btw QUESTION\n")
 		return
 	}
-	var answer session.SideAnswer
-	s.ui.print("ev: answering side question from recorded context...\n")
+	if s.lastMessage == 0 {
+		s.ui.print("ev: wait for a recorded message before creating an aside\n")
+		return
+	}
+	var info session.Info
+	request := server.AsideRequest{
+		ID:    event.NewID(),
+		Seq:   s.lastMessage,
+		Input: event.Input{ID: event.NewID(), Mode: event.Queue, Text: question},
+	}
+	s.ui.print("ev: creating recorded aside from context...\n")
 	s.async(func() (err error) {
-		answer, err = s.ui.target.client.SideQuestion(s.ctx, s.id, question)
+		info, err = s.ui.target.client.Aside(s.ctx, s.id, request)
 		return err
 	}, func(err error) {
 		s.report(err)
 		if err == nil {
-			s.ui.print("\n[btw] %s\n", term.Sanitize(answer.Text))
+			s.next, s.done = info.ID, true
 		}
 	})
 }
