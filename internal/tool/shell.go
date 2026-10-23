@@ -88,8 +88,11 @@ func runShell(
 	dir string,
 	a shellArgs,
 ) (string, *event.Facts, error) {
+	if a.YieldMS != nil && *a.YieldMS < 0 {
+		return "", nil, errors.New("yield_ms must be at least 0; use 0 to return immediately")
+	}
 	yield := defaultYield
-	if a.YieldMS != nil && *a.YieldMS >= 0 {
+	if a.YieldMS != nil {
 		yield = min(time.Duration(*a.YieldMS)*time.Millisecond, maxYield)
 	}
 	var (
