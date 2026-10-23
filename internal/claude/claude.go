@@ -22,10 +22,6 @@ const (
 	DefaultModel = "default"
 )
 
-// Models are the models a client may pick: Claude Code's default, then
-// the aliases of the latest models.
-var Models = []string{DefaultModel, "opus", "sonnet", "fable"}
-
 // Runtime runs turns with Claude Code.
 type Runtime struct {
 	// Executable is the claude CLI; empty finds claude on PATH.

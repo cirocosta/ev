@@ -1,47 +1,37 @@
 package cli
 
 import (
-	"github.com/cirocosta/ev/internal/claude"
-	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/catalog"
 	"github.com/cirocosta/ev/internal/providerconfig"
 )
 
 // codexName also names historical sessions whose provider is empty.
 const codexName = "codex"
 
+// builtinConnections seeds a fresh configuration with ev's providers.
 func (a *app) builtinConnections(routine string) []providerconfig.Connection {
-	out := []providerconfig.Connection{
-		{
-			ID:      codexName,
-			Name:    serviceLabel(codexName),
-			Adapter: "codex",
-			Models:  unique(append([]string{defaultModel}, append(a.paths.models(), routine)...)),
-		},
-		{
-			ID:      claude.Name,
-			Name:    serviceLabel(claude.Name),
-			Adapter: "claude",
-			Models:  claude.Models,
-		},
-	}
-	for _, api := range []chatAPI{routerAPI(), a.openRouterAPI()} {
-		adapter := "router"
-		if api.name == llm.OpenRouterName {
-			adapter = "openrouter"
+	var out []providerconfig.Connection
+	for _, p := range catalog.All() {
+		c := providerconfig.Connection{ID: p.ID, Name: p.Label, Adapter: p.Adapter}
+		switch p.Adapter {
+		case "codex":
+			// the menu is the default, the user's models, and the
+			// routine's model; the catalog only describes windows.
+			c.Models = unique(append([]string{p.Default}, append(a.paths.models(), routine)...))
+		case "claude":
+			ids := make([]string, 0, len(p.Models))
+			for _, m := range p.Models {
+				ids = append(ids, m.ID)
+			}
+			c.Models = ids
+		default:
+			ids := []string{p.Default}
+			for _, m := range p.Catalog(a.paths.ConfigDir) {
+				ids = append(ids, m.ID)
+			}
+			c.Models = unique(ids)
 		}
-		ids := []string{api.model}
-		for _, model := range api.models(a.paths.ConfigDir) {
-			ids = append(ids, model.ID)
-		}
-		out = append(
-			out,
-			providerconfig.Connection{
-				ID:      api.name,
-				Name:    serviceLabel(api.name),
-				Adapter: adapter,
-				Models:  unique(ids),
-			},
-		)
+		out = append(out, c)
 	}
 	return out
 }

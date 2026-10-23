@@ -14,14 +14,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cirocosta/ev/internal/catalog"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/fsutil"
 )
 
 const (
-	defaultModel  = "gpt-6.1-sol"
 	defaultEffort = "low"
-	defaultWindow = 128000
 )
 
 // paths locates the files ev uses. ev owns State. It reads ConfigDir
@@ -157,17 +156,14 @@ func readJSON(path string, v any) {
 	}
 }
 
-// models lists the models of ~/.ev/models.json.
+// models lists the codex model ids the user keeps in models.json.
 func (p paths) models() []string {
-	var file []struct {
-		ID string `json:"id"`
+	codex, _ := catalog.ByID(codexName)
+	var ids []string
+	for _, m := range codex.Overrides(p.ConfigDir) {
+		ids = append(ids, m.ID)
 	}
-	readJSON(filepath.Join(p.ConfigDir, "models.json"), &file)
-	var models []string
-	for _, m := range file {
-		models = append(models, m.ID)
-	}
-	return models
+	return ids
 }
 
 func unique(models []string) []string {
@@ -180,49 +176,11 @@ func unique(models []string) []string {
 	return out
 }
 
-// codexWindows are the context windows the Codex model catalog serves
-// (models_cache.json of Codex 0.163.0, fetched 2026-10-21). Codex lets a
-// request's input use 95% of the window; compaction at 90% stays below
-// that, leaving the rest for the answer and the size estimate's error.
-var codexWindows = map[string]int{
-	"gpt-6.1-sol": 500000,
-	"gpt-6-luna":  272000,
-}
-
-// contextBudget returns the raw window and compaction threshold. A zero
-// threshold keeps the native loop's existing 80%-of-usable policy.
+// contextBudget returns the raw window and compaction threshold of a
+// codex model.
 func (p paths) contextBudget(model string) (int, int) {
-	window, known := codexWindows[model]
-	if !known {
-		window = defaultWindow
-	}
-	var models []struct {
-		ID                string `json:"id"`
-		ContextTokens     int    `json:"context_tokens"`
-		AutoCompactTokens int    `json:"auto_compact_tokens"`
-	}
-	readJSON(filepath.Join(p.ConfigDir, "models.json"), &models)
-	var override int
-	for _, m := range models {
-		if m.ID != model {
-			continue
-		}
-		if m.ContextTokens > 0 {
-			window = m.ContextTokens
-		}
-		override = m.AutoCompactTokens
-		break
-	}
-	ceiling := (window - min(8192, window/4)) * 80 / 100
-	threshold := 0
-	if known {
-		ceiling = window * 90 / 100
-		threshold = ceiling
-	}
-	if override > 0 {
-		threshold = min(override, ceiling)
-	}
-	return window, threshold
+	codex, _ := catalog.ByID(codexName)
+	return codex.Budget(p.ConfigDir, model)
 }
 
 // serverToken returns the token of remote clients, creating it once.

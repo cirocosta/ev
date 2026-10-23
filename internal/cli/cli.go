@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"sync"
 
+	"github.com/cirocosta/ev/internal/catalog"
 	"github.com/cirocosta/ev/internal/event"
 )
 
@@ -81,9 +82,19 @@ type app struct {
 	build string
 	// clientID identifies this process to servers, which give control
 	// of a session to one client at a time.
-	clientID         string
-	openRouterOnce   sync.Once
-	openRouterModels func(base, id string) (chatModel, bool)
+	clientID string
+	listOnce sync.Once
+	// lists describes models through a provider's live list, fetched
+	// once per base for the app's lifetime.
+	lists func(base, id string) (catalog.Model, bool)
+}
+
+// getenv reads the environment, tolerating a missing lookup in tests.
+func (a *app) getenv(name string) string {
+	if a.io.Getenv == nil {
+		return ""
+	}
+	return a.io.Getenv(name)
 }
 
 // options are the flags shared by session commands.

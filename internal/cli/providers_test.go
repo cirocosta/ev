@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/cirocosta/ev/internal/agent"
+	"github.com/cirocosta/ev/internal/catalog"
 	"github.com/cirocosta/ev/internal/claude"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/providerconfig"
@@ -23,6 +24,12 @@ func testProviders(t *testing.T, files map[string]string) (*app, *providerconfig
 	a := &app{paths: paths{ConfigDir: dir}, io: IO{Getenv: func(string) string { return "" }}}
 	return a, a.serviceStore()
 }
+
+// defaultModel is the codex model a new selection starts from.
+var defaultModel = func() string {
+	p, _ := catalog.ByID("codex")
+	return p.Default
+}()
 
 func TestRuntimeSelection(t *testing.T) {
 	a, store := testProviders(
