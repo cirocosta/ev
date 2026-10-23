@@ -67,7 +67,7 @@ use gpui::{
 
 actions!(ev_view, [Quit]);
 
-const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump FILE | dump --live SESSION | sound-test]";
+const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test]";
 
 fn main() {
     perf::started();
@@ -89,8 +89,7 @@ fn main() {
         ["settings"] => open_window(None, true),
         ["sessions"] => exit_on_error(cli::sessions()),
         ["sound-test"] => exit_on_error(sound::demo()),
-        ["dump", "--live", session] => exit_on_error(cli::dump(session, true)),
-        ["dump", path] => exit_on_error(cli::dump(path, false)),
+        ["dump", rest @ ..] => dump_command(rest),
         #[cfg(feature = "perf")]
         ["perf", rest @ ..] => {
             let rest: Vec<String> = rest.iter().map(|s| (*s).to_string()).collect();
@@ -103,6 +102,17 @@ fn main() {
         }
         _ => {
             eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn dump_command(args: &[&str]) {
+    match cli::parse_dump(args) {
+        Ok(Some(args)) => exit_on_error(cli::dump(args.target, args.live, args.full)),
+        Ok(None) => println!("{}", cli::DUMP_USAGE),
+        Err(error) => {
+            eprintln!("ev-view: {error}\n{}", cli::DUMP_USAGE);
             std::process::exit(2);
         }
     }
