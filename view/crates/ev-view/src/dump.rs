@@ -5,6 +5,15 @@ use std::fmt::Write as _;
 use ev_protocol::{Entry, Item, Note, Transcript, Turn};
 
 pub fn render(t: &Transcript) -> String {
+    render_mode(t, false)
+}
+
+/// Visible transcript text only: never model replay or recalled memory contents.
+pub fn render_full(t: &Transcript) -> String {
+    render_mode(t, true)
+}
+
+fn render_mode(t: &Transcript, full: bool) -> String {
     let mut out = String::new();
     let s = &t.state;
     let _ = writeln!(out, "{}  {}", s.session.id, s.title);
@@ -25,11 +34,11 @@ pub fn render(t: &Transcript) -> String {
         match entry {
             Entry::Turn(turn) => {
                 number += 1;
-                render_turn(&mut out, number, turn);
+                render_turn(&mut out, number, turn, full);
             }
             Entry::Setup(setup) => render_setup(&mut out, setup),
             Entry::Note(note) => {
-                let _ = writeln!(out, "{}\n", note_line(note));
+                let _ = writeln!(out, "{}\n", visible_note(note, full));
             }
         }
     }
@@ -57,7 +66,7 @@ fn render_setup(out: &mut String, setup: &ev_protocol::Setup) {
     }
 }
 
-fn render_turn(out: &mut String, number: usize, turn: &Turn) {
+fn render_turn(out: &mut String, number: usize, turn: &Turn, full: bool) {
     let status = turn
         .end
         .as_ref()
@@ -71,26 +80,19 @@ fn render_turn(out: &mut String, number: usize, turn: &Turn) {
     );
     for item in &turn.items {
         match item {
-            Item::User { text, .. } => {
-                let _ = writeln!(out, "you: {}", one_line(text));
+            Item::User {
+                text, attachments, ..
+            } => {
+                let _ = writeln!(out, "you: {}", visible_text(text, full));
+                render_attachments(out, attachments.len(), full);
             }
             Item::Assistant {
                 text, interrupted, ..
             } => {
                 let mark = if *interrupted { " (interrupted)" } else { "" };
-                let _ = writeln!(out, "ev{mark}: {}", one_line(text));
+                let _ = writeln!(out, "ev{mark}: {}", visible_text(text, full));
             }
-            Item::Tool(tool) => {
-                let result = tool.result.as_ref().map_or("no result".to_string(), |r| {
-                    let mark = if r.failed { "failed: " } else { "" };
-                    format!("{mark}{}", one_line(&r.text))
-                });
-                let _ = writeln!(out, "  {} {}", tool.call.name, tool.call.arguments);
-                let _ = writeln!(out, "    = {result}");
-                if let Some(child) = &tool.child {
-                    let _ = writeln!(out, "    child {} on {}", child.session, child.machine);
-                }
-            }
+            Item::Tool(tool) => render_tool(out, tool, full),
             Item::Memory { recall, .. } => {
                 let _ = writeln!(out, "  recalled {} facts", recall.facts.len());
             }
@@ -106,20 +108,9 @@ fn render_turn(out: &mut String, number: usize, turn: &Turn) {
             }
             Item::Question {
                 question, answer, ..
-            } => {
-                for (i, query) in question.questions.iter().enumerate() {
-                    let reply = match answer {
-                        Some(a) => a
-                            .answers
-                            .get(i)
-                            .map_or_else(|| a.reason.clone(), |r| query.describe(r)),
-                        None => "waiting".to_string(),
-                    };
-                    let _ = writeln!(out, "  asked {}: {reply}", one_line(&query.question));
-                }
-            }
+            } => render_questions(out, question, answer.as_ref(), full),
             Item::Note(note) => {
-                let _ = writeln!(out, "  {}", note_line(note));
+                let _ = writeln!(out, "  {}", visible_note(note, full));
             }
         }
     }
@@ -129,6 +120,126 @@ fn render_turn(out: &mut String, number: usize, turn: &Turn) {
         let _ = writeln!(out, "  error: {}", end.error);
     }
     out.push('\n');
+}
+
+fn render_tool(out: &mut String, tool: &ev_protocol::ToolCallItem, full: bool) {
+    let result = tool.result.as_ref().map_or("no result".to_string(), |r| {
+        let mark = if r.failed { "failed: " } else { "" };
+        format!(
+            "{mark}{}{}",
+            tool_flags(r, full),
+            visible_text(&r.text, full)
+        )
+    });
+    let _ = writeln!(out, "  {} {}", tool.call.name, tool.call.arguments);
+    let _ = writeln!(out, "    = {result}");
+    if let Some(result) = &tool.result {
+        render_attachments(
+            out,
+            result.attachments.as_ref().map_or(0, |a| a.len()),
+            full,
+        );
+    }
+    if let Some(child) = &tool.child {
+        let _ = writeln!(out, "    child {} on {}", child.session, child.machine);
+    }
+}
+
+fn render_questions(
+    out: &mut String,
+    question: &ev_protocol::Question,
+    answer: Option<&ev_protocol::Answer>,
+    full: bool,
+) {
+    for (i, query) in question.questions.iter().enumerate() {
+        let reply = match answer {
+            Some(a) => a
+                .answers
+                .get(i)
+                .map_or_else(|| a.reason.clone(), |r| describe_reply(query, r, full)),
+            None => "waiting".to_string(),
+        };
+        let _ = writeln!(
+            out,
+            "  asked {}: {reply}",
+            visible_text(&query.question, full)
+        );
+        if full {
+            render_question_details(out, query);
+        }
+    }
+}
+
+fn render_question_details(out: &mut String, query: &ev_protocol::Query) {
+    if !query.hint.is_empty() {
+        let _ = writeln!(out, "    hint: {}", query.hint);
+    }
+    for option in &query.options {
+        let _ = writeln!(out, "    option: {}", option.title);
+        if !option.description.is_empty() {
+            let _ = writeln!(out, "      {}", option.description);
+        }
+    }
+}
+
+fn visible_text(text: &str, full: bool) -> String {
+    if full {
+        text.to_string()
+    } else {
+        one_line(text)
+    }
+}
+
+fn tool_flags(result: &ev_protocol::ToolResult, full: bool) -> String {
+    if !full {
+        return String::new();
+    }
+    let mut marks = String::new();
+    if result.interrupted {
+        marks.push_str("(interrupted) ");
+    }
+    if result.skipped {
+        marks.push_str("(skipped) ");
+    }
+    marks
+}
+
+fn render_attachments(out: &mut String, count: usize, full: bool) {
+    if full && count > 0 {
+        let _ = writeln!(out, "  [{count} attachments omitted]");
+    }
+}
+
+fn describe_reply(query: &ev_protocol::Query, reply: &ev_protocol::Reply, full: bool) -> String {
+    if !full {
+        return query.describe(reply);
+    }
+    let mut parts: Vec<&str> = reply
+        .options
+        .iter()
+        .filter_map(|&i| query.options.get(i).map(|o| o.title.as_str()))
+        .collect();
+    if !reply.text.is_empty() {
+        parts.push(&reply.text);
+    }
+    parts.join(", ")
+}
+
+fn visible_note(note: &Note, full: bool) -> String {
+    if !full {
+        return note_line(note);
+    }
+    match note {
+        Note::Discard { text, reason, .. } => format!("discarded: {text}\nreason: {reason}"),
+        Note::Voice { voice, .. } if voice.action == ev_protocol::VOICE_UTTERANCE => {
+            format!("voice {}: {}", voice.role, voice.text)
+        }
+        Note::DiagramRepair(repair) => format!(
+            "diagram repair {} · attempt {} · {} block {}: {}",
+            repair.status, repair.attempt, repair.language, repair.block, repair.diagnostic
+        ),
+        _ => note_line(note),
+    }
 }
 
 fn note_line(note: &Note) -> String {
@@ -220,5 +331,142 @@ mod skill_catalog_tests {
         let mut out = String::new();
         render_skills(&mut out, "/work", &[]);
         assert_eq!(out, "");
+    }
+}
+
+#[cfg(test)]
+mod full_dump_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn transcript() -> (Transcript, String) {
+        let text = format!("first  line\n\n{}\nlast\tline", "界🙂".repeat(180));
+        let messages = [
+            json!({"type":"session", "session":{"id":"s", "cwd":"", "instructions":"PRIVATE_INSTRUCTIONS_SECRET"}}),
+            json!({"type":"turn.start", "turn_start":{"id":"t"}}),
+            json!({"type":"message", "message":{"role":"user", "text":text}}),
+            json!({"type":"message", "message":{"role":"assistant", "text":text, "interrupted":true,
+                "reasoning":"PRIVATE_REPLAY_SENTINEL", "tool_calls":[
+                    {"id":"a","name":"shell","arguments":{"command":"echo hi"}},
+                    {"id":"b","name":"pending","arguments":{}}]}}),
+            json!({"type":"message", "message":{"role":"tool", "tool_call_id":"a", "text":text,
+                "failed":true,"interrupted":true,"skipped":true}}),
+            json!({"type":"turn.end", "turn_end":{"id":"t","status":"interrupted"}}),
+        ];
+        let mut t = Transcript::default();
+        for (i, mut value) in messages.into_iter().enumerate() {
+            value["seq"] = json!(i + 1);
+            value["time"] = json!("2026-06-01T12:00:00Z");
+            t.push_owned(Box::new(serde_json::from_value(value).unwrap()));
+        }
+        if let Entry::Turn(turn) = &mut t.entries[0] {
+            turn.items.push(Item::Memory {
+                time: turn.start,
+                recall: ev_protocol::Recall {
+                    facts: vec![ev_protocol::Fact {
+                        text: "RECALLED_SECRET_SENTINEL".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            });
+            turn.items.push(Item::Note(Note::Compact {
+                time: turn.start,
+                summary: "PRIVATE_SUMMARY_SENTINEL".into(),
+                call: None,
+                tokens: (0, 0),
+            }));
+        }
+        (t, text)
+    }
+
+    #[test]
+    fn full_dump_preserves_visible_text_and_tool_state_without_private_context() {
+        let (t, text) = transcript();
+        let out = render_full(&t);
+        assert_eq!(out.matches(&text).count(), 3, "{out}");
+        for marker in [
+            "ev (interrupted):",
+            "failed:",
+            "interrupted",
+            "skipped",
+            "no result",
+            "recalled 1 facts",
+        ] {
+            assert!(out.contains(marker), "missing {marker}: {out}");
+        }
+        assert!(out.find("you:").unwrap() < out.find("ev (interrupted):").unwrap());
+        assert!(out.find("shell ").unwrap() < out.find("pending ").unwrap());
+        for secret in [
+            "PRIVATE_REPLAY_SENTINEL",
+            "RECALLED_SECRET_SENTINEL",
+            "PRIVATE_SUMMARY_SENTINEL",
+        ] {
+            assert!(!out.contains(secret));
+        }
+    }
+
+    #[test]
+    fn full_dump_keeps_questions_answers_and_visible_notes() {
+        let (mut t, _) = transcript();
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            panic!("turn");
+        };
+        turn.items.push(Item::Question {
+            time: turn.start,
+            question: ev_protocol::Question {
+                questions: vec![ev_protocol::Query {
+                    question: "choose\n  carefully".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            answer: Some(ev_protocol::Answer {
+                answers: vec![ev_protocol::Reply {
+                    text: "  yes\n\n界  ".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        });
+        turn.items.push(Item::Note(Note::Discard {
+            time: turn.start,
+            text: "discard\n  this".into(),
+            reason: "new input".into(),
+            input: String::new(),
+        }));
+        let out = render_full(&t);
+        assert!(out.contains("asked choose\n  carefully:   yes\n\n界  "));
+        assert!(out.contains("discarded: discard\n  this\nreason: new input"));
+    }
+
+    #[test]
+    fn compact_dump_is_byte_for_byte_compatible() {
+        let (t, _) = transcript();
+        let Entry::Turn(turn) = &t.entries[0] else {
+            panic!("turn");
+        };
+        let short = one_line(&format!(
+            "first  line\n\n{}\nlast\tline",
+            "界🙂".repeat(180)
+        ));
+        let expected = format!(
+            "s  \n ·   · 0 in / 0 out\n\n-- turn 1 · {} · interrupted · 0s\nyou: {short}\nev (interrupted): {short}\n  shell {{\"command\":\"echo hi\"}}\n    = failed: {short}\n  pending {{}}\n    = no result\n  recalled 1 facts\n  earlier messages compacted\n\n",
+            crate::theme::local(turn.start, "%H:%M:%S")
+        );
+        assert_eq!(render(&t), expected);
+    }
+
+    #[test]
+    fn compact_dump_keeps_existing_whitespace_and_limit() {
+        assert_eq!(one_line(" a\n b\t界 "), "a b 界");
+        assert_eq!(
+            one_line(&"🙂".repeat(161)),
+            format!("{}...", "🙂".repeat(160))
+        );
+        let (t, _) = transcript();
+        let out = render(&t);
+        assert!(out.contains("    = failed: first line "));
+        assert!(!out.contains("skipped"));
     }
 }
