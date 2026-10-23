@@ -258,7 +258,7 @@ impl Root {
             .persistence
             .last
             .as_ref()
-            .is_some_and(|last| last == &(state.clone(), drafts.clone()))
+            .is_some_and(|(last_state, last_drafts)| last_state == &state && last_drafts == &drafts)
         {
             return;
         }
@@ -625,6 +625,55 @@ mod tests {
     use super::*;
     use crate::{attention::Seen, root::fixture};
     use gpui::{AppContext as _, TestAppContext};
+
+    #[cfg(feature = "perf")]
+    #[test]
+    #[ignore = "manual headless performance comparison"]
+    fn bench_workbench_unchanged() {
+        use crate::bench::{Timer, headless};
+
+        for (count, bytes) in [(1, 1024), (12, 65536), (12, 1048576)] {
+            let mut cx = TestAppContext::single();
+            let directory = std::env::temp_dir().join(format!(
+                "ev-bench-workbench-{}-{count}-{bytes}",
+                std::process::id()
+            ));
+            let store = Arc::new(Store::<Snapshot>::open(directory.clone()).unwrap());
+            let root = cx.new(|cx| {
+                let (_, rx) = async_channel::bounded(1);
+                let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+                root.persistence.store = Some(store.clone());
+                for i in 0..count {
+                    root.persistence.pending.insert(
+                        ("mac".into(), format!("{i:032x}")),
+                        (LocalState::default(), "x".repeat(bytes)),
+                    );
+                }
+                root.save_workbench(cx);
+                root
+            });
+            store.flush().unwrap();
+            root.update(&mut cx, Root::save_workbench);
+            cx.run_until_parked();
+            headless::measure(
+                &format!("workbench.unchanged/{count}x{bytes}"),
+                count * bytes,
+                || {
+                    let timer = Timer::start();
+                    for _ in 0..32 {
+                        root.update(&mut cx, Root::save_workbench);
+                    }
+                    (timer.stop(), 32)
+                },
+            );
+            root.read_with(&cx, |root, _| assert_eq!(root.persistence.generation, 1));
+            drop(root);
+            drop(cx);
+            drop(store);
+            std::fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
     #[test]
     fn successful_writes_refresh_current_recovery_visibility() {
         let mut cx = TestAppContext::single();
