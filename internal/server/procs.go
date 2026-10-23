@@ -69,8 +69,16 @@ func parseProcStat(b []byte, tick time.Duration, page uint64) (proc, error) {
 		return proc{}, errors.New("no command name in stat")
 	}
 	// fields from 3, the state, on: pgrp is 5, utime 14, stime 15, rss 24.
-	fields := strings.Fields(s[end+1:])
-	if len(fields) < 22 {
+	var fields [22]string
+	n := 0
+	for field := range strings.FieldsSeq(s[end+1:]) {
+		fields[n] = field
+		n++
+		if n == len(fields) {
+			break
+		}
+	}
+	if n < len(fields) {
 		return proc{}, errors.New("short stat")
 	}
 	pgid, errG := strconv.Atoi(fields[2])
