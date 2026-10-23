@@ -39,6 +39,11 @@ pub struct OpenSession {
 #[derive(Debug, Clone)]
 pub struct NewSession(pub OpenSession);
 
+#[derive(Debug, Clone)]
+pub(crate) struct CompanionCreated(pub OpenSession);
+pub(crate) struct CloseAside;
+pub(crate) struct PersistMutation(pub std::sync::mpsc::Sender<Result<(), String>>);
+
 /// Reports a settled fork, including failures from a hidden source.
 pub(crate) struct ForkSettled(pub Option<String>);
 
@@ -65,7 +70,7 @@ enum Connection {
 
 /// Where an item is: in this session, or in the child session of one of
 /// its subagent calls.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Key {
     /// The subagent call, by entry and item, whose child holds the item.
     pub call: Option<(usize, usize)>,
@@ -111,6 +116,9 @@ pub struct SessionView {
     panes: pane::Panes,
     /// the window owns navigation; this view only places its strip.
     tab_strip: Option<AnyView>,
+    presentation: pane::Presentation,
+    surface_width: Rc<Cell<Option<Pixels>>>,
+    restore_anchor: Option<local::LocalState>,
     /// Whether the last row is in view, so that new rows keep it there.
     at_tail: Rc<Cell<bool>>,
     /// The move answer columns ask of the list, to keep the reader's
@@ -151,6 +159,7 @@ pub struct SessionView {
     clients: Clients,
     /// The children of subagent calls the transcript follows, by call.
     children: HashMap<(usize, usize), Child>,
+    full_surfaces: Rc<HashSet<(String, String)>>,
     editor: Entity<Editor>,
     draft: Option<crate::draft_editor::Surface>,
     dictation: Option<dictating::Active>,
@@ -183,6 +192,7 @@ pub struct SessionView {
     naming: Option<naming::Naming>,
     /// The side question asked with /btw and its answer, if any.
     aside: Option<aside::Aside>,
+    aside_attempts: Vec<aside::Attempt>,
     /// Whether the box takes the focus back at the next frame, as after a
     /// rename.
     refocus: naming::Refocus,
@@ -252,6 +262,9 @@ pub struct JevContinue {
 
 impl EventEmitter<OpenSession> for SessionView {}
 impl EventEmitter<NewSession> for SessionView {}
+impl EventEmitter<CompanionCreated> for SessionView {}
+impl EventEmitter<CloseAside> for SessionView {}
+impl EventEmitter<PersistMutation> for SessionView {}
 impl EventEmitter<ForkSettled> for SessionView {}
 impl EventEmitter<RequestNew> for SessionView {}
 impl EventEmitter<Named> for SessionView {}
@@ -336,6 +349,12 @@ impl SessionView {
             list,
             panes,
             tab_strip: None,
+            presentation: pane::Presentation {
+                external: false,
+                focused: true,
+            },
+            surface_width: Rc::default(),
+            restore_anchor: None,
             at_tail,
             shift: Rc::default(),
             svg_revision: Cell::new(0),
@@ -359,6 +378,7 @@ impl SessionView {
             client,
             clients,
             children: HashMap::new(),
+            full_surfaces: Rc::new(HashSet::new()),
             editor,
             draft: None,
             dictation: None,
@@ -379,6 +399,7 @@ impl SessionView {
             naming: None,
             refocus: naming::Refocus::Kept,
             aside: None,
+            aside_attempts: Vec::new(),
             pending_naming: None,
             named: ev_protocol::Meta::default(),
             titles: Rc::default(),
@@ -484,13 +505,18 @@ impl SessionView {
         let view: Entity<Self> = cx.entity();
         let file_open = self.files.visible;
         let conversation = !file_open && !self.changing.open;
-        if conversation && self.draft.is_none() {
+        if self.presentation.focused && conversation && self.draft.is_none() {
             self.asking.focus_now(window);
         }
-        self.focus_naming(window, cx);
-        let inspector = self
-            .panes
-            .inspector(crate::layout::Panes::inspector_width(cx));
+        if self.presentation.focused {
+            self.focus_naming(window, cx);
+        }
+        let inspector = (!self.presentation.external)
+            .then(|| {
+                self.panes
+                    .inspector(crate::layout::Panes::inspector_width(cx))
+            })
+            .flatten();
         let bar = self.panes.bar();
         let strip = conversation.then(|| self.timeline(&view, window)).flatten();
         let transcript = if let Some(pane) = self.file_pane(window, cx) {
@@ -500,8 +526,8 @@ impl SessionView {
         } else {
             self.panes.transcript()
         };
-        let composer =
-            (conversation && self.draft.is_none()).then(|| self.panes.composer(window, cx));
+        let composer = (conversation && self.draft.is_none())
+            .then(|| self.panes.composer(window, cx, self.surface_width.get()));
         let goal = conversation.then(|| self.goal_line(&view)).flatten();
         let body = div()
             .debug_selector(|| "session-body".into())
@@ -608,8 +634,10 @@ mod forking;
 mod judging;
 pub(crate) mod labelling;
 mod listing;
+mod local;
 mod naming;
 mod pane;
+pub(crate) use local::LocalState;
 #[cfg(feature = "perf")]
 pub mod perf;
 mod quoting;

@@ -1,6 +1,6 @@
 //! Independent continuations at persisted message boundaries.
 
-use super::{Key, NewSession, OpenSession, SessionView};
+use super::{CompanionCreated, Key, OpenSession, SessionView};
 use crate::{
     cards,
     icons::{self, Icon},
@@ -20,6 +20,18 @@ pub(super) struct Forking {
     row: Option<usize>,
 }
 
+impl Forking {
+    pub(super) fn attempts(&self) -> Vec<(u64, String)> {
+        self.targets
+            .iter()
+            .map(|(seq, target)| (*seq, target.clone()))
+            .collect()
+    }
+    pub(super) fn restore_attempts(&mut self, attempts: &[(u64, String)]) {
+        self.targets.extend(attempts.iter().cloned());
+    }
+}
+
 /// How far above its row a message's controls reach.
 const CONTROLS: f32 = 22.;
 
@@ -33,7 +45,7 @@ impl SessionView {
 
     /// Keeps the view, hidden or not, until its fork settles.
     pub(crate) fn has_fork_work(&self) -> bool {
-        self.forking.pending.is_some()
+        self.forking.pending.is_some() || self.aside.as_ref().is_some_and(|aside| aside.pending)
     }
 
     /// The last message a fork can start from, for /fork.
@@ -169,12 +181,23 @@ impl SessionView {
             .clone();
         self.forking.pending = Some(seq);
         self.notice = None;
+        let durable = self.mutation_barrier(cx);
         let (client, source) = (self.client.clone(), self.id.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { fork(&client, &source, &target, seq) })
+                .spawn(async move {
+                    if let Some(durable) = durable {
+                        durable
+                            .recv()
+                            .map_err(|_| {
+                                ForkError::NotSaved("Workbench writer disconnected".into())
+                            })?
+                            .map_err(ForkError::NotSaved)?;
+                    }
+                    fork(&client, &source, &target, seq)
+                })
                 .await;
             let _ = this.update(cx, |view, cx| view.forked(seq, result, cx));
         })
@@ -186,10 +209,15 @@ impl SessionView {
         match result {
             Ok(session) => {
                 self.forking.targets.remove(&seq);
-                cx.emit(NewSession(OpenSession {
+                cx.emit(CompanionCreated(OpenSession {
                     machine: self.machine.clone(),
                     session,
                 }));
+            }
+            Err(ForkError::NotSaved(error)) => {
+                self.notice = Some(format!(
+                    "Could not save fork retry identity: {error}. The original is unchanged; retry after restoration is available."
+                ));
             }
             Err(ForkError::Old) => {
                 self.forking.targets.remove(&seq);
@@ -209,6 +237,7 @@ impl SessionView {
 enum ForkError {
     /// The server predates forks.
     Old,
+    NotSaved(String),
     Failed(ev_client::Error),
 }
 
@@ -383,7 +412,7 @@ mod tests {
         let opened = cx.new(|cx| {
             cx.subscribe(
                 &view,
-                |opened: &mut Vec<OpenSession>, _, event: &NewSession, _| {
+                |opened: &mut Vec<OpenSession>, _, event: &CompanionCreated, _| {
                     opened.push(event.0.clone());
                 },
             )

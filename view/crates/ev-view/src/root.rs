@@ -35,8 +35,11 @@ mod settings;
 mod sidebar;
 
 pub use settings::open as open_settings;
+mod persistence;
 mod starting;
 mod tabs;
+mod workbench;
+mod workbench_ui;
 
 use crate::attention::{self, Halos, Seen, Spots};
 use crate::crumbs::Reveal;
@@ -63,6 +66,21 @@ actions!(
     [
         NextNeedingYou,
         NextTab,
+        MoveBeside,
+        MoveTabLeft,
+        MoveTabRight,
+        MoveTabToNextColumn,
+        MoveTabToPreviousColumn,
+        RecoveryDrafts,
+        CloseColumn,
+        CollapseAuxiliary,
+        SwapCompanion,
+        PromoteSurface,
+        ExpandChildren,
+        WidenPane,
+        NarrowPane,
+        FocusNextPane,
+        FocusPreviousPane,
         PreviousTab,
         NewSession,
         NewDirectorySession,
@@ -106,7 +124,16 @@ pub struct Root {
     session_events: HashMap<Key, Vec<Subscription>>,
     /// Open conversations in the order the reader opened them.
     tabs: Vec<Key>,
+    workbench: workbench::Workbench,
+    workbench_scroll: gpui::ScrollHandle,
+    column_reveal: std::cell::RefCell<Option<Key>>,
+    companion_reveal: std::cell::RefCell<Option<Key>>,
+    companion_scroll: HashMap<Key, gpui::ScrollHandle>,
+    closing_asides: HashSet<Key>,
+    persistence: persistence::Persistence,
     tab_view: Option<Entity<tabs::Strip>>,
+    peer_tab_views: HashMap<u64, Entity<tabs::Strip>>,
+    peer_tab_scroll: HashMap<u64, gpui::ScrollHandle>,
     tab_scroll: gpui::ScrollHandle,
     /// reveal after the mounted strip has established its viewport.
     tab_reveal: Option<Key>,
@@ -223,6 +250,10 @@ pub fn keep_drafts(cx: &mut gpui::App) -> bool {
 }
 
 impl Root {
+    pub(crate) fn focused_session(&self) -> Option<Entity<SessionView>> {
+        self.session.clone()
+    }
+
     /// A window fed listings by `rx`; a listing that is already in
     /// draws in the first frame.
     pub fn new(
@@ -245,6 +276,7 @@ impl Root {
             },
         });
         root.prefs = Preferences::load();
+        root.load_workbench(cx);
         root.follow_voice(cx);
         if let Some(update) = first {
             root.take_listing(update, cx);
@@ -278,6 +310,8 @@ impl Root {
         self.refresh_machine_page(cx);
         self.refresh_directory_places(cx);
         self.open_requested(cx);
+        self.rebind_workbench(cx);
+        self.reconcile_aside_closes(cx);
         cx.notify();
     }
 
@@ -341,9 +375,18 @@ impl Root {
             directory_session: None,
             session_events: HashMap::new(),
             tabs: Vec::new(),
+            workbench: workbench::Workbench::default(),
+            workbench_scroll: gpui::ScrollHandle::new(),
+            column_reveal: std::cell::RefCell::default(),
+            companion_reveal: std::cell::RefCell::default(),
+            companion_scroll: HashMap::new(),
+            closing_asides: HashSet::new(),
+            persistence: persistence::Persistence::default(),
             closed_tabs: Vec::new(),
             palette: palette::State::Closed,
             tab_view: None,
+            peer_tab_views: HashMap::new(),
+            peer_tab_scroll: HashMap::new(),
             tab_scroll: gpui::ScrollHandle::new(),
             tab_reveal: None,
             tab_used: Vec::new(),
@@ -406,11 +449,30 @@ impl Root {
             // a dragged edge moves the sidebar and the bell; the
             // inspector's edge leaves the root alone.
             cx.observe_global::<crate::layout::Panes>({
-                let mut width = crate::layout::Panes::sidebar_width(cx);
-                move |_, cx| {
-                    let now = crate::layout::Panes::sidebar_width(cx);
-                    if (now - width).abs() > 0.1 {
-                        width = now;
+                let mut widths = [
+                    crate::layout::Panes::sidebar_width(cx),
+                    crate::layout::Panes::inspector_width(cx),
+                ];
+                move |root, cx| {
+                    let now = [
+                        crate::layout::Panes::sidebar_width(cx),
+                        crate::layout::Panes::inspector_width(cx),
+                    ];
+                    let sidebar = (now[0] - widths[0]).abs() > 0.1;
+                    let inspector = (now[1] - widths[1]).abs() > 0.1;
+                    widths = now;
+                    let external = root.workbench.columns.len() > 1
+                        || root
+                            .workbench
+                            .columns
+                            .first()
+                            .and_then(|c| c.active.as_ref())
+                            .is_some_and(|owner| {
+                                root.workbench.groups.iter().any(|g| {
+                                    &g.owner == owner && g.mode != workbench::Auxiliary::Hidden
+                                })
+                            });
+                    if sidebar || (inspector && external) {
                         cx.notify();
                     }
                 }
@@ -426,6 +488,7 @@ impl Root {
     }
 
     fn keep_window_open(&mut self, close_window: bool, cx: &mut Context<Self>) -> bool {
+        self.save_workbench(cx);
         if let Some(session) = &self.session {
             session.update(cx, SessionView::cancel_dictation);
         }
@@ -448,7 +511,10 @@ impl Root {
         } else if self.setups.iter().any(|s| s.view.read(cx).holds_text(cx)) {
             "A new session holds a message you wrote: open it, or cancel and discard it, before quitting"
         } else {
-            return self.settings_keep_open(close_window, cx);
+            if self.settings_keep_open(close_window, cx) {
+                return true;
+            }
+            return self.workbench_keep_open(close_window, cx);
         };
         self.report("failed", "Quit blocked", why, cx);
         cx.notify();
@@ -481,6 +547,7 @@ impl Root {
         });
         self.subscriptions.push(activation);
         self.tell_focus(Some(window.is_window_active()), cx);
+        self.persistence.window = Some(window.window_handle());
         tabs::window_keys(&cx.entity().downgrade(), window.window_handle(), cx);
     }
 
@@ -540,7 +607,7 @@ impl Root {
                 if self.shows_card(&key) {
                     cx.notify();
                 }
-                if self.selected.as_ref() == Some(&key) {
+                if self.workbench.visible(&key) {
                     self.sync_notification(cx);
                 }
             }
@@ -559,21 +626,23 @@ impl Root {
     /// Hands the open session what its notification says: Jev's verdict
     /// and whether it offers Continue.
     fn sync_notification(&self, cx: &mut Context<Self>) {
-        let (Some((machine, session)), Some(view)) = (&self.selected, &self.session) else {
-            return;
-        };
-        let state = self
-            .inbox
-            .read(cx)
-            .of_session(machine, session)
-            .map(|n| (n.jev.clone(), n.actions.iter().any(|a| a.id == "continue")));
-        view.update(cx, |view, cx| view.set_notification(state, cx));
+        for (key, view) in &self.retained {
+            if !self.workbench.visible(key) {
+                continue;
+            }
+            let state = self
+                .inbox
+                .read(cx)
+                .of_session(&key.0, &key.1)
+                .map(|n| (n.jev.clone(), n.actions.iter().any(|a| a.id == "continue")));
+            view.update(cx, |view, cx| view.set_notification(state, cx));
+        }
     }
 
     /// Records that the reader saw the open session as listed, so a turn
     /// that ends while it shows is not unread.
     fn mark_shown(&mut self, cx: &mut Context<Self>) {
-        if self.settings.visible {
+        if self.settings.visible || !self.inbox.read(cx).active() {
             return;
         }
         let (Some(key), Ok(machines)) = (&self.selected, &self.machines) else {
@@ -620,13 +689,9 @@ impl Root {
     /// Gives the open session the label its server last listed, and
     /// where it sits among the sessions of every machine.
     fn sync_label(&mut self, cx: &mut Context<Self>) {
-        let (Some(key), Some(view), Ok(machines)) = (&self.selected, &self.session, &self.machines)
-        else {
+        let Ok(machines) = &self.machines else {
             return;
         };
-        let listed = listing::listed(machines, key);
-        let label = listed.and_then(|s| s.label.clone());
-        let verdict = listed.and_then(|s| s.jev.clone());
         let titles = self
             .titles
             .get_or_insert_with(|| {
@@ -643,12 +708,20 @@ impl Root {
             .iter()
             .find(|m| m.server.local)
             .map(|m| m.server.machine.as_str());
-        let trail = trail(&all, &Keys::new(&all), (&key.0, &key.1), local);
-        view.update(cx, |view, cx| {
-            view.set_label(label, titles, cx);
-            view.set_trail(trail, cx);
-            view.set_verdict(verdict, cx);
-        });
+        for (key, view) in &self.retained {
+            if !self.workbench.visible(key) && self.selected.as_ref() != Some(key) {
+                continue;
+            }
+            let listed = listing::listed(machines, key);
+            let label = listed.and_then(|s| s.label.clone());
+            let verdict = listed.and_then(|s| s.jev.clone());
+            let trail = trail(&all, &Keys::new(&all), (&key.0, &key.1), local);
+            view.update(cx, |view, cx| {
+                view.set_label(label, titles.clone(), cx);
+                view.set_trail(trail, cx);
+                view.set_verdict(verdict, cx);
+            });
+        }
     }
 
     /// The client of the machine named `machine`.

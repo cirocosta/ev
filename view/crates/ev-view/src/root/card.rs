@@ -764,6 +764,7 @@ impl Root {
         let (key, at) = self.menu.clone()?;
         let s = self.listed(&key)?;
         let items = self.menu_actions(&key, s);
+        let beside = key.clone();
         let menu = div()
             .id("session-menu")
             .occlude()
@@ -794,6 +795,16 @@ impl Root {
                 }
             }))
             .child(div().my_1().h(px(1.)).bg(theme::border()))
+            .child(
+                menu_row("open-beside".into())
+                    .child("Open Beside")
+                    .on_click(cx.listener(move |root, _, _, cx| {
+                        root.menu = None;
+                        root.select_tab(&beside, cx);
+                        root.workbench.beside(&beside);
+                        root.focus_composer(cx);
+                    })),
+            )
             .child(Self::menu_next(cx))
             .children((s.status == SESSION_CLOSED).then(|| Self::menu_delete(&key, cx)));
         Some(

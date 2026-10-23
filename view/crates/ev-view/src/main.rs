@@ -57,6 +57,7 @@ mod theme;
 mod timeline;
 mod tools;
 mod voice;
+mod workbench_store;
 
 use gpui::{
     App, Application, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
@@ -216,6 +217,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Close Tab", root::CloseTab),
                 MenuItem::action("Reopen Closed Tab", root::ReopenClosedTab),
+                MenuItem::action("Recovery Drafts", root::RecoveryDrafts),
             ],
         },
         Menu {
@@ -247,6 +249,20 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Next Session Needing You", root::NextNeedingYou),
                 MenuItem::action("Next Tab", root::NextTab),
                 MenuItem::action("Previous Tab", root::PreviousTab),
+                MenuItem::action("Move Session Beside", root::MoveBeside),
+                MenuItem::action("Move Tab Left", root::MoveTabLeft),
+                MenuItem::action("Move Tab Right", root::MoveTabRight),
+                MenuItem::action("Move Tab to Next Column", root::MoveTabToNextColumn),
+                MenuItem::action("Move Tab to Previous Column", root::MoveTabToPreviousColumn),
+                MenuItem::action("Close Column (Move Tabs)", root::CloseColumn),
+                MenuItem::action("Collapse Auxiliary", root::CollapseAuxiliary),
+                MenuItem::action("Swap Companion", root::SwapCompanion),
+                MenuItem::action("Promote Auxiliary", root::PromoteSurface),
+                MenuItem::action("Expand Child Deck", root::ExpandChildren),
+                MenuItem::action("Widen Pane", root::WidenPane),
+                MenuItem::action("Narrow Pane", root::NarrowPane),
+                MenuItem::action("Focus Next Pane", root::FocusNextPane),
+                MenuItem::action("Focus Previous Pane", root::FocusPreviousPane),
                 MenuItem::separator(),
                 MenuItem::action("Tab 1", root::SelectTab1),
                 MenuItem::action("Tab 2", root::SelectTab2),

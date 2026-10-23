@@ -1,0 +1,850 @@
+//! The ordered store owns disk work; the window owns only safe local state.
+use super::{Key, Root, workbench::Workbench};
+use crate::{
+    session::{LocalState, SessionView},
+    workbench_store::{Draft, Restored, Store},
+};
+use gpui::{Context, Entity, Task};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Snapshot {
+    workbench: Workbench,
+    surfaces: Vec<(Key, LocalState)>,
+}
+
+#[derive(Default)]
+pub(super) struct Persistence {
+    store: Option<Arc<Store<Snapshot>>>,
+    pub(super) status: Status,
+    pending: BTreeMap<Key, (LocalState, String)>,
+    conflicts: BTreeMap<Key, (LocalState, String)>,
+    last: Option<(Snapshot, BTreeMap<String, String>)>,
+    quit: QuitState,
+    generation: u64,
+    pub(super) window: Option<gpui::AnyWindowHandle>,
+    recoveries: Vec<std::path::PathBuf>,
+    recovery_open: bool,
+    recovery_generation: u64,
+    discard_recovery: Option<std::path::PathBuf>,
+    timer: Option<Task<()>>,
+}
+
+#[derive(Default)]
+pub(super) enum Status {
+    Loading,
+    #[default]
+    Ready,
+    Unavailable,
+}
+#[derive(Default)]
+enum QuitState {
+    #[default]
+    Idle,
+    Pending,
+    Ready,
+}
+impl Persistence {
+    fn acknowledge_quit(&mut self, generation: u64) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.quit = QuitState::Ready;
+        true
+    }
+
+    pub(super) fn loading(&self) -> bool {
+        matches!(self.status, Status::Loading)
+    }
+}
+
+type LoadedWorkbench = (
+    Arc<Store<Snapshot>>,
+    Option<Restored<Snapshot>>,
+    Vec<std::path::PathBuf>,
+);
+
+impl Root {
+    pub(super) fn load_workbench(&mut self, cx: &mut Context<Self>) {
+        self.persistence.status = Status::Loading;
+        let Some(directory) = crate::record::path("view-workbench") else {
+            self.persistence.status = Status::Ready;
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let store = Store::<Snapshot>::open(directory)?;
+                    let restored = store.load()?;
+                    let recoveries = store.recovery_files()?;
+                    Ok::<_, std::io::Error>((Arc::new(store), restored, recoveries))
+                })
+                .await;
+            let _ = this.update(cx, |root, cx| root.finish_workbench_load(result, cx));
+        })
+        .detach();
+    }
+
+    fn finish_workbench_load(
+        &mut self,
+        result: std::io::Result<LoadedWorkbench>,
+        cx: &mut Context<Self>,
+    ) {
+        self.persistence.status = Status::Ready;
+        match result {
+            Ok((store, restored, recoveries)) => {
+                if !store.primary() {
+                    self.report("failed", "Workbench restoration unavailable", "Another viewer owns the shared workbench. Drafts in this window use separate recovery files.", cx);
+                }
+                self.persistence.recoveries = recoveries;
+                if !self.persistence.recoveries.is_empty() {
+                    self.report("info", "Recovery drafts available", "Open File > Recovery Drafts to recover saved text explicitly. Nothing is sent automatically.", cx);
+                }
+                if let Some(restored) = restored {
+                    self.restore_record(restored, cx);
+                }
+                self.persistence.store = Some(store);
+                self.start_workbench_writer(cx);
+            }
+            Err(error) => {
+                self.persistence.status = Status::Unavailable;
+                self.report("failed", "Workbench restoration unavailable", format!("{error}. Preserve the workbench record and recover drafts before resetting it."), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn restore_record(&mut self, restored: Restored<Snapshot>, cx: &mut Context<Self>) {
+        let Restored {
+            mut state,
+            mut drafts,
+        } = restored;
+        state.workbench.validate();
+        let untouched = self.tabs.is_empty();
+        for (key, local) in state.surfaces {
+            let draft = drafts.remove(&serde_json::to_string(&key).unwrap_or_default());
+            self.restore_saved_surface(key, local, draft, cx);
+        }
+        for (encoded, draft) in drafts {
+            match serde_json::from_str::<Key>(&encoded) {
+                Ok(key) => self.restore_saved_surface(key, LocalState::default(), Some(draft), cx),
+                Err(error) => {
+                    self.persistence.status = Status::Unavailable;
+                    self.report(
+                        "failed",
+                        "Saved draft identity unreadable",
+                        error.to_string(),
+                        cx,
+                    );
+                }
+            }
+        }
+        if !untouched {
+            return;
+        }
+        self.workbench = state.workbench;
+        self.tabs = self.workbench.references();
+        self.rebind_workbench(cx);
+        self.reconcile_aside_closes(cx);
+        if let Some(key) = self.workbench.focused.clone()
+            && let Some(client) = self.client_for(&key.0)
+        {
+            self.select(key.0, key.1, client, cx);
+        }
+    }
+
+    fn restore_saved_surface(
+        &mut self,
+        key: Key,
+        local: LocalState,
+        draft: Option<Draft>,
+        cx: &mut Context<Self>,
+    ) {
+        let text = match draft {
+            Some(Draft::Inline(text)) => text,
+            Some(Draft::Recovery(path)) => {
+                self.report("failed", "Oversized draft needs recovery", format!("Recover {} through File > Recovery Drafts. It was not truncated or submitted.", path.display()), cx);
+                String::new()
+            }
+            None => String::new(),
+        };
+        let Some(view) = self.retained.get(&key).cloned() else {
+            self.persistence.pending.insert(key, (local, text));
+            return;
+        };
+        if view.read(cx).has_local_work(cx) {
+            self.persistence.conflicts.insert(key, (local, text));
+            self.persistence.status = Status::Unavailable;
+            self.report("failed", "Saved draft needs recovery", "This session already has local edits. Open Recovery Drafts to merge saved text explicitly. The existing workbench record remains unchanged.", cx);
+        } else {
+            view.update(cx, |view, cx| view.restore_local(local, &text, cx));
+        }
+    }
+
+    pub(super) fn restore_surface(
+        &mut self,
+        key: &Key,
+        view: &Entity<SessionView>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((local, text)) = self.persistence.pending.remove(key) {
+            view.update(cx, |view, cx| view.restore_local(local, &text, cx));
+        }
+    }
+
+    pub(super) fn rebind_workbench(&mut self, cx: &mut Context<Self>) {
+        let keys = self.workbench.references();
+        for key in keys {
+            if let Some(client) = self.client_for(&key.0) {
+                self.ensure_tab(key, client, cx);
+            }
+        }
+        if self.selected.is_none()
+            && self.page.is_none()
+            && let Some(key) = self.workbench.focused.clone()
+            && let Some(client) = self.client_for(&key.0)
+        {
+            self.select(key.0, key.1, client, cx);
+        }
+    }
+
+    fn start_workbench_writer(&mut self, cx: &mut Context<Self>) {
+        self.persistence.timer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(750))
+                    .await;
+                if this.update(cx, super::Root::save_workbench).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(super) fn save_workbench(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.persistence.status, Status::Unavailable) {
+            return;
+        }
+        let Some(store) = self.persistence.store.clone() else {
+            return;
+        };
+        match store.poll() {
+            Some(Ok(())) => self.refresh_recoveries(cx),
+            Some(Err(error)) => {
+                self.persistence.status = Status::Unavailable;
+                self.report("failed", "Workbench save failed", error, cx);
+                return;
+            }
+            None => (),
+        }
+        let mut state = Snapshot {
+            workbench: self.workbench.clone(),
+            surfaces: Vec::new(),
+        };
+        let mut drafts = BTreeMap::new();
+        for (key, view) in &self.retained {
+            let (local, text) = view.read(cx).capture_local(cx);
+            state.surfaces.push((key.clone(), local));
+            drafts.insert(serde_json::to_string(key).unwrap_or_default(), text);
+        }
+        for (key, (local, text)) in &self.persistence.pending {
+            state.surfaces.push((key.clone(), local.clone()));
+            drafts.insert(serde_json::to_string(key).unwrap_or_default(), text.clone());
+        }
+        state.surfaces.sort_by(|a, b| a.0.cmp(&b.0));
+        if self
+            .persistence
+            .last
+            .as_ref()
+            .is_some_and(|last| last == &(state.clone(), drafts.clone()))
+        {
+            return;
+        }
+        self.persistence.quit = QuitState::Idle;
+        self.persistence.generation += 1;
+        self.persistence.last = Some((state.clone(), drafts.clone()));
+        if let Err(error) = store.save(state, drafts) {
+            self.persistence.status = Status::Unavailable;
+            self.report("failed", "Workbench save failed", error.to_string(), cx);
+        }
+    }
+
+    fn refresh_recoveries(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.persistence.store.clone() else {
+            return;
+        };
+        self.persistence.recovery_generation += 1;
+        let generation = self.persistence.recovery_generation;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { store.recovery_files() })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if generation == root.persistence.recovery_generation
+                    && let Ok(paths) = result
+                {
+                    root.persistence.recoveries = paths;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn show_recovery_drafts(&mut self, cx: &mut Context<Self>) {
+        self.refresh_recoveries(cx);
+        self.persistence.recovery_open = !self.persistence.recovery_open;
+        self.persistence.discard_recovery = None;
+        cx.notify();
+    }
+
+    pub(super) fn recovery_panel(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
+        if !self.persistence.recovery_open {
+            return None;
+        }
+        let rows = self.recovery_file_rows(cx);
+        let mut local: Vec<Key> = self
+            .persistence
+            .pending
+            .iter()
+            .filter(|(_, (_, text))| !text.is_empty())
+            .map(|(key, _)| key.clone())
+            .collect();
+        local.extend(self.persistence.conflicts.keys().cloned());
+        local.extend(
+            self.retained
+                .iter()
+                .filter(|(key, view)| {
+                    !self.workbench.visible(key) && view.read(cx).has_local_work(cx)
+                })
+                .map(|(key, _)| key.clone()),
+        );
+        local.sort();
+        local.dedup();
+        let local_rows = local.into_iter().map(|key| {
+            let recover = key.clone();
+            div()
+                .id(crate::cards::hashed("recover-local", &key))
+                .py_2()
+                .cursor_pointer()
+                .child(format!("Recover unsent draft: {} on {}", key.1, key.0))
+                .on_click(cx.listener(move |root, _, _, cx| root.recover_saved_draft(&recover, cx)))
+        });
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_center()
+                .items_center()
+                .bg(gpui::hsla(0., 0., 0., 0.3))
+                .child(
+                    div()
+                        .w(px(720.))
+                        .max_h(px(500.))
+                        .p_4()
+                        .bg(crate::theme::panel())
+                        .text_color(crate::theme::text())
+                        .rounded_lg()
+                        .child(div().text_lg().child("Recovery drafts"))
+                        .children(rows)
+                        .children(local_rows)
+                        .child(
+                            div()
+                                .id("close-recovery")
+                                .cursor_pointer()
+                                .child("Close")
+                                .on_click(
+                                    cx.listener(|root, _, _, cx| root.show_recovery_drafts(cx)),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn recovery_file_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        use gpui::{ParentElement, Styled, div, prelude::*};
+        self.persistence
+            .recoveries
+            .iter()
+            .map(|path| {
+                let recover = path.clone();
+                let discard = path.clone();
+                div()
+                    .flex()
+                    .gap_3()
+                    .py_2()
+                    .child(
+                        div().min_w_0().flex_1().truncate().child(
+                            path.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string(),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .id(crate::cards::hashed("recover-draft", path))
+                            .cursor_pointer()
+                            .child("Recover into composer")
+                            .on_click(cx.listener(move |root, _, _, cx| {
+                                root.recover_draft(&recover, false, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(crate::cards::hashed("discard-recovery", path))
+                            .cursor_pointer()
+                            .child(
+                                if self.persistence.discard_recovery.as_ref() == Some(path) {
+                                    "Confirm discard"
+                                } else {
+                                    "Discard"
+                                },
+                            )
+                            .on_click(cx.listener(move |root, _, _, cx| {
+                                if root.persistence.discard_recovery.as_ref() == Some(&discard) {
+                                    root.recover_draft(&discard, true, cx);
+                                } else {
+                                    root.persistence.discard_recovery = Some(discard.clone());
+                                    cx.notify();
+                                }
+                            })),
+                    )
+            })
+            .map(gpui::IntoElement::into_any_element)
+            .collect()
+    }
+
+    fn recover_saved_draft(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let Some(client) = self.client_for(&key.0) else {
+            self.report("failed", "Machine unavailable", "Reconnect this machine before recovering its draft. The saved text remains available.", cx);
+            return;
+        };
+        let view = self.ensure_tab(key.clone(), client, cx);
+        if let Some((local, text)) = self.persistence.conflicts.remove(key) {
+            view.update(cx, |view, cx| view.merge_recovered_local(&local, &text, cx));
+        }
+        if self.persistence.conflicts.is_empty() {
+            self.persistence.status = Status::Ready;
+        }
+        self.select_tab(key, cx);
+        self.persistence.recovery_open = false;
+        cx.notify();
+    }
+
+    fn recover_draft(&mut self, path: &std::path::Path, discard: bool, cx: &mut Context<Self>) {
+        let Some(store) = self.persistence.store.clone() else {
+            return;
+        };
+        let path = path.to_path_buf();
+        let target = path.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { if discard { store.remove_recovery(&target).map(|()| None) } else { store.read_recovery(&target).map(Some) } }).await;
+            let _ = this.update(cx, |root, cx| {
+                match result {
+                    Ok(None) => { root.persistence.recovery_generation += 1; root.persistence.recoveries.retain(|p| p != &path); root.persistence.discard_recovery = None; }
+                    Ok(Some((encoded, text))) => match serde_json::from_str::<Key>(&encoded) {
+                        Ok(key) => { if let Some(store) = &root.persistence.store { store.claim_recovery(encoded, text.clone(), path.clone()); }
+                            if let Some(client) = root.client_for(&key.0) { let view = root.ensure_tab(key.clone(), client, cx); view.update(cx, |view, cx| view.recover_text(&text, cx)); root.select_tab(&key, cx); root.persistence.recovery_open = false; } else { root.persistence.pending.entry(key).or_default().1.push_str(&text); root.report("info", "Draft recovered locally", "The machine is unavailable. The text is retained until its session can reopen.", cx); } }
+                        Err(error) => root.report("failed", "Recovery key unreadable", error.to_string(), cx),
+                    },
+                    Err(error) => root.report("failed", "Draft recovery failed", error.to_string(), cx),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    pub(super) fn persist_mutation(
+        &mut self,
+        send: std::sync::mpsc::Sender<Result<(), String>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_workbench(cx);
+        let Some(store) =
+            self.persistence.store.clone().filter(|store| {
+                store.primary() && matches!(self.persistence.status, Status::Ready)
+            })
+        else {
+            #[cfg(test)]
+            let result = Ok(());
+            #[cfg(not(test))] let result = Err("Workbench restoration is unavailable; preserve the draft and reopen a primary viewer before creating an aside.".to_string());
+            let _ = send.send(result);
+            return;
+        };
+        cx.background_executor()
+            .spawn(async move {
+                let result = store.flush().map_err(|error| error.to_string());
+                let _ = send.send(result);
+            })
+            .detach();
+    }
+
+    pub(super) fn reconcile_aside_closes(&mut self, cx: &mut Context<Self>) {
+        let accepted: Vec<Key> = self
+            .workbench
+            .pending_closes
+            .iter()
+            .filter(|key| {
+                self.listed(key).is_some_and(|info| {
+                    info.aside_closing || (info.aside.is_some() && info.status == "closed")
+                })
+            })
+            .cloned()
+            .collect();
+        for key in accepted {
+            self.workbench
+                .pending_closes
+                .retain(|pending| pending != &key);
+            self.close_tab(&key, cx);
+        }
+    }
+
+    pub(super) fn close_recorded_aside(&mut self, key: &Key, cx: &mut Context<Self>) {
+        if !self.closing_asides.insert(key.clone()) {
+            return;
+        }
+        if !self.workbench.pending_closes.contains(key) {
+            self.workbench.pending_closes.push(key.clone());
+        }
+        self.save_workbench(cx);
+        let store = self.persistence.store.clone();
+        let Some(client) = self.client_for(&key.0) else {
+            self.closing_asides.remove(key);
+            self.report("failed", "Aside close not accepted", "Machine unavailable. The aside remains open. Close it again after reconnecting to retry.", cx);
+            return;
+        };
+        let key = key.clone();
+        let target = key.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move {
+                if let Some(store) = store { store.flush().map_err(|error| error.to_string())?; }
+                client.close_aside(&target.1).map_err(|error| error.to_string())
+            }).await;
+            let _ = this.update(cx, |root, cx| {
+                root.closing_asides.remove(&key);
+                match result {
+                    Ok(_) => { root.workbench.pending_closes.retain(|pending| pending != &key); root.closed_tabs.push(key.clone()); root.close_tab(&key, cx); root.save_workbench(cx); }
+                    Err(error) => { root.report("failed", "Aside close not accepted", format!("{error}. The aside remains visible. Close it again to reconcile and retry; do not assume it archived."), cx); cx.notify(); }
+                }
+            });
+        }).detach();
+    }
+
+    pub(super) fn workbench_keep_open(
+        &mut self,
+        close_window: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.save_workbench(cx);
+        let has_work = self
+            .retained
+            .values()
+            .any(|view| view.read(cx).has_local_work(cx))
+            || self
+                .persistence
+                .pending
+                .values()
+                .any(|(_, text)| !text.is_empty());
+        if matches!(self.persistence.status, Status::Unavailable)
+            || self.persistence.store.is_none()
+        {
+            if has_work {
+                self.report("failed", "Quit blocked", "Workbench restoration is unavailable. Recover or explicitly discard unsent text and attachments before quitting.", cx);
+            }
+            return has_work;
+        }
+        if matches!(self.persistence.quit, QuitState::Ready) {
+            return false;
+        }
+        if matches!(self.persistence.quit, QuitState::Pending) {
+            return true;
+        }
+        self.persistence.quit = QuitState::Pending;
+        let store = self.persistence.store.as_ref().unwrap().clone();
+        let generation = self.persistence.generation;
+        let window = self.persistence.window;
+        let weak_root = cx.weak_entity();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { store.flush() })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if generation != root.persistence.generation {
+                    return;
+                }
+                root.persistence.quit = QuitState::Idle;
+                match result {
+                    Ok(()) => {
+                        if !root.persistence.acknowledge_quit(generation) {
+                            return;
+                        }
+                        cx.defer(move |cx| {
+                            if close_window {
+                                if let Some(handle) = window {
+                                    let _ = handle.update(cx, |_, window, cx| {
+                                        if weak_root
+                                            .update(cx, |root, cx| !root.keep_window_open(true, cx))
+                                            .unwrap_or(true)
+                                        {
+                                            window.remove_window();
+                                        }
+                                    });
+                                }
+                            } else {
+                                crate::settings::quit(cx);
+                            }
+                        });
+                    }
+                    Err(error) => {
+                        root.persistence.status = Status::Unavailable;
+                        root.report(
+                            "failed",
+                            "Quit blocked: workbench save failed",
+                            error.to_string(),
+                            cx,
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{attention::Seen, root::fixture};
+    use gpui::{AppContext as _, TestAppContext};
+    #[test]
+    fn successful_writes_refresh_current_recovery_visibility() {
+        let mut cx = TestAppContext::single();
+        let directory = std::env::temp_dir().join(format!(
+            "ev-recovery-index-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = Arc::new(Store::<Snapshot>::open(directory).unwrap());
+        let root = cx.new(|cx| {
+            let (_, rx) = async_channel::bounded(1);
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.persistence.store = Some(store.clone());
+            root
+        });
+        let key = ("mac".into(), format!("{:032x}", 5));
+        root.update(&mut cx, |root, cx| {
+            root.persistence
+                .pending
+                .insert(key.clone(), (LocalState::default(), "x".repeat(65537)));
+            root.save_workbench(cx);
+        });
+        store.flush().unwrap();
+        root.update(&mut cx, Root::save_workbench);
+        cx.run_until_parked();
+        root.read_with(&cx, |root, _| {
+            assert_eq!(root.persistence.recoveries.len(), 1);
+        });
+        root.update(&mut cx, |root, cx| {
+            root.persistence.pending.get_mut(&key).unwrap().1.clear();
+            root.save_workbench(cx);
+        });
+        store.flush().unwrap();
+        root.update(&mut cx, Root::save_workbench);
+        cx.run_until_parked();
+        root.read_with(&cx, |root, _| {
+            assert_eq!(root.persistence.recoveries.len(), 0);
+        });
+    }
+
+    #[test]
+    fn delayed_quit_acknowledgement_cannot_approve_a_new_generation() {
+        let mut persistence = Persistence {
+            generation: 1,
+            quit: QuitState::Pending,
+            ..Persistence::default()
+        };
+        let barrier_generation = persistence.generation;
+        persistence.generation = 2;
+        persistence.quit = QuitState::Pending;
+        assert!(!persistence.acknowledge_quit(barrier_generation));
+        assert!(!matches!(persistence.quit, QuitState::Ready));
+        assert!(persistence.acknowledge_quit(2));
+    }
+
+    #[test]
+    fn late_restore_never_overwrites_a_new_draft_and_explicit_recovery_merges_it() {
+        let mut cx = TestAppContext::single();
+        let root = cx.new(|cx| {
+            let (_, rx) = async_channel::bounded(1);
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+            root
+        });
+        let key = ("mac".into(), format!("{:032x}", 5));
+        root.update(&mut cx, |root, cx| {
+            root.select_tab(&key, cx);
+            root.session
+                .as_ref()
+                .unwrap()
+                .update(cx, |view, cx| view.prefill("new edits", cx));
+            root.restore_saved_surface(
+                key.clone(),
+                LocalState::default(),
+                Some(Draft::Inline("saved text".into())),
+                cx,
+            );
+            assert!(matches!(root.persistence.status, Status::Unavailable));
+            assert_eq!(
+                root.session.as_ref().unwrap().read(cx).box_text(cx),
+                "new edits"
+            );
+            assert_eq!(root.persistence.conflicts[&key].1, "saved text");
+            root.recover_saved_draft(&key, cx);
+            assert_eq!(
+                root.session.as_ref().unwrap().read(cx).box_text(cx),
+                "new edits\nsaved text"
+            );
+            assert!(matches!(root.persistence.status, Status::Ready));
+            assert_eq!(root.persistence.conflicts.len(), 0);
+        });
+    }
+
+    #[test]
+    fn unavailable_restored_slots_keep_identity_and_bind_when_the_machine_returns() {
+        let mut cx = TestAppContext::single();
+        let root = cx.new(|cx| {
+            let (_, rx) = async_channel::bounded(1);
+            Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx)
+        });
+        let key = ("mac".into(), format!("{:032x}", 5));
+        let mut workbench = Workbench::default();
+        workbench.focus(&key);
+        let mut drafts = BTreeMap::new();
+        drafts.insert(
+            serde_json::to_string(&key).unwrap(),
+            Draft::Inline("offline draft".into()),
+        );
+        root.update(&mut cx, |root, cx| {
+            root.restore_record(
+                Restored {
+                    state: Snapshot {
+                        workbench,
+                        surfaces: vec![(key.clone(), LocalState::default())],
+                    },
+                    drafts,
+                },
+                cx,
+            );
+            assert_eq!(root.tabs, vec![key.clone()]);
+            assert!(root.session.is_none());
+            assert_eq!(root.persistence.pending[&key].1, "offline draft");
+            root.take_listing(
+                Ok(fixture::listing(std::iter::once(fixture::session(5)))),
+                cx,
+            );
+            assert_eq!(root.selected.as_ref(), Some(&key));
+            assert_eq!(
+                root.session.as_ref().unwrap().read(cx).box_text(cx),
+                "offline draft"
+            );
+            assert!(
+                root.composer_focus.is_none(),
+                "restore must not take native focus"
+            );
+        });
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+    use crate::{attention::Seen, root::fixture};
+    use gpui::{AppContext as _, TestAppContext};
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    #[test]
+    fn explicit_aside_close_stays_visible_until_ack_and_never_changes_background_focus() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = ev_client::Client::new(
+            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "viewer",
+        );
+        let (release, wait) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            wait.recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            let reply = r#"{"id":"00000000000000000000000000000005","cwd":"","aside_closing":true,"status":"running","updated":"2026-10-19T00:00:00Z"}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+            (request, body)
+        });
+        let mut cx = TestAppContext::single();
+        let root = cx.new(|cx| {
+            let (_, rx) = async_channel::bounded(1);
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut listing = fixture::listing((5..7).map(fixture::session));
+            listing[0].server.client = client;
+            root.machines = Ok(listing);
+            root
+        });
+        let key = ("mac".into(), format!("{:032x}", 5));
+        let foreground = ("mac".into(), format!("{:032x}", 6));
+        root.update(&mut cx, |root, cx| {
+            root.ensure_tab(key.clone(), crate::bench_client(), cx);
+            root.ensure_tab(foreground.clone(), crate::bench_client(), cx);
+            root.select_tab(&foreground, cx);
+            root.close_recorded_aside(&key, cx);
+            assert!(root.tabs.contains(&key));
+            assert_eq!(root.workbench.pending_closes, vec![key.clone()]);
+            assert_eq!(root.selected.as_ref(), Some(&foreground));
+        });
+        release.send(()).unwrap();
+        cx.run_until_parked();
+        root.read_with(&cx, |root, _| {
+            assert!(!root.tabs.contains(&key));
+            assert_eq!(root.workbench.pending_closes.len(), 0);
+            assert_eq!(root.selected.as_ref(), Some(&foreground));
+        });
+        let (request, body) = worker.join().unwrap();
+        assert_eq!(
+            request,
+            "POST /v1/sessions/00000000000000000000000000000005/aside-close HTTP/1.1\r\n"
+        );
+        assert_eq!(body, b"{}");
+    }
+}

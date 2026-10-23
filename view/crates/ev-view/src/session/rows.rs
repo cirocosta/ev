@@ -100,8 +100,8 @@ pub(super) enum DiffLine {
 }
 
 /// What a reader opened or folded.
-#[derive(Debug, Default)]
-pub(super) struct Folds {
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Folds {
     pub(super) setup: HashSet<usize>,
     /// Tool calls whose output, or child, shows.
     pub(super) calls: HashSet<Key>,

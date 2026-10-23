@@ -129,7 +129,7 @@ fn slash_commands_open_changes_and_refuse_an_empty_fork(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
-fn btw_asks_aside_without_sending(cx: &mut gpui::TestAppContext) {
+fn btw_requires_recorded_boundary_without_sending(cx: &mut gpui::TestAppContext) {
     let view = cx.new(|cx| {
         let (_tx, rx) = async_channel::unbounded();
         let client = Client::new(
@@ -147,7 +147,11 @@ fn btw_asks_aside_without_sending(cx: &mut gpui::TestAppContext) {
     });
     view.update(cx, |v, cx| {
         v.command(crate::commands::Command::Btw, Some("why?".into()), cx);
-        assert!(v.aside.is_some());
+        assert!(v.aside.is_none());
+        assert_eq!(
+            v.notice.as_deref(),
+            Some("Send a message before opening a recorded aside.")
+        );
         assert!(
             v.sending.is_empty(),
             "a side question never steers the task"

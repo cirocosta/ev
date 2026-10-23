@@ -51,7 +51,7 @@ impl SessionView {
             (None, None) => return,
             (None, Some(_)) => None,
         };
-        self.asking.take_focus = draft.is_some();
+        self.asking.take_focus = draft.is_some() && self.presentation.focused;
         self.asking.draft = draft;
         self.asking
             .editor

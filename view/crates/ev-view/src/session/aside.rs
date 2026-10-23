@@ -1,130 +1,267 @@
-//! `/btw`: a side question answered from the recorded context. The server
-//! never writes it to the session's log, and the answer shows only here.
-
-use gpui::{AnyElement, Context, Entity, ParentElement, SharedString, Styled, div, prelude::*, px};
-
-use super::SessionView;
-use crate::cards::clickable;
-use crate::icons::{self, Icon};
+//! Recorded tool-free companions use ordinary followed session surfaces.
+use super::{CompanionCreated, OpenSession, SessionView};
 use crate::theme;
+use gpui::{AnyElement, Context, Entity, IntoElement, ParentElement, Styled, div, prelude::*};
+use serde::{Deserialize, Serialize};
 
-/// A side question and where its answer stands.
-pub struct Aside {
-    question: SharedString,
-    answer: Answer,
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Attempt {
+    pub target: String,
+    pub input: String,
+    pub seq: u64,
+    pub question: String,
 }
 
-enum Answer {
-    Waiting,
-    Text(SharedString),
-    Failed(SharedString),
+pub(super) struct Aside {
+    pub attempt: Attempt,
+    pub pending: bool,
+    error: Option<String>,
 }
 
 impl SessionView {
-    /// Asks aside off the main thread; one question at a time, as the
-    /// server allows.
-    pub(super) fn ask_aside(&mut self, question: String, cx: &mut Context<Self>) {
-        if self
-            .aside
-            .as_ref()
-            .is_some_and(|a| matches!(a.answer, Answer::Waiting))
-        {
-            self.notice = Some("A side question is waiting for its answer".into());
-            cx.notify();
-            return;
+    pub(super) fn mutation_barrier(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<std::sync::mpsc::Receiver<Result<(), String>>> {
+        if !self.presentation.external {
+            return None;
         }
-        self.aside = Some(Aside {
-            question: question.clone().into(),
-            answer: Answer::Waiting,
-        });
-        let (client, session) = (self.client.clone(), self.id.clone());
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { client.side_question(&session, &question) })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                if let Some(aside) = view.aside.as_mut() {
-                    aside.answer = match result {
-                        Ok(answer) => Answer::Text(answer.text.into()),
-                        Err(err) => Answer::Failed(err.to_string().into()),
-                    };
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        let (send, receive) = std::sync::mpsc::channel();
+        cx.emit(super::PersistMutation(send));
+        Some(receive)
     }
 
-    /// The side question's card: the question, then its answer, which
-    /// scrolls when long; the cross dismisses it.
+    pub(crate) fn is_recorded_aside(&self) -> bool {
+        self.transcript.state.session.aside.is_some()
+    }
+
+    pub(super) fn ask_aside(&mut self, question: String, cx: &mut Context<Self>) {
+        if self.aside.as_ref().is_some_and(|aside| aside.pending) {
+            self.notice =
+                Some("A recorded aside is still being created. Wait before retrying.".into());
+            return;
+        }
+        let Some(seq) = self.last_fork_seq().or_else(|| {
+            self.aside_attempts
+                .iter()
+                .find(|attempt| attempt.question == question)
+                .map(|attempt| attempt.seq)
+        }) else {
+            self.notice = Some("Send a message before opening a recorded aside.".into());
+            return;
+        };
+        let attempt = self
+            .aside
+            .as_ref()
+            .filter(|aside| aside.attempt.question == question)
+            .map(|aside| &aside.attempt)
+            .or_else(|| {
+                self.aside_attempts
+                    .iter()
+                    .find(|attempt| attempt.question == question)
+            })
+            .map_or_else(
+                || Attempt {
+                    target: ev_client::new_input_id(),
+                    input: ev_client::new_input_id(),
+                    seq,
+                    question,
+                },
+                Clone::clone,
+            );
+        if !self
+            .aside_attempts
+            .iter()
+            .any(|saved| saved.target == attempt.target)
+        {
+            self.aside_attempts.push(attempt.clone());
+        }
+        self.notice = None;
+        self.aside = Some(Aside {
+            attempt: attempt.clone(),
+            pending: true,
+            error: None,
+        });
+        let target = attempt.target.clone();
+        let durable = self.mutation_barrier(cx);
+        let (client, source) = (self.client.clone(), self.id.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move {
+                if let Some(durable) = durable { durable.recv().map_err(|_| "Workbench writer disconnected before saving the request identity.".to_string())??; }
+                let info = client.info().map_err(|error| error.to_string())?;
+                if !info.capabilities.iter().any(|cap| cap == "recorded-asides") { return Err("Update ev on this machine: recorded-asides capability is required. No tool-enabled fork was created.".to_string()); }
+                client.aside(&source, &attempt.target, attempt.seq, &attempt.input, &attempt.question).map_err(|error| error.to_string())
+            }).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(info) => {
+                        view.aside_attempts.retain(|attempt| attempt.target != target);
+                        view.aside = None;
+                        cx.emit(CompanionCreated(OpenSession { machine: view.machine.clone(), session: info.id }));
+                    }
+                    Err(error) => {
+                        if let Some(aside) = &mut view.aside { aside.pending = false; aside.error = Some(error.clone()); }
+                        view.notice = Some(format!("Could not create recorded aside: {error}. Repeat /btw with the same question to reconcile and retry."));
+                    }
+                }
+                cx.emit(super::ForkSettled(view.notice.clone()));
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    pub(crate) fn restore_aside_attempt(&mut self, attempt: Attempt) {
+        if !self
+            .aside_attempts
+            .iter()
+            .any(|saved| saved.target == attempt.target)
+        {
+            self.aside_attempts.push(attempt.clone());
+        }
+        self.aside = Some(Aside { attempt, pending: false, error: Some("Creation was interrupted. Repeat /btw with the same question to reconcile; it will not be sent automatically.".into()) });
+    }
+
     pub(super) fn aside_card(
         &self,
         view: &Entity<Self>,
         _: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if self.aside.is_none() && !self.aside_attempts.is_empty() {
+            return Some(div().mx_2().mb_2().p_3().text_sm().text_color(theme::muted()).child("Earlier aside creation needs reconciliation. Retry explicitly; nothing is sent automatically.").children(self.aside_attempts.iter().map(|attempt| { let retry = view.clone(); let question = attempt.question.clone(); div().id(crate::cards::hashed("retry-earlier-aside", &attempt.target)).cursor_pointer().child(format!("Retry: {}", attempt.question)).on_click(move |_, _, cx| retry.update(cx, |view, cx| view.ask_aside(question.clone(), cx))) })).into_any_element());
+        }
         let aside = self.aside.as_ref()?;
-        let (body, color) = match &aside.answer {
-            Answer::Waiting => (
-                SharedString::from("Answering from recorded context..."),
-                theme::faint(),
-            ),
-            Answer::Text(text) => (text.clone(), theme::text()),
-            Answer::Failed(why) => (why.clone(), theme::danger()),
-        };
-        let close = view.clone();
+        let retry = view.clone();
+        let question = aside.attempt.question.clone();
         Some(
             div()
                 .debug_selector(|| "aside".into())
                 .mx_2()
                 .mb_2()
                 .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(theme::border())
-                .bg(theme::panel())
-                .flex()
-                .flex_col()
-                .gap_1p5()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(theme::faint())
-                        .child(div().flex_none().child("btw"))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .truncate()
-                                .child(aside.question.clone()),
-                        )
-                        .child(
-                            clickable("aside-close")
-                                .flex_none()
-                                .on_click(move |_, _, cx| {
-                                    close.update(cx, |v, cx| {
-                                        v.aside = None;
-                                        cx.notify();
-                                    });
-                                })
-                                .child(icons::icon(Icon::X, 12., theme::muted())),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("aside-answer")
-                        .max_h(px(220.))
-                        .overflow_y_scroll()
-                        .text_sm()
-                        .text_color(color)
-                        .whitespace_normal()
-                        .child(body),
-                )
+                .text_sm()
+                .text_color(theme::muted())
+                .child(div().child(aside.attempt.question.clone()))
+                .when(!aside.pending, |card| {
+                    card.child(
+                        div()
+                            .id("retry-recorded-aside")
+                            .cursor_pointer()
+                            .child("Retry recorded aside")
+                            .on_click(move |_, _, cx| {
+                                retry.update(cx, |view, cx| view.ask_aside(question.clone(), cx));
+                            }),
+                    )
+                })
+                .child(if aside.pending {
+                    "Creating recorded tool-free aside...".to_string()
+                } else {
+                    aside.error.clone().unwrap_or_default()
+                })
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+
+    #[test]
+    fn recorded_aside_retries_exact_identity_and_never_uses_transient_or_fork_routes() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = ev_client::Client::new(
+            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "viewer",
+        );
+        let worker = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for index in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                    .unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                requests.push((request, body));
+                let (status, body) = match index {
+                    0 | 2 => (200, r#"{"api":6,"capabilities":["recorded-asides"]}"#),
+                    1 => (502, r#"{"error":"uncertain creation","code":"network"}"#),
+                    _ => (
+                        200,
+                        r#"{"id":"aside","cwd":"","aside":{"policy":"v1","request_hash":"hash","display_cwd":"/tmp"},"status":"idle","updated":"2026-10-19T00:00:00Z"}"#,
+                    ),
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            requests
+        });
+        let mut cx = TestAppContext::single();
+        let view = cx.new(|cx| {
+            let (_, rx) = async_channel::unbounded();
+            SessionView::with_feed(
+                "m".into(),
+                "source".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            )
+        });
+        view.update(&mut cx, |view, cx| {
+            view.set_fork_client(client);
+            for (index, mut value) in [
+                serde_json::json!({"type":"session","session":{"id":"source","cwd":"/tmp"}}),
+                serde_json::json!({"type":"turn.start","turn_start":{"id":"turn"}}),
+                serde_json::json!({"type":"message","message":{"role":"user","text":"context"}}),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                value["seq"] = (index + 1).into();
+                value["time"] = "2026-10-19T00:00:00Z".into();
+                view.apply_workbench_event(serde_json::from_value(value).unwrap(), cx);
+            }
+            view.ask_aside("why?".into(), cx);
+            view.ask_aside("duplicate".into(), cx);
+        });
+        cx.run_until_parked();
+        let attempt = view.read_with(&cx, |view, _| {
+            assert!(!view.aside.as_ref().unwrap().pending);
+            view.aside.as_ref().unwrap().attempt.clone()
+        });
+        view.update(&mut cx, |view, cx| {
+            view.ask_aside("why?".into(), cx);
+            assert_eq!(view.aside.as_ref().unwrap().attempt, attempt);
+        });
+        cx.run_until_parked();
+        let requests = worker.join().unwrap();
+        assert_eq!(requests[1].0, "POST /v1/sessions/source/aside HTTP/1.1\r\n");
+        assert_eq!(requests[1], requests[3]);
+        view.read_with(&cx, |view, _| {
+            assert!(view.aside.is_none());
+            assert_eq!(view.sending.len(), 0);
+        });
     }
 }
