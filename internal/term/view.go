@@ -369,11 +369,13 @@ func roundDuration(d time.Duration) string {
 }
 
 func clip(text string, n int) string {
-	runes := []rune(text)
-	if len(runes) <= n {
-		return text
+	for i := range text {
+		if n == 0 {
+			return string([]rune(text[:i])) + "..."
+		}
+		n--
 	}
-	return string(runes[:n]) + "..."
+	return text
 }
 
 // Sanitize removes control sequences from text that came from a model or a
