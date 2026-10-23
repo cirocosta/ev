@@ -335,10 +335,13 @@ func TestCompanionAcknowledgesStableIDsForAmendment(t *testing.T) {
 		if err := json.Unmarshal([]byte(r.Messages[len(r.Messages)-1].Text), &batch); err != nil {
 			t.Fatal(err)
 		}
-		milestone := event.Milestone{Seq: batch.Sources[0].Seq, Title: "started"}
+		milestone := event.Milestone{
+			Seq:   batch.Sources[0].Seq,
+			Title: "Release deployed to production",
+		}
 		if len(batch.Milestones) > 0 {
 			milestone.ID = batch.Milestones[0].ID
-			milestone.Title = "finished"
+			milestone.Title = "Release deployed to staging only"
 		}
 		// time is host-owned, and must not be present in model proposals.
 		op := map[string]any{"seq": milestone.Seq, "title": milestone.Title}
@@ -357,18 +360,18 @@ func TestCompanionAcknowledgesStableIDsForAmendment(t *testing.T) {
 		return llm.Response{Message: llm.Message{Role: llm.Assistant, Text: string(data)}}, nil
 	}
 	p := &fake{steps: []step{respond, respond}}
-	companionSource(t, s, "start")
+	companionSource(t, s, "reported production deployment")
 	first, err := h.manager.Observe(context.Background(), id, p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	companionSource(t, s, "finish")
+	companionSource(t, s, "correction: deployment target was staging, not production")
 	second, err := h.manager.Observe(context.Background(), id, p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(second.Timeline) != 1 || second.Timeline[0].ID != first.Timeline[0].ID ||
-		second.Timeline[0].Title != "finished" {
+		second.Timeline[0].Title != "Release deployed to staging only" {
 		t.Fatalf("amendment: %+v", second)
 	}
 	if err := h.manager.Archive(context.Background(), id, "test", true, false); err != nil {

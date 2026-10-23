@@ -186,3 +186,21 @@ A PR should explain the problem, resulting behavior, and relevant design
 choices. Include the checks you ran, their results, and any remaining gaps.
 For performance changes, include before/after measurements. Keep unrelated
 cleanup and generated build artifacts out of the diff.
+
+## Milestone selection evaluation
+
+The ordinary companion tests check publication and recovery with scripted model
+replies. To also evaluate milestone selectivity against a real Codex model:
+
+```sh
+EV_COMPANION_TEST_MODEL=gpt-6-luna go test -v ./internal/session -run '^TestCompanionMilestonesLive$' -count=3
+```
+
+This opt-in test makes paid model calls using the read-only Codex CLI login in
+`$CODEX_HOME` (default `~/.codex`). It records synthetic work in temporary sessions,
+not real edits or commands. It checks quiet intermediate batches, a consolidated
+outcome, no duplicate after routine verification, a material blocker, and a
+completed documentation goal. Inspect the logged summaries and milestones too;
+counts alone do not establish semantic quality. Model results can vary, so this
+is an evaluation, not part of the deterministic default suite.
+
