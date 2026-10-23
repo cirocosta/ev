@@ -789,7 +789,7 @@ fn switch(cx: &mut App) -> Vec<Sample> {
         .collect()
 }
 
-/// Protocol limits from internal/tool/ask.go; supporting copy stays in context.
+/// Protocol limits from ev-session question validation; supporting copy stays in context.
 fn maximum_query() -> ev_protocol::Query {
     ev_protocol::Query {
         question: "Choose the best approach. ".repeat(20),

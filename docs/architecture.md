@@ -1,114 +1,87 @@
 # Architecture
 
-ev separates execution from presentation. A Go server owns sessions and runs
-tools. The terminal client and Rust viewer send requests and follow events.
-Each remote server owns its own sessions, credentials, files, and processes.
+ev is a Rust workspace with one executable, a server, a terminal client, and a
+GPUI desktop viewer. The server owns session execution. Clients submit commands
+and follow events. Each executing machine owns its credentials, files, and processes.
 
-## Session state
+## Crate boundaries
 
-A session's event log is its durable source of truth. The fold in
-[`sdk/go/event`](../sdk/go/event) derives conversation and control state.
-Settings changes, tool calls and results, approvals, questions, goals, and
-workspace provisioning are recorded as events.
+| Crate | Responsibility |
+| --- | --- |
+| `ev-protocol` | Wire types, provider-neutral messages, strict durable fold, viewer projection |
+| `ev-client` | Shared blocking client, replay streams, remote profiles and pooled transport |
+| `ev-session` | Journal, recovery, lifecycle, agent loop, delegation and background work |
+| `ev-provider` | Native model streams, replay, credentials, configuration and Claude adapter |
+| `ev-tools` | Native files/search/shell tools, skills, permissions and integration adapters |
+| `ev-store` | Managed repositories, memory versions, routines and notifications |
+| `ev-server` | HTTP API, transport admission, listeners and host assembly |
+| `ev-cli` | The `ev` executable, daemon lifecycle, commands and terminal UI |
+| `ev-remote` | SSH workers, immutable bundles and same-owner Tailscale discovery |
+| `ev-mcp` | MCP configuration, trust, OAuth and lazy clients |
+| `ev-browser` | Session-owned Chrome profile and CDP control |
+| `ev-computer` | Desktop control through macOS helpers |
+| `ev-voice` | Dictation, realtime transport, audio codecs and native audio helpers |
+| `ev-view` | Desktop presentation and interaction |
+| `ev-mermaid` | Diagram parsing, layout and rendering |
+| `ev-visuals` | Shared static SVG validation and rendering |
+| `ev-validate` | Headless visual validation executable |
 
-Loading a session replays its log. Recovery records interrupted work rather
-than assuming an unfinished call succeeded. Following a session can load it and
-append recovery events; reading through the live API is not necessarily a
-read-only operation on disk.
+The workspace centralizes shared dependencies and lint rules. Protocol and client
+crates do not depend on the backend or GUI. Provider configuration types are shared
+by server and client. The backend uses the client for outbound remote-session
+operations instead of maintaining another HTTP implementation.
 
-The session coordinates its mutable state under its mutex. Network calls,
-model execution, and slow filesystem work must not hold that owner. Results
-return through the session's event path. A process must not change its working
-directory or environment on behalf of one session: those are shared by every
-session in the server.
+## Durable state and recovery
+
+A session's append-only journal is its durable source of truth. The authoritative
+fold retains provider replay, messages, workspaces, approvals, goals, and control
+state. The viewer projection keeps the subset needed for presentation. Raw journal
+records retain fields that a projection does not interpret.
+
+The journal has one locked writer. Admission validates a transition before writing;
+successful persistence precedes state publication. Recovery repairs interrupted
+tails and records unfinished work. A failed or uncertain write cannot be treated
+as completed execution. Reading a live session can trigger recovery.
+
+Session state has an explicit owner. Provider calls, tools, remote operations, and
+background services return results to that owner. Execution does not change process
+cwd or environment. Closing a client does not terminate a session. Archiving and
+history deletion are explicit operations with resource-ownership checks.
 
 ## A turn
 
-The server records accepted input and builds provider context from session
-history, instructions, skills, and recalled memory. Native providers run ev's
-agent loop and tools. Claude Code runs an external CLI process and its own tools;
-ev records its output and mediates approvals.
+The server records input and assembles context from the journal, execution policy,
+captured project instructions, skills, and memory. Native providers use ev's tool
+loop. Claude Code uses its external runtime and tools with approval mediation.
 
-Tools execute on the session's machine. Permission checks precede actions that
-require approval. Independent native reads can overlap; writes and other ordered
-actions form boundaries between read groups. Steering lets started calls settle
-and records skipped calls before the model continues with new input.
+Independent native reads have bounded concurrency. Writes and other effects form
+ordering boundaries. Tool observations and provider replay are retained so later
+turns do not infer that an unfinished external operation succeeded. A captured turn
+identity prevents stale asynchronous results from mutating newer work.
 
-The log stores replay material that may exceed what a client displays, including
-provider-specific reasoning. Treat journals as sensitive data. Provider context
-compaction does not erase the recorded conversation.
+Managed projects record immutable workspace intent and a selected commit before
+materialization. Retries use the recorded binding. Forked conversation history does
+not imply independent files. Subagents are sessions with explicit parent ownership.
+Background companions have tool-free contexts and bounded budgets.
 
-## Clients and transport
+## Transport and presentation
 
-The bundled CLI talks to a private Unix socket and starts a server when needed.
-Tailscale connects devices belonging to the same user. Explicit HTTP listeners
-use a bearer token. SSH workers use local Unix sockets forwarded by OpenSSH.
-See [remote machines](remote.md) for setup and trust boundaries.
+Local clients use a private Unix socket. Explicit TCP listeners use bearer tokens;
+Tailscale listeners admit devices belonging to the same owner. SSH uses verified
+local forwarding and immutable worker bundles. Browser Origin headers are rejected.
+See [remote machines](remote.md) and the [HTTP API](http-api.md).
 
-The Go CLI is a separate module in `cli/`. It calls the public Go SDK in
-`sdk/go/`, which owns the HTTP client, wire types, and shared Go event fold.
-Neither module imports the server implementation. The root `cmd/ev` entry point
-links the CLI and server into one executable. Root-owned host hooks provide
-server startup, local dictation, and terminal-local MCP authentication.
+Event streams use NDJSON and sequence cursors. Transient live frames do not replace
+durable records. Clients distinguish accepted requests from finished work and retry
+only mutations with safe identities. Blocking client work runs outside UI loops.
 
-An embedded CLI using `cli.Run` connects to an existing compatible server. It
-does not replace that server when build identities differ. Starting or restarting
-a server requires `cli.RunWithHost` with a serving hook. The SDK itself never
-starts a server.
+The viewer reads summaries for the sidebar instead of following every journal.
+Its caches remain subordinate to events. The crate split follows reusable behavior
+and dependency boundaries; GPUI presentation remains together in `ev-view`.
 
-The [Go SDK guide](../sdk/go/README.md) shows how another client connects and
-follows a session. HTTP handlers live in `internal/server`; public Go request,
-response, and event types live in the SDK. Network handlers currently reject
-browser Origin headers.
+## Migration checkpoint
 
-The viewer folds events into a transcript in `ev-protocol`. The sidebar reads
-session summaries instead of following every journal. Blocking requests and
-streams run outside the UI loop and report results back to it.
-
-Closing a client does not close a session. Archiving is an explicit server action
-and may also release a managed workspace. Forking conversation history does not
-provide independent files; workspace isolation is a separate operation.
-
-## Projects and background work
-
-Configured projects materialize private Git repositories on the executing
-server. Provisioning intent, selected commit, readiness, and ownership are
-recorded with the session. The current project catalog cannot redefine an
-existing workspace's identity.
-
-Subagents are child sessions. The parent records their handles and receives
-results at safe turn boundaries. Background companions have separate tool-free
-conversations; accepted summaries and milestones are recorded on the root.
-User workflows start ordinary sessions with approval-required permissions.
-
-Memory has session, project, and machine scopes. Broader facts and routine
-results have dedicated stores; they are not snapshots used to reconstruct
-session state.
-
-## Code map
-
-| Path | Responsibility |
-| --- | --- |
-| `cmd/ev`, `internal/host` | Single executable assembly and server construction |
-| `cli`, `cli/internal/term` | Go CLI and terminal presentation |
-| `sdk/go`, `sdk/go/api` | Public HTTP client and wire types |
-| `sdk/go/event`, `sdk/go/message`, `sdk/go/skill` | Shared Go fold, events, and portable metadata |
-| `internal/server`, `internal/session` | HTTP handlers and session lifecycle |
-| `internal/client`, `internal/event` | Internal compatibility aliases for the public SDK |
-| `internal/agent`, `internal/llm`, `internal/claude` | Turns and provider execution |
-| `internal/tool`, `internal/shell` | Agent tools and background processes |
-| `internal/project` | Repository acquisition and workspace ownership |
-| `internal/providerconfig` | Connections, credentials, role defaults |
-| `internal/tailnet`, `internal/workerbundle` | Discovery, SSH transport and setup |
-| `internal/memory`, `internal/routine` | Facts, companions, audits, workflows |
-| `internal/mcp`, `internal/skill` | External tools and skill discovery |
-| `internal/browser`, `internal/computer` | Browser and desktop control |
-| `internal/voice`, `internal/dictate` | Spoken interaction and transcription |
-| `internal/visual` | Backend visual validation and repair |
-| `crates/ev-protocol` | Rust events, fold, transcript model |
-| `crates/ev-client` | Rust server client |
-| `crates/ev-view` | GPUI desktop app |
-| `crates/ev-mermaid` | Mermaid parser, layout, and CLI |
-| `crates/ev-visuals`, `crates/ev-validate` | SVG safety and headless validation |
-
-See [CONTRIBUTING.md](../CONTRIBUTING.md) for checks and integration testing.
+The unreleased Go implementation has been removed. This is a clean slate Rust
+implementation; historical byte-for-byte compatibility is not a release contract.
+Language-neutral fixtures retain useful behavioral evidence. See
+[the migration checkpoint](rust-migration.md) for validation and deferred work.

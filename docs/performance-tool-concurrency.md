@@ -1,5 +1,8 @@
 # Native tool concurrency
 
+This document records the pre-migration Go design and measurements. Paths below
+refer to Git history before the Rust migration; they are not current build instructions.
+
 The native loop keeps four active reads but allows sixteen outstanding results.
 It schedules repeated consuming reads by resource, so a poll of one process does
 not block unrelated reads. File paging also avoids allocating a slice for every
@@ -30,9 +33,9 @@ not provider generation latency or whole user tasks.
 
 The scheduler uses a fixed slot array and a resource ownership map. A general
 dependency graph, lock-free queue or separate event-state representation was not
-needed. See [read scheduling](../internal/agent/reads.go),
-[batch boundaries](../internal/agent/agent.go), and
-[file paging](../internal/tool/files.go).
+needed. See [read scheduling](https://github.com/cirocosta/ev/blob/0a343a9cb0dc354a69d04f4c0aff268fc1fbadd0/internal/agent/reads.go),
+[batch boundaries](https://github.com/cirocosta/ev/blob/0a343a9cb0dc354a69d04f4c0aff268fc1fbadd0/internal/agent/agent.go), and
+[file paging](https://github.com/cirocosta/ev/blob/0a343a9cb0dc354a69d04f4c0aff268fc1fbadd0/internal/tool/files.go).
 
 ## Results
 
@@ -85,7 +88,7 @@ APIs remain outside this change.
 
 ## Method and checks
 
-The [real-session benchmark](../internal/session/concurrency_bench_test.go) runs
+The [real-session benchmark](https://github.com/cirocosta/ev/blob/0a343a9cb0dc354a69d04f4c0aff268fc1fbadd0/internal/session/concurrency_bench_test.go) runs
 the native loop, session mutex, event fold, journal and subscription publication.
 Scripted providers supply deterministic calls and verify that the next request
 contains every tool result in order. Delayed machine queries are simulated;

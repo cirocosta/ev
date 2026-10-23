@@ -23,7 +23,7 @@ pub struct Run {
     pub time: String,
     /// `git describe --always --dirty` of the checkout.
     pub commit: String,
-    /// The checkout's view/ directory.
+    /// The repository root.
     pub checkout: String,
     pub load_start: Option<f64>,
     pub load_end: Option<f64>,

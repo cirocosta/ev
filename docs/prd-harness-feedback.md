@@ -1,5 +1,8 @@
 ---
 status: implemented
+This document records the pre-migration Go design and measurements. Paths below
+refer to Git history before the Rust migration; they are not current build instructions.
+
 created: 2026-10-24
 updated: 2026-10-24
 ---

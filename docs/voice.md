@@ -72,7 +72,7 @@ to the session's next turn. Transcription and spoken claims can be wrong.
 Normal operation records final transcript lines, voice lifecycle events, and
 delegations in the session journal, not audio. Developer audio fixtures can
 explicitly record playback; see the implementation's
-[transport notes](../internal/voice/realtime/README.md).
+[Rust voice implementation](../crates/ev-voice/src/lib.rs).
 
 Voice stops on explicit shutdown, session closure, server shutdown, or an audio
 or connection failure. It does not automatically reconnect or replay requests.

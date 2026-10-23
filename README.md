@@ -10,9 +10,9 @@ session's machine, in its working directory.
 
 ## Start
 
-Build from source on macOS or Linux. Install Go 1.27.1 or newer, Git, and Make.
-Rust is optional for the terminal client; it builds the desktop viewer and
-diagram validator. See [installation](docs/install.md) for platform prerequisites.
+Build from source on macOS or Linux with Rust, Git, Make, a C compiler, and CMake.
+The root Rust toolchain file selects the compiler. See
+[installation](docs/install.md) for platform prerequisites.
 
 ```sh
 git clone https://github.com/cirocosta/ev.git
@@ -20,9 +20,9 @@ cd ev
 make install
 ```
 
-Put Go's install directory on `PATH`: `go env GOBIN`, or `$(go env GOPATH)/bin`
-when `GOBIN` is empty. On macOS, `make install` also installs the viewer when
-Cargo is available. On Linux, install it separately with `make view-install`.
+Put `~/.cargo/bin` on `PATH`, or set `BINDIR` when installing. On macOS,
+`make install` also installs the viewer. On Linux, install it separately with
+`make view-install`.
 
 The default provider uses Codex authentication. Install and authenticate the
 [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) on the machine running ev with `codex login`. ev reads that login;
@@ -80,7 +80,7 @@ and [remote machines](docs/remote.md) to run work elsewhere.
 | Render and validate visual output | [Diagrams](docs/diagrams.md) |
 | Locate settings and stored data | [Configuration](docs/configuration.md) |
 | Diagnose setup and runtime failures | [Troubleshooting](docs/troubleshooting.md) |
-| Integrate another client | [Go SDK](sdk/go/README.md) |
+| Integrate another client | [Rust client](docs/sdk.md) |
 | Understand the implementation | [Architecture](docs/architecture.md) |
 
 For build checks, integration testing, and development practices, read

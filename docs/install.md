@@ -1,24 +1,21 @@
 # Install
 
-Build ev from a source checkout on macOS or Linux. Run the commands below from
-the repository root. The CLI is Go; the viewer and visual helpers are Rust.
+Build ev from a source checkout on macOS or Linux. All application code is Rust.
+Run commands from the repository root.
 
 ## Prerequisites
 
-- Go 1.27.1 or newer, as specified in [go.mod](../go.mod).
-- Git and Make. Configured projects also require Git on the executing server.
-- Rust and Cargo for the viewer, `ev-validate`, and `ev-mermaid`.
-  [rust-toolchain.toml](../rust-toolchain.toml) selects the Rust toolchain.
-- On macOS, the Xcode command line tools for native builds.
+- Rust and Cargo. [rust-toolchain.toml](../rust-toolchain.toml) selects the toolchain.
+- Git, Make, a C compiler, and CMake. Bundled Opus builds from C sources.
+- On macOS, Xcode command line tools and Swift for native helpers.
 
-On Debian or Ubuntu, the viewer needs these build packages:
+On Debian or Ubuntu, install the build tools and viewer libraries:
 
 ```sh
-sudo apt-get install build-essential pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+sudo apt-get install build-essential cmake pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
 ```
 
-A headless `ev-validate` build needs Rust and a C linker, but not the GUI
-libraries. `build-essential` supplies the default Linux linker toolchain.
+The terminal client and headless validator do not require the GUI libraries.
 
 ## Install binaries
 
@@ -26,55 +23,74 @@ libraries. `build-essential` supplies the default Linux linker toolchain.
 make install
 ```
 
-This installs `ev` and its SSH worker bundle in Go's install directory. With
-Cargo on `PATH`, it also installs `ev-validate`; on macOS it installs `ev-view`.
-On Linux, add the viewer explicitly:
+This installs `ev` and `ev-validate` in `~/.cargo/bin`. It also installs `ev-view`
+on macOS. Set `BINDIR` to choose another destination. On Linux, add the viewer:
 
 ```sh
 make view-install
 ```
 
-To install only the terminal client and worker bundle:
+To install only the terminal executable:
 
 ```sh
 make install INSTALL_VIEW= INSTALL_VALIDATE=
 ```
 
-Find the destination with `go env GOBIN`. If that is empty, use
-`$(go env GOPATH)/bin`. Add the destination to your shell's `PATH`, then check:
+Add the destination to `PATH`, then check:
 
 ```sh
 ev version
 ev help
 ```
 
-The worker bundle lets ev install an SSH worker without Go on the remote host.
-It contains Go binaries for Linux and macOS on amd64 and arm64, not the optional
-Rust helpers. See [remote machines](remote.md).
+The installer replaces the executable atomically. It does not stop a running
+server. Use private installation and state paths when testing a branch; see
+[Contributing](../CONTRIBUTING.md).
+
+## Portable SSH workers
+
+A native installation can connect to configured workers. Automatic worker
+installation requires an immutable bundle containing binaries for all four
+supported OS/architecture pairs. Build each worker with its native toolchain or
+a configured cross toolchain, then place the resulting executables in:
+
+```text
+workers/linux-amd64/ev
+workers/linux-arm64/ev
+workers/darwin-amd64/ev
+workers/darwin-arm64/ev
+```
+
+Rust targets are `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
+`x86_64-apple-darwin`, and `aarch64-apple-darwin`. Cross builds also need a target
+linker and platform SDK; installing a Rust target alone does not supply them.
+Build the CLI package with an empty `EV_WORKER_BUNDLE_ID` for worker artifacts.
+
+Publish the bundle and bind the local executable to it:
+
+```sh
+make install WORKER_ARTIFACTS="$PWD/workers"
+```
+
+The manifest binds exact worker bytes. Installation verifies all artifacts before
+publishing the bundle, then builds the local executable with its bundle identity.
+A normal install without `WORKER_ARTIFACTS` does not provide automatic remote
+installation. See [remote machines](remote.md) for connection and trust behavior.
 
 ## Authenticate and start
 
-Configure credentials on the machine that will run the session. For the default
-Codex provider, install the [Codex CLI](https://learn.chatgpt.com/docs/codex/cli)
-and authenticate with your ChatGPT subscription there:
+Configure credentials on the machine that executes the session. The default
+provider reads the separate Codex CLI login. Other credential sources and providers
+are described in [Providers](providers.md).
 
 ```sh
 codex login
 ev --permissions ask "explain this directory"
-```
-
-`codex` is a separate prerequisite, not installed by `make install`.
-See [providers](providers.md) for other providers and credential sources.
-
-The local server starts on demand. To open the viewer after installation:
-
-```sh
 ev view
 ```
 
-Use [sessions](sessions.md) for terminal controls and [viewer](viewer.md) for
-window controls. `ev stop` stops the local server, including its running work;
-it is not the command for merely closing a window.
+The local server starts on demand. `ev stop` stops the server and its work; closing
+a client only detaches it. See [Sessions](sessions.md) for terminal controls.
 
 ## Build without installing
 
@@ -83,38 +99,31 @@ make build
 bin/ev version
 ```
 
-`make build` needs Cargo because it also builds `bin/ev-validate`. For a Go-only
-binary:
+For just the executable:
 
 ```sh
-go build -o bin/ev ./cmd/ev
+cargo build --release -p ev-cli
+target/release/ev version
 ```
 
-This direct build does not create the worker bundle. Use `make install` for
-SSH worker setup. Install the headless validator later with
-`make validate-install`; install the diagram CLI with `make mermaid-install`.
+Install the validator with `make validate-install` and the standalone diagram CLI
+with `make mermaid-install`.
 
 ## Local macOS app bundle
 
-On macOS, build a Finder-launchable bundle without replacing installed copies:
+On macOS:
 
 ```sh
 make macos-app MACOS_VERSION=0.1.0 MACOS_BUILD=1
 make macos-test
-open dist/ev.app
 ```
 
-The target creates an ad-hoc signed app and a ZIP for the host architecture.
-It does not sign with Developer ID, notarize, or publish a download. The bundle
-requires macOS 13 or newer. Do not treat a locally built archive as a signed
-public release.
+The target stages a private install and creates an ad-hoc signed app and ZIP for
+the native architecture. It does not notarize or publish a download. Supply
+`WORKER_ARTIFACTS` to include remote installer binaries. Packaging checks verify
+the declared deployment target and dependencies; Linux checks cannot establish
+native macOS compatibility.
 
-Finder does not inherit your interactive shell's configuration. Provider CLIs,
-Git, and other tools must be available to the process that starts the server.
-The bundle reuses a compatible running server; it does not replace that server
-merely because its own build differs.
-
-Packaging scripts live in [packaging/macos](../packaging/macos). To regenerate
-the icon, install `rsvg-convert` and run `make macos-icon`; normal builds use the
-checked-in icon. [CONTRIBUTING.md](../CONTRIBUTING.md) covers development checks
-and scratch installations.
+Finder does not inherit interactive shell configuration. Git and provider CLIs
+must be available to the server process. Scripts and the app metadata live in
+[packaging/macos](../packaging/macos).

@@ -90,6 +90,6 @@ Common statuses are `400` (invalid request), `401` (token), `403` (forbidden),
 `404` (not found), `409` (conflict, including `not_controller`), and `410` (closed).
 
 For the full route list and request types, see
-[`internal/server`](../internal/server/server.go); event payloads are defined in
-[`internal/event`](../internal/event/event.go). Additional routes cover projects,
+[`ev-server`](../crates/ev-server/src/api.rs); event payloads are defined in
+[`ev-protocol`](../crates/ev-protocol/src/event.rs). Additional routes cover projects,
 files, attachments, providers, MCP, memory, routines, notifications, and voice.
