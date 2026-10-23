@@ -1,0 +1,551 @@
+use super::super::attaching::Upload;
+use super::*;
+use gpui::{TestAppContext, VisualTestContext, point, px};
+use std::io::{BufRead as _, Read as _, Write as _};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+fn png() -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        80,
+        60,
+        image::Rgba([255, 255, 255, 255]),
+    ))
+    .write_to(&mut bytes, image::ImageFormat::Png)
+    .unwrap();
+    bytes.into_inner()
+}
+
+fn attachment(reference: &str) -> ev_protocol::Attachment {
+    ev_protocol::Attachment {
+        reference: reference.into(),
+        name: "Screenshot.png".into(),
+        mime: "image/png".into(),
+        width: 80,
+        height: 60,
+        size: 0,
+    }
+}
+
+fn saved(reference: &str) -> Saved {
+    let bytes = Arc::new(png());
+    (
+        Arc::new(images::prepare(&bytes).unwrap()),
+        bytes,
+        attachment(reference),
+    )
+}
+
+fn setup(
+    cx: &mut TestAppContext,
+    client: ev_client::Client,
+) -> (Entity<SessionView>, &mut VisualTestContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let (tx, rx) = async_channel::unbounded();
+        std::mem::forget(tx);
+        SessionView::with_feed(
+            "local".into(),
+            "annotation-session".into(),
+            client,
+            crate::subagent::Clients::default(),
+            rx,
+            cx,
+        )
+    });
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    (view, cx)
+}
+
+// both GET and POST use real sockets; virtual executor timers cannot stand in for I/O.
+fn server(fail: bool) -> (ev_client::Client, mpsc::Receiver<(String, Vec<u8>)>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let client = ev_client::Client::new(
+        ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "test",
+    );
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    let Ok(read) = reader.read_line(&mut line) else {
+                        return;
+                    };
+                    if read == 0 {
+                        return;
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((key, value)) = line.split_once(':')
+                        && key.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                    head.push_str(&line);
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let post = head.starts_with("POST ");
+                if tx.send((head, body)).is_err() {
+                    return;
+                }
+                let (status, reply) = if post && fail {
+                    ("500 Internal Server Error", b"save failed".to_vec())
+                } else if post {
+                    (
+                        "200 OK",
+                        serde_json::to_vec(&attachment("annotated")).unwrap(),
+                    )
+                } else {
+                    ("200 OK", png())
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    reply.len()
+                )
+                .unwrap();
+                let _ = stream.write_all(&reply);
+            });
+        }
+    });
+    (client, rx)
+}
+
+async fn wait_for(
+    view: &Entity<SessionView>,
+    cx: &mut VisualTestContext,
+    ready: impl Fn(&SessionView) -> bool,
+) {
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if view.read_with(cx, |v, _| ready(v)) {
+            return;
+        }
+        cx.background_executor
+            .spawn(async {
+                std::thread::sleep(Duration::from_millis(5));
+            })
+            .await;
+    }
+    panic!("annotation lifecycle did not complete");
+}
+
+async fn open_pending(view: &Entity<SessionView>, cx: &mut VisualTestContext) -> u64 {
+    let key = view.update(cx, |v, _| {
+        v.restore_attachments(&[
+            attachment("before"),
+            attachment("original"),
+            attachment("after"),
+        ]);
+        v.attaching.pending[1].key
+    });
+    cx.update(|window, cx| view.update(cx, |v, cx| v.preview_pending(key, window, cx)));
+    wait_for(view, cx, |v| {
+        v.attaching
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.source.is_some())
+    })
+    .await;
+    click(cx, "preview-annotate");
+    key
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    cx.run_until_parked();
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn request(requests: &mpsc::Receiver<(String, Vec<u8>)>, route: &str) -> (String, Vec<u8>) {
+    requests
+        .try_iter()
+        .find(|(head, _)| head.lines().next() == Some(route))
+        .unwrap_or_else(|| panic!("missing request {route}"))
+}
+
+fn assert_marked(bytes: &[u8]) {
+    assert_eq!(image::guess_format(bytes).unwrap(), image::ImageFormat::Png);
+    let pixels = image::load_from_memory(bytes).unwrap().to_rgba8();
+    assert_eq!(pixels.dimensions(), (80, 60));
+    assert!(
+        pixels
+            .pixels()
+            .filter(|p| p[0] > p[1].saturating_add(40) && p[0] > p[2].saturating_add(40))
+            .count()
+            > 20,
+        "export must contain a visible red stroke"
+    );
+    assert_eq!(pixels.get_pixel(0, 0), &image::Rgba([255, 255, 255, 255]));
+}
+
+fn stroke(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    let center = cx.debug_bounds("annotation-overlay").unwrap().center();
+    let start = center - point(px(100.), px(60.));
+    let end = center + point(px(100.), px(60.));
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::default());
+    for fraction in [0.25, 0.5, 0.75, 1.] {
+        cx.simulate_mouse_move(
+            start + (end - start) * fraction,
+            Some(gpui::MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+    }
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn arm(view: &mut SessionView, save_id: u64) {
+    view.attaching.saving_markup = Some(save_id);
+    view.attaching.markup.as_mut().unwrap().saving = Some(save_id);
+}
+
+#[gpui::test]
+async fn save_uploads_marked_png_and_replaces_only_the_pending_target(cx: &mut TestAppContext) {
+    let (client, requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    let key = open_pending(&view, cx).await;
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.attaching.preview.as_ref().unwrap().target, Some(key));
+    });
+    let keys = view.read_with(cx, |v, _| {
+        v.attaching
+            .pending
+            .iter()
+            .map(|p| p.key)
+            .collect::<Vec<_>>()
+    });
+    stroke(cx);
+    click(cx, "annotation-Done");
+    wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
+    request(
+        &requests,
+        "GET /v1/sessions/annotation-session/blobs/original HTTP/1.1",
+    );
+    let (post, bytes) = request(
+        &requests,
+        "POST /v1/sessions/annotation-session/blobs HTTP/1.1",
+    );
+    assert!(
+        post.to_ascii_lowercase()
+            .contains("content-type: image/png")
+    );
+    assert_marked(&bytes);
+    view.read_with(cx, |v, _| {
+        assert_eq!(
+            v.attaching
+                .pending
+                .iter()
+                .map(|p| p.key)
+                .collect::<Vec<_>>(),
+            keys
+        );
+        assert_eq!(
+            v.attaching.pending[0].state,
+            Upload::Ready(attachment("before"))
+        );
+        let Upload::Ready(a) = &v.attaching.pending[1].state else {
+            panic!("replacement not ready")
+        };
+        assert_eq!(
+            (a.reference.as_str(), a.name.as_str()),
+            ("annotated", "Screenshot.png")
+        );
+        assert_eq!(
+            v.attaching.pending[2].state,
+            Upload::Ready(attachment("after"))
+        );
+        assert!(v.attaching.preview.is_none());
+    });
+}
+
+#[gpui::test]
+async fn failed_upload_keeps_original_and_the_same_editable_markup(cx: &mut TestAppContext) {
+    let (client, requests) = server(true);
+    let (view, cx) = setup(cx, client);
+    open_pending(&view, cx).await;
+    stroke(cx);
+    let editor = view.read_with(cx, |v, _| {
+        v.attaching.markup.as_ref().unwrap().editor.clone()
+    });
+    click(cx, "annotation-Done");
+    wait_for(&view, cx, |v| v.attaching.saving_markup.is_none()).await;
+    view.read_with(cx, |v, _| {
+        let markup = v.attaching.markup.as_ref().unwrap();
+        assert_eq!(
+            markup.editor, editor,
+            "failure must not rebuild the editor and lose its marks"
+        );
+        assert!(markup.saving.is_none());
+        assert_eq!(
+            v.attaching.pending[1].state,
+            Upload::Ready(attachment("original"))
+        );
+        assert!(v.attaching.preview.is_some());
+    });
+    let (_, first) = request(
+        &requests,
+        "POST /v1/sessions/annotation-session/blobs HTTP/1.1",
+    );
+    assert_marked(&first);
+    click(cx, "annotation-Done");
+    wait_for(&view, cx, |v| v.attaching.saving_markup.is_none()).await;
+    let (_, second) = request(
+        &requests,
+        "POST /v1/sessions/annotation-session/blobs HTTP/1.1",
+    );
+    assert_marked(&second);
+    assert_eq!(first, second, "retry must retain the actual marks");
+}
+
+#[gpui::test]
+async fn canceled_save_cannot_replace_a_reopened_editor(cx: &mut TestAppContext) {
+    let (client, _requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    open_pending(&view, cx).await;
+    view.update(cx, |v, cx| {
+        let id = v.attaching.markup.as_ref().unwrap().editor_id;
+        arm(v, 100);
+        v.cancel_markup(id, cx);
+    });
+    cx.update(|window, cx| view.update(cx, |v, cx| v.annotate_preview(window, cx)));
+    view.update(cx, |v, cx| {
+        let reopened = v.attaching.markup.as_ref().unwrap().editor_id;
+        v.markup_saved(100, Ok(saved("stale")), cx);
+        assert_eq!(v.attaching.markup.as_ref().unwrap().editor_id, reopened);
+        assert_eq!(
+            v.attaching.pending[1].state,
+            Upload::Ready(attachment("original"))
+        );
+        assert!(v.attaching.saving_markup.is_none());
+    });
+}
+
+#[gpui::test]
+async fn removed_target_refuses_completion(cx: &mut TestAppContext) {
+    let (client, _requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    let key = open_pending(&view, cx).await;
+    view.update(cx, |v, cx| {
+        arm(v, 100);
+        v.remove_attachment(key, cx);
+        v.markup_saved(100, Ok(saved("orphan")), cx);
+        assert_eq!(v.attaching.pending.len(), 2);
+        assert!(v.attaching.markup.is_some());
+        assert!(v.attaching.preview.is_some());
+        assert!(
+            !v.attaching
+                .pending
+                .iter()
+                .any(|p| p.state == Upload::Ready(attachment("orphan")))
+        );
+    });
+}
+
+#[gpui::test]
+async fn sent_image_annotation_creates_a_copy(cx: &mut TestAppContext) {
+    let (client, requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    let original = attachment("sent-original");
+    cx.update(|window, cx| view.update(cx, |v, cx| v.preview_attachment(&original, window, cx)));
+    wait_for(&view, cx, |v| {
+        v.attaching
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.source.is_some())
+    })
+    .await;
+    cx.update(|window, cx| view.update(cx, |v, cx| v.annotate_preview(window, cx)));
+    view.update(cx, |v, cx| {
+        assert!(v.attaching.markup.as_ref().unwrap().target.is_none());
+        arm(v, 100);
+        v.markup_saved(100, Ok(saved("copy")), cx);
+        assert_eq!(v.attaching.pending.len(), 1);
+        assert_eq!(
+            v.attaching.pending[0].state,
+            Upload::Ready(attachment("copy"))
+        );
+    });
+    assert_eq!(original.reference, "sent-original");
+    request(
+        &requests,
+        "GET /v1/sessions/annotation-session/blobs/sent-original HTTP/1.1",
+    );
+}
+
+#[gpui::test]
+async fn markup_blocks_send_queue_take_and_slash_without_touching_draft(cx: &mut TestAppContext) {
+    let (client, _requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    open_pending(&view, cx).await;
+    for (text, queue, take) in [
+        ("draft", false, false),
+        ("draft", true, false),
+        ("draft", false, true),
+        ("/plan", false, true),
+    ] {
+        view.update(cx, |v, cx| {
+            v.set_box(text, cx);
+            if text.starts_with('/') {
+                assert!(
+                    v.slash
+                        .items
+                        .as_ref()
+                        .is_some_and(|items| !items.is_empty())
+                );
+            }
+            v.send(queue, take, cx);
+            assert_eq!(v.editor.read(cx).text(), text);
+            assert_eq!(v.sending, vec![]);
+            assert!(v.submitting.is_none());
+            assert!(v.confirm.is_none());
+            assert!(v.notice.as_ref().unwrap().contains("annotation"));
+            assert_eq!(v.attaching.pending.len(), 3);
+            assert!(v.attaching.ready().is_err());
+        });
+    }
+}
+
+#[gpui::test]
+async fn composer_focus_request_keeps_keys_in_the_visible_annotation(cx: &mut TestAppContext) {
+    let (client, _requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    view.update(cx, |v, cx| v.set_box("draft", cx));
+    open_pending(&view, cx).await;
+    cx.update(|window, cx| view.read(cx).focus_box(window, cx));
+    cx.simulate_keystrokes("r");
+    view.read_with(cx, |v, cx| assert_eq!(v.editor.read(cx).text(), "draft"));
+    cx.simulate_keystrokes("escape");
+    view.read_with(cx, |v, _| assert!(v.attaching.markup.is_none()));
+}
+
+#[gpui::test]
+async fn child_mouse_moves_reuse_the_transcript_pane(cx: &mut TestAppContext) {
+    let (client, requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    open_pending(&view, cx).await;
+    cx.run_until_parked();
+    let before = view.read_with(cx, |v, cx| v.panes.transcript_renders(cx));
+    stroke(cx);
+    let after = view.read_with(cx, |v, cx| v.panes.transcript_renders(cx));
+    click(cx, "annotation-Done");
+    wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
+    let (_, bytes) = request(
+        &requests,
+        "POST /v1/sessions/annotation-session/blobs HTTP/1.1",
+    );
+    assert_marked(&bytes);
+    assert_eq!(
+        after, before,
+        "a real nonempty stroke must not rebuild the parent transcript"
+    );
+}
+
+#[gpui::test]
+async fn remote_child_source_saves_to_the_displaying_parent(cx: &mut TestAppContext) {
+    let (parent, parent_requests) = server(false);
+    let (remote, remote_requests) = server(false);
+    let (view, cx) = setup(cx, parent);
+    let original = attachment("remote-original");
+    view.update(cx, |v, _| {
+        v.clients.borrow_mut().insert("remote".into(), remote);
+        v.children.insert(
+            (0, 0),
+            crate::subagent::Child::new("remote".into(), "child-session".into()),
+        );
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.preview_transcript_attachment(
+                &original,
+                super::super::Key {
+                    call: Some((0, 0)),
+                    entry: 0,
+                    item: 0,
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    wait_for(&view, cx, |v| {
+        v.attaching
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.source.is_some())
+    })
+    .await;
+    request(
+        &remote_requests,
+        "GET /v1/sessions/child-session/blobs/remote-original HTTP/1.1",
+    );
+    click(cx, "preview-annotate");
+    stroke(cx);
+    click(cx, "annotation-Done");
+    wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
+    let (_, bytes) = request(
+        &parent_requests,
+        "POST /v1/sessions/annotation-session/blobs HTTP/1.1",
+    );
+    assert_marked(&bytes);
+    assert!(
+        !remote_requests
+            .try_iter()
+            .any(|(head, _)| head.starts_with("POST "))
+    );
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.attaching.pending.len(), 1);
+        assert_eq!(
+            v.attaching.pending[0].state,
+            Upload::Ready(attachment("annotated"))
+        );
+    });
+    assert_eq!(original.reference, "remote-original");
+}
+
+#[gpui::test]
+async fn integrated_overlay_tracks_the_viewport_after_resize(cx: &mut TestAppContext) {
+    let (client, requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    open_pending(&view, cx).await;
+    for (width, height) in [(1200., 800.), (900., 600.)] {
+        cx.simulate_resize(gpui::size(px(width), px(height)));
+        cx.run_until_parked();
+        let overlay = cx.debug_bounds("annotation-overlay").unwrap();
+        assert_eq!(overlay.origin, point(px(0.), px(0.)));
+        assert_eq!(overlay.size, gpui::size(px(width), px(height)));
+        let done = cx.debug_bounds("annotation-Done").unwrap();
+        assert!(overlay.contains(&done.center()));
+    }
+    stroke(cx);
+    click(cx, "annotation-Done");
+    wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
+    let (_, bytes) = request(
+        &requests,
+        "POST /v1/sessions/annotation-session/blobs HTTP/1.1",
+    );
+    assert_marked(&bytes);
+}

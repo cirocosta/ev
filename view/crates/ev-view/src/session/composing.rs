@@ -69,6 +69,7 @@ impl SessionView {
             || self.file_blocks_close(cx)
             || !self.editor.read(cx).text().trim().is_empty()
             || !self.attaching.pending.is_empty()
+            || self.attaching.markup.is_some()
             || !self.sending.is_empty()
             || self.submitting.is_some()
     }
@@ -160,6 +161,11 @@ impl SessionView {
     /// one, or queued for the next turn. When another client has control,
     /// the reader confirms first, by `take` or by a second Enter.
     pub fn send(&mut self, queue: bool, take: bool, cx: &mut Context<Self>) {
+        if self.attaching.markup.is_some() {
+            self.notice = Some("Finish or cancel the image annotation before sending".into());
+            cx.notify();
+            return;
+        }
         if self.dictation.is_some() || self.composer_hidden() || self.submitting.is_some() {
             return;
         }

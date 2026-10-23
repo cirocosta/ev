@@ -318,10 +318,15 @@ impl SessionView {
             || self.changing.open
             || self.draft.is_some()
             || self.feed_search.is_some()
+            || self.attaching.markup.is_some()
     }
 
     /// Puts the cursor in the message box, for a session just started.
     pub fn focus_box(&self, window: &mut Window, cx: &gpui::App) {
+        if let Some(markup) = &self.attaching.markup {
+            markup.editor.read(cx).focus(window);
+            return;
+        }
         if self.files.visible {
             self.focus_open_file(window, cx);
             return;
@@ -575,8 +580,12 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        self.prepare_search(window, cx);
         let view: Entity<Self> = cx.entity();
+        if self.attaching.markup.is_some() {
+            // the opaque editor needs no transcript layout or painting behind it.
+            return div().size_full().children(self.preview_overlay(window, &view));
+        }
+        self.prepare_search(window, cx);
         let conversation = !self.files.visible && !self.changing.open;
         if self.presentation.focused && conversation && self.draft.is_none() {
             self.asking.focus_now(window);
@@ -681,6 +690,7 @@ pub fn short(id: &str) -> &str {
 }
 
 mod anchoring;
+mod annotating;
 mod aside;
 mod asking;
 mod attaching;

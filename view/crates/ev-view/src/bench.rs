@@ -139,6 +139,7 @@ const WINDOW_CASES: &[Case] = &[Case::new("window.open", 20_000, window_open)];
 fn cases() -> Vec<&'static Case> {
     [
         WINDOW_CASES,
+        crate::annotation::perf::CASES,
         crate::session::perf::CASES,
         crate::root::perf::CASES,
         crate::memory::perf::CASES,

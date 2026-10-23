@@ -1,6 +1,7 @@
 //! ev-view: a native viewer for ev sessions.
 
 mod activity;
+mod annotation;
 mod archive_review;
 mod archives;
 mod attention;

@@ -138,17 +138,6 @@ pub fn decode_preview(bytes: &[u8]) -> Result<Arc<RenderImage>, String> {
     Ok(texture(image.to_rgba8()))
 }
 
-/// Decodes an image for the preview, at most `MAX_SIDE` on a side.
-pub fn decode_full(bytes: &[u8]) -> Result<Arc<RenderImage>, String> {
-    let image = image::load_from_memory(bytes).map_err(|err| err.to_string())?;
-    let image = if image.width().max(image.height()) > MAX_SIDE {
-        image.resize(MAX_SIDE, MAX_SIDE, FilterType::Triangle)
-    } else {
-        image
-    };
-    Ok(texture(image.to_rgba8()))
-}
-
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // pixel counts
 fn thumb(image: &DynamicImage) -> Thumb {
     let (width, height) = (image.width(), image.height());
@@ -177,7 +166,7 @@ pub fn thumb_size(width: u32, height: u32) -> (f32, f32) {
 }
 
 /// A texture of an image: GPUI draws BGRA.
-fn texture(mut rgba: RgbaImage) -> Arc<RenderImage> {
+pub(crate) fn texture(mut rgba: RgbaImage) -> Arc<RenderImage> {
     for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
