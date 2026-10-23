@@ -56,7 +56,7 @@ type jevSettings struct {
 
 const (
 	defaultRoutineModel  = "gpt-6-luna"
-	defaultRoutineBudget = 60
+	defaultRoutineBudget = 120
 	defaultJevBudget     = 20
 )
 
