@@ -1,16 +1,14 @@
-//! Completed file changes: one card, with a persistent editor action.
+//! Completed file changes: a compact header with a clickable file location.
 
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, Div, Entity, FontWeight, IntoElement, ParentElement, Stateful, div, prelude::*, px,
-    relative,
 };
 
 use super::{Shown, Tip, chevron, clickable, details, hashed};
 use crate::{
     diff::{self, Diff},
-    icons::{self, Icon},
     session::{Key, SessionView},
     theme, tools,
 };
@@ -51,21 +49,16 @@ fn header(
     cwd: &str,
     view: &Entity<SessionView>,
 ) -> Stateful<Div> {
-    let hint = tools::hint_in(&tool.call, cwd);
-    let (directory, name) = hint
-        .rsplit_once('/')
-        .map_or((String::new(), hint.as_str()), |(dir, file)| {
-            (format!("{dir}/"), file)
-        });
     let toggle = view.clone();
     let keyboard = view.clone();
     clickable(hashed("change", key))
         .debug_selector(move || format!("activity-tool-{}-{}", key.entry, key.item))
-        .h(px(48.))
-        .px_3()
+        .h(px(24.))
+        .px_1()
+        .mx(px(-4.))
         .flex()
         .items_center()
-        .gap_2()
+        .gap_1()
         .text_size(px(theme::SMALL))
         .hover(|header| header.bg(theme::fade(theme::hover(), 0.4)))
         .focusable()
@@ -79,33 +72,12 @@ fn header(
             }
         })
         .child(chevron(expanded))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap_2()
-                .debug_selector(|| "file-path".into())
-                .child(
-                    div()
-                        .min_w_0()
-                        .max_w(relative(0.7))
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::text())
-                        .child(name.to_string()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(theme::faint())
-                        .child(directory),
-                ),
-        )
+        .children(tools::changed_file(tool).map(|(path, line)| {
+            open_button(key, path, line, view).flex_1().min_w_0().child(
+                super::PathText::new(format!("{}:{line}", tools::hint_in(&tool.call, cwd)))
+                    .directory_color(theme::faint()),
+            )
+        }))
         .child(
             div()
                 .flex_none()
@@ -114,7 +86,6 @@ fn header(
                 .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
         )
         .children(details(tools::details(&tool.call, tool.result.as_ref())))
-        .children(tools::changed_file(tool).map(|(path, line)| open_button(key, path, line, view)))
 }
 
 fn open_button(key: Key, path: &str, line: usize, view: &Entity<SessionView>) -> Stateful<Div> {
@@ -124,19 +95,16 @@ fn open_button(key: Key, path: &str, line: usize, view: &Entity<SessionView>) ->
     let keyboard = view.clone();
     clickable(hashed("change-open", key))
         .debug_selector(|| "diff-open-editor".into())
-        .size(px(32.))
-        .flex_none()
+        .min_w_0()
         .flex()
         .items_center()
-        .justify_center()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::fade(theme::hover(), 0.3))
+        .rounded_sm()
+        .text_color(theme::text())
+        .font_weight(FontWeight::MEDIUM)
         .hover(|button| button.bg(theme::hover()))
         .focusable()
         .tab_index(0)
-        .focus(|button| button.border_color(theme::link()).bg(theme::hover()))
+        .focus(|button| button.bg(theme::hover()))
         .tooltip(|_, cx| cx.new(|_| Tip("Open in editor")).into())
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
@@ -150,5 +118,4 @@ fn open_button(key: Key, path: &str, line: usize, view: &Entity<SessionView>) ->
                 });
             }
         })
-        .child(icons::icon(Icon::ExternalLink, 16., theme::muted()))
 }

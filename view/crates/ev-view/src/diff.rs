@@ -401,33 +401,28 @@ pub fn split_shown(total: usize, full: bool) -> (usize, usize) {
     }
 }
 
-/// A row of the diff card, aligned with other expanded tool output.
+/// A row of the diff rail, aligned with other expanded tool output.
 fn frame(edge: Edge, body: impl IntoElement) -> impl IntoElement {
     border::single(
         div()
             .ml(px(cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH))
-            .border_x_1()
+            .border_l_1()
             .border_color(theme::border())
-            .bg(theme::raised())
             .overflow_hidden()
-            .when(edge.first, |b| b.border_t_1().rounded_t(px(8.)).mt_1())
-            .when(edge.last, |b| b.border_b_1().rounded_b(px(8.)).mb_2())
+            .when(edge.first, gpui::Styled::mt_1)
+            .when(edge.last, gpui::Styled::mb_2)
             .child(body),
     )
 }
 
-/// The card's header owns the top edge, and the bottom when folded or empty.
+/// The file header starts the rail, and ends it when folded or empty.
 pub fn header(body: impl IntoElement, expanded: bool) -> AnyElement {
     frame(
         Edge {
             first: true,
             last: !expanded,
         },
-        div()
-            .when(expanded, |header| {
-                header.border_b_1().border_color(theme::border())
-            })
-            .child(body),
+        div().child(body),
     )
     .into_any_element()
 }
@@ -518,15 +513,13 @@ fn expand(
     let click = keyboard.clone();
     cards::clickable(id)
         .debug_selector(|| "diff-expand".into())
-        .h(px(36.))
+        .h(px(24.))
         .pl(px(code_indent(diff) - MARKER))
         .pr_3()
-        .border_t_1()
-        .border_color(theme::border())
         .flex()
         .items_center()
         .text_size(px(theme::SMALL))
-        .text_color(theme::link())
+        .text_color(theme::muted())
         .hover(|link| link.bg(theme::hover()))
         .focusable()
         .tab_index(0)
@@ -640,8 +633,7 @@ fn code_indent(diff: &Diff) -> f32 {
 
 fn hunk_line(diff: &Diff, header: &str, section: &str, folded: u64) -> Div {
     line_base()
-        .h(px(LINE + 4.))
-        .bg(theme::fade(theme::link(), 0.06))
+        .bg(theme::fade(theme::muted(), 0.04))
         .pl(px(code_indent(diff)))
         .pr_3()
         .gap_2()
@@ -733,7 +725,7 @@ mod tests {
                 "the footer text must start at the code column with {digits} digits: {label:?}"
             );
             let control = cx.debug_bounds("diff-expand").unwrap();
-            assert_eq!(control.size.height, px(36.));
+            assert_eq!(control.size.height, px(24.));
             assert!((label.center().y - control.center().y).abs() <= px(1.));
         }
     }

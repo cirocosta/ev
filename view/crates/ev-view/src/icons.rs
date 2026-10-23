@@ -63,7 +63,6 @@ icons! {
     Archive => "archive",
     Plus => "plus",
     ArrowUpRight => "arrow-up-right",
-    ExternalLink => "external-link",
     CircleDot => "circle-dot",
     BellDot => "bell-dot",
     MessageSquarePlus => "message-square-plus",
