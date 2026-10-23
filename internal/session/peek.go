@@ -68,12 +68,12 @@ func (m *Manager) describe(id string) (Info, error) {
 		return Info{}, err
 	}
 	info := Info{
-		SourceSeq: tail.sourceSeq,
-		ID:        id,
-		Status:    StatusIdle,
-		Meta:      meta(tail.meta),
-		Archive:   copyArchive(tail.archive),
-		Review: tail.review.Copy(),
+		SourceSeq:       tail.sourceSeq,
+		ID:              id,
+		Status:          StatusIdle,
+		Meta:            meta(tail.meta),
+		Archive:         copyArchive(tail.archive),
+		Review:          tail.review.Copy(),
 		WorkflowPending: tail.workflowPending != "",
 	}
 	// the last event's time, as a loaded session reports: the file's
@@ -102,12 +102,12 @@ func (m *Manager) describe(id string) (Info, error) {
 // not an edit, which tells whether the session closed and how its last
 // turn ended.
 type logTail struct {
-	sourceSeq   uint64
-	meta        event.Meta
-	archive     *event.Archive
-	observation bool
-	last        event.Event
-	review *event.ArchiveReview
+	sourceSeq       uint64
+	meta            event.Meta
+	archive         *event.Archive
+	observation     bool
+	last            event.Event
+	review          *event.ArchiveReview
 	workflowPending string
 }
 
@@ -127,7 +127,7 @@ func readTail(r io.Reader) (logTail, error) {
 		tail.readSourceSequence(kind, line)
 		tail.readObservationKind(kind)
 		tail.readArchive(kind, line)
-		tail.readWorkflow(kind,line)
+		tail.readWorkflow(kind, line)
 		if !tail.operationalLine(kind, line) {
 			return
 		}

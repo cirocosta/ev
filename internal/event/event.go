@@ -74,7 +74,7 @@ func ValidPermissions(p string) bool {
 // Event is one entry of a session log, or a live frame when Seq is zero.
 // Exactly one payload field is set, matching Type.
 type Event struct {
-	Review     *ArchiveReview `json:"review,omitzero"`
+	Review            *ArchiveReview     `json:"review,omitzero"`
 	DiagramRepair     *DiagramRepair     `json:"diagram_repair,omitzero"`
 	Observation       *Observation       `json:"observation,omitzero"`
 	CompanionExchange *CompanionExchange `json:"companion_exchange,omitzero"`

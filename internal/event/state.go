@@ -17,7 +17,7 @@ const titleRunes = 80
 // State is the fold of a session log. Its zero value is ready for the
 // first event.
 type State struct {
-	Review  *ArchiveReview
+	Review             *ArchiveReview
 	diagramPending     *DiagramRepair
 	diagramTarget      *DiagramRepair
 	diagramIndex       int
@@ -83,7 +83,7 @@ type State struct {
 }
 
 var appliers = map[string]func(*State, Event) error{
-	TypeArchiveReview:  (*State).applyArchiveReview,
+	TypeArchiveReview:     (*State).applyArchiveReview,
 	TypeDiagramRepair:     (*State).applyDiagramRepair,
 	TypeObservation:       (*State).applyObservation,
 	TypeCompanionExchange: (*State).applyCompanionExchange,
