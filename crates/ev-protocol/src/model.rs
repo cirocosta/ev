@@ -1,0 +1,147 @@
+//! Provider-neutral conversation values retained in the durable event log.
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Message {
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub role: String,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub phase: String,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub text: String,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub tool_calls: Vec<ToolCall>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub tool_call_id: String,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub replay: Option<Replay>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub attachments: Vec<Attachment>,
+}
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolCall {
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub id: String,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub arguments: Value,
+}
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Replay {
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub provider: String,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub model: String,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub items: Vec<Value>,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Attachment {
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub r#ref: String,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub mime: String,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub size: i64,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub width: i64,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub height: i64,
+}
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolSpec {
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub description: String,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub parameters: Value,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Usage {
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub input_tokens: i64,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    pub output_tokens: i64,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "is_zero"
+    )]
+    pub cached_input_tokens: i64,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "is_zero"
+    )]
+    pub reasoning_tokens: i64,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "is_zero_float"
+    )]
+    pub cost_usd: f64,
+}
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde predicates receive references.
+fn is_zero(value: &i64) -> bool {
+    *value == 0
+}
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde predicates receive references.
+fn is_zero_float(value: &f64) -> bool {
+    *value == 0.0
+}
+impl Usage {
+    pub fn add(&mut self, other: Self) {
+        self.input_tokens += other.input_tokens;
+        self.output_tokens += other.output_tokens;
+        self.cached_input_tokens += other.cached_input_tokens;
+        self.reasoning_tokens += other.reasoning_tokens;
+        self.cost_usd += other.cost_usd;
+    }
+}
+
+fn deserialize_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}

@@ -98,7 +98,7 @@ pub struct GoalChange {
 }
 
 /// A session's goal, as the fold keeps it and listings show it.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Goal {
     pub id: String,

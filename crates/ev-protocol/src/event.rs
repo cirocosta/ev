@@ -142,7 +142,7 @@ pub const ROLE_TOOL: &str = "tool";
 /// One entry of a session log, or a live frame when `seq` is zero.
 /// Exactly one payload is set, matching `kind`. Large payloads that few
 /// events carry are boxed: a long log's events move and free faster.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Event {
     #[serde(default)]
     pub seq: u64,
@@ -225,7 +225,8 @@ impl Event {
 }
 
 /// Harness feedback about a visual block, never a user or assistant message.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct DiagramRepair {
     #[serde(default)]
     pub message_seq: u64,
@@ -245,6 +246,7 @@ pub struct DiagramRepair {
 
 /// The exact instructions and opaque tool specifications captured for a turn.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Prompt {
     pub turn: String,
     pub instructions: String,
@@ -255,13 +257,15 @@ pub struct Prompt {
 
 /// A recorded instruction file, not rediscovered from the current filesystem.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct InstructionSource {
     pub path: String,
     pub text: String,
 }
 
 /// The first event of a log.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Session {
     #[serde(default)]
     pub aside: Option<Aside>,
@@ -299,21 +303,24 @@ pub struct Session {
 
 /// The project root a session's instructions and skills were read from,
 /// when it started under a project's owned directory.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Discovery {
     #[serde(default)]
     pub root: String,
 }
 
 /// The exact recorded message from which an independent session started.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Fork {
     pub session: String,
     pub seq: u64,
 }
 
 /// Links a child session to the session and tool call that started it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Parent {
     pub session: String,
     #[serde(default)]
@@ -324,6 +331,7 @@ pub struct Parent {
 /// A switch of the provider, the model, or the effort from the next turn
 /// on; an empty field keeps its value.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Change {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub provider: String,
@@ -337,6 +345,7 @@ pub struct Change {
 /// empty one clears it, so that the label routine's shows again. The
 /// server fills in the client.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MetaChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -347,7 +356,7 @@ pub struct MetaChange {
 }
 
 /// What people set of a session; it wins over the label routine's.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Meta {
     pub title: Option<Edited>,
@@ -385,6 +394,7 @@ pub struct Edited {
 /// Who runs a session's turns, with which model, and how tools are
 /// approved. An empty provider is codex, ev's own loop.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub provider: String,
@@ -398,6 +408,7 @@ pub struct Settings {
 
 /// Text a client submitted, with the id the client chose for it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Input {
     /// The compaction-paused turn this input resumes; only this viewer's
     /// own inputs carry it.
@@ -455,7 +466,7 @@ pub const VOICE_END: &str = "end";
 /// What a voice attachment did: `start` and `end` bracket it, and each
 /// `utterance` is a final line that the person (`user`) or the voice
 /// (`assistant`) spoke. `by` names the client that started it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Voice {
     pub action: String,
@@ -515,19 +526,21 @@ pub struct Comment {
 }
 
 /// Queued input that will not run.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Discard {
     pub input: String,
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct TurnStart {
     pub id: String,
 }
 
 /// Historical display identity, not an authority to dispatch a call.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct MCPCall {
     pub server: String,
     pub tool: String,
@@ -535,7 +548,7 @@ pub struct MCPCall {
 
 /// One conversation message: a user message names the input it
 /// delivered, and a tool message reports whether the tool failed.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[allow(clippy::struct_excessive_bools)] // independent flags mirror the wire protocol.
 pub struct Message {
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -606,7 +619,8 @@ pub const MARK_FILE: &str = "file";
 /// (`ref`), a file (`file`), or an `ev:` link of a kind this server does
 /// not support. `src` spans the whole link and `text` its words, as byte
 /// offsets into the message text.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Mark {
     pub kind: String,
     pub src: [usize; 2],
@@ -679,7 +693,7 @@ where
 }
 
 /// One model call: when it started, how long it took, and its tokens.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 pub struct ModelCall {
     pub start: Time,
     #[serde(default)]
@@ -702,7 +716,7 @@ impl ModelCall {
 }
 
 /// When a tool ran: after its approval and after the calls before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Run {
     pub start: Time,
     #[serde(default)]
@@ -719,7 +733,7 @@ impl Run {
 /// result text. A call sets at most one field, except that a shell run
 /// may add `tests` and a file change adds `diff`; unknown kinds are
 /// ignored.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Facts {
     pub shell: Option<ShellFacts>,
@@ -740,7 +754,7 @@ pub struct Facts {
 }
 
 /// One observation of a shell process; `exit_code` is `None` while it runs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ShellFacts {
     pub id: String,
@@ -769,7 +783,7 @@ pub const TEST_SKIP: &str = "skip";
 
 /// A test run a shell command reported: the cases of each file (or
 /// package) and the totals.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct TestFacts {
     /// go, cargo, pytest, jest, or vitest.
@@ -780,7 +794,7 @@ pub struct TestFacts {
 
 /// One file, package, or test binary; `tests` may count more cases than
 /// `cases` lists when the runner does not list passing ones.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct TestFile {
     pub file: String,
@@ -796,7 +810,7 @@ impl TestFile {
 
 /// One test: `pass`, `fail`, or `skip`, with why it failed or was
 /// skipped.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct TestCase {
     pub name: String,
@@ -813,7 +827,7 @@ impl TestCase {
 }
 
 /// The case counts of a run.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct TestTotals {
     pub tests: u64,
@@ -823,7 +837,7 @@ pub struct TestTotals {
 }
 
 /// A file that `edit_file` or `write_file` changed.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct EditFacts {
     pub path: String,
@@ -841,7 +855,7 @@ pub struct EditFacts {
 /// How a session changed one file, from before its first change to now:
 /// `net` when the server can vouch for it, and `note` when the reader
 /// should know more, such as a change made elsewhere.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct FileChange {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -857,7 +871,7 @@ pub struct FileChange {
 
 /// How a file changed, as unified hunks numbered as the lines of the file
 /// before and after; `more` counts the lines left out past the limit.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct DiffFacts {
     pub path: String,
@@ -868,7 +882,7 @@ pub struct DiffFacts {
 /// One changed region with its context. A range starts at its first
 /// line, from 1, or at the line before it when empty. Each line starts
 /// with ' ' for context, '-' when removed, or '+' when added.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Hunk {
     pub old_start: u64,
@@ -882,7 +896,7 @@ pub struct Hunk {
 }
 
 /// The lines `read_file` returned, from 1; `end` is zero past the end.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ReadFacts {
     pub path: String,
@@ -892,7 +906,7 @@ pub struct ReadFacts {
 }
 
 /// The results of `glob_files` or `grep_files`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct SearchFacts {
     pub matches: u64,
@@ -901,7 +915,7 @@ pub struct SearchFacts {
 }
 
 /// The child session of a `subagent` call and how its turn ended.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct SubagentFacts {
     pub child: String,
@@ -915,7 +929,7 @@ pub const STEP_IN_PROGRESS: &str = "in_progress";
 pub const STEP_DONE: &str = "done";
 
 /// The work a session set out to do, as a `plan` call wrote it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Plan {
     pub title: String,
@@ -924,7 +938,7 @@ pub struct Plan {
 }
 
 /// One step of a plan: `pending`, `in_progress`, or `done`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Step {
     pub text: String,
@@ -946,7 +960,8 @@ impl Plan {
 }
 
 /// A model request to run a tool. `arguments` is a JSON object.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -955,7 +970,8 @@ pub struct ToolCall {
 }
 
 /// A tool call waiting for a decision.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Approval {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub delegation: String,
@@ -967,6 +983,7 @@ pub struct Approval {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Decision {
     pub approval: String,
     pub approved: bool,
@@ -976,7 +993,8 @@ pub struct Decision {
 
 /// Questions an `ask` call puts to the reader; the turn waits for an
 /// answer.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Question {
     pub id: String,
     pub call_id: String,
@@ -986,7 +1004,8 @@ pub struct Question {
 
 /// One question with the options the model offers; the reader may always
 /// answer in their own words.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Query {
     pub question: String,
     #[serde(default)]
@@ -998,7 +1017,8 @@ pub struct Query {
     pub multiple: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct QueryOption {
     pub title: String,
     #[serde(default)]
@@ -1024,6 +1044,7 @@ impl Query {
 /// Answers a question with one reply per query; without replies it
 /// withdraws the question and gives the reason.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Answer {
     pub question: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1035,6 +1056,7 @@ pub struct Answer {
 /// The chosen option indexes and the reader's own words; either may be
 /// empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Reply {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<usize>,
@@ -1042,7 +1064,8 @@ pub struct Reply {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct TurnEnd {
     #[serde(default)]
     pub reason: EndReason,
@@ -1056,7 +1079,7 @@ pub struct TurnEnd {
 
 /// Why a turn ended in a way that needs its own recovery; reasons from
 /// newer servers read as `Other`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EndReason {
     #[default]
@@ -1071,7 +1094,7 @@ pub enum EndReason {
 /// Tokens of one model call or of several; the cached input and the
 /// reasoning are parts of the input and output, when servers say. The
 /// cost is in US dollars, when the provider reports it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Usage {
     pub input_tokens: i64,
@@ -1098,7 +1121,8 @@ impl Usage {
 /// Replaces the messages before `start` with `summary` in the model's
 /// context; the log keeps them. Newer servers time the summarizing call
 /// and estimate the context's tokens before and after.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Compact {
     pub summary: String,
     pub start: usize,
@@ -1111,7 +1135,8 @@ pub struct Compact {
 }
 
 /// What a running turn is doing, such as "responding".
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Status {
     /// Boxed: rare, and live frames would otherwise grow every event.
     #[serde(default)]
@@ -1121,7 +1146,7 @@ pub struct Status {
 }
 
 /// Transient progress restored by the authoritative live frame.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Hash, Serialize)]
 #[serde(default)]
 pub struct CompactionProgress {
     pub turn: String,
@@ -1134,7 +1159,8 @@ pub struct CompactionProgress {
 
 /// Continues the text the model streams in turn `turn`: `delta` starts
 /// at byte `offset` of the text of the current model call.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Text {
     #[serde(default)]
     pub turn: String,
@@ -1146,7 +1172,8 @@ pub struct Text {
 
 /// Ends the replay of an attach with the state no persisted event holds,
 /// including the text the current model call streamed so far.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Live {
     #[serde(default)]
     pub status: Status,
@@ -1217,7 +1244,8 @@ impl Streamed {
 }
 
 /// Names the client that controls the session.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Control {
     pub client: String,
 }
@@ -1229,7 +1257,7 @@ pub const LEVEL_MACHINE: &str = "machine";
 
 /// One remembered fact at a level: the session's own, its project's, or
 /// its machine's. A forgotten fact is a tombstone that keeps its text.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Fact {
     pub id: String,
@@ -1247,7 +1275,7 @@ pub struct Fact {
 
 /// Who wrote a fact or a change: a model's call in a session turn, a
 /// person's client, or a routine, and on which machine.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct FactSource {
     pub session: String,
@@ -1259,7 +1287,7 @@ pub struct FactSource {
 }
 
 /// A fact as one change left it, with the change, who made it, and why.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Version {
     #[serde(flatten)]
@@ -1274,7 +1302,7 @@ pub struct Version {
 pub const MEMORY_SEARCH: &str = "search";
 
 /// What a memory call wrote, as it is now, or found.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct MemoryFacts {
     pub action: String,
@@ -1283,7 +1311,7 @@ pub struct MemoryFacts {
 
 /// What a memory message showed the model: facts it had not seen or that
 /// changed, the ids forgotten since, and how many more it could search.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Recall {
     pub facts: Vec<Fact>,
@@ -1394,7 +1422,7 @@ pub fn delegation_pending(text: &str) -> bool {
 }
 
 /// A human save, distinct from a model tool call.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct FileEdit {
     pub client: String,
     pub edit: EditFacts,
@@ -1409,7 +1437,7 @@ pub struct FileContent {
 }
 
 /// The immutable managed-workspace target recorded before provisioning.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WorkspaceIntent {
     pub materialization: String,
@@ -1425,7 +1453,8 @@ pub struct WorkspaceIntent {
 }
 
 /// The source commit pinned before materialization.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct WorkspaceBase {
     #[serde(default)]
     pub recipe_key: String,
@@ -1433,7 +1462,7 @@ pub struct WorkspaceBase {
 }
 
 /// A discovered skill's metadata, not its instructions or resources.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Skill {
     pub name: String,
@@ -1442,7 +1471,8 @@ pub struct Skill {
 }
 
 /// The completed workspace binding and the catalog available to its agent.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct WorkspaceReady {
     #[serde(default)]
     pub instructions: String,
@@ -1458,7 +1488,7 @@ pub struct WorkspaceReady {
 
 /// How far a managed workspace's provisioning has come, as a session
 /// listing reports it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WorkspaceState {
     pub recipe_key: String,
@@ -1468,7 +1498,8 @@ pub struct WorkspaceState {
 }
 
 /// A safe provisioning failure recorded by the server.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct WorkspaceError {
     pub phase: String,
     pub message: String,
@@ -1572,7 +1603,7 @@ mod tests {
 }
 
 /// A controller changes the session mode without starting a turn.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Planning {
     pub enabled: bool,
     #[serde(default)]
@@ -1587,7 +1618,8 @@ pub struct PlanningState {
 }
 
 /// Immutable tool-free execution policy and creation identity.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Aside {
     #[serde(default)]
     pub policy_version: u32,
@@ -1600,6 +1632,7 @@ pub const TYPE_ASIDE_CLOSE: &str = "aside.close";
 
 /// A session described in a few words by a routine that reads its log.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Label {
     #[serde(default)]
     pub title: String,
@@ -1635,13 +1668,13 @@ pub struct Milestone {
 }
 
 /// An immutable observer relationship, separate from task delegation.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Companion {
     pub root: String,
 }
 
 /// One atomic publication; milestone identities are upserted, not replaced.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Observation {
     pub companion: String,
     pub exchange: String,

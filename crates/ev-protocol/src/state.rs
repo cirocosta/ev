@@ -16,7 +16,7 @@ const TITLE_CHARS: usize = 80;
 /// it comes from a newer server. Diagram repair evidence is lenient: Go
 /// validates content hashes; this fold checks transitions and recent references
 /// without retaining or hashing assistant text.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
     pub aside_closing: bool,
     pub session: Session,
