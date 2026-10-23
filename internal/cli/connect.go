@@ -203,6 +203,40 @@ func (a *app) replaceable(ctx context.Context, c *client.Client) bool {
 	return true
 }
 
+// restart stops the local server and starts one from this binary. The
+// user asked for this build, so it replaces a dirty one too; it refuses
+// when a turn or shells would die with the old server.
+func (a *app) restart(ctx context.Context, args []string) error {
+	if _, err := a.parse("restart", args, nil, nil); err != nil {
+		return err
+	}
+	return a.restartServer(ctx, a.socketClient())
+}
+
+// restartServer replaces the local server c with a server of this build.
+// Without a local server it starts one, since a fresh server is what a
+// restart of nothing running amounts to.
+func (a *app) restartServer(ctx context.Context, c *client.Client) error {
+	info, err := c.Info(ctx)
+	switch {
+	case err == nil:
+		if !a.replaceable(ctx, c) {
+			return errors.New(
+				"the local server runs a turn or shells; close them, then run: ev restart",
+			)
+		}
+		return a.restartLocal(ctx, c, info)
+	case errors.Is(err, syscall.ENOENT), errors.Is(err, syscall.ECONNREFUSED):
+		if err := a.startLocal(ctx, c); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(a.io.Err, "ev: started local server: build %s\n", shortBuild(a.build))
+		return nil
+	default:
+		return err
+	}
+}
+
 // stopLocal stops the local server and waits until it releases its lock,
 // which it holds until its sessions have stopped.
 func (a *app) stopLocal(ctx context.Context, c *client.Client) error {
