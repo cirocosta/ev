@@ -1,3 +1,6 @@
+mod admission;
+use admission::{check_meta_event, check_settings_event};
+
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
@@ -90,47 +93,15 @@ impl State {
     /// taken out of an input event (`e.input` is then `None`), so the
     /// queue keeps it without a copy.
     pub fn apply_with(&mut self, e: &Event, input: Option<Input>) -> Result<(), FoldError> {
-        let fail = |message: String| FoldError {
+        self.check_envelope(e)?;
+        let fail = |message| FoldError {
             seq: e.seq,
             message,
         };
-        if e.seq != self.last_seq + 1 {
-            return Err(fail(format!("event {} after {}", e.seq, self.last_seq)));
-        }
-        if (e.kind == TYPE_SESSION) != (self.last_seq == 0) {
-            return Err(fail(format!(
-                "a log starts with exactly one session event, got {}",
-                e.kind
-            )));
-        }
-        if self.aside_closing
-            && matches!(
-                e.kind.as_str(),
-                TYPE_INPUT | TYPE_SETTINGS | TYPE_TURN_START | crate::TYPE_GOAL
-            )
-        {
-            return Err(fail("aside is closing".into()));
-        }
-        if self.session.aside.is_some()
-            && matches!(
-                e.kind.as_str(),
-                crate::TYPE_GOAL
-                    | crate::TYPE_DELEGATION
-                    | crate::TYPE_VOICE
-                    | crate::TYPE_PLANNING
-            )
-        {
-            return Err(fail("asides cannot run automation or tools".into()));
-        }
         let result = match e.kind.as_str() {
-            crate::TYPE_ASIDE_CLOSE => {
-                if self.session.aside.is_none() || self.closed {
-                    Err("close intent requires an open aside".into())
-                } else {
-                    self.aside_closing = true;
-                    Ok(())
-                }
-            }
+            crate::TYPE_ASIDE_CLOSE => self
+                .check_aside_close_event()
+                .map(|()| self.aside_closing = true),
             crate::TYPE_DELEGATION => self.apply_delegation(e),
             TYPE_SESSION => self.apply_session(e),
             crate::TYPE_FILE_EDIT => self.apply_file_edit(e),
@@ -163,13 +134,10 @@ impl State {
             crate::TYPE_PLANNING => self.apply_planning(e),
             crate::TYPE_GOAL => self.apply_goal(e),
             crate::TYPE_OBSERVATION => self.apply_observation(e),
-            TYPE_META => match &e.meta {
-                Some(c) if c.title.is_some() || c.description.is_some() => {
-                    self.meta.edit(c, e.time);
-                    Ok(())
-                }
-                _ => Err("missing meta".into()),
-            },
+            TYPE_META => check_meta_event(e).map(|()| {
+                self.meta
+                    .edit(e.meta.as_ref().expect("validated metadata"), e.time);
+            }),
             // memory, which the transcript indexes itself, and types
             // from a newer server carry nothing this fold needs.
             _ => Ok(()),
@@ -241,22 +209,11 @@ impl State {
     }
 
     fn apply_observation(&mut self, e: &Event) -> Result<(), String> {
-        let observation = e.observation.as_deref().ok_or("missing observation")?;
-        if observation.companion != crate::companion_id(&self.session.id)
-            || self.session.companion.is_some()
-            || self.session.aside.is_some()
-            || self.session.parent.is_some()
-        {
-            return Err("invalid observation owner".into());
+        self.check_observation_event(e)?;
+        let observation = e.observation.as_deref().expect("validated observation");
+        if self.observation_seen.contains_key(&observation.exchange) {
+            return Ok(());
         }
-        if let Some(old) = self.observation_seen.get(&observation.exchange) {
-            return if old == observation {
-                Ok(())
-            } else {
-                Err("exchange identity reused".into())
-            };
-        }
-        self.check_observation(observation)?;
         let mut label = observation.label.clone();
         label.timeline = self
             .label
@@ -347,75 +304,43 @@ impl State {
     }
 
     fn apply_delegation(&mut self, e: &Event) -> Result<(), String> {
-        let c = e.delegation.as_ref().ok_or("missing delegation")?;
-        match c.action.as_str() {
+        self.check_delegation_event(e)?;
+        let change = e.delegation.as_ref().expect("validated delegation");
+        match change.action.as_str() {
             "pause" => {
-                for d in &mut self.delegations {
-                    d.paused = true;
+                for delegation in &mut self.delegations {
+                    delegation.paused = true;
                 }
             }
-            "start" => {
-                if c.child != crate::child_id(&self.session.id, &c.call)
-                    || !matches!(c.permissions.as_str(), "ask" | "full-access")
-                    || c.call.is_empty()
-                    || c.task.is_empty()
-                    || c.status != crate::DELEGATION_STARTING
-                    || self
-                        .delegations
-                        .iter()
-                        .any(|d| d.child == c.child || d.call == c.call)
-                {
-                    return Err("invalid delegation start".into());
-                }
-                self.delegations.push(crate::DelegationState {
-                    child: c.child.clone(),
-                    call: c.call.clone(),
-                    machine: c.machine.clone(),
-                    task: c.task.clone(),
-                    cwd: c.cwd.clone(),
-                    permissions: c.permissions.clone(),
-                    status: c.status.clone(),
-                    ..Default::default()
-                });
-            }
+            "start" => self.delegations.push(crate::DelegationState {
+                child: change.child.clone(),
+                call: change.call.clone(),
+                machine: change.machine.clone(),
+                task: change.task.clone(),
+                cwd: change.cwd.clone(),
+                permissions: change.permissions.clone(),
+                status: change.status.clone(),
+                ..Default::default()
+            }),
             "update" => {
-                if !matches!(
-                    c.status.as_str(),
-                    crate::DELEGATION_STARTING
-                        | crate::DELEGATION_RUNNING
-                        | crate::DELEGATION_UNREACHABLE
-                        | crate::TURN_DONE
-                        | crate::TURN_FAILED
-                        | crate::TURN_INTERRUPTED
-                ) {
-                    return Err("invalid delegation status".into());
-                }
-                let d = self
+                let delegation = self
                     .delegations
                     .iter_mut()
-                    .find(|d| d.child == c.child)
-                    .ok_or("unknown delegation")?;
-                if d.terminal() {
-                    return Err("delegation already terminal".into());
-                }
-                d.status.clone_from(&c.status);
-                d.text.clone_from(&c.text);
-                if !c.machine.is_empty() {
-                    d.machine.clone_from(&c.machine);
+                    .find(|d| d.child == change.child)
+                    .expect("validated delegation owner");
+                delegation.status.clone_from(&change.status);
+                delegation.text.clone_from(&change.text);
+                if !change.machine.is_empty() {
+                    delegation.machine.clone_from(&change.machine);
                 }
             }
-            _ => return Err("unknown delegation action".into()),
+            _ => unreachable!("validated delegation action"),
         }
         Ok(())
     }
 
     fn apply_file_edit(&mut self, e: &Event) -> Result<(), String> {
-        let f = e.file_edit.as_ref().ok_or("missing file edit")?;
-        if self.closed || self.turn.is_some() || f.client.is_empty() || f.edit.path.is_empty() {
-            return Err("file edit needs a client and an idle open session".into());
-        }
-        check_file_edit(&f.edit)?;
-        // the server adds a context message for the model.
+        self.check_file_edit_event(e)?;
         self.messages += 1;
         Ok(())
     }
@@ -468,11 +393,8 @@ impl State {
     }
 
     fn apply_settings(&mut self, e: &Event) -> Result<(), String> {
-        let change = e
-            .settings
-            .as_ref()
-            .filter(|c| **c != crate::Change::default())
-            .ok_or("missing settings")?;
+        check_settings_event(e)?;
+        let change = e.settings.as_ref().expect("validated settings");
         if !change.provider.is_empty() {
             self.session.settings.provider.clone_from(&change.provider);
         }
@@ -486,43 +408,16 @@ impl State {
     }
 
     fn apply_session(&mut self, e: &Event) -> Result<(), String> {
-        let session = e.session.as_ref().filter(|s| !s.id.is_empty());
-        let session = session.ok_or("missing session")?;
-        if let Some(aside) = &session.aside
-            && (!session.cwd.is_empty()
-                || session.companion.is_some()
-                || session.parent.is_some()
-                || session.workspace.is_some()
-                || session.discovery.is_some()
-                || session.general
-                || !session.skills.is_empty()
-                || aside.policy.is_empty()
-                || aside.request_hash.is_empty()
-                || session.fork.is_none())
-        {
-            return Err("aside requires fixed policy and provenance without executable workspace or automation".into());
-        }
-        if let Some(parent) = &session.parent
-            && (!valid_id(&parent.session) || parent.call.is_empty())
-        {
-            return Err(
-                "a parent needs a session id of 32 lowercase hex characters and a call id".into(),
-            );
-        }
+        Self::check_session_event(e)?;
+        let session = e.session.as_ref().expect("validated session");
         self.session = (**session).clone();
         self.session.created.get_or_insert(e.time);
         Ok(())
     }
 
     fn apply_input(&mut self, seq: u64, input: Option<Cow<'_, Input>>) -> Result<(), String> {
-        let input = input.filter(|i| !i.id.is_empty());
-        let input = input.ok_or("missing input")?;
-        if self.seen.contains_key(&input.id) {
-            return Err(format!("duplicate input {}", input.id));
-        }
-        if input.mode != STEER && input.mode != QUEUE {
-            return Err(format!("unknown input mode {:?}", input.mode));
-        }
+        self.check_input_event(input.as_deref())?;
+        let input = input.expect("validated input");
         for d in &mut self.delegations {
             d.paused = false;
         }
@@ -541,67 +436,34 @@ impl State {
     }
 
     fn apply_discard(&mut self, e: &Event) -> Result<(), String> {
-        match &e.discard {
-            Some(d) if self.dequeue(&d.input) => Ok(()),
-            _ => Err("discard of an input that is not queued".into()),
-        }
+        self.check_discard_event(e)?;
+        self.dequeue(&e.discard.as_ref().expect("validated discard").input);
+        Ok(())
     }
 
     fn apply_turn_start(&mut self, e: &Event) -> Result<(), String> {
-        match &e.turn_start {
-            Some(start) if self.turn.is_none() => {
-                self.diagram_latest = 0;
-                self.diagram_assistants.clear();
-                self.diagram_target = None;
-                self.diagram_attempts = 0;
-                self.diagram_pending = None;
-                // an empty id leaves the session idle, as in go.
-                self.turn = (!start.id.is_empty()).then(|| start.id.clone());
-                Ok(())
-            }
-            _ => Err("turn start while a turn is open".into()),
-        }
+        self.check_turn_start_event(e)?;
+        let start = e.turn_start.as_ref().expect("validated turn start");
+        self.diagram_latest = 0;
+        self.diagram_assistants.clear();
+        self.diagram_target = None;
+        self.diagram_attempts = 0;
+        self.diagram_pending = None;
+        self.turn = (!start.id.is_empty()).then(|| start.id.clone());
+        Ok(())
     }
 
     fn apply_prompt(&mut self, e: &Event) -> Result<(), String> {
-        let prompt = e.prompt.as_ref().ok_or("missing prompt")?;
-        if self.turn.as_deref() != Some(prompt.turn.as_str()) || prompt.turn.is_empty() {
-            return Err("prompt outside its active turn".into());
-        }
-        if !matches!(prompt.scope.as_str(), "system" | "append") {
-            return Err("invalid prompt scope".into());
-        }
-        self.prompt = Some(prompt.clone());
+        self.check_prompt_event(e)?;
+        self.prompt = Some(e.prompt.as_ref().expect("validated prompt").clone());
         Ok(())
     }
 
     fn apply_message(&mut self, e: &Event) -> Result<(), String> {
-        let message = e.message.as_ref().ok_or("missing message")?;
-        if self.turn.is_none() {
-            return Err("message outside a turn".into());
-        }
-        if !message.delegation.is_empty() {
-            let child = self
-                .delegations
-                .iter()
-                .find(|d| d.child == message.delegation);
-            // a fork keeps results its source delivered, not the children.
-            let copied = child.is_none() && self.session.fork.is_some();
-            if message.role != crate::ROLE_USER
-                || !message.input.is_empty()
-                || !copied
-                    && child.is_none_or(|d| {
-                        !d.terminal() || d.delivered || !d.is_result_text(&message.text)
-                    })
-            {
-                return Err("message must deliver a pending terminal delegation result".into());
-            }
-        }
-        if !message.input.is_empty() && !self.dequeue(&message.input) {
-            return Err(format!(
-                "message delivers input {} that is not queued",
-                message.input
-            ));
+        self.check_message_event(e)?;
+        let message = e.message.as_ref().expect("validated message");
+        if !message.input.is_empty() {
+            self.dequeue(&message.input);
         }
         if message.role == ROLE_TOOL
             && !message.failed
@@ -687,89 +549,52 @@ impl State {
     }
 
     fn apply_approval(&mut self, e: &Event) -> Result<(), String> {
-        match &e.approval {
-            Some(a)
-                if self.approval.is_none() && (self.turn.is_some() || !a.delegation.is_empty()) =>
-            {
-                self.approval = Some((**a).clone());
-                Ok(())
-            }
-            _ => Err("approval outside a turn or while another waits".into()),
-        }
+        self.check_approval_event(e)?;
+        self.approval = Some((**e.approval.as_ref().expect("validated approval")).clone());
+        Ok(())
     }
 
     fn apply_decision(&mut self, e: &Event) -> Result<(), String> {
-        let waiting = self.approval.as_ref().map(|a| a.id.as_str());
-        match &e.decision {
-            Some(d) if waiting == Some(d.approval.as_str()) => {
-                self.approval = None;
-                Ok(())
-            }
-            _ => Err("decision for an approval that does not wait".into()),
-        }
+        self.check_decision_event(e)?;
+        self.approval = None;
+        Ok(())
     }
 
     fn apply_question(&mut self, e: &Event) -> Result<(), String> {
-        match &e.question {
-            Some(q) if self.turn.is_some() && self.question.is_none() => {
-                self.question = Some((**q).clone());
-                Ok(())
-            }
-            _ => Err("question outside a turn or while another waits".into()),
-        }
+        self.check_question_event(e)?;
+        self.question = Some((**e.question.as_ref().expect("validated question")).clone());
+        Ok(())
     }
 
     fn apply_answer(&mut self, e: &Event) -> Result<(), String> {
-        let waiting = self.question.as_ref();
-        let answer = e
-            .answer
-            .as_ref()
-            .filter(|a| waiting.is_some_and(|q| q.id == a.question))
-            .ok_or("answer for a question that does not wait")?;
-        let asked = waiting.map_or(0, |q| q.questions.len());
-        if !answer.answers.is_empty() && answer.answers.len() != asked {
-            return Err(format!(
-                "{} replies for {asked} questions",
-                answer.answers.len()
-            ));
-        }
+        self.check_answer_event(e)?;
         self.question = None;
         Ok(())
     }
 
     fn apply_turn_end(&mut self, e: &Event) -> Result<(), String> {
-        match &e.turn_end {
-            Some(end) if self.turn.as_deref() == Some(end.id.as_str()) => {
-                if end.reason == crate::EndReason::Compaction {
-                    self.compaction_paused = Some(end.id.clone());
-                }
-                self.turn = None;
-                if self
-                    .approval
-                    .as_ref()
-                    .is_some_and(|a| a.delegation.is_empty())
-                {
-                    self.approval = None;
-                }
-                self.question = None;
-                self.usage.add(end.usage);
-                Ok(())
-            }
-            _ => Err("end of a turn that is not open".into()),
+        self.check_turn_end_event(e)?;
+        let end = e.turn_end.as_ref().expect("validated turn end");
+        if end.reason == crate::EndReason::Compaction {
+            self.compaction_paused = Some(end.id.clone());
         }
+        self.turn = None;
+        if self
+            .approval
+            .as_ref()
+            .is_some_and(|a| a.delegation.is_empty())
+        {
+            self.approval = None;
+        }
+        self.question = None;
+        self.usage.add(end.usage);
+        Ok(())
     }
 
     fn apply_compact(&mut self, e: &Event) -> Result<(), String> {
-        match &e.compact {
-            // a native checkpoint only its provider and model can read
-            // gives way to the whole log after a switch, so the next
-            // compaction may start before the previous one.
-            Some(c) if c.start <= self.messages => {
-                self.compact = (**c).clone();
-                Ok(())
-            }
-            _ => Err("compaction outside the conversation".into()),
-        }
+        self.check_compact_event(e)?;
+        self.compact = (**e.compact.as_ref().expect("validated compaction")).clone();
+        Ok(())
     }
 
     fn dequeue(&mut self, id: &str) -> bool {

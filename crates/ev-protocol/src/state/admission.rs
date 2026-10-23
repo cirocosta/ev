@@ -1,0 +1,345 @@
+//! Read-only transition checks shared by viewer folding and durable admission.
+use super::{
+    Event, FoldError, Input, QUEUE, STEER, State, TYPE_ANSWER, TYPE_APPROVAL, TYPE_COMPACT,
+    TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE, TYPE_META, TYPE_QUESTION, TYPE_SESSION,
+    TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START, check_file_edit, valid_id,
+};
+
+impl State {
+    /// Check the next transition without copying historical indexes or changing
+    /// state. The session owner serializes admission, durable write and apply.
+    pub fn validate_event(&self, e: &Event) -> Result<(), FoldError> {
+        self.check_envelope(e)?;
+        self.check_payload(e).map_err(|message| FoldError {
+            seq: e.seq,
+            message,
+        })
+    }
+    pub(super) fn check_envelope(&self, e: &Event) -> Result<(), FoldError> {
+        let fail = |message: String| FoldError {
+            seq: e.seq,
+            message,
+        };
+        if e.seq != self.last_seq + 1 {
+            return Err(fail(format!("event {} after {}", e.seq, self.last_seq)));
+        }
+        if (e.kind == TYPE_SESSION) != (self.last_seq == 0) {
+            return Err(fail(format!(
+                "a log starts with exactly one session event, got {}",
+                e.kind
+            )));
+        }
+        if self.aside_closing
+            && matches!(
+                e.kind.as_str(),
+                TYPE_INPUT | TYPE_SETTINGS | TYPE_TURN_START | crate::TYPE_GOAL
+            )
+        {
+            return Err(fail("aside is closing".into()));
+        }
+        if self.session.aside.is_some()
+            && matches!(
+                e.kind.as_str(),
+                crate::TYPE_GOAL
+                    | crate::TYPE_DELEGATION
+                    | crate::TYPE_VOICE
+                    | crate::TYPE_PLANNING
+            )
+        {
+            return Err(fail("asides cannot run automation or tools".into()));
+        }
+        Ok(())
+    }
+    fn check_payload(&self, e: &Event) -> Result<(), String> {
+        match e.kind.as_str() {
+            crate::TYPE_ASIDE_CLOSE => self.check_aside_close_event(),
+            crate::TYPE_DELEGATION => self.check_delegation_event(e),
+            TYPE_SESSION => Self::check_session_event(e),
+            crate::TYPE_FILE_EDIT => self.check_file_edit_event(e),
+            TYPE_INPUT => self.check_input_event(e.input.as_ref()),
+            TYPE_DISCARD => self.check_discard_event(e),
+            TYPE_TURN_START => self.check_turn_start_event(e),
+            TYPE_MESSAGE => self.check_message_event(e),
+            crate::TYPE_PROMPT => self.check_prompt_event(e),
+            TYPE_APPROVAL => self.check_approval_event(e),
+            TYPE_DECISION => self.check_decision_event(e),
+            TYPE_QUESTION => self.check_question_event(e),
+            TYPE_ANSWER => self.check_answer_event(e),
+            TYPE_TURN_END => self.check_turn_end_event(e),
+            TYPE_COMPACT => self.check_compact_event(e),
+            TYPE_SETTINGS => check_settings_event(e),
+            crate::TYPE_PLANNING => e
+                .planning
+                .as_ref()
+                .map(|_| ())
+                .ok_or_else(|| "missing planning".into()),
+            crate::TYPE_GOAL => self.check_goal_event(e),
+            crate::TYPE_OBSERVATION => self.check_observation_event(e),
+            TYPE_META => check_meta_event(e),
+            _ => Ok(()),
+        }
+    }
+    pub(super) fn check_session_event(e: &Event) -> Result<(), String> {
+        let session = e.session.as_ref().filter(|s| !s.id.is_empty());
+        let session = session.ok_or("missing session")?;
+        if let Some(aside) = &session.aside
+            && (!session.cwd.is_empty()
+                || session.companion.is_some()
+                || session.parent.is_some()
+                || session.workspace.is_some()
+                || session.discovery.is_some()
+                || session.general
+                || !session.skills.is_empty()
+                || aside.policy.is_empty()
+                || aside.request_hash.is_empty()
+                || session.fork.is_none())
+        {
+            return Err("aside requires fixed policy and provenance without executable workspace or automation".into());
+        }
+        if let Some(parent) = &session.parent
+            && (!valid_id(&parent.session) || parent.call.is_empty())
+        {
+            return Err(
+                "a parent needs a session id of 32 lowercase hex characters and a call id".into(),
+            );
+        }
+        Ok(())
+    }
+    pub(super) fn check_file_edit_event(&self, e: &Event) -> Result<(), String> {
+        let f = e.file_edit.as_ref().ok_or("missing file edit")?;
+        if self.closed || self.turn.is_some() || f.client.is_empty() || f.edit.path.is_empty() {
+            return Err("file edit needs a client and an idle open session".into());
+        }
+        check_file_edit(&f.edit)?;
+        Ok(())
+    }
+    pub(super) fn check_prompt_event(&self, e: &Event) -> Result<(), String> {
+        let prompt = e.prompt.as_ref().ok_or("missing prompt")?;
+        if self.turn.as_deref() != Some(prompt.turn.as_str()) || prompt.turn.is_empty() {
+            return Err("prompt outside its active turn".into());
+        }
+        if !matches!(prompt.scope.as_str(), "system" | "append") {
+            return Err("invalid prompt scope".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_aside_close_event(&self) -> Result<(), String> {
+        if self.session.aside.is_none() || self.closed {
+            Err("close intent requires an open aside".into())
+        } else {
+            Ok(())
+        }
+    }
+    pub(super) fn check_input_event(&self, input: Option<&Input>) -> Result<(), String> {
+        let input = input
+            .filter(|input| !input.id.is_empty())
+            .ok_or("missing input")?;
+        if self.seen.contains_key(&input.id) {
+            return Err(format!("duplicate input {}", input.id));
+        }
+        if input.mode != STEER && input.mode != QUEUE {
+            return Err(format!("unknown input mode {:?}", input.mode));
+        }
+        Ok(())
+    }
+    pub(super) fn check_discard_event(&self, e: &Event) -> Result<(), String> {
+        if e.discard
+            .as_ref()
+            .is_some_and(|discard| self.queue.iter().any(|input| input.id == discard.input))
+        {
+            Ok(())
+        } else {
+            Err("discard of an input that is not queued".into())
+        }
+    }
+    pub(super) fn check_turn_start_event(&self, e: &Event) -> Result<(), String> {
+        if e.turn_start.is_some() && self.turn.is_none() {
+            Ok(())
+        } else {
+            Err("turn start while a turn is open".into())
+        }
+    }
+    pub(super) fn check_message_event(&self, e: &Event) -> Result<(), String> {
+        let message = e.message.as_ref().ok_or("missing message")?;
+        if self.turn.is_none() {
+            return Err("message outside a turn".into());
+        }
+        if !message.delegation.is_empty() {
+            let child = self
+                .delegations
+                .iter()
+                .find(|child| child.child == message.delegation);
+            let copied = child.is_none() && self.session.fork.is_some();
+            if message.role != crate::ROLE_USER
+                || !message.input.is_empty()
+                || (!copied
+                    && child.is_none_or(|child| {
+                        !child.terminal() || child.delivered || !child.is_result_text(&message.text)
+                    }))
+            {
+                return Err("message must deliver a pending terminal delegation result".into());
+            }
+        }
+        if !message.input.is_empty() && !self.queue.iter().any(|input| input.id == message.input) {
+            return Err(format!(
+                "message delivers input {} that is not queued",
+                message.input
+            ));
+        }
+        Ok(())
+    }
+    pub(super) fn check_approval_event(&self, e: &Event) -> Result<(), String> {
+        if e.approval.as_ref().is_some_and(|approval| {
+            self.approval.is_none() && (self.turn.is_some() || !approval.delegation.is_empty())
+        }) {
+            Ok(())
+        } else {
+            Err("approval outside a turn or while another waits".into())
+        }
+    }
+    pub(super) fn check_decision_event(&self, e: &Event) -> Result<(), String> {
+        if e.decision.as_ref().is_some_and(|decision| {
+            self.approval
+                .as_ref()
+                .is_some_and(|approval| approval.id == decision.approval)
+        }) {
+            Ok(())
+        } else {
+            Err("decision for an approval that does not wait".into())
+        }
+    }
+    pub(super) fn check_question_event(&self, e: &Event) -> Result<(), String> {
+        if e.question.is_some() && self.turn.is_some() && self.question.is_none() {
+            Ok(())
+        } else {
+            Err("question outside a turn or while another waits".into())
+        }
+    }
+    pub(super) fn check_answer_event(&self, e: &Event) -> Result<(), String> {
+        let waiting = self.question.as_ref();
+        let answer = e
+            .answer
+            .as_ref()
+            .filter(|answer| waiting.is_some_and(|question| question.id == answer.question))
+            .ok_or("answer for a question that does not wait")?;
+        let asked = waiting.map_or(0, |question| question.questions.len());
+        if !answer.answers.is_empty() && answer.answers.len() != asked {
+            return Err(format!(
+                "{} replies for {asked} questions",
+                answer.answers.len()
+            ));
+        }
+        Ok(())
+    }
+    pub(super) fn check_turn_end_event(&self, e: &Event) -> Result<(), String> {
+        if e.turn_end
+            .as_ref()
+            .is_some_and(|end| self.turn.as_deref() == Some(end.id.as_str()))
+        {
+            Ok(())
+        } else {
+            Err("end of a turn that is not open".into())
+        }
+    }
+    pub(super) fn check_compact_event(&self, e: &Event) -> Result<(), String> {
+        if e.compact
+            .as_ref()
+            .is_some_and(|compact| compact.start <= self.messages)
+        {
+            Ok(())
+        } else {
+            Err("compaction outside the conversation".into())
+        }
+    }
+    pub(super) fn check_observation_event(&self, e: &Event) -> Result<(), String> {
+        let observation = e.observation.as_deref().ok_or("missing observation")?;
+        if observation.companion != crate::companion_id(&self.session.id)
+            || self.session.companion.is_some()
+            || self.session.aside.is_some()
+            || self.session.parent.is_some()
+        {
+            return Err("invalid observation owner".into());
+        }
+        if let Some(old) = self.observation_seen.get(&observation.exchange) {
+            return if old == observation {
+                Ok(())
+            } else {
+                Err("exchange identity reused".into())
+            };
+        }
+        self.check_observation(observation)
+    }
+    fn check_goal_event(&self, e: &Event) -> Result<(), String> {
+        let change = e.goal.as_ref().ok_or("missing goal")?;
+        if change.action == crate::GOAL_SET {
+            return Ok(());
+        }
+        self.goal
+            .as_ref()
+            .filter(|goal| goal.id == change.id)
+            .ok_or_else(|| format!("no goal {}", change.id))?
+            .clone()
+            .apply(change)
+    }
+    pub(super) fn check_delegation_event(&self, e: &Event) -> Result<(), String> {
+        let change = e.delegation.as_ref().ok_or("missing delegation")?;
+        match change.action.as_str() {
+            "pause" => Ok(()),
+            "start" => {
+                if change.child != crate::child_id(&self.session.id, &change.call)
+                    || !matches!(change.permissions.as_str(), "ask" | "full-access")
+                    || change.call.is_empty()
+                    || change.task.is_empty()
+                    || change.status != crate::DELEGATION_STARTING
+                    || self
+                        .delegations
+                        .iter()
+                        .any(|old| old.child == change.child || old.call == change.call)
+                {
+                    Err("invalid delegation start".into())
+                } else {
+                    Ok(())
+                }
+            }
+            "update" => {
+                if !matches!(
+                    change.status.as_str(),
+                    crate::DELEGATION_STARTING
+                        | crate::DELEGATION_RUNNING
+                        | crate::DELEGATION_UNREACHABLE
+                        | crate::TURN_DONE
+                        | crate::TURN_FAILED
+                        | crate::TURN_INTERRUPTED
+                ) {
+                    return Err("invalid delegation status".into());
+                }
+                let old = self
+                    .delegations
+                    .iter()
+                    .find(|old| old.child == change.child)
+                    .ok_or("unknown delegation")?;
+                if old.terminal() {
+                    Err("delegation already terminal".into())
+                } else {
+                    Ok(())
+                }
+            }
+            _ => Err("unknown delegation action".into()),
+        }
+    }
+}
+pub(super) fn check_settings_event(e: &Event) -> Result<(), String> {
+    e.settings
+        .as_ref()
+        .filter(|change| **change != crate::Change::default())
+        .map(|_| ())
+        .ok_or_else(|| "missing settings".into())
+}
+pub(super) fn check_meta_event(e: &Event) -> Result<(), String> {
+    e.meta
+        .as_ref()
+        .filter(|change| change.title.is_some() || change.description.is_some())
+        .map(|_| ())
+        .ok_or_else(|| "missing meta".into())
+}

@@ -1,7 +1,7 @@
 //! The events of an ev session log, the fold that checks them, and the
 //! transcript that the viewer draws from them. Nothing here does I/O.
 //!
-//! The types mirror `internal/event` in the ev Go module. A session is its
+//! The types are shared by the backend and its clients. A session is its
 //! log: the server, the terminal, and this viewer fold the same events.
 
 pub mod authority;

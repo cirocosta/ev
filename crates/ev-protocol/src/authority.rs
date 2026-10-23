@@ -30,6 +30,7 @@ pub struct AuthoritativeState {
     pub meta: Value,
     pub plan: Option<Value>,
     pub ended: Option<Value>,
+    pub ended_time: Option<Time>,
     pub created: Option<Time>,
     pub updated: Option<Time>,
     pub workspace: Option<Value>,
@@ -69,15 +70,41 @@ impl std::error::Error for AuthorityError {}
 
 type Result<T> = std::result::Result<T, String>;
 
+/// A decoded transition admitted against one durable sequence. The journal owner
+/// keeps the original JSON and applies this value only after its write succeeds.
+#[derive(Debug)]
+pub struct PreparedEvent<'a> {
+    raw: &'a Value,
+    event: Event,
+    parent_seq: u64,
+}
+
 impl AuthoritativeState {
     /// Validates the whole transition before changing retained state. Unknown
     /// future event kinds advance the sequence without losing their journal JSON.
     pub fn apply(&mut self, raw: &Value) -> std::result::Result<(), AuthorityError> {
-        let seq = raw["seq"].as_u64().unwrap_or_default();
+        let prepared = self.prepare(raw)?;
+        self.apply_prepared(prepared)
+    }
+
+    /// Commit an admitted event after durability. A different intervening event
+    /// invalidates admission; stale preparations never mutate the projection.
+    pub fn apply_prepared(
+        &mut self,
+        prepared: PreparedEvent<'_>,
+    ) -> std::result::Result<(), AuthorityError> {
+        let PreparedEvent {
+            raw,
+            event,
+            parent_seq,
+        } = prepared;
+        let seq = event.seq;
         let fail = |message| AuthorityError { seq, message };
-        let event: Event = serde_json::from_value(raw.clone())
-            .map_err(|error| fail(format!("invalid event: {error}")))?;
-        self.validate(raw, &event).map_err(fail)?;
+        if self.last_seq != parent_seq {
+            return Err(fail(
+                "prepared event is stale; admit it again against the current sequence".into(),
+            ));
+        }
         self.view
             .apply(&event)
             .map_err(|error| fail(error.message))?;
@@ -111,15 +138,28 @@ impl AuthoritativeState {
     /// Checks admission before writing. The caller must serialize this check,
     /// journal append, and apply under the session command owner.
     pub fn validate_event(&self, raw: &Value) -> std::result::Result<(), AuthorityError> {
+        self.prepare(raw).map(|_| ())
+    }
+
+    /// Decode and validate once without cloning the retained session or viewer
+    /// history. The session owner serializes prepare, journal write and commit.
+    pub fn prepare<'a>(
+        &self,
+        raw: &'a Value,
+    ) -> std::result::Result<PreparedEvent<'a>, AuthorityError> {
         let seq = raw["seq"].as_u64().unwrap_or_default();
         let fail = |message| AuthorityError { seq, message };
         let event: Event = serde_json::from_value(raw.clone())
             .map_err(|error| fail(format!("invalid event: {error}")))?;
         self.validate(raw, &event).map_err(fail)?;
         self.view
-            .clone()
-            .apply(&event)
-            .map_err(|error| fail(error.message))
+            .validate_event(&event)
+            .map_err(|error| fail(error.message))?;
+        Ok(PreparedEvent {
+            raw,
+            event,
+            parent_seq: self.last_seq,
+        })
     }
 
     pub fn seen(&self, id: &str) -> bool {
@@ -582,6 +622,7 @@ impl AuthoritativeState {
             "turn.end" => {
                 self.close_diagram("interrupted at turn end");
                 self.ended = Some(raw["turn_end"].clone());
+                self.ended_time = Some(e.time);
             }
             "memory" => self.remember(raw["memory"].clone()),
             "voice" => self.retain_voice(&raw["voice"]),
