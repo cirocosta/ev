@@ -107,7 +107,9 @@ chip to preview it, then choose **Annotate**. Drag to draw a straight **Arrow**
 For an unsent attachment, it replaces that chip only after upload succeeds;
 for an image already in the conversation, it adds a new attachment to your
 draft. Neither operation sends a message or changes conversation history.
-The model receives the marked pixels when you send the draft.
+The model receives the marked pixels when you send the draft. If you started
+from a search result, a successful save returns to the composer with the new
+attachment; canceling or a failed save preserves the search.
 
 **Cancel** leaves the original unchanged. Esc cancels an unfinished stroke
 first, then the annotation editor. Outside clicks and Space do not dismiss an

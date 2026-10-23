@@ -549,3 +549,150 @@ async fn integrated_overlay_tracks_the_viewport_after_resize(cx: &mut TestAppCon
     );
     assert_marked(&bytes);
 }
+
+fn start_search(view: &Entity<SessionView>, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.start_feed_search(window, cx)));
+    cx.simulate_keystrokes("needle");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_search(view, cx);
+}
+
+fn assert_search(view: &Entity<SessionView>, cx: &mut VisualTestContext) {
+    view.read_with(cx, |v, cx| {
+        let search = v.feed_search.as_ref().expect("search must survive");
+        assert_eq!(search.editor.read(cx).text(), "needle");
+        assert!(
+            !search.editing,
+            "annotation must not reopen the query editor"
+        );
+    });
+}
+
+#[gpui::test]
+async fn cancel_annotation_preserves_search_and_preview(cx: &mut TestAppContext) {
+    let (client, _requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    start_search(&view, cx);
+    let key = open_pending(&view, cx).await;
+    click(cx, "annotation-Cancel");
+    assert_search(&view, cx);
+    view.read_with(cx, |v, _| {
+        assert!(v.attaching.markup.is_none());
+        assert_eq!(v.attaching.preview.as_ref().unwrap().target, Some(key));
+        assert_eq!(
+            v.attaching.pending[1].state,
+            Upload::Ready(attachment("original"))
+        );
+    });
+}
+
+#[gpui::test]
+async fn done_annotation_leaves_search_and_exposes_attachment(cx: &mut TestAppContext) {
+    let (client, _requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    start_search(&view, cx);
+    open_pending(&view, cx).await;
+    stroke(cx);
+    click(cx, "annotation-Done");
+    wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
+    view.read_with(cx, |v, _| {
+        assert!(v.feed_search.is_none());
+        assert!(v.attaching.preview.is_none());
+        assert_eq!(
+            v.attaching.pending[1].state,
+            Upload::Ready(attachment("annotated"))
+        );
+    });
+}
+
+#[gpui::test]
+async fn failed_annotation_preserves_search_and_preview(cx: &mut TestAppContext) {
+    let (client, _requests) = server(true);
+    let (view, cx) = setup(cx, client);
+    start_search(&view, cx);
+    let key = open_pending(&view, cx).await;
+    stroke(cx);
+    click(cx, "annotation-Done");
+    wait_for(&view, cx, |v| v.attaching.saving_markup.is_none()).await;
+    assert_search(&view, cx);
+    view.read_with(cx, |v, _| {
+        assert!(v.attaching.markup.is_some());
+        assert_eq!(v.attaching.preview.as_ref().unwrap().target, Some(key));
+        assert_eq!(
+            v.attaching.pending[1].state,
+            Upload::Ready(attachment("original"))
+        );
+    });
+}
+
+#[gpui::test]
+async fn removed_annotation_target_preserves_search(cx: &mut TestAppContext) {
+    let (client, _requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    start_search(&view, cx);
+    let key = open_pending(&view, cx).await;
+    view.update(cx, |v, cx| {
+        arm(v, 100);
+        v.remove_attachment(key, cx);
+        v.markup_saved(100, Ok(saved("orphan")), cx);
+        assert!(v.attaching.markup.is_some());
+        assert!(v.attaching.preview.is_some());
+    });
+    assert_search(&view, cx);
+}
+
+async fn annotation_blocks_pane_entrypoints(cx: &mut TestAppContext, searching: bool) {
+    let (client, _requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    if searching {
+        start_search(&view, cx);
+    }
+    open_pending(&view, cx).await;
+    for entrypoint in 0..5 {
+        let inspector_open = cx.read(|cx| crate::layout::Panes::of(cx).inspector_open);
+        let explorer_files = view.read_with(cx, |v, _| v.exploring.files);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| match entrypoint {
+                0 => v.start_feed_search(window, cx),
+                1 => v.find_feed(&super::super::FindFeed, window, cx),
+                2 => v.toggle_explorer(window, cx),
+                3 => v.toggle_changes(window, cx),
+                _ => v.focus_box(window, cx),
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.feed_search.is_some(), searching);
+            assert!(!v.files.visible);
+            assert!(!v.changing.open);
+            assert_eq!(v.exploring.files, explorer_files);
+        });
+        assert_eq!(
+            cx.read(|cx| crate::layout::Panes::of(cx).inspector_open),
+            inspector_open
+        );
+        if searching {
+            assert_search(&view, cx);
+        }
+        // Escape must reach the visible annotation, not a hidden search or pane.
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |v, _| assert!(v.attaching.markup.is_none()));
+        assert_eq!(
+            view.read_with(cx, |v, _| v.feed_search.is_some()),
+            searching
+        );
+        cx.update(|window, cx| view.update(cx, |v, cx| v.annotate_preview(window, cx)));
+    }
+}
+
+#[gpui::test]
+async fn markup_blocks_direct_pane_entrypoints_without_search(cx: &mut TestAppContext) {
+    annotation_blocks_pane_entrypoints(cx, false).await;
+}
+
+#[gpui::test]
+async fn markup_blocks_direct_pane_entrypoints_with_search(cx: &mut TestAppContext) {
+    annotation_blocks_pane_entrypoints(cx, true).await;
+}

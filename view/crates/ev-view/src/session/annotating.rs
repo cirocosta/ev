@@ -163,6 +163,7 @@ impl SessionView {
                     );
                     return;
                 }
+                self.leave_feed_search(cx);
                 self.attaching.free_preview(cx);
                 self.refocus = super::naming::Refocus::Box;
                 self.notice = None;

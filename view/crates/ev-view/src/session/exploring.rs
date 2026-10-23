@@ -611,6 +611,9 @@ impl SessionView {
     }
 
     pub(crate) fn toggle_explorer(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.attaching.markup.is_some() {
+            return;
+        }
         if self.feed_search.is_some()
             && !self.files.visible
             && !self.changing.open
