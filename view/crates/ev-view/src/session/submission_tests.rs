@@ -434,3 +434,50 @@ fn header_takeover_does_not_turn_an_unrelated_draft_into_a_command() {
         assert!(v.submitting.is_none());
     });
 }
+
+#[test]
+fn switching_header_goal_action_requires_its_own_takeover_confirmation() {
+    let mut cx = TestAppContext::single();
+    let view = session(&mut cx, crate::bench_client());
+    view.update(&mut cx, |v, cx| {
+        v.set_box("unrelated draft", cx);
+        v.steering.controller = "terminal".into();
+        for action in ["pause", "clear", "pause"] {
+            v.execute_command(
+                crate::commands::Command::Goal,
+                Some(action.into()),
+                None,
+                cx,
+            );
+            let notice = v.notice.as_deref().expect("confirmation hint");
+            assert!(notice.contains("again") && notice.contains(action));
+            assert_eq!(v.box_text(cx), "unrelated draft");
+            assert!(v.submitting.is_none());
+        }
+    });
+}
+
+#[test]
+fn header_confirmation_cannot_confirm_a_composer_goal_action() {
+    let mut cx = TestAppContext::single();
+    let view = session(&mut cx, crate::bench_client());
+    view.update(&mut cx, |v, cx| {
+        v.set_box("/goal pause", cx);
+        v.steering.controller = "terminal".into();
+        v.execute_command(
+            crate::commands::Command::Goal,
+            Some("pause".into()),
+            None,
+            cx,
+        );
+        let revision = v.editor.read(cx).draft_snapshot().unwrap().0;
+        v.execute_command(
+            crate::commands::Command::Goal,
+            Some("pause".into()),
+            Some(revision),
+            cx,
+        );
+        assert!(v.notice.as_deref().unwrap().contains("Click Send"));
+        assert!(v.submitting.is_none());
+    });
+}
