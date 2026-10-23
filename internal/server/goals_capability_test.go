@@ -57,3 +57,31 @@ func TestGoalsCapability(t *testing.T) {
 		})
 	}
 }
+
+func TestGoalsCapabilityFollowsDecisionsAvailability(t *testing.T) {
+	enabled := false
+	manager, err := session.NewManager(session.Deps{
+		Dir: t.TempDir(),
+		AuditGoal: func(context.Context, []event.Event, event.GoalState) (*event.Verdict, error) {
+			t.Fatal("discovery invoked audit")
+			return nil, nil
+		},
+		AuditAvailable: func() bool { return enabled },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := routes(Config{Sessions: manager}, true)
+	for _, available := range []bool{false, true, false} {
+		enabled = available
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/info", nil))
+		var info Info
+		if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains(info.Capabilities, "goals"); got != available {
+			t.Fatalf("available=%v goals=%v", available, got)
+		}
+	}
+}

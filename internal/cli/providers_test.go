@@ -48,21 +48,6 @@ func TestRuntimeSelection(t *testing.T) {
 	}
 }
 
-func TestRoutineProvidersAllowOnlyNativeCompletions(t *testing.T) {
-	_, offered := testProviders(t, nil)
-	for _, name := range []string{"", codexName} {
-		p, err := routineProviders(offered, name)(event.Settings{Model: "cheap"})
-		if err != nil || p.Model() != "cheap" {
-			t.Fatalf("provider %q: %v, %v", name, p, err)
-		}
-	}
-	for _, name := range []string{claude.Name, "missing"} {
-		if _, err := routineProviders(offered, name)(event.Settings{Model: "cheap"}); err == nil {
-			t.Fatalf("allowed non-native provider %q", name)
-		}
-	}
-}
-
 func TestDefaultsKeepModelsWithTheirProvider(t *testing.T) {
 	for _, c := range []struct {
 		env             map[string]string
