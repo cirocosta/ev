@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::hint::black_box;
 use std::io::Cursor;
 use std::time::{Duration, Instant};
@@ -10,7 +11,7 @@ fn bench_workload_http_metadata() {
     for (count, value_bytes) in [(1, 8), (32, 64), (1, 8192)] {
         let mut text = "HTTP/1.1 200 OK\r\nContent-Length: 42\r\nETag: fixture\r\n".to_string();
         for _ in 0..count {
-            text.push_str(&format!("X-Extra: {}\r\n", "x".repeat(value_bytes)));
+            write!(text, "X-Extra: {}\r\n", "x".repeat(value_bytes)).unwrap();
         }
         text.push_str("\r\n");
         let run = || {

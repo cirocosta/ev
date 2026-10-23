@@ -54,3 +54,71 @@ fn navigation_matches_complete_grapheme_boundaries(cx: &mut gpui::TestAppContext
         });
     }
 }
+
+#[gpui::test]
+fn caret_keeps_visual_wrap_order_when_glyph_indices_decrease(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+    let (editor, cx) = cx.add_window_view(|_, cx| {
+        let mut editor = Editor::new("", cx);
+        editor.text = "0123456789".into();
+        editor
+    });
+    cx.update(|window, cx| {
+        let prepared = EditorElement {
+            editor: editor.clone(),
+        }
+        .prepare(window, cx);
+        let original = shape(
+            window,
+            &prepared.text,
+            &prepared.runs,
+            prepared.font_size,
+            None,
+        )
+        .remove(0);
+        let run = &original.unwrapped_layout.runs[0];
+        let glyphs = [0, 8, 4]
+            .into_iter()
+            .zip([0., 10., 20.])
+            .map(|(index, x)| {
+                let mut glyph = run.glyphs[0].clone();
+                glyph.index = index;
+                glyph.position = point(px(x), px(0.));
+                glyph
+            })
+            .collect();
+        let mut line = WrappedLine::default();
+        *line = Arc::new(gpui::WrappedLineLayout {
+            unwrapped_layout: Arc::new(gpui::LineLayout {
+                width: px(30.),
+                len: 10,
+                runs: vec![gpui::ShapedRun {
+                    font_id: run.font_id,
+                    glyphs,
+                }],
+                ..Default::default()
+            }),
+            wrap_boundaries: [
+                gpui::WrapBoundary {
+                    run_ix: 0,
+                    glyph_ix: 1,
+                },
+                gpui::WrapBoundary {
+                    run_ix: 0,
+                    glyph_ix: 2,
+                },
+            ]
+            .into_iter()
+            .collect(),
+            wrap_width: Some(px(20.)),
+        });
+        line.text = "0123456789".into();
+        let shaped = Shaped {
+            revision: 0,
+            bounds: Bounds::new(point(px(0.), px(0.)), size(px(20.), px(60.))),
+            line_height: px(20.),
+            lines: vec![(0, px(0.), line)],
+        };
+        assert_eq!(shaped.position(6), point(px(0.), px(20.)));
+    });
+}
