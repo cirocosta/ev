@@ -155,3 +155,46 @@ func TestDisabledCompanionDoesNotDelayReenable(t *testing.T) {
 		t.Fatal("reenabled companion did not run immediately")
 	}
 }
+
+func TestCompanionTickStopsWhenDisabledBetweenTargets(t *testing.T) {
+	dir := t.TempDir()
+	ids := []string{event.NewID(), event.NewID()}
+	for _, id := range ids {
+		oldLog(t, dir, id)
+	}
+	g := newGate()
+	close(g.release)
+	s := labelScheduler(t, dir, g)
+	s.Retry = 30 * time.Minute
+	enabled := true
+	s.Policy = func() (bool, int) { return enabled, 2 }
+	s.labelRoutine().Provider = func() (llm.Provider, error) {
+		if !enabled {
+			return nil, errors.New("provider role is disabled")
+		}
+		return g, nil
+	}
+	s.Done = func(Result) { enabled = false }
+	s.Tick(context.Background())
+	recorded := 0
+	for _, id := range ids {
+		result, err := s.Store.Get(LabelName, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result != nil {
+			recorded++
+			if result.Error != "" {
+				t.Fatalf("disabled result: %s", result.Error)
+			}
+		}
+	}
+	if recorded != 1 {
+		t.Fatalf("recorded %d results", recorded)
+	}
+	enabled = true
+	s.Tick(context.Background())
+	if g.calls.Load() != 2 {
+		t.Fatal("reenabled target did not run immediately")
+	}
+}
