@@ -135,6 +135,70 @@ fn async_close_with_unchanged_focus_restores_composer(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn force_quit_restores_confirmed_conversation_search_focus(cx: &mut gpui::TestAppContext) {
+    let view = view(cx);
+    view.update(cx, |v, cx| {
+        v.files.visible = false;
+        cx.notify();
+    });
+    let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
+    cx.run_until_parked();
+    let query = cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.start_feed_search(window, cx);
+            v.feed_search.as_ref().unwrap().editor.clone()
+        })
+    });
+    query.update(cx, |editor, cx| editor.set_text("needle", cx));
+    cx.run_until_parked();
+    query.update(cx, |_, cx| cx.emit(crate::editor::EditorEvent::Send));
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| {
+        let search = v.feed_search.as_ref().unwrap();
+        assert_eq!(search.editor.read(cx).text(), "needle");
+        assert!(!search.editing);
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.files.visible = true;
+            v.focus_open_file(window, cx);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let v = view.read(cx);
+        assert!(v.dirty_file(cx));
+        assert!(
+            v.files
+                .editor
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+    });
+    let editor = view.read_with(cx, |v, _| v.files.editor.clone().unwrap());
+    editor.update(cx, |_, cx| cx.emit(FileEditorEvent::ForceQuit));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let v = view.read(cx);
+        assert!(!v.files.visible);
+        assert!(v.files.target.is_none());
+        assert!(v.files.editor.is_none());
+        let search = v
+            .feed_search
+            .as_ref()
+            .expect("closing the file retains search");
+        assert!(!search.editing);
+        assert_eq!(search.editor.read(cx).text(), "needle");
+        assert!(v.feed_focus.is_focused(window));
+        assert!(!v.editor.read(cx).focus_handle(cx).is_focused(window));
+    });
+}
+
+#[gpui::test]
 fn overflow_actions_return_the_keys_to_the_file(cx: &mut gpui::TestAppContext) {
     let view = view(cx);
     view.update(cx, |v, cx| v.surface_mode(true, true, cx));

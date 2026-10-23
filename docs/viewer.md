@@ -118,6 +118,13 @@ Open **Files**, a file reference, or **Edit** in Changes. Markdown opens in
 **Preview**; switch to **Edit** to change it. Files are read and saved on their
 originating session's machine, including references from children.
 
+The compact **Conversation / filename** row switches back without discarding
+unsaved text. The filename's close button, Cmd-W, and Ctrl-W close the visible
+editor before the session tab. A dirty close offers **Save**, **Cancel**, and
+**Discard draft**. Full file location and origin are in the filename tooltip;
+**Take control**, **Reload from disk**, and **Copy draft** are under **…**.
+Narrow panes also put **Save** and **Preview / Edit** in that menu.
+
 The editor starts in Normal mode and supports a subset of Vim commands:
 
 | Key | Action |
@@ -130,6 +137,9 @@ The editor starts in Normal mode and supports a subset of Vim commands:
 | `u`, Ctrl-R | Undo, redo |
 | `/`, `n`, `N` | Literal case-sensitive search, next/previous match |
 | Normal-mode Enter, `:w`, Cmd-S | Save without closing |
+| `:q`, `:quit` | Close if clean; refuse unsaved changes |
+| `:q!`, `:quit!` | Discard unsaved changes and close |
+| `:wq`, `:wq!`, `:x`, `:exit` | Save as needed, then close after success |
 | Normal-mode Space | Hide search highlights; `n` or `N` shows them again |
 
 The `kj` mapping applies only to typed lowercase keys. A lone `k` appears
@@ -137,6 +147,10 @@ immediately. A slower `j`, pasted text, and input-method composition remain
 literal. Other keys, cursor movement, or focus changes cancel the sequence.
 These mappings also apply in the built-in draft editor, where saving updates
 the original composer without sending or queueing the message.
+
+A successful close restores the session's input focus, including a retained
+conversation search. A failed save or newer typing during save-and-close keeps
+the file editor open with your text intact.
 
 Saves are explicit; there is no autosave. Saving requires control of an open,
 idle session. If the server reports `busy`, wait for active work to finish.
@@ -165,7 +179,8 @@ apply immediately. Conflicting or reserved bindings report an error.
 | Default key | Action |
 | --- | --- |
 | Cmd-N / Cmd-Shift-N | New session / choose a directory |
-| Cmd-W / Cmd-Shift-T | Close tab / reopen last closed tab |
+| Cmd-W / Ctrl-W | Close the visible editor first; otherwise close the tab |
+| Cmd-Shift-T | Reopen the last closed tab |
 | Cmd-1 through Cmd-9 | Select a conversation tab |
 | Cmd-K | Open palette |
 | Cmd-P | Open a workspace file |
@@ -182,9 +197,9 @@ Cmd-E opens the Files tab and focuses its tree. If Files is already visible,
 it closes the inspector and restores session focus. **Focus Message Box** is
 available in the Go menu and shortcut settings without a default key.
 
-These are the Command-key bindings. Shortcuts apply inside the viewer, not as
-system-wide hotkeys. Editor commands, tab navigation, and the dictation gesture
-have fixed bindings. Saved shortcuts are local to this viewer in
+Shortcuts apply inside the viewer, not as system-wide hotkeys. Editor commands,
+tab navigation, Ctrl-W, and the dictation gesture have fixed bindings. Saved
+shortcuts are local to this viewer in
 `$EV_STATE/view-shortcuts.json`, even for remote sessions.
 
 ## Export visible history
