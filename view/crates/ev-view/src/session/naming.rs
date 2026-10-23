@@ -66,13 +66,15 @@ pub struct Described {
     pub edited: bool,
 }
 
-/// Where the keys go once a rename closes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where the keys go once an editor closes.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Refocus {
     /// Wherever they are.
     Kept,
     /// Back to the message box.
     Box,
+    /// Only if an asynchronous close still owns the keys.
+    IfFocused(gpui::FocusHandle),
 }
 
 impl SessionView {
@@ -165,11 +167,15 @@ impl SessionView {
             gpui::Focusable::focus_handle(naming.editor.read(cx), cx).focus(window);
         } else if std::mem::take(&mut self.changing.focus_pending) {
             self.changing.focus.focus(window);
-        } else if self.naming.is_none()
-            && std::mem::replace(&mut self.refocus, Refocus::Kept) == Refocus::Box
-        {
-            // a rename that closes hands the keys back to the box.
-            self.focus_box(window, cx);
+        } else if self.naming.is_none() {
+            let focus = match std::mem::replace(&mut self.refocus, Refocus::Kept) {
+                Refocus::Box => true,
+                Refocus::IfFocused(owner) => owner.contains_focused(window, cx),
+                Refocus::Kept => false,
+            };
+            if focus {
+                self.focus_box(window, cx);
+            }
         }
     }
 

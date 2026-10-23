@@ -276,3 +276,52 @@ fn empty_operator_ranges_do_not_yank() {
         assert_eq!(b.text(), "abc");
     }
 }
+
+#[test]
+fn ex_quit_aliases_emit_existing_intents_without_editing() {
+    for (input, expected) in [
+        (":x", Command::SaveAndQuit),
+        (":exit", Command::SaveAndQuit),
+        (":quit", Command::Quit),
+        (":quit!", Command::ForceQuit),
+        (":wq!", Command::SaveAndQuit),
+        (":w", Command::Save),
+        (":q", Command::Quit),
+        (":q!", Command::ForceQuit),
+        (":wq", Command::SaveAndQuit),
+    ] {
+        for dirty in [false, true] {
+            let mut b = Buffer::new("abc".into());
+            if dirty {
+                keys(&mut b, "rx");
+            }
+            let text = b.text().to_owned();
+            let revision = b.revision();
+            for key in input.graphemes(true) {
+                assert_eq!(b.command(key), None, "{input} before enter");
+            }
+            assert_eq!(b.command("enter"), Some(expected), "{input}, dirty={dirty}");
+            assert_eq!(b.status(), "");
+            assert_eq!(b.text(), text);
+            assert_eq!(b.revision(), revision);
+            assert_eq!(b.command("enter"), None);
+        }
+    }
+}
+
+#[test]
+fn ex_quit_aliases_can_be_cancelled_corrected_and_reject_suffixes() {
+    let mut b = Buffer::new("abc".into());
+    keys(&mut b, ":exit");
+    b.command("escape");
+    assert_eq!(b.command("enter"), None);
+    keys(&mut b, ":quit!");
+    b.command("backspace");
+    assert_eq!(b.command("enter"), Some(Command::Quit));
+    for input in [":exit!", ":xx", ":quitnow", ":wq!!"] {
+        keys(&mut b, input);
+        assert_eq!(b.command("enter"), None, "{input}");
+        assert_eq!(b.status(), "");
+    }
+    assert_eq!(b.text(), "abc");
+}

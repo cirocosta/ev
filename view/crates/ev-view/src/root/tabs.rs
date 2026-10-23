@@ -459,7 +459,8 @@ impl Root {
 
     /// Closes the open conversation's tab.
     pub(super) fn close_selected_tab(&mut self, cx: &mut Context<Self>) {
-        if !self.settings.visible && self.close_composer_draft(cx) {
+        if !self.settings.visible && (self.close_session_file(cx) || self.close_composer_draft(cx))
+        {
             return;
         }
         if let Some(key) = self.selected.clone() {
@@ -467,6 +468,14 @@ impl Root {
             // the tab that takes its place takes the keys too.
             self.focus_composer(cx);
         }
+    }
+
+    fn close_session_file(&mut self, cx: &mut Context<Self>) -> bool {
+        self.page.is_none()
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|view| view.update(cx, crate::session::SessionView::close_file_view))
     }
 
     fn close_composer_draft(&mut self, cx: &mut Context<Self>) -> bool {
@@ -978,6 +987,53 @@ mod tests {
             root.select_tab(&key, cx);
             assert_eq!(root.session.as_ref(), Some(&view));
             assert_eq!(root.session_events.len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn close_tab_intercepts_visible_file_before_closing_session(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+            root
+        });
+        root.update(cx, |root, cx| {
+            let key = ("mac".into(), format!("{:032x}", 5));
+            root.select_tab(&key, cx);
+            let view = root.session.clone().unwrap();
+            view.update(cx, |view, cx| view.open_workspace_file("a.rs", cx));
+            root.close_selected_tab(cx);
+            assert_eq!(root.tabs.as_slice(), std::slice::from_ref(&key));
+            assert_eq!(root.closed_tabs, Vec::<Key>::new());
+            assert!(!view.read(cx).composer_hidden());
+            root.close_selected_tab(cx);
+            assert_eq!(root.tabs, Vec::<Key>::new());
+            assert_eq!(root.closed_tabs, [key]);
+        });
+    }
+
+    #[gpui::test]
+    fn close_tab_keeps_dirty_visible_file_and_session(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+            root
+        });
+        root.update(cx, |root, cx| {
+            let key = ("mac".into(), format!("{:032x}", 5));
+            root.select_tab(&key, cx);
+            let view = root.session.clone().unwrap();
+            view.update(cx, |view, cx| {
+                view.open_workspace_file("a.rs", cx);
+                view.stage_file_draft(cx);
+            });
+            root.close_selected_tab(cx);
+            assert_eq!(root.tabs, [key]);
+            assert_eq!(root.closed_tabs, Vec::<Key>::new());
+            assert!(view.read(cx).composer_hidden());
+            assert!(view.read(cx).dirty_file(cx));
         });
     }
 
