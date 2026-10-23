@@ -18,13 +18,24 @@ import (
 // The context owns process lifetime. Any startup failure kills and joins the
 // child before returning. The runtime retains disks across Close.
 func Start(ctx context.Context, c Config) (*Runtime, error) {
+	return start(ctx, c, nil)
+}
+
+// StartPrepared uses the supplied asset handles and checks recorded disk
+// identities on the actual locked descriptors. Asset paths are not reopened.
+// The context owns process lifetime, as with Start.
+func StartPrepared(ctx context.Context, c Config, p Prepared) (*Runtime, error) {
+	return start(ctx, c, &p)
+}
+
+func start(ctx context.Context, c Config, prepared *Prepared) (*Runtime, error) {
 	if err := c.check(); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	files, err := openFiles(c)
+	files, err := openLaunchFiles(c, prepared)
 	if err != nil {
 		return nil, err
 	}
@@ -40,6 +51,13 @@ func Start(ctx context.Context, c Config) (*Runtime, error) {
 		return nil, errors.Join(err, r.Close())
 	}
 	return r, nil
+}
+
+func openLaunchFiles(c Config, prepared *Prepared) ([]*os.File, error) {
+	if prepared != nil {
+		return openPrepared(c, *prepared)
+	}
+	return openFiles(c)
 }
 
 func runtimeDirectory(dir string) error {
@@ -62,6 +80,8 @@ func launch(ctx context.Context, c Config, dir string, files []*os.File) (*Runti
 		"--api-sock",
 		filepath.Join(dir, "api"),
 	)
+	// exec after child descriptor mapping, retaining the original argv[0].
+	cmd.Path = "/proc/self/fd/6"
 	cmd.Dir = dir
 	cmd.Env = []string{"LANG=C"}
 	cmd.ExtraFiles = files

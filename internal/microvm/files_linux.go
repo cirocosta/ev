@@ -14,9 +14,25 @@ import (
 // locks inherited on the same open file descriptions. Never call LOCK_UN:
 // that would unlock the child's live writer after supervisor death.
 func openFiles(c Config) ([]*os.File, error) {
+	files, err := openDisks(c)
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range []string{c.Kernel, c.Executable} {
+		file, err := openRegular(path, false)
+		if err != nil {
+			closeFiles(files)
+			return nil, err
+		}
+		files = append(files, file)
+	}
+	return files, nil
+}
+
+func openDisks(c Config) ([]*os.File, error) {
 	var files []*os.File
-	for _, path := range []string{c.RootDisk, c.DataDisk, c.Kernel} {
-		file, err := openRegular(path, len(files) < 2)
+	for _, path := range []string{c.RootDisk, c.DataDisk} {
+		file, err := openRegular(path, true)
 		if err != nil {
 			closeFiles(files)
 			return nil, err

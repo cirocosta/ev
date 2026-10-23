@@ -16,10 +16,25 @@ changing its contents. Recovery therefore has an endpoint identity even when
 startup does not return to its caller. This is a prerequisite for machine
 journals; it does not implement journal replay or orphan adoption.
 
+`StartPrepared` also accepts already verified executable and kernel handles.
+It duplicates those handles, checks recorded root/data identities on the locked
+disk descriptors, and executes through inherited descriptor 6. A binary fixture
+proves that replacing the executable and kernel paths does not substitute the
+bytes used by launch. The caller retains its original asset handles.
+
+Verified orphan termination was exercised against a real guest using this
+prepared launch path. The test recorded process and disk identities before
+killing the supervisor. Recovery refused a wrong process start identity while
+the guest continued writing. It then verified the recorded process, exact
+incarnation arguments, working directory and inherited disk flocks before
+signaling through a pidfd. The same pidfd confirmed death; the test reaped the
+child and independently acquired the data-disk lock.
+
 This verifies the process and file ownership layer of the
 [managed worker plan](../cluster-plan.md). It does not provide an `ev cluster`
-command, ev guest readiness, machine journals, network enrollment, graceful
-shutdown, or session confinement. `Runtime.Close` forcefully terminates the VM.
+command, ev guest readiness, integration with machine journals, network
+enrollment, graceful shutdown, or session confinement. `Runtime.Close` and
+`TerminateOrphan` forcefully terminate the VM.
 The restart assertion covers previously synced data, not unsynced write recovery
 or host power loss.
 
@@ -99,6 +114,16 @@ transport assertion. That program is test data, not the worker's guest service.
   The deadline killed its owned process group and the data lock became free.
 - `TestLiveVsockRoundTrip`: the guest's immediate greeting and 57,344 echo
   bytes arrived unchanged through a real virtio-vsock connection.
+- `TestLiveVerifiedOrphanRecovery`: independently recorded identity survived
+  supervisor death. Wrong identity caused no signal; verified pidfd termination
+  stopped the guest and released its inherited disk lock.
+
+Ordinary process fixtures additionally cover an exited original flock owner,
+an unrelated open file description holding the lock, mismatched executable and
+disk identities, canceled recovery, and unsafe launch inputs. Observation alone
+does not authorize termination. A missing API socket does not prove no writer
+exists. `TerminateOrphan` does not remove endpoints or authorize disk reuse;
+its caller must establish those separately.
 
 The timeout harness waits for the group leader without reaping it, kills the
 entire group, then reaps the leader. This prevents PID reuse during teardown.
