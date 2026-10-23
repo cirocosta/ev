@@ -74,10 +74,13 @@ pub(super) fn is_child((_, child): Entry, (_, parent): Entry) -> bool {
 /// whose parent is listed, which show under it.
 pub(super) fn nest<'a>(entries: &[Entry<'a>]) -> (Vec<Entry<'a>>, Vec<Entry<'a>>) {
     if entries.len() < 32 {
-        return entries
-            .iter()
-            .copied()
-            .partition(|&e| !entries.iter().any(|&p| is_child(e, p)));
+        return entries.iter().copied().partition(|(_, child)| {
+            child.parent.as_ref().is_none_or(|parent| {
+                !entries
+                    .iter()
+                    .any(|(_, candidate)| parent.session == candidate.id)
+            })
+        });
     }
     if entries.iter().all(|(_, s)| s.parent.is_none()) {
         return (entries.to_vec(), Vec::new());
