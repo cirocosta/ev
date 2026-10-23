@@ -3,6 +3,7 @@ package llm
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 type chatRequest struct {
@@ -55,6 +56,7 @@ func (c *Chat) body(request Request) ([]byte, error) {
 	body := chatRequest{
 		Model:    c.model,
 		Messages: make([]chatMessage, 0, len(request.Messages)+1),
+		Tools:    slices.Grow([]chatTool(nil), len(request.Tools)),
 		Stream:   true,
 	}
 	body.StreamOptions.IncludeUsage = true
@@ -89,6 +91,7 @@ func (c *Chat) message(message Message, images *imageBudget) (chatMessage, error
 		Role:       message.Role,
 		Content:    c.content(message, images),
 		ToolCallID: message.ToolCallID,
+		ToolCalls:  slices.Grow([]chatCall(nil), len(message.ToolCalls)),
 	}
 	for _, call := range message.ToolCalls {
 		projected.ToolCalls = append(
