@@ -1001,7 +1001,7 @@ fn busy_of(steps: impl Iterator<Item = (Work, Time, Time)>) -> Busy {
 }
 
 fn union_ms(spans: &mut [(Time, Time)]) -> i64 {
-    spans.sort_unstable();
+    spans.sort();
     let mut total = 0;
     let mut cursor: Option<Time> = None;
     for &(from, to) in spans.iter() {
