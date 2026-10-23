@@ -37,16 +37,20 @@ type cowLab struct {
 }
 
 func newCOWLab(t *testing.T) *cowLab {
+	address := os.Getenv("EV_COW_ADDRESS")
+	if address == "" {
+		address = "/run/containerd/containerd.sock"
+	}
+	return newCOWLabAt(t, address)
+}
+
+func newCOWLabAt(t *testing.T, address string) *cowLab {
 	t.Helper()
 	if os.Getenv("EV_COW_EXPERIMENT") != "1" {
 		t.Skip("set EV_COW_EXPERIMENT=1 in a disposable Linux worker")
 	}
 	if os.Geteuid() != 0 {
 		t.Fatal("COW experiment needs root inside a disposable Linux worker")
-	}
-	address := os.Getenv("EV_COW_ADDRESS")
-	if address == "" {
-		address = "/run/containerd/containerd.sock"
 	}
 	if !filepath.IsAbs(address) {
 		t.Fatal("the experiment requires a local containerd Unix socket")
@@ -197,17 +201,20 @@ func (l *cowLab) cleanup() {
 	defer cancel()
 	ls, err := l.client.LeasesService().List(ctx)
 	if err != nil {
+		l.cleanupFailed = true
 		l.t.Errorf("retain namespace %s after failed inventory: %v", l.ns, err)
 		return
 	}
 	for _, lease := range ls {
 		if err := l.client.LeasesService().
 			Delete(ctx, lease, leases.SynchronousDelete); err != nil {
+			l.cleanupFailed = true
 			l.t.Errorf("cleanup lease in %s: %v", l.ns, err)
 			return
 		}
 	}
 	if err := l.client.NamespaceService().Delete(ctx, l.ns); err != nil {
+		l.cleanupFailed = true
 		l.t.Errorf("retain nonempty namespace %s: %v", l.ns, err)
 	}
 }

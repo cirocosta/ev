@@ -16,7 +16,9 @@ mkdir "$2"
 output=$(readlink -f "$2")
 mkdir "$output/work"
 "$binary" -test.list '^TestCOW' > "$output/tests.txt"
-for name in TestCOWPrivateGitAndDirtyResume TestCOWLeaseHandoffAndDeletion TestCOWMeasurements TestCOWRuntimeRootLifetime; do
+for name in TestCOWPrivateGitAndDirtyResume TestCOWLeaseHandoffAndDeletion TestCOWMeasurements TestCOWRuntimeRootLifetime \
+    TestCOWInterruptedLifecycle TestCOWMissingReadyStorage TestCOWParallelRetention \
+    TestCOWLargeCopyUpAndFileAPIs TestCOWOwnedDaemonRestart; do
     if ! grep -Fxq "$name" "$output/tests.txt"; then
         echo "missing $name: build the test binary with -tags cowexperiment" >&2
         exit 2
