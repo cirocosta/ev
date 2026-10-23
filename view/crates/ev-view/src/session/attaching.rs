@@ -79,9 +79,10 @@ impl Attaching {
 
     pub(super) fn restore(&mut self, attachments: &[Attachment]) {
         for attachment in attachments {
+            let key = self.next_key;
             self.next_key += 1;
             self.pending.push(Pending {
-                key: self.next_key,
+                key,
                 name: attachment.name.clone(),
                 size: 0,
                 icon: None,
@@ -94,9 +95,10 @@ impl Attaching {
 
     pub(super) fn restore_interrupted(&mut self, names: &[String]) {
         for name in names {
+            let key = self.next_key;
             self.next_key += 1;
             self.pending.push(Pending {
-                key: self.next_key,
+                key,
                 name: name.clone(),
                 size: 0,
                 icon: None,
