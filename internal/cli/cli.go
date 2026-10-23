@@ -142,7 +142,7 @@ func Run(ctx context.Context, args []string, streams IO, version string) int {
 	case errors.Is(err, flag.ErrHelp):
 		return 0
 	case errors.Is(err, errUsage):
-		_, _ = fmt.Fprint(streams.Err, usage)
+		writeUsageError(streams.Err, err)
 		return 2
 	case errors.Is(err, context.Canceled):
 		return 130
@@ -185,7 +185,14 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		},
 	}
 	if command, ok := commands[args[0]]; ok {
-		return command(ctx, args[1:])
+		err := command(ctx, args[1:])
+		if errors.Is(err, errUsage) {
+			var detail *usageError
+			if !errors.As(err, &detail) {
+				return &usageError{command: args[0]}
+			}
+		}
+		return err
 	}
 	return a.interactive(ctx, args)
 }
@@ -198,8 +205,8 @@ func (a *app) parse(
 	extra func(*flag.FlagSet),
 ) ([]string, error) {
 	flags := flag.NewFlagSet("ev "+name, flag.ContinueOnError)
-	flags.SetOutput(a.io.Err)
-	flags.Usage = func() { _, _ = fmt.Fprint(a.io.Err, usage) }
+	flags.SetOutput(io.Discard)
+	flags.Usage = func() {}
 	if o != nil {
 		o.register(flags)
 	}
@@ -207,8 +214,12 @@ func (a *app) parse(
 		extra(flags)
 	}
 	positional, err := parseInterleaved(flags, args)
-	if err != nil {
+	if errors.Is(err, flag.ErrHelp) {
+		_, _ = fmt.Fprint(a.io.Err, commandUsage(name))
 		return nil, err
+	}
+	if err != nil {
+		return nil, &usageError{command: name, message: err.Error()}
 	}
 	if o != nil {
 		o.present = map[string]bool{}
