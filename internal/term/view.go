@@ -269,16 +269,20 @@ func (v *View) checklist(head string, steps []event.Step) error {
 
 // preview prints the first lines of a failed result.
 func (v *View) preview(text string) error {
-	lines := strings.Split(strings.TrimSpace(text), "\n")
-	for i, l := range lines {
-		if i == 3 {
-			return v.line(grey, fmt.Sprintf("  + %d more lines", len(lines)-3))
-		}
-		if err := v.line(grey, "  "+clip(l, 200)); err != nil {
+	text = strings.TrimSpace(text)
+	for i := 0; ; i++ {
+		line, rest, more := strings.Cut(text, "\n")
+		if err := v.line(grey, "  "+clip(line, 200)); err != nil {
 			return err
 		}
+		if !more {
+			return nil
+		}
+		if i == 2 {
+			return v.line(grey, fmt.Sprintf("  + %d more lines", strings.Count(rest, "\n")+1))
+		}
+		text = rest
 	}
-	return nil
 }
 
 func (v *View) decision(d *event.Decision) error {
