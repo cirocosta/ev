@@ -204,10 +204,11 @@ func (s *Session) companionBatch() (companionBatch, error) {
 		}
 		record := sourceRecord(e)
 		candidate := b
-		candidate.Sources = append(slices.Clone(b.Sources), record)
+		candidate.Sources = append(b.Sources, record)
 		candidate.Through = e.Seq
 		data, _ := json.Marshal(candidate)
 		if len(data) > companionBatchBytes || len(candidate.Sources) > 32 {
+			candidate.Sources[len(b.Sources)] = companionSourceRecord{}
 			break
 		}
 		b = candidate
@@ -245,8 +246,20 @@ func boundedCompanionText(text string, n int) string {
 		return text
 	}
 	text = text[:n]
-	for !utf8.ValidString(text) {
+	// a split final rune needs at most three trims; malformed input
+	// falls back to one scan instead of repeatedly checking its prefix.
+	for range utf8.UTFMax {
+		if utf8.ValidString(text) {
+			return text
+		}
 		text = text[:len(text)-1]
+	}
+	for i, r := range text {
+		if r == utf8.RuneError {
+			if _, size := utf8.DecodeRuneInString(text[i:]); size == 1 {
+				return text[:i]
+			}
+		}
 	}
 	return text
 }
