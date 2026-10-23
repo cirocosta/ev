@@ -27,7 +27,10 @@ the palette to find sessions, commands, and machines.
 
 The transcript follows live messages and tool activity. Expand a tool group for
 its calls and results. The inspector shows metadata, the plan, milestones, and
-files. Generated summaries are observations, not proof of completion.
+files. Generated summaries are observations, not proof of completion. Supported browser
+snapshots show their page title, URL, and accessibility rows. **Raw response**
+and **Copy original** retain access to the exact recorded output. Unsupported
+or malformed snapshots keep their plain-text presentation.
 
 Cmd-J opens a session needing attention. Answer approvals and questions in the
 session. You may need to take control before sending input or saving a file
@@ -45,6 +48,35 @@ parent. Closing an ordinary tab hides it without archiving. Closing a recorded
 conversation context but shares the original directory's files.
 See [sessions](sessions.md) for lifecycle and [subagents](subagents-and-routines.md)
 for child delivery and cancellation.
+
+## Search the conversation
+
+Press Cmd-F to search the current conversation, or `/` while the transcript
+has focus. The message field becomes a search field. Your original draft,
+attachments, selection, and editing history stay intact.
+
+Search matches literal, case-sensitive text in user messages, answers, review
+text, and original textual tool results, including folded content. It does not
+search sibling chats, inline child histories, images, or diagram internals.
+Matches do not cross rendered blocks or table cells.
+
+| Key | While searching |
+| --- | --- |
+| Enter | Confirm the query and focus the transcript |
+| `n`, `N` | Next or previous occurrence, wrapping at either end |
+| `/` or Cmd-F | Edit the confirmed query |
+| Esc in the query | Restore the confirmed search, or leave if none was confirmed |
+| Esc in the transcript | Leave search and restore the original reading position and folds |
+| Cmd-E | Leave search at the current reading position and return to the draft |
+
+Typing `n` or `N` in the query edits the query. An empty query followed by Enter
+repeats the last confirmed query. No-match feedback keeps the conversation in
+place. Search pauses following new messages; Cmd-E keeps following paused.
+
+Query input is limited to 4 KiB at a UTF-8 boundary. Search retains at most
+100,000 occurrences and reports `100000+` when more exist. A tool occurrence
+reveals up to 16 KiB of original text around the match, including text beyond
+the normal display cap.
 
 ## Arrange conversations
 
@@ -93,11 +125,18 @@ The editor starts in Normal mode and supports a subset of Vim commands:
 | `h`, `j`, `k`, `l` | Move |
 | `w`, `b`, `gg`, `G` | Move by word or to document ends |
 | `i`, `a`, `o` | Enter Insert mode before, after, or on a new line |
-| Esc | Return to Normal mode |
+| Esc; typed `kj` within 200 ms | Return to Normal mode |
 | `dd`, `dw`, `yy`, `v` | Delete line/word, copy line, select text |
 | `u`, Ctrl-R | Undo, redo |
 | `/`, `n`, `N` | Literal case-sensitive search, next/previous match |
-| `:w`, Cmd-S | Save |
+| Normal-mode Enter, `:w`, Cmd-S | Save without closing |
+| Normal-mode Space | Hide search highlights; `n` or `N` shows them again |
+
+The `kj` mapping applies only to typed lowercase keys. A lone `k` appears
+immediately. A slower `j`, pasted text, and input-method composition remain
+literal. Other keys, cursor movement, or focus changes cancel the sequence.
+These mappings also apply in the built-in draft editor, where saving updates
+the original composer without sending or queueing the message.
 
 Saves are explicit; there is no autosave. Saving requires control of an open,
 idle session. If the server reports `busy`, wait for active work to finish.
@@ -130,13 +169,18 @@ apply immediately. Conflicting or reserved bindings report an error.
 | Cmd-1 through Cmd-9 | Select a conversation tab |
 | Cmd-K | Open palette |
 | Cmd-P | Open a workspace file |
-| Cmd-E | Focus composer |
+| Cmd-E | Toggle Files; return to the draft while searching |
+| Cmd-F | Search the current conversation |
 | Cmd-B / Cmd-R | Toggle sidebar / inspector |
 | Cmd-[ | Go back from a page or pane |
 | Cmd-J | Next session needing attention |
 | Cmd-Shift-C | Toggle Changes |
 | Cmd-Shift-V | Start or end voice |
 | Hold left Option-Space | Dictate on macOS |
+
+Cmd-E opens the Files tab and focuses its tree. If Files is already visible,
+it closes the inspector and restores session focus. **Focus Message Box** is
+available in the Go menu and shortcut settings without a default key.
 
 These are the Command-key bindings. Shortcuts apply inside the viewer, not as
 system-wide hotkeys. Editor commands, tab navigation, and the dictation gesture
