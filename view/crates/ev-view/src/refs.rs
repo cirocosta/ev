@@ -94,7 +94,8 @@ fn tip(run: &ToolCallItem, latest: &ToolCallItem) -> RefTip {
             result.map(|r| r.text.clone()).unwrap_or_default()
         }
     };
-    let command = match tools::body(&run.call, run.result.as_ref()) {
+    // the command depends only on the call, so do not decode its output again.
+    let command = match tools::body(&run.call, None) {
         tools::Body::Command { command, .. } => command,
         _ => run.call.name.clone(),
     };
@@ -118,9 +119,11 @@ fn tip(run: &ToolCallItem, latest: &ToolCallItem) -> RefTip {
 
 /// The last lines of output that say something, each cut to a line.
 fn excerpt(output: &str) -> Vec<SharedString> {
-    let lines: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
-    lines[lines.len().saturating_sub(EXCERPT_LINES)..]
-        .iter()
+    let mut lines: Vec<SharedString> = output
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(EXCERPT_LINES)
         .map(|line| {
             let cut: String = line.chars().take(LINE_CHARS).collect();
             if cut.len() < line.len() {
@@ -130,7 +133,9 @@ fn excerpt(output: &str) -> Vec<SharedString> {
             }
             .into()
         })
-        .collect()
+        .collect();
+    lines.reverse();
+    lines
 }
 
 #[cfg(test)]
@@ -208,5 +213,139 @@ mod tests {
         );
         wrong.src = [0, 5];
         assert!(tips(&t, "It [failed](ev:ref/sh1).", &[wrong]).is_empty());
+    }
+
+    #[test]
+    fn excerpt_keeps_last_nonblank_lines() {
+        assert_eq!(excerpt(""), Vec::<SharedString>::new());
+        assert_eq!(excerpt("\n \t\n"), Vec::<SharedString>::new());
+        assert_eq!(excerpt("one\r\ntwo\r\n\r\n"), vec!["one", "two"]);
+        assert_eq!(
+            excerpt("one\n\n two \nthree\n"),
+            vec!["one", " two ", "three"]
+        );
+        assert_eq!(excerpt("東京\n\n🙂\n"), vec!["東京", "🙂"]);
+        assert_eq!(
+            excerpt(&format!("{}\n", "界".repeat(LINE_CHARS + 10))),
+            vec![format!("{}...", "界".repeat(LINE_CHARS))]
+        );
+        assert_eq!(
+            excerpt("1\n2\n3\n4\n5\n6\n7\n8"),
+            vec!["3", "4", "5", "6", "7", "8"]
+        );
+    }
+
+    #[test]
+    fn tips_preserve_multiline_shell_and_non_shell_commands() {
+        for (name, arguments) in [
+            (
+                "shell",
+                serde_json::json!({"command":"first line\nsecond line"}),
+            ),
+            (
+                "write_file",
+                serde_json::json!({"path":"file.txt","content":"new"}),
+            ),
+            (
+                "edit_file",
+                serde_json::json!({"path":"file.txt","old_string":"old","new_string":"new"}),
+            ),
+            ("mcp__host__tool", serde_json::json!({"value":"x"})),
+        ] {
+            let mut call: serde_json::Value = serde_json::from_str(CALL).unwrap();
+            call["message"]["tool_calls"][0]["name"] = name.into();
+            call["message"]["tool_calls"][0]["arguments"] = arguments;
+            let call = call.to_string();
+            let transcript = transcript(&[SESSION, START, &call, RESULT]);
+            let text = "It [passed](ev:ref/sh1).";
+            let marks = [mark(text, "[passed](ev:ref/sh1)", "sh1", &["c1"])];
+            let tips = tips(&transcript, text, &marks);
+            let tip = &tips[&marks[0].src[0]];
+            assert_eq!(
+                tip.command.as_ref(),
+                if name == "shell" {
+                    "first line\nsecond line"
+                } else {
+                    name
+                }
+            );
+        }
+    }
+
+    #[cfg(feature = "perf")]
+    #[test]
+    #[ignore = "manual headless performance comparison"]
+    fn bench_swarm_refs() {
+        use crate::bench::{Timer, headless};
+        use std::hint::black_box;
+
+        fn measure(name: &str, input_bytes: usize, mut run: impl FnMut()) {
+            headless::measure(name, input_bytes, || {
+                let timer = Timer::start();
+                for _ in 0..4 {
+                    run();
+                }
+                (timer.stop(), 4)
+            });
+        }
+
+        let mut large = "earlier output line\n".repeat(55_189);
+        large.push_str("last one\nlast two\nlast three\nlast four\nlast five\nlast six\n");
+        let small = format!(
+            "{}last one\nlast two\nlast three\nlast four\nlast five\nlast six\n",
+            "small output line\n".repeat(54)
+        );
+        measure("excerpt.small", small.len(), || {
+            black_box(excerpt(black_box(&small)));
+        });
+        measure("excerpt.large_1m", large.len(), || {
+            black_box(excerpt(black_box(&large)));
+        });
+
+        let text = "It [passed](ev:ref/sh1).";
+        let marks = [mark(text, "[passed](ev:ref/sh1)", "sh1", &["c1"])];
+        for (size, output) in [("small_1k", small.as_str()), ("large_1m", large.as_str())] {
+            for (encoding, observation) in [("json", true), ("legacy", false)] {
+                let encoded = if observation {
+                    serde_json::to_string(&serde_json::json!({
+                        "id": "sh1",
+                        "running": false,
+                        "exit_code": 0,
+                        "output": output,
+                    }))
+                    .unwrap()
+                } else {
+                    output.to_string()
+                };
+                let result = serde_json::json!({
+                    "seq": 4,
+                    "time": "2026-10-19T10:00:02Z",
+                    "type": "message",
+                    "message": {
+                        "role": "tool",
+                        "tool_call_id": "c1",
+                        "text": encoded,
+                        "failed": false,
+                    }
+                })
+                .to_string();
+                let events = [SESSION, START, CALL, result.as_str()];
+                let events: Vec<Event> = events
+                    .iter()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+                let t = Transcript::from_events(&events);
+                measure(&format!("tips.{size}.{encoding}"), output.len(), || {
+                    black_box(tips(black_box(&t), black_box(text), black_box(&marks)));
+                });
+                if size == "large_1m" && encoding == "json" {
+                    let polled = transcript(&[SESSION, START, CALL, result.as_str(), POLL, POLLED]);
+                    let marks = [mark(text, "[passed](ev:ref/sh1)", "sh1", &["c1", "c2"])];
+                    measure("tips.large_1m.json.poll_history", output.len(), || {
+                        black_box(tips(black_box(&polled), black_box(text), black_box(&marks)));
+                    });
+                }
+            }
+        }
     }
 }

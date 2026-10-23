@@ -27,6 +27,8 @@ use serde::{Deserialize, Serialize};
 use crate::perf::cpu;
 
 mod alloc;
+#[cfg(test)]
+pub(crate) mod headless;
 mod history;
 #[cfg(feature = "alloc-sites")]
 mod sites;
