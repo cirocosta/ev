@@ -217,6 +217,40 @@ fn first_change(diff: &ev_protocol::DiffFacts) -> Option<u64> {
     })
 }
 
+/// A completed file change's exact path and destination in the current file.
+/// Deleted lines point at the surviving line at the deletion, not old coordinates.
+pub fn changed_file(item: &ToolCallItem) -> Option<(&str, usize)> {
+    if !matches!(item.call.name.as_str(), "edit_file" | "write_file") {
+        return None;
+    }
+    let result = succeeded(item.result.as_ref())?;
+    let path = argument(&item.call, "path");
+    if path.is_empty() {
+        return None;
+    }
+    let line = facts(result)
+        .and_then(|facts| facts.diff.as_ref())
+        .and_then(|diff| diff.hunks.iter().find_map(changed_line))
+        .unwrap_or(1);
+    Some((path, usize::try_from(line).unwrap_or(usize::MAX)))
+}
+
+fn changed_line(hunk: &ev_protocol::Hunk) -> Option<u64> {
+    let mut new = if hunk.new_lines == 0 {
+        hunk.new_start.saturating_add(1)
+    } else {
+        hunk.new_start
+    };
+    for line in &hunk.lines {
+        match line.as_bytes().first() {
+            Some(b'+' | b'-') => return Some(new.max(1)),
+            Some(b' ') => new = new.saturating_add(1),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// What a session's activity says, with a remote tool named as its calls
 /// read: `running mcp__S__T` reads `running T on S`. The turn, when given,
 /// names the tool by the identity its running call recorded.
@@ -1426,6 +1460,52 @@ mod tests {
             item.result = Some(result("legacy result without facts", false));
             assert_eq!(display_hint(&item), path);
             item.result = None;
+        }
+    }
+
+    #[test]
+    fn changed_files_use_current_coordinates_and_keep_exact_paths() {
+        let path = "/work/a file:12.rs";
+        for name in ["edit_file", "write_file"] {
+            let mut item = mcp_item("", json!({"path": path}));
+            item.call.name = name.into();
+            assert_eq!(
+                changed_file(&item),
+                None,
+                "running calls cannot open a change"
+            );
+            for (old, new, new_lines, lines, expected) in [
+                (34, 54, 2, vec![" context", "-old", "+new"], 55),
+                (0, 1, 1, vec!["+created"], 1),
+                (1, 0, 0, vec!["-deleted"], 1),
+                (8, 4, 0, vec!["-deleted"], 5),
+                (8, 4, 1, vec![" context", "-deleted"], 5),
+            ] {
+                item.result = Some(with_facts(
+                    "edited",
+                    json!({"diff": {
+                        "path": path,
+                        "hunks": [{"old_start": old, "new_start": new, "new_lines": new_lines, "lines": lines}]
+                    }}),
+                ));
+                assert_eq!(changed_file(&item), Some((path, expected)));
+            }
+            item.result = Some(result("legacy result", false));
+            assert_eq!(changed_file(&item), Some((path, 1)));
+            item.result.as_mut().unwrap().failed = true;
+            assert_eq!(changed_file(&item), None);
+            item.result.as_mut().unwrap().failed = false;
+            item.result.as_mut().unwrap().interrupted = true;
+            assert_eq!(changed_file(&item), None);
+            item.result.as_mut().unwrap().interrupted = false;
+            item.result.as_mut().unwrap().skipped = true;
+            assert_eq!(changed_file(&item), None);
+            item.result.as_mut().unwrap().skipped = false;
+            item.call.arguments["path"] = "".into();
+            assert_eq!(changed_file(&item), None);
+            item.call.arguments["path"] = path.into();
+            item.call.name = "read_file".into();
+            assert_eq!(changed_file(&item), None);
         }
     }
 
