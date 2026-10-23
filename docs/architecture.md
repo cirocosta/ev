@@ -40,7 +40,7 @@ compaction does not erase the recorded conversation.
 
 ## Clients and transport
 
-The local client talks to a private Unix socket and starts a server when needed.
+The bundled CLI talks to a private Unix socket and starts a server when needed.
 Tailscale connects devices belonging to the same user. Explicit HTTP listeners
 use a bearer token. SSH workers use local Unix sockets forwarded by OpenSSH.
 See [remote machines](remote.md) for setup and trust boundaries.
@@ -50,6 +50,11 @@ The Go CLI is a separate module in `cli/`. It calls the public Go SDK in
 Neither module imports the server implementation. The root `cmd/ev` entry point
 links the CLI and server into one executable. Root-owned host hooks provide
 server startup, local dictation, and terminal-local MCP authentication.
+
+An embedded CLI using `cli.Run` connects to an existing compatible server. It
+does not replace that server when build identities differ. Starting or restarting
+a server requires `cli.RunWithHost` with a serving hook. The SDK itself never
+starts a server.
 
 The [Go SDK guide](../sdk/go/README.md) shows how another client connects and
 follows a session. HTTP handlers live in `internal/server`; public Go request,
