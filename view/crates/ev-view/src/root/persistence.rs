@@ -632,7 +632,7 @@ mod tests {
     fn bench_workbench_unchanged() {
         use crate::bench::{Timer, headless};
 
-        for (count, bytes) in [(1, 1024), (12, 65536), (12, 1048576)] {
+        for (count, bytes) in [(1, 1_024), (12, 65_536), (12, 1_048_576)] {
             let mut cx = TestAppContext::single();
             let directory = std::env::temp_dir().join(format!(
                 "ev-bench-workbench-{}-{count}-{bytes}",
