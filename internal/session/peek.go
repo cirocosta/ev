@@ -303,17 +303,20 @@ func peekObservation(file *os.File, present bool) (*event.Label, error) {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	events, _, err := readEvents(file)
-	if err != nil {
-		return nil, err
-	}
 	var state event.State
-	for _, e := range events {
-		if err := state.Apply(e); err != nil {
+	reader := eventReader{reader: bufio.NewReader(file)}
+	for {
+		e, err := reader.next()
+		if errors.Is(err, io.EOF) {
+			return cloneCompanionLabel(state.Label), nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := state.Apply(*e); err != nil {
 			return nil, err
 		}
 	}
-	return cloneCompanionLabel(state.Label), nil
 }
 
 func (tail *logTail) operationalLine(kind string, line []byte) bool {
