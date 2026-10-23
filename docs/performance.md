@@ -1,5 +1,8 @@
 # Performance work informed by Zed
 
+The [second pass](performance-second-pass.md) covers loaded listing cursors,
+reference previews and streaming row shapes.
+
 This pass reduces session metadata work and makes the native viewer's headless
 checks usable on Linux. It preserves the event log and the single fold in
 `internal/event`. It adds no dependency or durable session snapshot.
