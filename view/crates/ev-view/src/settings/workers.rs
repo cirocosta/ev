@@ -62,12 +62,14 @@ impl Settings {
                 window.focus(&fields[0].focus_handle(cx));
             }
         }
+        self.sync_workers(cx);
         cx.notify();
     }
     pub(super) fn activate_worker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.workers_toggle.is_focused(window) {
             if !(self.busy || self.confirming || self.snapshot.is_none()) {
                 self.workers_open = !self.workers_open;
+                self.sync_workers(cx);
                 cx.notify();
             }
             return true;

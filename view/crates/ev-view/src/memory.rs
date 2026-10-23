@@ -1572,14 +1572,7 @@ mod tests {
             assert!(!editing.saving);
             assert_eq!(editing.editor.read(cx).text(), "kept draft");
             assert!(panel.busy.is_empty());
-            assert!(
-                panel
-                    .refusal
-                    .as_ref()
-                    .unwrap()
-                    .text
-                    .contains("may have completed")
-            );
+            assert!(panel.uncertain_writes);
         });
     }
 

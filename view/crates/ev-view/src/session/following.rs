@@ -80,6 +80,7 @@ impl SessionView {
             panel.update(cx, |panel, cx| panel.refresh_client(&self.client, cx));
         }
         self.apply(vec![Followed::Signal(Signal::Reset)], cx);
+        self.refresh_services(cx);
         self.connection = Connection::Connecting;
         self.follow_task = Self::follow(
             crate::feed::follow(self.client.clone(), self.id.clone()),
