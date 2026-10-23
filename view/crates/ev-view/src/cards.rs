@@ -571,16 +571,22 @@ pub fn disclosure(open: bool) -> Svg {
 /// What a call did in words: the verb, then its argument, a command in
 /// mono and other arguments in the text face.
 fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
+    let file_location = name == "read_file" && !hint.is_empty();
     let label = div()
         .flex()
         .items_center()
         .min_w_0()
         .text_color(color)
-        .child(div().flex_none().child(verb.to_string()));
+        .when(!file_location, |label| {
+            label.child(div().flex_none().child(verb.to_string()))
+        });
     if hint.is_empty() {
         return label;
     }
-    let arg = div().ml_1().min_w_0().truncate();
+    let arg = div()
+        .when(!file_location, gpui::Styled::ml_1)
+        .min_w_0()
+        .truncate();
     let arg = if matches!(name, "edit_file" | "write_file" | "read_file") {
         arg.flex()
             .font_family(theme::MONO)
@@ -635,6 +641,60 @@ fn activity_text(
         titled(tools::display_hint_in(tool, cwd), outcome),
         color,
     )
+}
+
+fn activity_label(
+    key: Key,
+    tool: &ToolCallItem,
+    cwd: &str,
+    outcome: Option<&Outcome>,
+    color: gpui::Rgba,
+    view: &Entity<SessionView>,
+) -> AnyElement {
+    let label = activity_text(tool, cwd, outcome, color)
+        .flex_1()
+        .debug_selector(|| "activity-title".into());
+    if tool.call.name != "read_file" {
+        return label.into_any_element();
+    }
+    let Some(path) = tool
+        .call
+        .arguments
+        .get("path")
+        .and_then(|path| path.as_str())
+    else {
+        return label.into_any_element();
+    };
+    let path = path.to_owned();
+    let keyboard_path = path.clone();
+    let line = tool
+        .call
+        .arguments
+        .get("start_line")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|line| usize::try_from(line).ok())
+        .unwrap_or(1);
+    let click = view.clone();
+    let keyboard = view.clone();
+    clickable(hashed("read-open", key))
+        .debug_selector(|| "read-open-editor".into())
+        .flex_1()
+        .min_w_0()
+        .focusable()
+        .tab_index(0)
+        .focus(|label| label.bg(theme::hover()))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            click.update(cx, |view, cx| view.open_file(key, &path, line, cx));
+        })
+        .on_key_down(move |event, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                keyboard.update(cx, |view, cx| view.open_file(key, &keyboard_path, line, cx));
+            }
+        })
+        .child(label)
+        .into_any_element()
 }
 
 // the action stays visible while a remote host yields to the trailing status.
@@ -756,11 +816,7 @@ pub fn tool(
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
         .child(chevron(expanded))
         .child(mark(status, call_icon(tool)))
-        .child(
-            activity_text(tool, cwd, outcome, color)
-                .flex_1()
-                .debug_selector(|| "activity-title".into()),
-        )
+        .child(activity_label(key, tool, cwd, outcome, color, view))
         .children(details(match outcome {
             Some(o) => o.facts.iter().map(|f| (f.clone(), Tone::Faint)).collect(),
             None => tools::details(&tool.call, result),

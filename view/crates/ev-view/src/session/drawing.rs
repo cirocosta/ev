@@ -1007,7 +1007,9 @@ mod diff_preview_tests {
         let (_, cx) = cx.add_window_view(|_, _| ChildPreview(view.clone()));
         cx.update(|window, cx| window.draw(cx).clear());
         let folded = cx.debug_bounds("child-edit-preview").unwrap().size.height;
-        let header = cx.debug_bounds("file-path").expect("child edit header");
+        let header = cx
+            .debug_bounds("activity-disclosure")
+            .expect("child edit disclosure");
         cx.simulate_click(header.center(), gpui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear());
         let opened = cx.debug_bounds("child-edit-preview").unwrap().size.height;
@@ -1081,7 +1083,7 @@ mod diff_preview_tests {
     }
 
     #[gpui::test]
-    fn outside_file_edit_starts_folded_and_card_click_opens_it(cx: &mut TestAppContext) {
+    fn outside_file_edit_starts_folded_and_chevron_opens_it(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let mut view = SessionView::with_feed(
@@ -1121,7 +1123,9 @@ mod diff_preview_tests {
         });
         let (_, cx) = cx.add_window_view(|_, _| DiffPreview(view.clone()));
         cx.update(|window, cx| window.draw(cx).clear());
-        let header = cx.debug_bounds("file-path").expect("visible edit header");
+        let header = cx
+            .debug_bounds("activity-disclosure")
+            .expect("visible edit disclosure");
         cx.simulate_click(header.center(), gpui::Modifiers::default());
         view.update(cx, |view, _| {
             assert_eq!(diff_rows(view), 11);
@@ -1155,13 +1159,16 @@ mod diff_preview_tests {
             .debug_bounds("diff-open-editor")
             .expect("persistent editor action");
         let header = cx.debug_bounds("activity-tool-0-1").expect("file header");
-        assert_eq!(button.size, gpui::size(px(32.), px(32.)));
+        assert!(
+            button.size.width > px(32.),
+            "the filename is the editor action"
+        );
+        assert_eq!(header.size.height, px(24.));
         assert!(
             button.right() <= px(460.),
             "the action must fit the viewport: {button:?}, {header:?}"
         );
         assert_eq!(button.center().y, header.center().y);
-        assert_eq!(header.right() - button.right(), px(12.));
         let before = view.read_with(cx, |view, _| view.rows.clone());
         cx.simulate_click(button.center(), gpui::Modifiers::default());
         view.read_with(cx, |view, _| {
@@ -1184,6 +1191,60 @@ mod diff_preview_tests {
                 view.files.visible,
                 "the focused action also opens with Enter"
             );
+            assert_eq!(view.rows, before);
+        });
+    }
+
+    #[gpui::test]
+    fn read_filename_opens_editor_without_expanding_output(cx: &mut TestAppContext) {
+        let view = cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+            let ev_protocol::Entry::Turn(turn) = &mut view.transcript.entries[0] else {
+                panic!("fixture starts with a turn")
+            };
+            let ev_protocol::Item::Tool(tool) = &mut turn.items[1] else {
+                panic!("fixture contains a tool")
+            };
+            tool.call.name = "read_file".into();
+            tool.call.arguments = serde_json::json!({"path":"src/main.rs", "start_line":12});
+            tool.result = None;
+            view.folds.open.insert(0);
+            view.relayout(true);
+            view
+        });
+        let (_, cx) = cx.add_window_view(|_, _| DiffPreview(view.clone()));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let label = cx
+            .debug_bounds("read-open-editor")
+            .expect("clickable read filename");
+        let before = view.read_with(cx, |view, _| view.rows.clone());
+        cx.simulate_click(label.center(), gpui::Modifiers::default());
+        view.read_with(cx, |view, _| {
+            assert!(view.files.visible);
+            assert_eq!(
+                view.rows, before,
+                "opening a read must not disclose its output"
+            );
+        });
+        view.update(cx, |view, _| view.files.visible = false);
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.blur();
+            window.focus_next();
+        });
+        cx.simulate_keystrokes("space");
+        view.read_with(cx, |view, _| {
+            assert!(view.files.visible, "Space activates the focused filename");
             assert_eq!(view.rows, before);
         });
     }
