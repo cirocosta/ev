@@ -92,6 +92,7 @@ enum Mode {
 #[derive(Clone)]
 enum OpenFrom {
     Workspace,
+    Change,
     Reference,
     Skill(String),
 }
@@ -231,6 +232,16 @@ impl SessionView {
         self.open_file_from(key, path, line, &OpenFrom::Workspace, cx);
     }
 
+    pub(crate) fn open_changed_file(
+        &mut self,
+        key: Key,
+        path: &str,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file_from(key, path, line, &OpenFrom::Change, cx);
+    }
+
     pub(super) fn open_file_link(
         &mut self,
         key: Key,
@@ -339,7 +350,7 @@ impl SessionView {
             && self.files.editor.is_some()
         {
             let line = target.line;
-            if matches!(from, OpenFrom::Reference) {
+            if matches!(from, OpenFrom::Reference | OpenFrom::Change) {
                 self.files.target.as_mut().unwrap().line = line;
                 self.files
                     .editor
@@ -1656,6 +1667,114 @@ mod tests {
             assert_eq!(editor.read(cx).text(), "draft");
             assert!(v.dirty_file(cx));
             assert!(v.files.operation == Operation::Idle);
+        });
+    }
+
+    #[test]
+    fn changed_file_resumes_dirty_markdown_in_edit_mode_at_requested_line() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        view.update(&mut cx, |v, cx| {
+            v.files.target.as_mut().unwrap().path = "README.md".into();
+            let editor = v.files.editor.clone().unwrap();
+            editor.update(cx, |e, cx| {
+                e.replace("# Draft\nsecond\nthird".into(), 1, cx);
+                e.saved("# Original".into(), cx);
+            });
+            assert!(v.dirty_file(cx));
+            v.open_file_link(Key::top(0, 0), "README.md", 1, cx);
+            assert!(v.files.preview);
+            v.files.visible = false;
+            v.open_changed_file(Key::top(0, 0), "README.md", 3, cx);
+            assert_eq!(v.files.target.as_ref().unwrap().line, 3);
+            assert!(v.files.visible);
+            assert!(!v.files.preview);
+            assert!(v.files.rendered.is_none());
+            assert_eq!(
+                v.files.editor.as_ref().unwrap().entity_id(),
+                editor.entity_id()
+            );
+            assert_eq!(editor.read(cx).text(), "# Draft\nsecond\nthird");
+            assert!(v.dirty_file(cx));
+            assert!(v.files.operation == Operation::Idle);
+            assert_eq!(v.files.notice, "");
+            v.open_changed_file(Key::top(0, 0), "README.md", 2, cx);
+            assert_eq!(v.files.target.as_ref().unwrap().line, 2);
+        });
+    }
+
+    #[test]
+    fn changed_file_preserves_dirty_replacement_and_inflight_protections() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        view.update(&mut cx, |v, cx| {
+            let editor = v.files.editor.clone().unwrap();
+            v.open_changed_file(Key::top(0, 0), "other.md", 3, cx);
+            assert!(v.files.pending.is_none());
+            assert_eq!(v.files.target.as_ref().unwrap().path, "a.rs");
+            assert_ne!(v.files.notice, "");
+            for operation in [Operation::Load, Operation::Save, Operation::Claim] {
+                v.files.operation = operation;
+                v.open_changed_file(Key::top(0, 0), "a.rs", 3, cx);
+                assert_eq!(v.files.target.as_ref().unwrap().line, 1);
+                assert!(v.files.pending.is_none());
+                assert!(v.files.operation != Operation::Idle);
+            }
+            assert_eq!(
+                v.files.editor.as_ref().unwrap().entity_id(),
+                editor.entity_id()
+            );
+            assert_eq!(editor.read(cx).text(), "draft");
+            assert!(v.dirty_file(cx));
+        });
+    }
+
+    #[test]
+    fn changed_file_async_child_open_retains_remote_origin_and_edit_intent() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        let file = FileContent {
+            path: "docs/change.md".into(),
+            content: "# Remote\nsecond\nthird".into(),
+            version: "child-v".into(),
+        };
+        let (client, worker) = server(&file);
+        view.update(&mut cx, |v, cx| {
+            v.clients
+                .borrow_mut()
+                .insert("remote-machine".into(), client);
+            let mut child =
+                crate::subagent::Child::new("remote-machine".into(), "child-session".into());
+            child.transcript.state.session.cwd = "/remote".into();
+            v.children.insert((2, 3), child);
+            v.files
+                .editor
+                .as_ref()
+                .unwrap()
+                .update(cx, |e, cx| e.saved("draft".into(), cx));
+            v.open_changed_file(Key::child((2, 3), 0, 0), "/remote/docs/change.md", 3, cx);
+            assert!(matches!(v.files.pending_mode, Mode::Edit));
+        });
+        cx.run_until_parked();
+        assert!(
+            worker
+                .join()
+                .unwrap()
+                .starts_with("GET /v1/sessions/child-session/file?path=docs%2Fchange.md HTTP/1.1")
+        );
+        view.read_with(&cx, |v, cx| {
+            let target = v.files.target.as_ref().unwrap();
+            assert_eq!(target.machine, "remote-machine");
+            assert_eq!(target.session, "child-session");
+            assert_eq!(target.path, "docs/change.md");
+            assert_eq!(target.line, 3);
+            assert!(target.skill.is_none());
+            assert!(!v.files.preview);
+            assert_eq!(v.files.version, "child-v");
+            assert_eq!(
+                v.files.editor.as_ref().unwrap().read(cx).text(),
+                "# Remote\nsecond\nthird"
+            );
         });
     }
 

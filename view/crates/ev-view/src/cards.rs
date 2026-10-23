@@ -12,6 +12,7 @@ use gpui::{
 
 use crate::border;
 
+mod change;
 mod layer;
 mod path;
 use crate::icons::{self, Icon};
@@ -738,6 +739,11 @@ pub fn tool(
     {
         return skill_tool(key, tool, status, location, resource, view);
     }
+    if let Body::Diff(diff) = body
+        && tools::changed_file(tool).is_some()
+    {
+        return change::card(row, key, tool, diff, &shown, cwd, view);
+    }
     let expanded = shown.expanded;
     let toggle = view.clone();
     let color = match status {
@@ -783,7 +789,7 @@ pub fn tool(
     if expanded && !shown.inline {
         card = card.flex().flex_col();
         let more = view.clone();
-        let show_all = move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+        let show_all = move |_: &mut gpui::Window, cx: &mut gpui::App| {
             more.update(cx, |v, cx| v.toggle_full(key, cx));
         };
         card = if let Some(machines) = machines {
@@ -1561,7 +1567,7 @@ fn expanded_body(
     body: &Body,
     row: usize,
     full: bool,
-    show_all: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    show_all: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Div {
     // indentation connects output to its title; the run already owns the guide.
     let panel = div().ml(px(DISCLOSURE_WIDTH + MARK_WIDTH)).py_1().mb_1();
@@ -1592,7 +1598,7 @@ fn expanded_body(
                     .font_family(theme::SANS)
                     .on_click({
                         let show_all = show_all.clone();
-                        move |e, w, cx| show_all(e, w, cx)
+                        move |_, w, cx| show_all(w, cx)
                     })
                     .child(format!("Show all ({hidden} more lines)")),
             ),
@@ -1636,18 +1642,13 @@ fn expanded_body(
                 panel.child(output_label("Result")).child(result)
             }),
         Body::Diff(diff) => {
-            let (_, hidden) = crate::diff::shown(diff, full);
-            let block = crate::diff::block(diff, &format!("diff-{row}"), full);
-            let link = (hidden > 0).then(|| {
-                link_button(ElementId::NamedInteger("all".into(), row as u64))
-                    .mt_1()
-                    .text_size(px(theme::SMALL))
-                    .on_click(move |e, w, cx| show_diff(e, w, cx))
-                    .child(format!("... ({hidden} more lines)"))
-            });
-            return panel
-                .child(block)
-                .children(link.map(|l| div().flex().child(l)));
+            return div().child(crate::diff::block(
+                diff,
+                &format!("diff-{row}"),
+                full,
+                false,
+                move |window, cx| show_diff(window, cx),
+            ));
         }
     };
     // the box fits its output, as a code block in a message does.
@@ -2690,7 +2691,7 @@ mod selection_identity_tests {
                         },
                         item,
                         false,
-                        |_, _, _| {},
+                        |_, _| {},
                     )
                     .into_any_element()
                 };
@@ -2715,7 +2716,7 @@ mod selection_identity_tests {
                     },
                     0,
                     false,
-                    |_, _, _| {},
+                    |_, _| {},
                 ))
                 .debug_selector(|| "narrow-mcp".into())
         }

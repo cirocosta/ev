@@ -173,16 +173,21 @@ impl SessionView {
             return div().into_any_element();
         };
         let id = ElementId::NamedInteger("diff".into(), ix as u64);
+        // only completed changes have an attached, framed header.
+        let edge = diff::Edge {
+            first: row.edge.first && tools::changed_file(tool).is_none(),
+            last: row.edge.last,
+        };
         let body = match row.line {
             DiffLine::Line(line) => {
                 let extra = self.line_extra(ix, row, line, view);
                 // one layer per line: its fills and frame skip the bounds tree.
-                cards::layer(diff::row(diff, id, line, row.edge, extra)).into_any_element()
+                cards::layer(diff::row(diff, id, line, edge, extra)).into_any_element()
             }
             DiffLine::ShowAll(hidden) => {
                 let view = view.clone();
                 let key = Key::top(row.entry, row.item);
-                diff::show_all(id, hidden, row.edge, move |_, _, cx| {
+                diff::show_all(diff, id, hidden, edge, move |_, cx| {
                     view.update(cx, |v, cx| v.toggle_full(key, cx));
                 })
             }
@@ -871,7 +876,7 @@ mod diff_preview_tests {
     impl Render for DiffPreview {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let view = self.0.read(cx);
-            div().flex().flex_col().children(
+            div().w_full().min_w_0().flex().flex_col().children(
                 view.rows
                     .iter()
                     .enumerate()
@@ -1125,7 +1130,66 @@ mod diff_preview_tests {
     }
 
     #[gpui::test]
-    fn clicking_ellipsis_expands_the_nested_diff(cx: &mut TestAppContext) {
+    fn editor_action_is_visible_and_does_not_toggle_the_diff(cx: &mut TestAppContext) {
+        let view = cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.transcript = ev_protocol::Transcript::from_events(
+                &super::super::fixture::diff_session_in(1, 1, &"long-directory/".repeat(12)),
+            );
+            view.folds.open.insert(0);
+            view.relayout(true);
+            view
+        });
+        let (_, cx) = cx.add_window_view(|_, _| DiffPreview(view.clone()));
+        cx.simulate_resize(gpui::size(px(460.), px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let button = cx
+            .debug_bounds("diff-open-editor")
+            .expect("persistent editor action");
+        let header = cx.debug_bounds("activity-tool-0-1").expect("file header");
+        assert_eq!(button.size, gpui::size(px(32.), px(32.)));
+        assert!(
+            button.right() <= px(460.),
+            "the action must fit the viewport: {button:?}, {header:?}"
+        );
+        assert_eq!(button.center().y, header.center().y);
+        assert_eq!(header.right() - button.right(), px(12.));
+        let before = view.read_with(cx, |view, _| view.rows.clone());
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        view.read_with(cx, |view, _| {
+            assert!(view.files.visible, "one click opens the native editor");
+            assert_eq!(
+                view.rows, before,
+                "the editor action must not fold the diff"
+            );
+        });
+        view.update(cx, |view, _| view.files.visible = false);
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.blur();
+            window.focus_next();
+            window.focus_next();
+        });
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |view, _| {
+            assert!(
+                view.files.visible,
+                "the focused action also opens with Enter"
+            );
+            assert_eq!(view.rows, before);
+        });
+    }
+
+    #[gpui::test]
+    fn clicking_footer_expands_the_diff(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let client = ev_client::Client::new(
