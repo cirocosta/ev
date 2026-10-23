@@ -422,12 +422,15 @@ func layout(prompt string, draft []rune, cursor, width int) ([]string, int, int)
 // lineRows is how many rows the complete lines of text take on a
 // terminal of the given width, wrapping long lines.
 func lineRows(text string, width int) int {
-	lines := strings.Split(text, "\n")
 	rows := 0
-	for _, line := range lines[:len(lines)-1] {
+	for {
+		line, rest, more := strings.Cut(text, "\n")
+		if !more {
+			return rows
+		}
 		rows += max((ansi.StringWidth(line)+width-1)/width, 1)
+		text = rest
 	}
-	return rows
 }
 
 func fit(text string, width int) string {
