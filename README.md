@@ -235,13 +235,16 @@ Commands: `/new`, `/resume [ID]`, `/close`, `/quit`, `/help`.
 `/provider NAME [MODEL]`, `/model NAME`, and `/effort LEVEL` change
 settings from the next turn on.
 
-In the terminal and in ev-view, `/btw QUESTION` asks a side question from
-recorded context while the main task continues; ev-view shows the answer in
-a card above the message box. It works with `codex`, `ai-model-router`, and `openrouter`,
-uses no tools, and leaves the question and answer out of the session log.
-One side question can run per session. It times out after 90 seconds;
-detaching or closing the session cancels it. Side questions do not add to
-the main turn's usage totals. A server that predates side questions says to update it.
+In the terminal and in ev-view, `/btw QUESTION` creates a recorded, tool-free
+side conversation from fixed parent context while the main task continues.
+The aside has its own session ID and history for follow-up questions; the
+parent never receives the exchange automatically. It works with supported
+native providers, including `codex`, `ai-model-router`, and `openrouter`.
+Each answer has a 90-second deadline. Detaching leaves the aside available;
+explicitly closing it lets its current answer settle, then archives it
+without removing shared files. Older servers must support `recorded-asides`.
+See [the split-session workbench guide](docs/split-screen.md) for companion,
+subagent-deck, and restoration behavior.
 
 When you steer a running Codex turn, calls that already started finish and
 record their results; calls that had not started are closed as skipped, so
@@ -1038,17 +1041,21 @@ part in them. It follows the system's light or dark appearance; set
 ### Conversation tabs and forks
 
 Each conversation you open gets a tab above the transcript. Select a tab to
-return to its draft, scroll position, and folded turns. Opening the same
-conversation again selects its existing tab. Use Cmd-Shift-] to select the
-tab to the right or Cmd-Shift-[ to select the tab to the left; navigation
-wraps at either end of the tab strip. Cmd-1 to Cmd-8 select a tab and Cmd-9
-the last. Cmd-W closes the open tab and Cmd-Shift-T reopens the last one you
-closed. Close a tab to remove it from this window; the conversation keeps
-running and remains in the sidebar. The window keeps 12 tabs open: opening
-another closes the tab used longest ago, unless it holds a draft.
+return to its draft, scroll position, and folded turns. **Move Session Beside**
+(Cmd-Alt-Right) moves it into a peer column with its own tabs. Columns can
+contain different projects and machines. Clicking another surface refreshes
+the single right inspector without replacing either conversation.
+
+Use Cmd-Shift-] and Cmd-Shift-[ for the next and previous tabs in the focused
+column; navigation wraps. Cmd-1 to Cmd-8 select a tab and Cmd-9 the last.
+Cmd-W hides an ordinary tab and Cmd-Shift-T reopens the last closed tab.
+Closing a `/btw` tab instead requests archival after its current answer.
+Visible surfaces and local work are protected from the soft 12-tab eviction
+limit. The workbench restores placement and safe local editing state across
+launches without automatically submitting input.
 
 Hover a recorded message or answer and click the fork icon beside Copy to
-start a separate conversation through that message, inclusive. The new tab
+start a separate conversation through that message, inclusive. The companion
 opens idle with an empty message box; write your next prompt to continue.
 Later messages in the original conversation are not included. The fork
 keeps its own history, attachments, and session memory, and the fork icon
