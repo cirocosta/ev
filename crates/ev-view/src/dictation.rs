@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 // bound the encoded helper line, including JSON escaping and envelope bytes.
-// Go transcription separately caps backend messages and raw text at 1 MiB;
+// transcription separately caps backend messages and raw text at 1 MiB;
 // those are different units. oversized helper lines deliberately fail closed.
 const MAX_TEXT: usize = 256 * 1024;
 
@@ -17,10 +17,26 @@ const MAX_TEXT: usize = 256 * 1024;
 enum Frame {
     Ready,
     Finishing,
-    Preview { text: String },
-    Level { level: f32 },
-    Final { text: String },
-    Error { error: String },
+    Preview {
+        text: String,
+    },
+    Level {
+        #[serde(deserialize_with = "level")]
+        level: f32,
+    },
+    Final {
+        text: String,
+    },
+    Error {
+        error: String,
+    },
+}
+
+fn level<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+    // internally tagged enums buffer numbers as maps with arbitrary_precision.
+    // normalize that representation before decoding the bounded audio level.
+    let number = serde_json::Number::deserialize(deserializer)?;
+    serde_json::from_value(serde_json::Value::Number(number)).map_err(serde::de::Error::custom)
 }
 
 #[derive(Default)]
@@ -324,7 +340,7 @@ mod tests {
 
     const WIRE_FIXTURE: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../internal/dictate/testdata/stdio.ndjson"
+        "/../ev-voice/tests/fixtures/stdio.ndjson"
     ));
 
     #[test]
@@ -350,6 +366,21 @@ mod tests {
         assert_eq!(WIRE_FIXTURE.lines().count(), expected.len());
         for (line, frame) in WIRE_FIXTURE.lines().zip(expected) {
             assert_eq!(serde_json::from_str::<Frame>(line).unwrap(), frame);
+        }
+    }
+
+    #[test]
+    fn audio_levels_accept_numbers_and_reject_other_payloads() {
+        for (value, level) in [("0", 0.), ("0.5", 0.5), ("1e-3", 0.001)] {
+            let frame: Frame =
+                serde_json::from_str(&format!(r#"{{"type":"level","level":{value}}}"#)).unwrap();
+            assert_eq!(frame, Frame::Level { level });
+        }
+        for value in [r#""0.5""#, "null", "true", "{}"] {
+            assert!(
+                serde_json::from_str::<Frame>(&format!(r#"{{"type":"level","level":{value}}}"#))
+                    .is_err()
+            );
         }
     }
 
