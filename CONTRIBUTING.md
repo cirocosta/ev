@@ -102,8 +102,9 @@ do not load `~/.bashrc`, so use full paths. Lint there does not support
 this Go version: run `make check` on the Mac. Do not touch other checkouts
 in `~/dev`.
 
-Tokyo has no Go. Build there from the Mac and copy the binary, which its
-login shells find in `~/.local/bin`:
+To deploy to Tokyo without building on its small host, cross-compile on
+the Mac and copy the binary, which Tokyo's login shells find in
+`~/.local/bin`:
 
 ```sh
 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-X main.version=$(git describe --always)" -o /tmp/ev ./cmd/ev
@@ -128,10 +129,36 @@ missing or mismatched helpers show validation unavailable, not a diagram
 syntax error. Deploy matching binaries to each backend host; SSH tool
 workers and connected viewers do not supply backend validation.
 
-On Linux, install
-the system build prerequisites listed in the README's
-[Install and run](README.md#install-and-run) section before running any
-viewer build or test targets.
+On Linux's default native Rust target, even headless builds need a system
+C linker (`cc` on `PATH`); installing Rust with rustup does not install it.
+Alternate targets or explicit linker configurations may use another linker.
+On Debian/Ubuntu, install `build-essential` before building `ev-validate`
+with the default toolchain. Without `cc`, even a minimal Rust program using
+that configuration fails with ``error: linker `cc` not found``. Go's
+`-race` tests also require cgo and a C compiler. For a Go-only installation
+while these prerequisites are unavailable, use
+`make install INSTALL_VIEW= INSTALL_VALIDATE=` even if Cargo is on `PATH`.
+
+Before running viewer build or test targets, also install the GUI system
+prerequisites listed in the README's
+[Install and run](README.md#install-and-run) section.
+
+### Small Linux hosts
+
+On a one-CPU, 2 GB host such as Tokyo, limit Go package parallelism and Rust
+build jobs. To check Go without building the viewer or Rust helper:
+
+```sh
+GOMAXPROCS=1 go test -v -p 1 ./...
+```
+
+This does not replace the race-enabled `make test` required before merging.
+Once a C compiler is available, run the race suite with
+`GOMAXPROCS=1 CGO_ENABLED=1 go test -race -v -p 1 ./...`. For headless Rust checks, use
+`CARGO_BUILD_JOBS=1 cargo test --manifest-path view/Cargo.toml -p ev-validate -p ev-visuals -- --test-threads=1`;
+`CARGO_BUILD_JOBS` limits compilation jobs, while `--test-threads` limits
+parallel tests within each test binary. There is no need to build the GUI
+on these hosts.
 
 ### Rust build disk usage
 
