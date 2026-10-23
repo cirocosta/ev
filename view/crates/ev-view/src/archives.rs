@@ -625,10 +625,11 @@ fn reviewable(session: &SessionInfo) -> bool {
 }
 
 fn workspace_removed(session: &SessionInfo) -> bool {
-    session
-        .archive
-        .as_ref()
-        .is_some_and(|a| a.complete && !a.keep_workspace)
+    session.workspace.is_some()
+        && session
+            .archive
+            .as_ref()
+            .is_some_and(|a| a.complete && !a.keep_workspace)
 }
 
 fn retained_legacy(session: &SessionInfo) -> bool {
@@ -768,6 +769,7 @@ mod tests {
     #[test]
     fn removal_receipt_requires_completed_cleanup_without_retention() {
         let mut record = record();
+        record.session.workspace = Some(ev_protocol::WorkspaceIntent::default());
         assert!(!workspace_removed(&record.session));
         for (complete, keep_workspace, expected) in [
             (false, false, false),
@@ -780,6 +782,11 @@ mod tests {
             });
             assert_eq!(workspace_removed(&record.session), expected);
         }
+        record.session.workspace = None;
+        assert!(
+            !workspace_removed(&record.session),
+            "archiving an external directory must not claim it was removed"
+        );
     }
 
     #[test]
