@@ -228,7 +228,7 @@ impl SessionView {
         self.client.clone()
     }
 
-    pub(super) fn open_file(&mut self, key: Key, path: &str, line: usize, cx: &mut Context<Self>) {
+    pub(crate) fn open_file(&mut self, key: Key, path: &str, line: usize, cx: &mut Context<Self>) {
         self.open_file_from(key, path, line, &OpenFrom::Workspace, cx);
     }
 
