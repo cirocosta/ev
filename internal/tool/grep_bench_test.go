@@ -14,11 +14,19 @@ func BenchmarkGrepSparse(b *testing.B) {
 		b.Run(fmt.Sprint(lines), func(b *testing.B) {
 			var content strings.Builder
 			for i := range lines {
-				fmt.Fprintf(&content, "line %d: ordinary content in a source file without a match\n", i)
+				fmt.Fprintf(
+					&content,
+					"line %d: ordinary content in a source file without a match\n",
+					i,
+				)
 			}
 			content.WriteString("needle at the final line\n")
 			root := b.TempDir()
-			if err := os.WriteFile(filepath.Join(root, "source.txt"), []byte(content.String()), 0o600); err != nil {
+			if err := os.WriteFile(
+				filepath.Join(root, "source.txt"),
+				[]byte(content.String()),
+				0o600,
+			); err != nil {
 				b.Fatal(err)
 			}
 			b.ReportAllocs()

@@ -12,11 +12,16 @@ func BenchmarkGitPaths(b *testing.B) {
 	for _, count := range []int{16, 4096} {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {
 			root := b.TempDir()
-			if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+			if out, err := exec.Command("git", "-C", root, "init", "-q").
+				CombinedOutput(); err != nil {
 				b.Fatalf("git init: %s: %v", out, err)
 			}
 			for i := range count {
-				if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("source-%05d.txt", i)), nil, 0o600); err != nil {
+				if err := os.WriteFile(
+					filepath.Join(root, fmt.Sprintf("source-%05d.txt", i)),
+					nil,
+					0o600,
+				); err != nil {
 					b.Fatal(err)
 				}
 			}

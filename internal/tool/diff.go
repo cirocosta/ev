@@ -211,20 +211,24 @@ func (d *differ) hunk(s span) event.Hunk {
 	o, n := d.old, d.new
 	for _, op := range d.script[s.start:s.end] {
 		var line string
+		prefix := " "
 		switch op {
 		case same:
-			line, o, n = " "+d.before[o], o+1, n+1
+			line, o, n = d.before[o], o+1, n+1
 		case remove:
-			line, o = "-"+d.before[o], o+1
+			line, prefix, o = d.before[o], "-", o+1
 		default:
-			line, n = "+"+d.after[n], n+1
+			line, prefix, n = d.after[n], "+", n+1
 		}
 		if d.room == 0 {
 			d.more++
 			continue
 		}
 		d.room--
-		hunk.Lines = append(hunk.Lines, cut(strings.TrimRight(line, "\r\n"), maxDiffLineBytes))
+		hunk.Lines = append(
+			hunk.Lines,
+			prefix+cut(strings.TrimRight(line, "\r\n"), maxDiffLineBytes-1),
+		)
 	}
 	hunk.OldLines, hunk.NewLines = o-d.old, n-d.new
 	// a range of lines starts at its first; an empty one at the line

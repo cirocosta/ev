@@ -57,7 +57,13 @@ func TestEditScriptPureChanges(t *testing.T) {
 			script := editScript(before, after)
 			got, ok := apply(script, before, after)
 			if !ok || len(got) != len(after) {
-				t.Fatalf("count=%d deleted=%t: got %d lines, valid=%t", count, deleted, len(got), ok)
+				t.Fatalf(
+					"count=%d deleted=%t: got %d lines, valid=%t",
+					count,
+					deleted,
+					len(got),
+					ok,
+				)
 			}
 			added, removed := changes(script)
 			if added != len(after) || removed != len(before) {
