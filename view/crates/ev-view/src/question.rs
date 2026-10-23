@@ -394,7 +394,7 @@ pub fn answered(
         .rounded_md()
         .hover(|l| l.bg(theme::hover()))
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
-        .child(line(question, &state, theme::faint()))
+        .child(line(question, &state, theme::faint()).text_size(px(theme::ACTIVITY_TEXT)))
         .child(cards::disclosure(open));
     let mut card = div().flex().flex_col().child(div().flex().child(line));
     if open {

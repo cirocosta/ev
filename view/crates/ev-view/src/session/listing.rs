@@ -73,6 +73,7 @@ impl SessionView {
             rows.push((row, hash.finish()));
         }
         rows.extend(voice_rows(&self.transcript, &self.voice_lines));
+        self.layout_shapes(&mut rows, kept.checked_sub(1).map(|ix| self.rows[ix].0));
         if reset {
             self.list.reset(rows.len());
         } else {
@@ -192,7 +193,8 @@ impl SessionView {
 
     /// Replaces the rows from `start` to `end` with `new`, measuring only
     /// those after their common start.
-    fn replace_tail(&mut self, start: usize, end: usize, new: Vec<(Row, u64)>) {
+    fn replace_tail(&mut self, start: usize, end: usize, mut new: Vec<(Row, u64)>) {
+        self.layout_shapes(&mut new, start.checked_sub(1).map(|ix| self.rows[ix].0));
         let old = &self.rows[start..end];
         let same = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
         if same == old.len() && same == new.len() {
@@ -200,6 +202,19 @@ impl SessionView {
         }
         self.splice(start + same..end, &new[same..]);
         self.rows.splice(start..end, new);
+    }
+
+    /// a resolved decision changes both its inset and the next row's gap.
+    /// include those in the existing shapes so cached list heights expire.
+    fn layout_shapes(&self, rows: &mut [(Row, u64)], previous: Option<Row>) {
+        let mut previous_activity = previous.is_some_and(|row| self.activity_row(row));
+        for (row, shape) in rows {
+            let activity = self.activity_row(*row);
+            let top = super::drawing::row_spacing(*row, activity, previous_activity);
+            *shape ^= u64::from(top.to_bits()) << 32;
+            *shape ^= u64::from(activity) << 63;
+            previous_activity = activity;
+        }
     }
 
     /// Shows or hides a tool call's output, or a subagent's child.

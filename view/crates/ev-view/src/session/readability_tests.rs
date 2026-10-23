@@ -1,0 +1,443 @@
+//! Rendered activity-gutter regressions; registered as a child of drawing.
+
+use super::*;
+use ev_protocol::{Event, Transcript};
+use gpui::{AppContext as _, Context, Render, TestAppContext};
+
+struct ReadabilityRows {
+    session: Entity<SessionView>,
+    only: Option<Row>,
+}
+
+impl Render for ReadabilityRows {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let session = self.session.read(cx);
+        div().w_full().flex().flex_col().children(
+            session
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, (row, _))| self.only.is_none_or(|only| only == *row))
+                .map(|(ix, _)| {
+                    div()
+                        .flex_none()
+                        .debug_selector(move || format!("readability-row-{ix}"))
+                        .when(self.only.is_some(), |row| {
+                            row.debug_selector(|| "readability-selected-row".into())
+                        })
+                        .child(session.render_row(ix, &self.session))
+                }),
+        )
+    }
+}
+
+fn session(events: &[Event], cx: &mut TestAppContext) -> Entity<SessionView> {
+    cx.new(|cx| {
+        let (_, rx) = async_channel::unbounded();
+        let mut session = SessionView::with_feed(
+            "test".into(),
+            "test".into(),
+            crate::bench_client(),
+            crate::subagent::Clients::default(),
+            rx,
+            cx,
+        );
+        session.transcript = Transcript::from_events(events);
+        session.folds.open.extend(session.turn_entries());
+        session.relayout(true);
+        session
+    })
+}
+
+fn fixture(name: &str) -> Vec<Event> {
+    let path = format!(
+        "{}/../ev-protocol/tests/fixtures/{name}.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[gpui::test]
+fn run_click_preserves_the_reading_edge_and_insets_expanded_calls(cx: &mut TestAppContext) {
+    let session = session(&super::super::fixture::diff_session(2, 1), cx);
+    let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
+        session: session.clone(),
+        only: Some(Row::Item(0, 0)),
+    });
+    cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let column = cx.debug_bounds("transcript-column").unwrap();
+    host.update(cx, |host, cx| {
+        host.only = Some(Row::Run(0, 1));
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let gutter = cx
+        .debug_bounds("activity-gutter")
+        .expect("collapsed run rail");
+    let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
+    assert_eq!(gutter.left(), column.left());
+    assert_eq!(gutter.right(), column.right());
+    assert_eq!(disclosure.left() - gutter.left(), px(20.));
+    assert!(disclosure.size.height > px(0.));
+
+    cx.simulate_click(disclosure.center(), gpui::Modifiers::default());
+    session.read_with(cx, |session, _| {
+        assert!(session.folds.runs.contains(&Key::top(0, 1)));
+        assert!(
+            session
+                .rows
+                .iter()
+                .any(|(row, _)| *row == Row::Nested(0, 1))
+        );
+    });
+    host.update(cx, |host, cx| {
+        host.only = Some(Row::Nested(0, 1));
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let expanded = cx
+        .debug_bounds("activity-gutter")
+        .expect("expanded call rail");
+    let header = cx.debug_bounds("activity-tool-0-1").unwrap();
+    assert_eq!(expanded.left(), gutter.left());
+    assert_eq!(expanded.right(), gutter.right());
+    let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
+    assert_eq!(
+        disclosure.left() - expanded.left(),
+        px(40. + cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH + 1.)
+    );
+    // the file rail's hover target extends four pixels past its content.
+    assert_eq!(header.right(), expanded.right() + px(4.));
+}
+
+#[gpui::test]
+fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppContext) {
+    for events in [
+        super::super::fixture::diff_session(1, 1),
+        super::super::fixture::diff_session(2, 1),
+        fixture("tests"),
+    ] {
+        let session = session(&events, cx);
+        session.update(cx, |session, _| {
+            session.folds.runs.insert(Key::top(0, 1));
+            session.relayout(true);
+        });
+        let rows = session.read_with(cx, |session, _| {
+            session
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, (row, _))| matches!(row, Row::Diff(_) | Row::Test(_)))
+                .map(|(ix, (row, _))| (ix, *row))
+                .collect::<Vec<_>>()
+        });
+        assert!(rows.len() > 1, "fixture must exercise continuation rows");
+        let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
+            session: session.clone(),
+            only: Some(Row::Item(0, 0)),
+        });
+        cx.simulate_resize(gpui::size(px(1000.), px(1800.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let column = cx.debug_bounds("transcript-column").unwrap();
+        let mut edge = None;
+        for (_, row) in rows {
+            host.update(cx, |host, cx| {
+                host.only = Some(row);
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            let outer = cx.debug_bounds("readability-selected-row").unwrap();
+            let gutter = cx
+                .debug_bounds("activity-gutter")
+                .expect("continuation rail");
+            assert_eq!(gutter.top(), outer.top(), "{row:?}");
+            assert_eq!(gutter.bottom(), outer.bottom(), "{row:?}");
+            let (selector, nested, inset) = match row {
+                Row::Diff(row) => (
+                    "diff-frame",
+                    row.nested,
+                    cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH,
+                ),
+                Row::Test(row) => (
+                    "test-content",
+                    row.nested,
+                    cards::DISCLOSURE_WIDTH + cards::MARK_CENTER,
+                ),
+                _ => unreachable!(),
+            };
+            let content = cx.debug_bounds(selector).unwrap();
+            assert_eq!(
+                content.left() - gutter.left(),
+                px(20. + if nested { 20. } else { 0. } + inset)
+            );
+            assert_eq!(content.right(), gutter.right());
+            assert!(gutter.size.height > px(0.), "{row:?}");
+            let current = (gutter.left(), gutter.right());
+            assert_eq!(current, (column.left(), column.right()), "{row:?}");
+            if let Some(edge) = edge {
+                assert_eq!(current, edge, "continuations must not drift: {row:?}");
+            }
+            edge = Some(current);
+            session.read_with(cx, |session, _| {
+                assert_eq!(session.spacing(row, Some(row)), 0., "{row:?}");
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn pending_forms_stay_on_the_prose_edge_until_the_answer_arrives(cx: &mut TestAppContext) {
+    for (name, pending_len) in [("approval", 6), ("question", 6)] {
+        let events = fixture(name);
+        let session = session(&events[..pending_len], cx);
+        let row = session.read_with(cx, |session, _| {
+            session
+                .rows
+                .iter()
+                .find_map(|(row, _)| {
+                    let Row::Item(entry, item) = *row else {
+                        return None;
+                    };
+                    let Entry::Turn(turn) = &session.transcript.entries[entry] else {
+                        return None;
+                    };
+                    matches!(
+                        turn.items[item],
+                        Item::Approval { .. } | Item::Question { .. }
+                    )
+                    .then_some(*row)
+                })
+                .expect("pending form row")
+        });
+        let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
+            session: session.clone(),
+            only: Some(row),
+        });
+        cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let column = cx.debug_bounds("transcript-column").unwrap();
+        assert!(column.size.height > px(0.));
+        assert!(
+            cx.debug_bounds("activity-gutter").is_none(),
+            "pending {name}"
+        );
+        session.read_with(cx, |session, _| assert!(!session.activity_row(row)));
+
+        session.update(cx, |session, _| {
+            session.transcript = Transcript::from_events(&events[..=pending_len]);
+            session.relayout(true);
+        });
+        session.read_with(cx, |session, _| assert!(session.activity_row(row)));
+        host.update(cx, |_, cx| cx.notify());
+        cx.update(|window, cx| window.draw(cx).clear());
+        let gutter = cx
+            .debug_bounds("activity-gutter")
+            .expect("resolved form rail");
+        assert_eq!(gutter.left(), column.left(), "resolved {name}");
+        assert_eq!(gutter.right(), column.right(), "resolved {name}");
+    }
+}
+
+#[gpui::test]
+fn rendered_rows_pause_around_activity_but_join_consecutive_activity(cx: &mut TestAppContext) {
+    let session = session(&super::super::fixture::diff_session(1, 1), cx);
+    let run = Row::Run(0, 1);
+    let prose = session.read_with(cx, |session, _| {
+        session
+            .rows
+            .iter()
+            .rev()
+            .find_map(|(row, _)| matches!(row, Row::Item(..)).then_some(*row))
+            .unwrap()
+    });
+    let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
+        session: session.clone(),
+        only: Some(run),
+    });
+    cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+    for (previous, gap) in [(Row::Item(0, 0), 18.), (Row::Run(0, 0), 0.)] {
+        session.update(cx, |session, _| {
+            session.rows = vec![(previous, 0), (run, 0)];
+        });
+        host.update(cx, |_, cx| cx.notify());
+        cx.update(|window, cx| window.draw(cx).clear());
+        let outer = cx.debug_bounds("readability-selected-row").unwrap();
+        let rail = cx.debug_bounds("activity-gutter").unwrap();
+        assert_eq!(rail.top() - outer.top(), px(gap));
+        assert_eq!(rail.bottom(), outer.bottom());
+    }
+
+    // the same prose body gets eight more pixels after activity (24 vs 16).
+    let mut heights = Vec::new();
+    for previous in [Row::Item(0, 0), run] {
+        session.update(cx, |session, _| {
+            session.rows = vec![(previous, 0), (prose, 0)];
+        });
+        host.update(cx, |host, cx| {
+            host.only = Some(prose);
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let outer = cx.debug_bounds("readability-selected-row").unwrap();
+        let column = cx.debug_bounds("transcript-column").unwrap();
+        assert!(column.size.height > px(24.));
+        heights.push(outer.size.height);
+    }
+    assert_eq!(heights[1] - heights[0], px(8.));
+}
+
+fn readability_message(text: &str) -> Event {
+    serde_json::from_value(serde_json::json!({
+        "time": "2026-10-18T18:00:06Z", "type": "message",
+        "message": {"role": "assistant", "text": text}
+    }))
+    .unwrap()
+}
+
+#[gpui::test]
+fn resolved_forms_invalidate_the_following_gap_without_moving_the_reader(cx: &mut TestAppContext) {
+    for name in ["question", "approval"] {
+        for following_activity in [false, true] {
+            let events = fixture(name);
+            let mut pending = events[..6].to_vec();
+            let mut following: Event = if following_activity {
+                serde_json::from_value(serde_json::json!({
+                    "time": "2026-10-18T18:00:06Z", "type": "message",
+                    "message": {"role": "assistant", "tool_calls": [{
+                        "id": "following-call", "name": "shell",
+                        "arguments": {"command": "pwd"}
+                    }]}
+                }))
+                .unwrap()
+            } else {
+                readability_message("Following prose.\n\nThe reader stays here.")
+            };
+            following.seq = 7;
+            pending.push(following);
+            let session = session(&pending, cx);
+            session.update(cx, |session, _| {
+                let form = session
+                    .rows
+                    .iter()
+                    .position(|(row, _)| {
+                        let Row::Item(entry, item) = *row else {
+                            return false;
+                        };
+                        let Entry::Turn(turn) = &session.transcript.entries[entry] else {
+                            return false;
+                        };
+                        matches!(
+                            turn.items[item],
+                            Item::Approval { .. } | Item::Question { .. }
+                        )
+                    })
+                    .expect("pending form");
+                let following = form + 1;
+                let (row, shape) = session.rows[following];
+                assert_eq!(session.activity_row(row), following_activity);
+                let gap = session.spacing(row, Some(session.rows[form].0));
+                session.at_tail.set(false);
+                session.list.scroll_to(gpui::ListOffset {
+                    item_ix: following,
+                    offset_in_item: px(7.),
+                });
+                let before = session.list.logical_scroll_top();
+                let mut resolved = pending.clone();
+                let mut resolution = events[6].clone();
+                resolution.seq = 8;
+                resolved.push(resolution);
+                session.transcript = Transcript::from_events(&resolved);
+                session.relayout(false);
+                assert_eq!(session.rows[following].0, row, "{name}");
+                assert_ne!(
+                    session.rows[following].1, shape,
+                    "{name}: following gap shape"
+                );
+                assert_ne!(session.spacing(row, Some(session.rows[form].0)), gap);
+                let after = session.list.logical_scroll_top();
+                assert_eq!(
+                    (after.item_ix, after.offset_in_item),
+                    (before.item_ix, before.offset_in_item),
+                    "{name}, activity={following_activity}"
+                );
+                assert!(!session.at_tail.get());
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn streaming_and_committed_multiblock_markdown_keep_the_same_geometry(cx: &mut TestAppContext) {
+    let text = "Opening paragraph.\n\n- first item\n- second item\n\n```rust\nlet answer = 42;\n```\n\nClosing paragraph.";
+    let events = super::super::fixture::answer_session(1, text);
+    let session = session(&events[..4], cx);
+    session.update(cx, |session, _| {
+        session.streamed.text = text.into();
+        session.restream();
+    });
+    let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
+        session: session.clone(),
+        only: None,
+    });
+    cx.simulate_resize(gpui::size(px(1000.), px(1800.)));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let parts = session.read_with(cx, |session, _| {
+        session
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, (row, _))| matches!(row, Row::Stream(..)).then_some((ix, *row)))
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        parts.len() >= 3,
+        "exercise gaps across multiple streaming rows"
+    );
+    let mut streamed_height = px(0.);
+    let mut columns = Vec::new();
+    for (_, row) in &parts {
+        host.update(cx, |host, cx| {
+            host.only = Some(*row);
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let column = cx.debug_bounds("transcript-column").unwrap();
+        streamed_height += cx
+            .debug_bounds("readability-selected-row")
+            .unwrap()
+            .size
+            .height;
+        columns.push((column.left(), column.size.width));
+    }
+    session.update(cx, |session, _| {
+        session.streamed.text.clear();
+        session.transcript = Transcript::from_events(&events[..5]);
+        session.relayout(false);
+    });
+    let row = session.read_with(cx, |session, _| {
+        session
+            .rows
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(_, (row, _))| matches!(row, Row::Item(..)).then_some(*row))
+            .unwrap()
+    });
+    host.update(cx, |host, cx| {
+        host.only = Some(row);
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let committed = cx.debug_bounds("readability-selected-row").unwrap();
+    let column = cx.debug_bounds("transcript-column").unwrap();
+    // separate list rows round to physical pixels independently.
+    assert!((streamed_height - committed.size.height).abs() <= px(1.));
+    for streamed in columns {
+        assert_eq!(streamed, (column.left(), column.size.width));
+    }
+}
