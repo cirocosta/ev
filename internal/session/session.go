@@ -338,11 +338,19 @@ func ended(end *event.TurnEnd, at time.Time) *Ended {
 	}
 	// a listing shows the start of a long error; the log keeps all of it.
 	const errorRunes = 300
-	text := []rune(end.Error)
-	if len(text) > errorRunes {
-		text = append(text[:errorRunes], []rune("...")...)
+	text := end.Error
+	count := 0
+	for i := range text {
+		if count == errorRunes {
+			text = text[:i] + "..."
+			break
+		}
+		count++
 	}
-	return &Ended{Turn: end.ID, Time: at, Status: end.Status, Error: string(text)}
+	if !utf8.ValidString(text) {
+		text = string([]rune(text))
+	}
+	return &Ended{Turn: end.ID, Time: at, Status: end.Status, Error: text}
 }
 
 // pendingApprovalLocked returns the waiting approval with the hint of
