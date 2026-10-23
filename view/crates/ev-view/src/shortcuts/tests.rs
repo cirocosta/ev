@@ -207,7 +207,7 @@ fn recorder_swallows_quit_and_typing_freezes_and_accepts_escape(cx: &mut TestApp
     panel.read_with(cx, |this, cx| {
         assert_eq!(
             this.recording.as_ref().unwrap().candidate.as_deref(),
-            Some("cmd-q")
+            Some(platform_key("cmd-q").as_str())
         );
         assert_eq!(this.search.read(cx).text(), "");
     });
@@ -302,7 +302,7 @@ fn keyboard_save_rejects_conflict_without_releasing_quit(cx: &mut TestAppContext
         );
         assert_eq!(
             this.recording.as_ref().unwrap().candidate.as_deref(),
-            Some("cmd-q")
+            Some(platform_key("cmd-q").as_str())
         );
     });
     cx.simulate_keystrokes("tab enter");
@@ -341,6 +341,7 @@ fn canonical_keys_roundtrip_through_gpui_and_preferences() {
         ("cmd--", "cmd--"),
         ("ESCAPE", "escape"),
     ] {
+        let expected = platform_key(expected);
         let canonical = model::canonical(input).unwrap();
         assert_eq!(canonical, expected, "{input}");
         assert_eq!(model::canonical(&canonical).unwrap(), canonical);
@@ -540,7 +541,7 @@ fn keyboard_persistence_updates_live_composer_only_after_success(cx: &mut TestAp
     keyboard_control(&panel, panel_cx, record);
     panel_cx.simulate_keystrokes("cmd-o tab enter");
     panel_cx.run_until_parked();
-    let bound = Overrides::from([("composer.send".into(), Some("cmd-o".into()))]);
+    let bound = Overrides::from([("composer.send".into(), Some(platform_key("cmd-o")))]);
     assert_eq!(store::load(&path).unwrap().values, bound);
     panel.read_with(panel_cx, |this, cx| {
         assert!(this.recording.is_none());
@@ -567,7 +568,7 @@ fn keyboard_persistence_updates_live_composer_only_after_success(cx: &mut TestAp
         );
         assert_eq!(
             this.recording.as_ref().unwrap().candidate.as_deref(),
-            Some("cmd-y")
+            Some(platform_key("cmd-y").as_str())
         );
     });
     assert_eq!(std::fs::read(&path).unwrap(), b"{}");
@@ -624,7 +625,9 @@ fn rebuilt_keymap_preserves_fixed_tab_navigation() {
         ] {
             let binding = bindings
                 .iter()
-                .find(|binding| binding.keystrokes()[0].as_keystroke().unparse() == key)
+                .find(|binding| {
+                    binding.keystrokes()[0].as_keystroke().unparse() == platform_key(key)
+                })
                 .expect("fixed tab navigation must survive every rebuild");
             assert_eq!(binding.action().as_any().is::<crate::root::NextTab>(), next);
             assert_eq!(
@@ -666,7 +669,7 @@ fn recorder_swallows_fixed_tab_navigation(cx: &mut TestAppContext) {
         panel.read_with(cx, |this, _| {
             assert_eq!(
                 this.recording.as_ref().unwrap().candidate.as_deref(),
-                Some(key)
+                Some(platform_key(key).as_str())
             );
         });
     }
@@ -1012,4 +1015,12 @@ fn window_keys_reach_the_window_from_the_composer(cx: &mut TestAppContext) {
             "previous"
         ]
     );
+}
+
+fn platform_key(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        key.into()
+    } else {
+        key.replace("cmd-", "super-")
+    }
 }

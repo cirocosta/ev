@@ -170,11 +170,13 @@ fn local_feedback_wraps_in_short_and_virtualized_centers(cx: &mut TestAppContext
 
 #[gpui::test]
 fn read_notifications_leave_the_list_and_empty_day_groups(cx: &mut TestAppContext) {
-    let mut read = finished();
+    let mut current = finished();
+    current.updated = chrono::Utc::now().fixed_offset();
+    let mut read = current.clone();
     read.id = "read-yesterday".into();
     read.read = true;
     read.updated -= chrono::Duration::days(2);
-    let inbox = inbox(cx, vec![finished(), read]);
+    let inbox = inbox(cx, vec![current, read]);
     inbox.read_with(cx, |inbox, _| {
         assert_eq!(
             Center::layout(inbox),
