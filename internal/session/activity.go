@@ -166,9 +166,14 @@ func recovery(e event.Event) bool {
 
 // within returns the spans that are open or end after since.
 func within(spans []Span, since time.Time) []Span {
-	return slices.DeleteFunc(slices.Clone(spans), func(s Span) bool {
+	expired := func(s Span) bool {
 		return !s.End.IsZero() && !s.End.After(since)
-	})
+	}
+	first := 0
+	for first < len(spans) && expired(spans[first]) {
+		first++
+	}
+	return slices.DeleteFunc(slices.Clone(spans[first:]), expired)
 }
 
 // activityCache remembers the spans of logs that are not loaded. Such a
@@ -267,8 +272,9 @@ func readSpans(path string, started time.Time) ([]Span, error) {
 	defer func() { _ = file.Close() }()
 	reader := bufio.NewReader(file)
 	t := newTracker(started)
+	var scratch []byte
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, err := readEventLine(reader, &scratch)
 		if errors.Is(err, io.EOF) {
 			break
 		}
