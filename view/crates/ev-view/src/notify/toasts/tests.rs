@@ -59,6 +59,50 @@ fn show(
 }
 
 #[gpui::test]
+fn same_id_replacement_redraw_uses_the_new_question_snapshot(cx: &mut TestAppContext) {
+    let mut note = question("Store?", &["A", "B"]);
+    let second = note.question.as_ref().unwrap().questions[0].clone();
+    note.question.as_mut().unwrap().questions.push(second);
+    let (inbox, cx) = show(cx, vec![note]);
+    let key = ("mac".into(), "question".into());
+    let first = cx.debug_bounds("toast/mac/question/0").unwrap().center();
+    cx.simulate_click(first, gpui::Modifiers::default());
+    draw(cx, 1000.);
+    // replacing context under the same ID must discard the old draft and snapshot.
+    inbox.update(cx, |inbox, cx| {
+        inbox.feeds[0].items.list[0]
+            .question
+            .as_mut()
+            .unwrap()
+            .questions[0]
+            .hint = "Changed context, same identity".into();
+        inbox.sync_answers();
+        assert!(!inbox.answers.contains_key(&key));
+        cx.notify();
+    });
+
+    // a fresh render shares the replacement projection across options and navigation.
+    draw(cx, 1000.);
+    let other = cx.debug_bounds("toast/mac/question/1").unwrap().center();
+    cx.simulate_click(other, gpui::Modifiers::default());
+    draw(cx, 1000.);
+    let next = cx
+        .debug_bounds("toast-next-answer/mac/question")
+        .unwrap()
+        .center();
+    cx.simulate_click(next, gpui::Modifiers::default());
+    inbox.read_with(cx, |inbox, _| {
+        let response = &inbox.answers[&key];
+        assert_eq!(
+            response.question,
+            *inbox.feeds[0].items.list[0].question.as_ref().unwrap()
+        );
+        assert_eq!(response.draft.picks[0], vec![1]);
+        assert_eq!(response.draft.step, 1);
+    });
+}
+
+#[gpui::test]
 fn question_width_follows_content_and_viewport(cx: &mut TestAppContext) {
     let (_, short) = show(cx, vec![question("Which store?", &["Local", "Remote"])]);
     let compact = short.debug_bounds("notification-toast").unwrap().size.width;

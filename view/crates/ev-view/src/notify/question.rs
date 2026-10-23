@@ -5,6 +5,8 @@ mod width;
 pub(super) use answer::Response;
 pub(super) use width::preferred_width;
 
+use std::rc::Rc;
+
 use ev_client::Notification;
 use ev_protocol::{Query, Question};
 use gpui::{Div, Entity, FontWeight, Stateful, Styled, div, prelude::*, px};
@@ -79,11 +81,13 @@ pub(super) fn question_card_owned(
                     ))
                 })),
         );
+    // callbacks from this render share one immutable projection for stale-click checks.
+    let expected = Rc::new(question.clone());
     let options = query
         .options
         .iter()
         .enumerate()
-        .map(|(index, option)| option_row(key, question, draft, index, option, place, handle));
+        .map(|(index, option)| option_row(key, &expected, draft, index, option, place, handle));
     body = body.child(div().flex().flex_col().gap_1p5().children(options));
     if let Some(notice) = response.and_then(|r| r.notice.as_ref()) {
         body = body.child(
@@ -93,7 +97,9 @@ pub(super) fn question_card_owned(
                 .child(notice.clone()),
         );
     }
-    body = body.child(footer(key, question, draft, response, place, handle, owner));
+    body = body.child(footer(
+        key, &expected, draft, response, place, handle, owner,
+    ));
     // Blank space in a form is not a navigation target.
     div().child(
         body.id(gpui::ElementId::Name(
@@ -122,7 +128,7 @@ pub(super) fn question_card_owned(
 
 fn footer(
     key: &Key,
-    question: &Question,
+    question: &Rc<Question>,
     draft: &Draft,
     response: Option<&Response>,
     place: &str,
@@ -187,7 +193,7 @@ fn footer(
 
 fn option_row(
     key: &Key,
-    question: &Question,
+    question: &Rc<Question>,
     draft: &Draft,
     index: usize,
     option: &ev_protocol::QueryOption,
@@ -203,7 +209,6 @@ fn option_row(
         (true, false) => Icon::CircleDot,
         (false, false) => Icon::Circle,
     };
-    let (key, expected, step, handle) = (key.clone(), question.clone(), draft.step, handle.clone());
     // let GPUI focus the control before the enclosing card stops mouse-down.
     // Suggested is supporting copy, never a preselected answer.
     div()
@@ -230,6 +235,8 @@ fn option_row(
             theme::raised()
         })
         .when(!draft.sending, |b| {
+            let (key, expected, step, handle) =
+                (key.clone(), Rc::clone(question), draft.step, handle.clone());
             b.focusable()
                 .tab_index(0)
                 .focus(|b| b.border_color(theme::accent()))
@@ -237,7 +244,9 @@ fn option_row(
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     handle.update(cx, |inbox, cx| {
-                        if inbox.get(&key).and_then(|n| n.question.as_ref()) == Some(&expected) {
+                        if inbox.get(&key).and_then(|n| n.question.as_ref())
+                            == Some(expected.as_ref())
+                        {
                             inbox.pick_answer(&key, &expected.id, step, index, cx);
                         }
                     });
@@ -266,7 +275,7 @@ fn option_row(
 
 fn step_button(
     key: &Key,
-    question: &Question,
+    question: &Rc<Question>,
     draft: &Draft,
     label: &str,
     delta: isize,
@@ -281,8 +290,6 @@ fn step_button(
         key.0,
         key.1
     );
-    let (key, expected, handle) = (key.clone(), question.clone(), handle.clone());
-    let step = draft.step;
     super::toasts::button_base(id.clone(), label, primary, false)
         .debug_selector(move || id.clone())
         .min_h(px(28.))
@@ -294,6 +301,8 @@ fn step_button(
         })
         .when(!enabled, |b| b.opacity(0.5).cursor_default())
         .when(enabled, |b| {
+            let (key, expected, handle) = (key.clone(), Rc::clone(question), handle.clone());
+            let step = draft.step;
             b.focusable()
                 .tab_index(0)
                 .focus(|b| b.border_color(theme::text()))
@@ -307,7 +316,8 @@ fn step_button(
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     handle.update(cx, |inbox, cx| {
-                        if inbox.get(&key).and_then(|n| n.question.as_ref()) == Some(&expected)
+                        if inbox.get(&key).and_then(|n| n.question.as_ref())
+                            == Some(expected.as_ref())
                             && inbox
                                 .answers
                                 .get(&key)
