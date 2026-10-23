@@ -304,7 +304,8 @@ fn ex_quit_aliases_emit_existing_intents_without_editing() {
             assert_eq!(b.status(), "");
             assert_eq!(b.text(), text);
             assert_eq!(b.revision(), revision);
-            assert_eq!(b.command("enter"), None);
+            // the ex command is gone; a fresh normal Enter is the save mapping.
+            assert_eq!(b.command("enter"), Some(Command::Save));
         }
     }
 }
@@ -314,7 +315,7 @@ fn ex_quit_aliases_can_be_cancelled_corrected_and_reject_suffixes() {
     let mut b = Buffer::new("abc".into());
     keys(&mut b, ":exit");
     b.command("escape");
-    assert_eq!(b.command("enter"), None);
+    assert_eq!(b.command("enter"), Some(Command::Save));
     keys(&mut b, ":quit!");
     b.command("backspace");
     assert_eq!(b.command("enter"), Some(Command::Quit));
