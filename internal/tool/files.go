@@ -168,20 +168,30 @@ func numberLines(text string, read *event.ReadFacts, count int) string {
 		count = defaultLineCount
 	}
 	count = min(count, maxLineCount)
-	lines := splitLines(text)
 	start := read.Start
-	read.Total = len(lines)
-	if start > len(lines) {
-		return fmt.Sprintf("[the file has %d lines]", len(lines))
+	read.Total = strings.Count(text, "\n")
+	if len(text) > 0 && text[len(text)-1] != '\n' {
+		read.Total++
 	}
-	end := min(start-1+count, len(lines))
+	if start > read.Total {
+		return fmt.Sprintf("[the file has %d lines]", read.Total)
+	}
+	end := min(start-1+count, read.Total)
 	read.End = end
 	var out strings.Builder
-	for i := start - 1; i < end; i++ {
-		fmt.Fprintf(&out, "%d: %s", i+1, strings.TrimSuffix(lines[i], "\n"))
-		out.WriteByte('\n')
+	pos := 0
+	for i := 1; i < start; i++ {
+		pos += strings.IndexByte(text[pos:], '\n') + 1
 	}
-	if end < len(lines) {
+	for i := start; i <= end; i++ {
+		lineEnd := strings.IndexByte(text[pos:], '\n')
+		if lineEnd < 0 {
+			lineEnd = len(text) - pos
+		}
+		fmt.Fprintf(&out, "%d: %s\n", i, text[pos:pos+lineEnd])
+		pos += lineEnd + 1
+	}
+	if end < read.Total {
 		fmt.Fprintf(&out, "[more lines available; next start_line=%d]\n", end+1)
 	}
 	return out.String()
