@@ -113,7 +113,7 @@ func NewManager(deps Deps) (*Manager, error) {
 
 // SupportsGoals reports whether sessions can accept goals.
 func (m *Manager) SupportsGoals() bool {
-	return m != nil && m.deps.AuditGoal != nil
+	return m != nil && m.deps.auditAvailable()
 }
 
 // touch notes a change that may alter what List returns. Callers make

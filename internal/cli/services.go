@@ -51,7 +51,7 @@ func (a *app) serviceSeed() providerconfig.Config {
 	return providerconfig.Config{Connections: connections, Defaults: providerconfig.Defaults{
 		Work: work,
 		Background: providerconfig.Assignment{
-			Connection: codexName,
+			Connection: cmp.Or(jobs.Provider, codexName),
 			Model:      jobs.Model,
 			Effort:     "low",
 			Enabled:    !jobs.Off,

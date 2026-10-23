@@ -92,11 +92,11 @@ func TestRefreshDynamicPolicy(t *testing.T) {
 	if g.calls.Load() != 1 || len(s.runs) != 1 {
 		t.Fatal("refresh did not spend dynamic budget")
 	}
-	if err := s.refreshAllowed(); err == nil {
+	if s.spend() {
 		t.Fatal("ignored exhausted budget")
 	}
 	enabled = false
-	if err := s.refreshAllowed(); err == nil {
+	if s.spend() {
 		t.Fatal("queued refresh ignored disable")
 	}
 }

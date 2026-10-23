@@ -47,7 +47,7 @@ func TestServiceSeedPreservesLegacyDefaults(t *testing.T) {
 	if err := os.WriteFile(
 		filepath.Join(a.paths.ConfigDir, "settings.json"),
 		[]byte(
-			`{"provider":"openrouter","model":"mine","effort":"high","routines":{"model":"cheap","budget":7,"jev":{"on":true,"budget":3}}}`,
+			`{"provider":"openrouter","model":"mine","effort":"high","routines":{"provider":"openrouter","model":"cheap","budget":7,"jev":{"on":true,"budget":3}}}`,
 		),
 		0o600,
 	); err != nil {
@@ -60,7 +60,7 @@ func TestServiceSeedPreservesLegacyDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.Defaults.Work.Connection != "openrouter" || got.Defaults.Work.Model != "mine" ||
-		got.Defaults.Background.Model != "cheap" ||
+		got.Defaults.Background.Model != "cheap" || got.Defaults.Background.Connection != "openrouter" ||
 		got.Defaults.Decisions.Budget != 3 ||
 		!got.Defaults.Decisions.Enabled {
 		t.Fatalf("seed = %+v", got.Defaults)
