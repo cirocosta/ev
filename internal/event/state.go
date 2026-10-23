@@ -18,6 +18,7 @@ const titleRunes = 80
 // State is the fold of a session log. Its zero value is ready for the
 // first event.
 type State struct {
+	BugReports         []BugReport
 	AsideClosing       bool
 	Review             *ArchiveReview
 	diagramPending     *DiagramRepair
@@ -88,6 +89,7 @@ type State struct {
 }
 
 var appliers = map[string]func(*State, Event) error{
+	TypeBugReport:         (*State).applyBugReport,
 	TypeAsideClose:        (*State).applyAsideClose,
 	TypeArchiveReview:     (*State).applyArchiveReview,
 	TypeDiagramRepair:     (*State).applyDiagramRepair,
@@ -145,7 +147,7 @@ func (s *State) Apply(e Event) error {
 		}
 	}
 	s.rememberObservationSource(e)
-	if e.Type != TypeMeta && e.Type != TypeObservation {
+	if e.Type != TypeMeta && e.Type != TypeObservation && e.Type != TypeBugReport {
 		s.updated = e.Time
 	}
 	s.LastSeq = e.Seq

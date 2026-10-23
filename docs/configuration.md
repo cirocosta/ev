@@ -76,6 +76,7 @@ Under `$EV_STATE`:
 | `server-token`, `remotes.json` | HTTP access token and saved remote credentials |
 | `sessions/` | Session event journals and attachments |
 | `sessions/companions/` | Tool-free companion journals |
+| `sessions/bug-reports/` | Private bug-investigation journals |
 | `managed/` | Project acquisition repositories and owned workspaces |
 | `project-requests/` | CLI project retry requests |
 | `memory/` | Project and machine facts |
