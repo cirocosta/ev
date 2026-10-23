@@ -230,18 +230,6 @@ impl SessionView {
         );
         cx.notify();
     }
-
-    pub(super) fn close(&mut self, claim: bool, draft: Option<u64>) {
-        if self.transcript.state.closed {
-            self.notice = Some("This session is closed".into());
-            return;
-        }
-        self.run_draft(claim, draft, ev_client::Client::close, |view, result, _| {
-            if let Err(err) = result {
-                view.failed("close the session", &err);
-            }
-        });
-    }
 }
 
 /// Says who has control, then what the reader can do about it.

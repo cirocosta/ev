@@ -519,10 +519,8 @@ impl SessionView {
         let starts_voice = command == Command::Voice
             && matches!(value.as_deref().map(str::trim), None | Some("" | "on"))
             && self.voice_here(cx) == crate::session::Here::Off;
-        let needs_control = matches!(
-            command,
-            Command::Close | Command::Stop | Command::Goal | Command::Plan
-        ) || starts_voice;
+        let needs_control =
+            matches!(command, Command::Stop | Command::Goal | Command::Plan) || starts_voice;
         let takes = self.takes().filter(|_| needs_control);
         let claim = takes.is_some();
         let confirmation = Confirm::Run {
@@ -542,7 +540,6 @@ impl SessionView {
             }
             self.confirm = Some(confirmation);
             let what = match command {
-                Command::Close => "close the session",
                 Command::Goal => "change the goal",
                 Command::Plan => "change Plan mode",
                 Command::Voice => "start voice",
@@ -562,12 +559,7 @@ impl SessionView {
         // local UI commands consume the slash text immediately; requests do not.
         if !matches!(
             command,
-            Command::Goal
-                | Command::Plan
-                | Command::Close
-                | Command::Stop
-                | Command::Btw
-                | Command::Voice
+            Command::Goal | Command::Plan | Command::Stop | Command::Btw | Command::Voice
         ) {
             self.finish_draft(draft, true, cx);
         }
@@ -575,7 +567,7 @@ impl SessionView {
         self.notice = None;
         match (command, value) {
             (Command::New, _) => self.create_session(cx),
-            (Command::Close, _) => self.close(claim, draft),
+            (Command::Archive, _) => cx.emit(super::RequestArchive),
             (Command::Stop, _) if self.transcript.state.turn.is_none() => {
                 self.notice = Some("No turn is running".into());
             }
@@ -615,7 +607,7 @@ impl SessionView {
         if !self.is_recorded_aside() {
             return false;
         }
-        if command == Command::Close {
+        if command == Command::Archive {
             self.finish_draft(draft, true, cx);
             cx.emit(super::CloseAside);
             return true;
@@ -1292,6 +1284,90 @@ mod tests {
                 assert_eq!(v.transcript.state.queue(), []);
             });
         }
+    }
+
+    #[test]
+    fn archive_review_needs_no_control_and_consumes_only_its_draft() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "machine".into(),
+                "session".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.steering.controller = "terminal".into();
+            view.set_box("/archive", cx);
+            view
+        });
+        let requests = cx.new(|cx| {
+            cx.subscribe(
+                &view,
+                |count: &mut usize, _, _: &super::super::RequestArchive, _| {
+                    *count += 1;
+                },
+            )
+            .detach();
+            0_usize
+        });
+        view.update(&mut cx, |view, cx| {
+            view.command(Command::Archive, None, cx);
+            assert!(view.confirm.is_none());
+            assert!(view.notice.is_none());
+            assert_eq!(view.box_text(cx), "");
+            assert!(view.submitting.is_none());
+            assert_eq!(view.steering.controller, "terminal");
+            view.set_box("keep this text", cx);
+            view.execute_command(Command::Archive, None, None, cx);
+            assert_eq!(view.box_text(cx), "keep this text");
+        });
+        cx.run_until_parked();
+        requests.read_with(&cx, |count, _| assert_eq!(*count, 2));
+    }
+
+    #[test]
+    fn archive_of_a_recorded_aside_still_closes_the_aside() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "machine".into(),
+                "aside".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.transcript.state.session.aside = Some(ev_protocol::Aside::default());
+            view.set_box("/archive", cx);
+            view
+        });
+        let events = cx.new(|cx| {
+            cx.subscribe(
+                &view,
+                |counts: &mut (usize, usize), _, _: &super::super::CloseAside, _| {
+                    counts.0 += 1;
+                },
+            )
+            .detach();
+            cx.subscribe(
+                &view,
+                |counts: &mut (usize, usize), _, _: &super::super::RequestArchive, _| {
+                    counts.1 += 1;
+                },
+            )
+            .detach();
+            (0_usize, 0_usize)
+        });
+        view.update(&mut cx, |view, cx| {
+            view.command(Command::Archive, None, cx);
+            assert_eq!(view.box_text(cx), "");
+        });
+        cx.run_until_parked();
+        events.read_with(&cx, |counts, _| assert_eq!(*counts, (1, 0)));
     }
 
     #[test]

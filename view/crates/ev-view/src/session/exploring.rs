@@ -634,7 +634,7 @@ impl SessionView {
     }
 
     /// Shows the inspector's Files tab at the workspace root, as /files does.
-    pub(super) fn show_files_tab(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn show_files_tab(&mut self, cx: &mut Context<Self>) {
         if !crate::layout::Panes::of(cx).inspector_open {
             crate::layout::Panes::toggle(cx);
         }

@@ -49,6 +49,27 @@ conversation context but shares the original directory's files.
 See [sessions](sessions.md) for lifecycle and [subagents](subagents-and-routines.md)
 for child delivery and cancellation.
 
+## Archive a session
+
+Type `/archive` or choose **Archive** in the session's sidebar menu. Both open
+an in-pane review before closing the session or cleaning up its workspace.
+Edit the summary, labels, and learning preference, then approve the archive.
+**Full record** and **Timeline** let you inspect the work and return to the same
+review without losing edits.
+
+Archiving retains the session record and attempts normal managed-workspace
+cleanup. It never removes an existing directory used by a directory session.
+If uncommitted files or unpushed commits prevent cleanup, the approved record
+stays saved and cleanup remains pending. **Inspect workspace** opens the actual
+Files view, including manual and untracked files. **Discard changes…** opens a
+separate permanent-loss confirmation, initially focused on **Keep changes**.
+
+Tab and Shift-Tab follow the visible controls; Enter or Space activates only
+the focused action. Enter adds a newline while editing the summary. Esc first
+backs out of discard confirmation, then leaves the review. After success,
+**Archive** shows the saved summary, labels, learning preference, and full record.
+An approved review is immutable; retrying cleanup does not rewrite it.
+
 ## Search the conversation
 
 Press Cmd-F to search the current conversation, or `/` while the transcript
