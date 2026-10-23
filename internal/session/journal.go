@@ -120,32 +120,45 @@ func openJournal(path string) (*journal, []event.Event, error) {
 // readEvents decodes complete lines and returns where each one ends.
 // Only the last line may be incomplete or undecodable.
 func readEvents(r io.Reader) ([]event.Event, []int64, error) {
-	reader := bufio.NewReader(r)
-	var (
-		events  []event.Event
-		ends    []int64
-		size    int64
-		scratch []byte
-	)
+	var events []event.Event
+	var ends []int64
+	reader := eventReader{reader: bufio.NewReader(r)}
 	for {
-		line, err := readEventLine(reader, &scratch)
+		e, err := reader.next()
 		if errors.Is(err, io.EOF) {
 			return events, ends, nil
 		}
 		if err != nil {
 			return nil, nil, err
 		}
-		var e event.Event
-		if err := json.Unmarshal(line, &e); err != nil {
-			if _, peek := reader.Peek(1); errors.Is(peek, io.EOF) {
-				return events, ends, nil
-			}
-			return nil, nil, fmt.Errorf("line %d: %w", len(events)+1, err)
-		}
-		events = append(events, e)
-		size += int64(len(line))
-		ends = append(ends, size)
+		events = append(events, *e)
+		ends = append(ends, reader.end)
 	}
+}
+
+// eventReader shares crash recovery rules between replay and metadata reads.
+type eventReader struct {
+	reader  *bufio.Reader
+	scratch []byte
+	count   int
+	end     int64
+}
+
+func (r *eventReader) next() (*event.Event, error) {
+	line, err := readEventLine(r.reader, &r.scratch)
+	if err != nil {
+		return nil, err
+	}
+	var e event.Event
+	if err := json.Unmarshal(line, &e); err != nil {
+		if _, peek := r.reader.Peek(1); errors.Is(peek, io.EOF) {
+			return nil, io.EOF
+		}
+		return nil, fmt.Errorf("line %d: %w", r.count+1, err)
+	}
+	r.count++
+	r.end += int64(len(line))
+	return &e, nil
 }
 
 // readEventLine borrows the reader's buffer for short lines and reuses

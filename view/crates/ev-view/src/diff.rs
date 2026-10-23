@@ -401,26 +401,35 @@ pub fn split_shown(total: usize, full: bool) -> (usize, usize) {
     }
 }
 
-/// A row of the diff's box, hung from the rule under its call's mark.
+/// A row of the diff card, aligned with other expanded tool output.
 fn frame(edge: Edge, body: impl IntoElement) -> impl IntoElement {
-    let inner = div()
-        .border_x_1()
-        .border_color(theme::border())
-        .bg(theme::raised())
-        .overflow_hidden()
-        .when(edge.first, |b| b.border_t_1().rounded_t(px(8.)).pt_1())
-        .when(edge.last, |b| b.border_b_1().rounded_b(px(8.)).pb_1())
-        .child(body);
     border::single(
         div()
-            .ml(px(cards::MARK_CENTER))
-            .pl(px(cards::MARK_WIDTH - cards::MARK_CENTER + 4.))
-            .border_l_1()
+            .ml(px(cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH))
+            .border_x_1()
             .border_color(theme::border())
-            .when(edge.first, Styled::pt_1)
-            .when(edge.last, Styled::pb_2)
-            .child(border::single(inner)),
+            .bg(theme::raised())
+            .overflow_hidden()
+            .when(edge.first, |b| b.border_t_1().rounded_t(px(8.)).mt_1())
+            .when(edge.last, |b| b.border_b_1().rounded_b(px(8.)).mb_2())
+            .child(body),
     )
+}
+
+/// The card's header owns the top edge, and the bottom when folded or empty.
+pub fn header(body: impl IntoElement, expanded: bool) -> AnyElement {
+    frame(
+        Edge {
+            first: true,
+            last: !expanded,
+        },
+        div()
+            .when(expanded, |header| {
+                header.border_b_1().border_color(theme::border())
+            })
+            .child(body),
+    )
+    .into_any_element()
 }
 
 /// What a line's row adds to the line: the button that opens a comment
@@ -490,48 +499,92 @@ fn line_body(diff: &Rc<Diff>, ix: usize, selected: bool) -> AnyElement {
 
 /// The row that shows the lines a long diff hides.
 pub fn show_all(
+    diff: &Diff,
     id: ElementId,
     hidden: usize,
     edge: Edge,
-    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    let link = cards::link_button(id)
+    frame(edge, expand(diff, id, hidden, on_click)).into_any_element()
+}
+
+fn expand(
+    diff: &Diff,
+    id: ElementId,
+    hidden: usize,
+    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<Div> {
+    let keyboard = Rc::new(on_click);
+    let click = keyboard.clone();
+    cards::clickable(id)
         .debug_selector(|| "diff-expand".into())
-        .on_click(on_click)
-        .child(format!("... ({hidden} more lines)"));
-    frame(
-        edge,
-        div()
-            .h(px(LINE + 6.))
-            .px_2()
-            .flex()
-            .items_center()
-            .text_size(px(theme::SMALL))
-            .child(link),
-    )
-    .into_any_element()
+        .h(px(36.))
+        .pl(px(code_indent(diff) - MARKER))
+        .pr_3()
+        .border_t_1()
+        .border_color(theme::border())
+        .flex()
+        .items_center()
+        .text_size(px(theme::SMALL))
+        .text_color(theme::link())
+        .hover(|link| link.bg(theme::hover()))
+        .focusable()
+        .tab_index(0)
+        .focus(|link| link.bg(theme::selected()))
+        .on_key_down(move |event, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                keyboard(window, cx);
+            }
+        })
+        .on_click(move |_, window, cx| click(window, cx))
+        .child(
+            crate::icons::icon(crate::icons::Icon::ChevronDown, 12., theme::muted())
+                .mr(px(MARKER - 12.)),
+        )
+        .child(
+            div()
+                .debug_selector(|| "diff-expand-label".into())
+                .child(format!("Show {hidden} more lines")),
+        )
 }
 
 /// The lines a diff shows in one box, for a call whose rows are not the
 /// list's, such as a child's.
-pub fn block(diff: &Rc<Diff>, id: &str, full: bool) -> Div {
-    let (count, _) = shown(diff, full);
+pub fn block(
+    diff: &Rc<Diff>,
+    id: &str,
+    full: bool,
+    attached: bool,
+    on_expand: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let (count, hidden) = shown(diff, full);
     let lines = (0..count).map(|ix| {
         div()
             .id(ElementId::NamedInteger(id.to_string().into(), ix as u64))
             .on_scroll_wheel(sideways(diff))
             .child(line_body(diff, ix, false))
     });
-    div()
+    let body = div()
         .flex()
         .flex_col()
-        .py_1()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::raised())
-        .overflow_hidden()
         .children(lines)
+        .when(hidden > 0, |body| {
+            body.child(expand(
+                diff,
+                ElementId::Name(format!("{id}-expand").into()),
+                hidden,
+                on_expand,
+            ))
+        });
+    frame(
+        Edge {
+            first: !attached,
+            last: true,
+        },
+        body,
+    )
+    .into_any_element()
 }
 
 /// What a wheel does over a line of `diff`: a sideways swipe, or Shift
@@ -641,6 +694,93 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    struct FooterPreview(Rc<Diff>);
+
+    impl gpui::Render for FooterPreview {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div().child(show_all(
+                &self.0,
+                "footer-test".into(),
+                24,
+                Edge {
+                    first: false,
+                    last: true,
+                },
+                |_, _| {},
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn expansion_text_aligns_with_code(cx: &mut gpui::TestAppContext) {
+        for digits in [0, 1, 3, 5] {
+            let mut diff = from_texts("old", "new");
+            diff.digits = digits;
+            let expected = cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH + 1. + code_indent(&diff);
+            let (_, cx) = cx.add_window_view(|_, _| FooterPreview(Rc::new(diff)));
+            cx.update(|window, cx| window.draw(cx).clear());
+            let label = cx
+                .debug_bounds("diff-expand-label")
+                .expect("expansion label");
+            assert!(
+                (f32::from(label.left()) - expected).abs() <= 0.5,
+                "the footer text must start at the code column with {digits} digits: {label:?}"
+            );
+            let control = cx.debug_bounds("diff-expand").unwrap();
+            assert_eq!(control.size.height, px(36.));
+            assert!((label.center().y - control.center().y).abs() <= px(1.));
+        }
+    }
+
+    struct FooterAction(Rc<Diff>, bool, Rc<Cell<usize>>);
+
+    impl gpui::Render for FooterAction {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let activated = self.2.clone();
+            let on_expand =
+                move |_: &mut gpui::Window, _: &mut gpui::App| activated.set(activated.get() + 1);
+            if self.1 {
+                block(&self.0, "child-footer", false, true, on_expand)
+            } else {
+                show_all(
+                    &self.0,
+                    "row-footer".into(),
+                    24,
+                    Edge {
+                        first: false,
+                        last: true,
+                    },
+                    on_expand,
+                )
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn row_and_child_footers_activate_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+        for child in [false, true] {
+            let diff = Rc::new(from_texts("", &"added\n".repeat(34)));
+            let activated = Rc::new(Cell::new(0));
+            let (_, cx) = cx.add_window_view(|_, _| FooterAction(diff, child, activated.clone()));
+            cx.update(|window, cx| {
+                window.draw(cx).clear();
+                window.focus_next();
+            });
+            cx.simulate_keystrokes("enter");
+            assert_eq!(activated.get(), 1);
+            cx.simulate_keystrokes("space");
+            assert_eq!(activated.get(), 2);
+        }
     }
 
     #[test]

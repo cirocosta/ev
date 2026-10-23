@@ -134,10 +134,13 @@ func readTail(r io.Reader) (logTail, error) {
 		if !tail.operationalLine(kind, line) {
 			return
 		}
-		recent = append(recent, line)
-		if len(recent) > recentLines {
-			recent = recent[1:]
+		var reuse []byte
+		if len(recent) == recentLines {
+			reuse = recent[0]
+			copy(recent, recent[1:])
+			recent = recent[:recentLines-1]
 		}
+		recent = append(recent, append(reuse[:0], line...))
 	})
 	if err != nil {
 		return logTail{}, err
@@ -162,11 +165,13 @@ func newest(lines [][]byte) (event.Event, bool) {
 }
 
 // completeLines calls f with each line of r that ends in a newline; a
-// torn last line, from a crash, is skipped as loading skips it.
+// torn last line, from a crash, is skipped as loading skips it. f must
+// copy any bytes it retains before returning.
 func completeLines(r io.Reader, f func(line []byte)) error {
 	reader := bufio.NewReader(r)
+	var scratch []byte
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, err := readEventLine(reader, &scratch)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
@@ -302,17 +307,20 @@ func peekObservation(file *os.File, present bool) (*event.Label, error) {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	events, _, err := readEvents(file)
-	if err != nil {
-		return nil, err
-	}
 	var state event.State
-	for _, e := range events {
-		if err := state.Apply(e); err != nil {
+	reader := eventReader{reader: bufio.NewReader(file)}
+	for {
+		e, err := reader.next()
+		if errors.Is(err, io.EOF) {
+			return cloneCompanionLabel(state.Label), nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := state.Apply(*e); err != nil {
 			return nil, err
 		}
 	}
-	return cloneCompanionLabel(state.Label), nil
 }
 
 func (tail *logTail) operationalLine(kind string, line []byte) bool {
