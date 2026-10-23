@@ -229,13 +229,29 @@ impl Client {
 
 /// Hands each decoded line of one connection to `handle`.
 fn lines<S>(
-    body: impl BufRead,
+    mut body: impl BufRead,
     what: &str,
     decode: &mut impl FnMut(&str) -> Result<Option<S>, Error>,
     handle: &mut impl FnMut(S) -> ControlFlow<()>,
 ) -> Result<(), Error> {
-    for line in body.lines() {
-        let line = line?;
+    const MAX_REUSED_LINE: usize = 64 << 10;
+    let mut line = String::new();
+    loop {
+        // reuse ordinary lines without retaining a one-off large record.
+        if line.capacity() > MAX_REUSED_LINE {
+            line = String::new();
+        } else {
+            line.clear();
+        }
+        if body.read_line(&mut line)? == 0 {
+            return Err(ended(what));
+        }
+        if line.ends_with('\n') {
+            line.pop();
+            if line.ends_with('\r') {
+                line.pop();
+            }
+        }
         if line.trim().is_empty() {
             continue;
         }
@@ -245,7 +261,6 @@ fn lines<S>(
             return Ok(());
         }
     }
-    Err(ended(what))
 }
 
 /// The sequence number of a line that is JSON but not a readable event.
@@ -335,3 +350,11 @@ mod tests {
         assert_eq!(unreadable_seq(b"not json"), None);
     }
 }
+
+#[cfg(test)]
+#[path = "follow_perf.rs"]
+mod workload_perf;
+
+#[cfg(test)]
+#[path = "follow_lines_tests.rs"]
+mod line_tests;

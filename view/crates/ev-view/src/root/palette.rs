@@ -585,3 +585,104 @@ mod tests {
         assert_eq!(score(key, ""), Some(0));
     }
 }
+
+#[cfg(all(test, feature = "perf"))]
+mod workload_perf {
+    use super::*;
+    use crate::bench::{Timer, headless};
+    use std::hint::black_box;
+
+    #[gpui::test]
+    #[ignore = "manual headless performance comparison"]
+    fn bench_workload_palette(cx: &mut gpui::TestAppContext) {
+        for count in [8, 512, 8192] {
+            let items = (0..count)
+                .map(|i| {
+                    let labels = [
+                        "needle beginning",
+                        "prefix needle",
+                        "prefixneedle",
+                        "n_e_e_d_l_e",
+                    ];
+                    Item::new(
+                        "Session",
+                        format!("{} {i}", labels[i % 4]),
+                        String::new(),
+                        Target::Machine(String::new()),
+                    )
+                })
+                .collect();
+            let (palette, view_cx) =
+                cx.add_window_view(|window, cx| Palette::new(items, Mode::Everything, window, cx));
+            palette.update(view_cx, |palette, _| {
+                for query in ["", "needle", "absent"] {
+                    headless::measure(&format!("viewer.palette.{count}.{query}"), count, || {
+                        let timer = Timer::start();
+                        palette.filter(black_box(query));
+                        black_box(&palette.shown);
+                        (timer.stop(), 1)
+                    });
+                }
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn selected_matches_preserve_ties_and_query_narrowing(cx: &mut gpui::TestAppContext) {
+        let items = (0..64)
+            .map(|i| {
+                let labels = [
+                    "needle beginning",
+                    "prefix needle",
+                    "prefixneedle",
+                    "n_e_e_d_l_e",
+                    "界 needle",
+                ];
+                Item::new(
+                    "Session",
+                    format!("{} {i}", labels[i % labels.len()]),
+                    String::new(),
+                    Target::Machine(String::new()),
+                )
+            })
+            .collect();
+        let (palette, view_cx) =
+            cx.add_window_view(|window, cx| Palette::new(items, Mode::Everything, window, cx));
+        palette.update(view_cx, |palette, _| {
+            for query in [
+                "",
+                "n",
+                "ne",
+                "need",
+                "needle",
+                "   NEEDLE  ",
+                "needle x",
+                "absent",
+                "界",
+                "",
+            ] {
+                palette.selected = 3;
+                palette.filter(query);
+                let query = query.trim().to_lowercase();
+                let mut expected = narrow(&palette.items, 0..palette.items.len(), &query);
+                assert_eq!(palette.matched, expected, "item order for {query:?}");
+                expected.sort_unstable();
+                expected.truncate(SHOWN);
+                assert_eq!(
+                    palette.shown,
+                    expected
+                        .into_iter()
+                        .map(|(_, index)| index)
+                        .collect::<Vec<_>>(),
+                    "rank order for {query:?}"
+                );
+                assert_eq!(palette.selected, 0);
+            }
+        });
+    }
+}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cirocosta/ev/internal/agent"
+	"github.com/cirocosta/ev/internal/bugreport"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/memory"
@@ -28,6 +29,8 @@ import (
 	"github.com/cirocosta/ev/internal/session"
 	"github.com/cirocosta/ev/internal/subagent"
 	"github.com/cirocosta/ev/internal/tailnet"
+	"github.com/cirocosta/ev/internal/tool"
+	"github.com/cirocosta/ev/internal/typesafe"
 )
 
 func (a *app) serve(ctx context.Context, args []string) error {
@@ -100,8 +103,12 @@ func (a *app) serverConfig(
 	}
 	jev, audits := a.serviceAuditScheduler(services, results)
 	audits.Done = func(r routine.Result) { center.Changed(r.Target) }
+	var manager *session.Manager
+	var bugScheduler *routine.Scheduler
 	hooks := sessionHooks{
-		changed: changed(center, audits),
+		bugReportWake: func(id string) { manager.NoteBugReport(id); bugScheduler.Wake() },
+		changed:       changed(center, audits),
+		decide:        serviceDecider(services, audits, typesafe.Client{}),
 		auditGoal: func(ctx context.Context, events []event.Event, goal event.GoalState) (*event.Verdict, error) {
 			return audits.CheckGoal(
 				ctx,
@@ -115,6 +122,16 @@ func (a *app) serverConfig(
 	}, daemon, hooks)
 	if err != nil {
 		return server.Config{}, nil, err
+	}
+	bugScheduler = &routine.Scheduler{
+		Routines: []routine.Routine{
+			&routine.Bugs{Sessions: manager, Publisher: bugreport.GitHub{}, Build: a.build},
+		},
+		Store:  results,
+		Every:  5 * time.Second,
+		Retry:  5 * time.Minute,
+		Budget: 10,
+		Report: a.report,
 	}
 	a.watch(center, manager, results)
 	jobs, err := routine.LoadJobs(filepath.Join(a.paths.State, "routines.json"))
@@ -142,7 +159,7 @@ func (a *app) serverConfig(
 	background := []*routine.Scheduler{a.serviceLabels(services, results, store, manager), audits}
 	config.Labels = refreshableLabels(center, background)
 	watchProposals(center, store, background)
-	return config, append(background, user), nil
+	return config, append(background, user, bugScheduler), nil
 }
 
 // userRoutines runs the user's routines as sessions when they are due,
@@ -212,6 +229,8 @@ func startRun(manager *session.Manager, defaults event.Settings, job routine.Job
 // sessionHooks are what sessions call back into: the notifications'
 // note of each change, and Jev's audit of a goal's turns.
 type sessionHooks struct {
+	bugReportWake  func(string)
+	decide         tool.Decider
 	changed        func(id, kind string)
 	auditGoal      session.GoalAuditor
 	auditAvailable func() bool
@@ -234,6 +253,7 @@ func (a *app) manager(
 		provisioner = nil
 	}
 	manager, err := session.NewManager(session.Deps{
+		BugReportWake: hooks.bugReportWake, Build: a.build,
 		Projects: provisioner, ProjectSettings: filepath.Join(a.paths.ConfigDir, "settings.json"),
 		Dir:       a.paths.sessions(),
 		Runtime:   runtimes,
@@ -247,6 +267,7 @@ func (a *app) manager(
 		Memory:         store,
 		Changed:        hooks.changed,
 		AuditGoal:      hooks.auditGoal,
+		Decide:         hooks.decide,
 		AuditAvailable: hooks.auditAvailable,
 	})
 	return manager, store, err

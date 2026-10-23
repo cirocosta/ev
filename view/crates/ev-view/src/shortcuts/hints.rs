@@ -190,11 +190,15 @@ mod tests {
     fn catalog_labels_are_borrowed() {
         let values = Overrides::new();
         for entry in CATALOG {
+            let Some(default) = entry.default else {
+                assert!(key_with(entry.id, &values).is_none());
+                continue;
+            };
             assert!(matches!(
                 key_with(entry.id, &values),
                 Some(Cow::Borrowed(_))
             ));
-            assert_eq!(label(entry.default), custom_label(entry.default));
+            assert_eq!(label(default), custom_label(default));
         }
     }
 

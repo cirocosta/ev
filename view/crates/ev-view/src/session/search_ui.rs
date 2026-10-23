@@ -1,0 +1,649 @@
+//! Ephemeral feed search. The ordinary composer is never edited or replaced.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use ev_protocol::{Entry, Item};
+use gpui::{
+    AnyElement, Bounds, BoxShadow, Context, Entity, Focusable, KeyDownEvent, ListOffset,
+    ParentElement, Pixels, Styled, Subscription, Task, Window, div, point, prelude::*, px,
+};
+
+use super::rows::{row_entry, stream_key};
+use super::search;
+use super::{Folds, Row, SessionView};
+use crate::editor::{Editor, EditorEvent};
+use crate::{icons, theme};
+
+#[derive(Clone)]
+pub(super) struct Reading {
+    pub(super) folds: Folds,
+    pub(super) top: ListOffset,
+    pub(super) row: Option<Row>,
+    pub(super) tail: bool,
+}
+
+struct Checkpoint {
+    query: String,
+    query_capped: bool,
+    results: Option<Rc<search::Results>>,
+    active: Option<usize>,
+    reading: Reading,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Intent {
+    None,
+    Preview,
+    Resume,
+}
+
+pub(super) struct State {
+    pub(super) editor: Entity<Editor>,
+    pub(super) editing: bool,
+    pub(super) sources: search::Sources,
+    pub(super) results: Option<Rc<search::Results>>,
+    pub(super) active: Option<usize>,
+    pub(super) original: Reading,
+    pub(super) reveal: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(super) pending_reveal: bool,
+    edit_origin: Reading,
+    committed: Option<Checkpoint>,
+    query: String,
+    query_capped: bool,
+    intent: Intent,
+    focus: Option<gpui::FocusHandle>,
+    worker: search::Worker,
+    _events: [Subscription; 2],
+    _results: Task<()>,
+}
+
+impl SessionView {
+    fn search_reading(&self) -> Reading {
+        let top = self.list.logical_scroll_top();
+        Reading {
+            folds: self.folds.clone(),
+            top,
+            row: self.rows.get(top.item_ix).map(|(row, _)| *row),
+            tail: self.at_tail.get(),
+        }
+    }
+
+    pub(super) fn start_feed_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files.visible
+            || self.draft.is_some()
+            || self.changing.open
+            || self.dictation.is_some()
+            || self.editor.read(cx).draft_snapshot().is_none()
+        {
+            return;
+        }
+        self.search_restore = None;
+        self.search_restore_epoch = self.search_restore_epoch.wrapping_add(1);
+        let reading = self.search_reading();
+        if let Some(state) = self.feed_search.as_mut() {
+            if !state.editing {
+                state.committed = Some(Checkpoint {
+                    query: state.query.clone(),
+                    query_capped: state.query_capped,
+                    results: state.results.clone(),
+                    active: state.active,
+                    reading: reading.clone(),
+                });
+                state.edit_origin = reading;
+                state.editing = true;
+            }
+            state.editor.read(cx).focus_handle(cx).focus(window);
+            self.panes.box_changed();
+            cx.notify();
+            return;
+        }
+        let editor = cx.new(|cx| Editor::new("Search this chat", cx).single_line());
+        let events = [
+            cx.observe(&editor, |view, _, cx| view.preview_feed_search(cx)),
+            cx.subscribe(&editor, |view, _, event, cx| match event {
+                EditorEvent::Send | EditorEvent::Queue => view.confirm_feed_search(cx),
+                EditorEvent::Interrupt => view.cancel_feed_search(cx),
+                _ => {}
+            }),
+        ];
+        let (tx, rx) = async_channel::bounded(1);
+        let worker = search::Worker::new(super::search_text::parse, move |result| {
+            let _ = tx.force_send(result);
+        });
+        let results = cx.spawn(async move |view, cx| {
+            while let Ok(result) = rx.recv().await {
+                if view
+                    .update(cx, |view, cx| view.accept_feed_search(result, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        self.feed_search = Some(State {
+            editor: editor.clone(),
+            editing: true,
+            sources: search::Sources::default(),
+            results: None,
+            active: None,
+            original: reading.clone(),
+            edit_origin: reading,
+            reveal: Rc::new(Cell::new(None)),
+            pending_reveal: false,
+            committed: None,
+            query: String::new(),
+            query_capped: false,
+            intent: Intent::Preview,
+            focus: None,
+            worker,
+            _events: events,
+            _results: results,
+        });
+        self.search_follow.set(true);
+        self.at_tail.set(false);
+        self.sync_search_sources(0, true, cx);
+        editor.read(cx).focus_handle(cx).focus(window);
+        self.panes.box_changed();
+        cx.notify();
+    }
+
+    pub(super) fn search_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.feed_focus.contains_focused(window, cx)
+            || event.keystroke.modifiers.platform
+            || event.keystroke.modifiers.control
+            || event.keystroke.modifiers.alt
+        {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        if key == "/" {
+            self.start_feed_search(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        let Some(state) = self.feed_search.as_mut().filter(|state| !state.editing) else {
+            return;
+        };
+        match key {
+            "escape" => self.cancel_feed_search(cx),
+            "n" | "N" => {
+                let backwards = key == "N" || event.keystroke.modifiers.shift;
+                state.active = state
+                    .results
+                    .as_ref()
+                    .and_then(|results| results.step(state.active, backwards));
+                state.reveal = Rc::new(Cell::new(None));
+                state.pending_reveal = state.active.is_some();
+                self.search_reveal(cx);
+                cx.notify();
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn preview_feed_search(&mut self, cx: &mut Context<Self>) {
+        let reading = self.search_reading();
+        let Some(state) = self.feed_search.as_mut() else {
+            return;
+        };
+        let text = state.editor.read(cx).text().to_owned();
+        if state.query == text {
+            return;
+        }
+        if !state.editing {
+            state.committed = Some(Checkpoint {
+                query: state.query.clone(),
+                query_capped: state.query_capped,
+                results: state.results.clone(),
+                active: state.active,
+                reading: reading.clone(),
+            });
+            state.edit_origin = reading;
+            state.editing = true;
+        }
+        let query = search::Query::new(&text);
+        state.query_capped = query.capped;
+        if query.capped {
+            state
+                .editor
+                .update(cx, |editor, cx| editor.set_text(&query.text, cx));
+        }
+        state.query = query.text;
+        state.intent = Intent::Preview;
+        self.search_restore = None;
+        self.search_restore_epoch = self.search_restore_epoch.wrapping_add(1);
+        self.submit_feed_search(cx);
+    }
+
+    fn submit_feed_search(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.feed_search.as_mut() else {
+            return;
+        };
+        self.search_generation = self.search_generation.wrapping_add(1);
+        state.reveal = Rc::new(Cell::new(None));
+        if state.pending_reveal && state.intent == Intent::None {
+            state.intent = Intent::Resume;
+        }
+        state.pending_reveal = false;
+        state.worker.submit(
+            state
+                .sources
+                .request(self.search_generation, search::Query::new(&state.query)),
+        );
+        cx.notify();
+    }
+
+    fn accept_feed_search(&mut self, result: search::Results, cx: &mut Context<Self>) {
+        let Some(state) = self.feed_search.as_mut() else {
+            return;
+        };
+        if !result.accepts(self.search_generation, state.sources.revision()) {
+            return;
+        }
+        let old_hit = state
+            .results
+            .as_ref()
+            .and_then(|results| state.active.and_then(|at| results.hits.get(at)));
+        let finalized = old_hit.is_some_and(|old| {
+            old.document.kind == search::Kind::Stream
+                && result.hits.iter().any(|hit| {
+                    hit.document.kind == search::Kind::Assistant
+                        && hit.document.entry == old.document.entry
+                        && hit.document.item == old.document.item
+                })
+        });
+        let preview = state.intent == Intent::Preview;
+        let reveal = state.intent != Intent::None || finalized;
+        let old = state
+            .results
+            .as_ref()
+            .and_then(|results| state.active.and_then(|at| results.hits.get(at)));
+        state.active = if preview {
+            let entry = state.edit_origin.row.map_or(0, row_entry);
+            result
+                .hits
+                .iter()
+                .position(|hit| hit.document.entry >= entry)
+                .or_else(|| (!result.hits.is_empty()).then_some(0))
+        } else {
+            result.retain_active(old)
+        };
+        state.results = Some(Rc::new(result));
+        state.reveal = Rc::new(Cell::new(None));
+        state.pending_reveal = reveal && state.active.is_some();
+        if state.active.is_none() && preview {
+            self.search_restore = Some(state.edit_origin.clone());
+        }
+        state.intent = Intent::None;
+        if reveal {
+            self.search_reveal(cx);
+        }
+        self.panes.box_changed();
+        cx.notify();
+    }
+
+    fn confirm_feed_search(&mut self, cx: &mut Context<Self>) {
+        self.preview_feed_search(cx);
+        let reading = self.search_reading();
+        let Some(state) = self.feed_search.as_mut() else {
+            return;
+        };
+        if state.query.is_empty()
+            && let Some(checkpoint) = &state.committed
+        {
+            state.query.clone_from(&checkpoint.query);
+            state.query_capped = checkpoint.query_capped;
+            let text = state.query.clone();
+            state
+                .editor
+                .update(cx, |editor, cx| editor.set_text(&text, cx));
+            state.intent = Intent::Preview;
+        }
+        state.editing = false;
+        state.focus = Some(self.feed_focus.clone());
+        state.committed = Some(Checkpoint {
+            query: state.query.clone(),
+            query_capped: state.query_capped,
+            results: state.results.clone(),
+            active: state.active,
+            reading,
+        });
+        // a scan may still be pending when Enter confirms the query.
+        self.submit_feed_search(cx);
+        self.panes.box_changed();
+        cx.notify();
+    }
+
+    pub(super) fn cancel_feed_search(&mut self, cx: &mut Context<Self>) {
+        self.search_restore_epoch = self.search_restore_epoch.wrapping_add(1);
+        self.search_generation = self.search_generation.wrapping_add(1);
+        self.shift.set(None);
+        let Some(mut state) = self.feed_search.take() else {
+            return;
+        };
+        state.worker.cancel(self.search_generation);
+        state.reveal = Rc::new(Cell::new(None));
+        state.pending_reveal = false;
+        if state.editing
+            && let Some(checkpoint) = state.committed.take()
+        {
+            state.query.clone_from(&checkpoint.query);
+            state.query_capped = checkpoint.query_capped;
+            state
+                .editor
+                .update(cx, |editor, cx| editor.set_text(&checkpoint.query, cx));
+            state.results.clone_from(&checkpoint.results);
+            state.active = checkpoint.active;
+            self.search_restore = Some(checkpoint.reading.clone());
+            state.committed = Some(checkpoint);
+            state.editing = false;
+            state.focus = Some(self.feed_focus.clone());
+            state.intent = Intent::None;
+            state.worker.submit(
+                state
+                    .sources
+                    .request(self.search_generation, search::Query::new(&state.query)),
+            );
+            self.feed_search = Some(state);
+        } else {
+            self.search_restore = Some(state.original);
+            self.refocus = super::naming::Refocus::Box;
+        }
+        self.panes.box_changed();
+        cx.notify();
+    }
+
+    pub(crate) fn leave_feed_search(&mut self, cx: &mut Context<Self>) {
+        if self.feed_search.is_none() {
+            return;
+        }
+        self.search_generation = self.search_generation.wrapping_add(1);
+        if let Some(state) = self.feed_search.take() {
+            state.worker.cancel(self.search_generation);
+        }
+        self.search_restore = None;
+        self.search_restore_epoch = self.search_restore_epoch.wrapping_add(1);
+        self.search_follow.set(false);
+        self.at_tail.set(false);
+        self.shift.set(None);
+        self.refocus = super::naming::Refocus::Box;
+        self.panes.box_changed();
+        cx.notify();
+    }
+
+    pub(crate) fn find_feed(
+        &mut self,
+        _: &super::FindFeed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = self.feed_focus.contains_focused(window, cx)
+            || self
+                .editor
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+            || self.feed_search.as_ref().is_some_and(|state| {
+                state
+                    .editor
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+            });
+        if focused {
+            self.start_feed_search(window, cx);
+        }
+    }
+
+    pub(super) fn prepare_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.presentation.focused {
+            return;
+        }
+        self.prepare_search_reveal(window, cx);
+        if let Some(state) = self.feed_search.as_mut()
+            && let Some(focus) = state.focus.take()
+        {
+            focus.focus(window);
+        }
+        let Some(reading) = self.search_restore.take() else {
+            return;
+        };
+        self.shift.set(None);
+        self.folds = reading.folds.clone();
+        self.relayout(false);
+        let epoch = self.search_restore_epoch;
+        let view = cx.weak_entity();
+        // restore after this frame measures the composer, not a platform display tick.
+        cx.defer(move |cx| {
+            let _ = view.update(cx, |view, cx| {
+                if epoch != view.search_restore_epoch {
+                    return;
+                }
+                let item_ix = reading
+                    .row
+                    .and_then(|row| {
+                        view.rows
+                            .iter()
+                            .position(|(candidate, _)| *candidate == row)
+                    })
+                    .unwrap_or(reading.top.item_ix)
+                    .min(view.rows.len());
+                view.list.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item: reading.top.offset_in_item,
+                });
+                view.shift.set(None);
+                if view.feed_search.is_none() {
+                    view.at_tail.set(reading.tail);
+                    view.search_follow.set(false);
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    pub(super) fn sync_search_sources(&mut self, from: usize, reset: bool, cx: &mut Context<Self>) {
+        if self.feed_search.is_none() {
+            return;
+        }
+        let from = if reset { 0 } else { from };
+        let mut documents = Vec::new();
+        for (entry, value) in self.transcript.entries.iter().enumerate().skip(from) {
+            let Entry::Turn(turn) = value else {
+                continue;
+            };
+            for (item, value) in turn.items.iter().enumerate() {
+                let (kind, text) = match value {
+                    Item::User { text, input, .. } => (
+                        if self.review_of(input).is_some() {
+                            search::Kind::Review
+                        } else {
+                            search::Kind::User
+                        },
+                        text.as_str(),
+                    ),
+                    Item::Assistant { text, .. } => (search::Kind::Assistant, text.as_str()),
+                    Item::Tool(tool) => match &tool.result {
+                        Some(result) => (search::Kind::Tool, result.text.as_str()),
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                documents.push(search::Document {
+                    id: search::DocumentId { entry, item, kind },
+                    source: Arc::from(text),
+                });
+            }
+        }
+        if !self.streamed.text.is_empty()
+            && let Some(key) = stream_key(&self.transcript)
+            && key.entry >= from
+        {
+            documents.push(search::Document {
+                id: search::DocumentId {
+                    entry: key.entry,
+                    item: key.item,
+                    kind: search::Kind::Stream,
+                },
+                source: Arc::from(self.streamed.text.as_str()),
+            });
+        }
+        let state = self.feed_search.as_mut().unwrap();
+        state.sources.replace_from(from, documents);
+        self.submit_feed_search(cx);
+    }
+
+    pub(super) fn search_tool_context(&self) -> Option<&search::Hit> {
+        if let Some(hit) = self
+            .search_hit()
+            .filter(|hit| hit.document.kind == search::Kind::Tool)
+        {
+            return Some(hit);
+        }
+        let state = self.feed_search.as_ref()?;
+        let current = state.results.as_ref().is_some_and(|results| {
+            results.accepts(self.search_generation, state.sources.revision())
+        });
+        if !state.editing
+            || (current
+                && state
+                    .results
+                    .as_ref()
+                    .is_some_and(|results| !results.hits.is_empty()))
+        {
+            return None;
+        }
+        let checkpoint = state.committed.as_ref()?;
+        checkpoint
+            .results
+            .as_ref()?
+            .hits
+            .get(checkpoint.active?)
+            .filter(|hit| hit.document.kind == search::Kind::Tool)
+    }
+
+    fn feed_search_count(&self, state: &State) -> String {
+        let Some(result) = state
+            .results
+            .as_ref()
+            .filter(|result| result.accepts(self.search_generation, state.sources.revision()))
+        else {
+            return if state.query.is_empty() {
+                "this chat".into()
+            } else {
+                "searching".into()
+            };
+        };
+        let count = if result.hits.is_empty() && !result.query.text.is_empty() {
+            "no match".to_string()
+        } else {
+            format!(
+                "{}/{}",
+                state.active.map_or(0, |at| at + 1),
+                result.count_label()
+            )
+        };
+        if state.query_capped {
+            format!("{count} (query limited to 4 KiB)")
+        } else {
+            count
+        }
+    }
+
+    pub(super) fn search_composer(
+        &self,
+        view: &Entity<Self>,
+        _cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let state = self.feed_search.as_ref()?;
+        let view = view.clone();
+        let (model, effort) = self.picked();
+        let field = div()
+            .debug_selector(|| "feed-search-field".into())
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_3()
+            .rounded_lg()
+            .bg(theme::ground())
+            .border_1()
+            .border_color(if state.editing {
+                gpui::Rgba {
+                    a: 0.3,
+                    ..theme::link()
+                }
+            } else {
+                theme::border()
+            })
+            .when(state.editing, |element| {
+                element.shadow(vec![BoxShadow {
+                    color: gpui::Hsla::from(theme::link()).opacity(0.1),
+                    offset: point(px(0.), px(1.)),
+                    blur_radius: px(8.),
+                    spread_radius: px(0.),
+                }])
+            })
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                view.update(cx, |view, cx| view.start_feed_search(window, cx));
+            })
+            .child(icons::icon(icons::Icon::Search, 16., theme::muted()))
+            .child(
+                div()
+                    .id("feed-search-query")
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(theme::TEXT))
+                    .font_family(theme::MONO)
+                    .max_h(px(44.))
+                    .overflow_y_scroll()
+                    .child(state.editor.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_family(theme::MONO)
+                    .text_color(theme::muted())
+                    .child(self.feed_search_count(state)),
+            );
+        let hint = if state.editing && state.committed.is_some() {
+            "Enter keep, Esc restore search"
+        } else if state.editing {
+            "Enter keep, Esc return to draft"
+        } else {
+            "n next, N previous, / edit, Esc return to draft"
+        };
+        Some(crate::composer::center(
+            div()
+                .w_full()
+                .max_w(px(theme::MEASURE))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(field)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .text_xs()
+                        .text_color(theme::faint())
+                        .child(format!("{model}  {effort}"))
+                        .child(div().min_w_0().truncate().child(hint)),
+                ),
+        ))
+    }
+}
+
+#[cfg(test)]
+#[path = "search_ui_tests.rs"]
+mod tests;

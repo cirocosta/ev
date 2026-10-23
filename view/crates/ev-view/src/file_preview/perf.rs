@@ -24,13 +24,13 @@ const RICH: &str = "| Work | State and role | Owner |\n|---|---|---|\n| SHOP-466
 
 fn scroll(cx: &mut App, source: &str) -> Vec<Sample> {
     // parsing is untimed: these cases measure scrolling, not task scheduling.
-    let blocks = prepare(source).unwrap();
+    let mut blocks = prepare(source).unwrap();
     let window = bench::window(cx, |_, cx| {
         cx.new(|cx| {
             let mut preview = FilePreview::new(String::new(), cx);
             preview.parsing = None;
             let highlights = std::rc::Rc::make_mut(&mut preview.highlights);
-            for block in &blocks {
+            for block in &mut blocks {
                 block.highlights(highlights);
             }
             preview.blocks = blocks.into_iter().map(Prepared::restore).collect();

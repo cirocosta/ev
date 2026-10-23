@@ -546,6 +546,9 @@ impl Root {
 
     /// Puts the cursor in the open session's message box.
     pub(super) fn focus_composer(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &self.session {
+            session.update(cx, crate::session::SessionView::leave_feed_search);
+        }
         self.composer_focus = self.session.as_ref().map(gpui::Entity::entity_id);
         cx.notify();
     }

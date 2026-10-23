@@ -1,7 +1,4 @@
 use std::collections::HashMap;
-use std::fmt::Write as _;
-
-use sha2::{Digest, Sha256};
 
 use crate::event::{
     Answer, Approval, Attachment, Decision, Event, Fact, Facts, Input, MEMORY_HEADER,
@@ -492,21 +489,26 @@ impl Transcript {
         if turn.end.is_some() {
             return;
         }
-        let mut met: Vec<MemoryUse> = Vec::new();
+        let recalled = (entry, turn.items.len().saturating_sub(1));
+        let facts = m
+            .facts
+            .as_ref()
+            .and_then(|f| f.memory.as_ref())
+            .filter(|_| !m.failed);
+        let written = facts.and_then(|_| {
+            turn.items
+                .iter()
+                .rposition(|it| matches!(it, Item::Tool(tool) if tool.call.id == m.tool_call_id))
+                .map(|item| (entry, item))
+        });
         if let Some(recall) = &m.memory {
-            let at = (entry, turn.items.len().saturating_sub(1));
-            met.extend(recall.facts.iter().map(|f| MemoryUse::recalled(f, at)));
+            for fact in &recall.facts {
+                self.met(MemoryUse::recalled(fact, recalled));
+            }
         }
-        let call = turn
-            .items
-            .iter()
-            .rposition(|it| matches!(it, Item::Tool(tool) if tool.call.id == m.tool_call_id));
-        if let (Some(item), Some(facts)) = (call, m.facts.as_ref().and_then(|f| f.memory.as_ref()))
-            && !m.failed
-        {
-            let at = (entry, item);
+        if let (Some(at), Some(facts)) = (written, facts) {
             for f in &facts.facts {
-                met.push(if facts.action == MEMORY_SEARCH {
+                self.met(if facts.action == MEMORY_SEARCH {
                     MemoryUse::recalled(f, at)
                 } else {
                     MemoryUse {
@@ -516,9 +518,6 @@ impl Transcript {
                     }
                 });
             }
-        }
-        for m in met {
-            self.met(m);
         }
     }
 
@@ -1101,12 +1100,7 @@ fn child(parent: &str, call: &ToolCall) -> Option<Child> {
 /// The id of the session that the parent's tool call starts, as
 /// `event.ChildID` derives it.
 pub fn child_id(parent: &str, call: &str) -> String {
-    let sum = Sha256::digest(format!("{parent}/{call}"));
-    let mut id = String::with_capacity(32);
-    for b in &sum[..16] {
-        let _ = write!(id, "{b:02x}");
-    }
-    id
+    crate::event::derived_id(&[parent.as_bytes(), b"/", call.as_bytes()])
 }
 
 #[cfg(test)]

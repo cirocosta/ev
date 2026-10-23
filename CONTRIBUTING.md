@@ -36,7 +36,7 @@ libraries.
 
 The optional browser backend runs inside ev and controls installed Chrome
 or Chromium through a persistent Chrome DevTools Protocol pipe. Follow the
-README's [browser setup](README.md#browser) on the executing machine;
+[browser setup](docs/browser-and-computer.md#browser) on the executing machine;
 installing ev does not install Chrome. The integration uses only the
 standard library, adds no Go dependencies, and needs no Node.js runtime,
 separate daemon, socket, or browser download. The runtime supports macOS
@@ -84,7 +84,7 @@ shown in [Experiments](#experiments).
 
 The macOS computer backend loads native APIs lazily through the existing
 `purego` dependency. Production use needs no Swift compiler. Follow the
-README's [computer setup](README.md#computer) on the executing machine;
+[computer setup](docs/browser-and-computer.md#computer) on the executing machine;
 permissions and a usable GUI session belong to that machine, not its viewer.
 
 Normal package tests use fakes and do not post OS input or take desktop
@@ -172,9 +172,8 @@ that configuration fails with ``error: linker `cc` not found``. Go's
 while these prerequisites are unavailable, use
 `make install INSTALL_VIEW= INSTALL_VALIDATE=` even if Cargo is on `PATH`.
 
-Before running viewer build or test targets, also install the GUI system
-prerequisites listed in the README's
-[Install and run](README.md#install-and-run) section.
+Before running viewer build or test targets, install the GUI system prerequisites
+in the [installation guide](docs/install.md#prerequisites).
 
 ### Small Linux hosts
 
@@ -244,9 +243,9 @@ It does not sign with Developer ID, notarize, publish a release, or update a
 Homebrew tap. The checked-in icon needs no extra build tool; to edit its SVG
 and regenerate the ICNS, install librsvg and run `make macos-icon`.
 
-See [macOS readiness and distribution](docs/macos-readiness.md) for the
-release inventory and local cask generator. Keep packaging checks separate
-from signed-download testing on a clean Mac.
+See [local macOS packaging](docs/install.md#local-macos-app-bundle) and
+`packaging/macos/cask.sh` for the bundle and local cask generator. Keep packaging
+checks separate from signed-download testing on a clean Mac.
 
 ## ev-view performance
 

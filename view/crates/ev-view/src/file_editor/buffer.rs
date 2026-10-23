@@ -46,7 +46,14 @@ impl Patch {
         let mut end = start;
         let mut removed = 0;
         let mut inserted = 0;
-        let mut replacement = String::new();
+        let last = self.edits.last().unwrap();
+        let mut capacity = last.at + last.removed.len() - start;
+        if !undo {
+            let removed: usize = self.edits.iter().map(|edit| edit.removed.len()).sum();
+            let inserted: usize = self.edits.iter().map(|edit| edit.inserted.len()).sum();
+            capacity = capacity - removed + inserted;
+        }
+        let mut replacement = String::with_capacity(capacity);
         for edit in &self.edits {
             let at = if undo {
                 edit.at - removed + inserted
@@ -790,7 +797,7 @@ impl Buffer {
             }
         }
     }
-    /// returns an intent only after a supported ex command is submitted.
+    /// returns an intent for normal Enter or a supported ex command.
     pub fn command(&mut self, key: &str) -> Option<Command> {
         self.clamp();
         if key == "escape" {
@@ -799,6 +806,9 @@ impl Buffer {
         }
         if self.pending.starts_with(':') {
             return self.ex(key);
+        }
+        if key == "enter" && !self.insert && self.visual.is_none() && self.pending.is_empty() {
+            return Some(Command::Save);
         }
         self.dispatch(key);
         self.clamp_normal();
@@ -1093,3 +1103,7 @@ mod batch_tests;
 #[cfg(test)]
 #[path = "buffer/command_tests.rs"]
 mod command_tests;
+
+#[cfg(all(test, feature = "perf"))]
+#[path = "buffer/workload_perf.rs"]
+mod workload_perf;

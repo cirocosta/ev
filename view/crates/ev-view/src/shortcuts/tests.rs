@@ -59,14 +59,20 @@ fn draft_shortcut_defaults_rebind_unbind_and_noncomposer_scope(cx: &mut TestAppC
 #[test]
 fn workbench_defaults_leave_the_macos_dock_shortcut_alone() {
     assert!(
-        CATALOG.iter().all(|entry| entry.default != "cmd-alt-d"),
+        CATALOG
+            .iter()
+            .all(|entry| entry.default != Some("cmd-alt-d")),
         "macOS consumes cmd-alt-d to toggle the Dock before the viewer receives it"
     );
 }
 
 #[test]
 fn sidebar_shortcuts_have_configurable_application_defaults() {
-    for (id, key) in [("app.inspector", "cmd-r"), ("app.sidebar", "cmd-b")] {
+    for (id, key) in [
+        ("app.inspector", "cmd-r"),
+        ("app.sidebar", "cmd-b"),
+        ("app.explorer", "cmd-e"),
+    ] {
         let entry = CATALOG.iter().find(|entry| entry.id == id).unwrap();
         assert!(!entry.composer, "{id} must work outside the composer");
         assert_eq!(model::effective(entry, &Overrides::new()), Some(key));
@@ -1046,4 +1052,10 @@ fn platform_key(key: &str) -> String {
     } else {
         key.replace("cmd-", "super-")
     }
+}
+
+#[test]
+fn feed_search_key_cannot_be_shadowed_by_an_app_override() {
+    let values = Overrides::from([("app.settings".to_string(), Some("cmd-f".to_string()))]);
+    assert!(model::validate(&values).is_err());
 }

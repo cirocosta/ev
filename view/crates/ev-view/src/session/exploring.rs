@@ -610,6 +610,26 @@ impl SessionView {
         cx.notify();
     }
 
+    pub(crate) fn toggle_explorer(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.feed_search.is_some()
+            && !self.files.visible
+            && !self.changing.open
+            && self.draft.is_none()
+        {
+            self.leave_feed_search(cx);
+            self.focus_box(window, cx);
+            return;
+        }
+        if crate::layout::Panes::of(cx).inspector_open && self.exploring.files {
+            crate::layout::Panes::toggle(cx);
+            self.focus_box(window, cx);
+        } else {
+            self.show_files_tab(cx);
+            self.exploring.focus.focus(window);
+        }
+        crate::layout::Panes::save(cx);
+    }
+
     /// Shows the inspector's Files tab at the workspace root, as /files does.
     pub(crate) fn show_files_tab(&mut self, cx: &mut Context<Self>) {
         if !crate::layout::Panes::of(cx).inspector_open {
@@ -951,6 +971,44 @@ mod tests {
                 cx,
             )
         })
+    }
+
+    #[gpui::test]
+    fn cmd_e_toggles_files_from_the_composer(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        cx.update(|window, cx| {
+            crate::shortcuts::init(cx);
+            view.update(cx, |v, cx| {
+                v.exploring.files = false;
+                crate::layout::Panes::toggle(cx);
+                window.focus(&gpui::Focusable::focus_handle(&v.editor, cx));
+            });
+        });
+        for open in [true, false, true] {
+            cx.simulate_keystrokes("cmd-e");
+            cx.update(|window, cx| {
+                let v = view.read(cx);
+                assert_eq!(crate::layout::Panes::of(cx).inspector_open, open);
+                assert!(v.exploring.files);
+                if open {
+                    assert!(v.exploring.focus.is_focused(window));
+                } else {
+                    assert!(gpui::Focusable::focus_handle(&v.editor, cx).is_focused(window));
+                }
+            });
+        }
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.exploring.files = false;
+                v.focus_box(window, cx);
+                cx.notify();
+            });
+        });
+        cx.simulate_keystrokes("cmd-e");
+        view.read_with(cx, |v, cx| {
+            assert!(crate::layout::Panes::of(cx).inspector_open);
+            assert!(v.exploring.files);
+        });
     }
 
     #[gpui::test]

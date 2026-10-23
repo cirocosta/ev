@@ -119,8 +119,8 @@ fn transfers_nested_tables_and_safe_links_without_execution() {
 fn ready(source: &str, cx: &mut Context<FilePreview>) -> FilePreview {
     let mut preview = FilePreview::new(String::new(), cx);
     preview.parsing = None;
-    let prepared = prepare(source).unwrap();
-    for block in &prepared {
+    let mut prepared = prepare(source).unwrap();
+    for block in &mut prepared {
         block.highlights(Rc::make_mut(&mut preview.highlights));
     }
     preview.blocks = prepared
@@ -221,7 +221,7 @@ fn prepared_fences_reuse_editor_syntax_and_aliases() {
             "bash" | "sh" => "# comment\necho hello",
             _ => "const x = 42;",
         };
-        let blocks = prepare(&format!("```{language}\n{source}\n```")).unwrap();
+        let mut blocks = prepare(&format!("```{language}\n{source}\n```")).unwrap();
         let mut highlights = std::collections::HashMap::new();
         blocks[0].highlights(&mut highlights);
         assert!(
@@ -301,10 +301,10 @@ fn image_count_limit_and_drop_cancellation_are_preview_owned(cx: &mut TestAppCon
 
 #[test]
 fn identical_fence_text_keeps_language_specific_highlights() {
-    let blocks =
+    let mut blocks =
         prepare("```javascript\nconst x = 42;\n```\n```unknown\nconst x = 42;\n```").unwrap();
     let mut highlights = std::collections::HashMap::new();
-    for block in &blocks {
+    for block in &mut blocks {
         block.highlights(&mut highlights);
     }
     assert_eq!(highlights.len(), 2);
@@ -388,7 +388,7 @@ const METADATA: &str = "---\nname: agi-technical-writing\ndescription: >-\n  Wri
 #[test]
 fn frontmatter_transport_and_highlights_preserve_the_document() {
     assert_eq!(blocks(METADATA), markdown::parse_document(METADATA));
-    let prepared = prepare(METADATA).unwrap();
+    let mut prepared = prepare(METADATA).unwrap();
     let mut highlights = std::collections::HashMap::new();
     prepared[0].highlights(&mut highlights);
     let Block::Frontmatter(metadata) = &blocks(METADATA)[0] else {
@@ -548,4 +548,29 @@ fn assert_metadata_copy(cx: &mut TestAppContext, source: &str, expected: &str) {
         Some(expected)
     );
     assert_eq!(cx.opened_url(), None);
+}
+
+#[test]
+fn highlight_handoff_preserves_nested_blocks_and_spans() {
+    let source = "---\nkey: value\n---\n\n> ```rust\n> let answer = 42;\n> ```\n\n- ```json\n  {\"x\":42}\n  ```\n";
+    let mut prepared = prepare(source).unwrap();
+    let mut highlights = std::collections::HashMap::new();
+    for block in &mut prepared {
+        block.highlights(&mut highlights);
+    }
+    let restored: Vec<_> = prepared
+        .into_iter()
+        .map(prepared::Prepared::restore)
+        .collect();
+    assert_eq!(restored, markdown::parse_document(source));
+    assert_eq!(highlights.len(), 3);
+    for (language, text) in [("rust", "let answer = 42;"), ("json", "{\"x\":42}")] {
+        let spans = &highlights[&markdown::code_hash(Some(language), text)];
+        assert!(!spans.is_empty(), "{language}");
+        assert!(
+            spans
+                .iter()
+                .all(|span| text.get(span.range.clone()).is_some())
+        );
+    }
 }

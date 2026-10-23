@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 
 use crate::event::{
@@ -257,8 +257,8 @@ impl State {
         let mut label = observation.label.clone();
         label.timeline = self
             .label
-            .as_ref()
-            .map(|l| l.timeline.clone())
+            .as_mut()
+            .map(|l| std::mem::take(&mut l.timeline))
             .unwrap_or_default();
         for milestone in &observation.milestones {
             if let Some(old) = label.timeline.iter_mut().find(|old| old.id == milestone.id) {
@@ -292,10 +292,12 @@ impl State {
         if observation.milestones.len() > 8 {
             return Err("too many milestone operations".into());
         }
-        let mut seen = HashSet::new();
-        for milestone in &observation.milestones {
+        for (index, milestone) in observation.milestones.iter().enumerate() {
             self.check_milestone(observation, milestone)?;
-            if !seen.insert(&milestone.id) {
+            if observation.milestones[..index]
+                .iter()
+                .any(|seen| seen.id == milestone.id)
+            {
                 return Err("duplicate milestone identity".into());
             }
         }
@@ -324,8 +326,17 @@ impl State {
             .label
             .as_ref()
             .is_some_and(|label| label.timeline.iter().any(|old| old.id == milestone.id));
-        let assigned = (0..observation.milestones.len())
-            .any(|i| milestone.id == format!("{}:{i}", observation.exchange));
+        // publications hold at most eight operations, so assigned indices are one digit.
+        let assigned = milestone
+            .id
+            .strip_prefix(observation.exchange.as_str())
+            .and_then(|suffix| suffix.strip_prefix(':'))
+            .is_some_and(|suffix| {
+                let [digit] = suffix.as_bytes() else {
+                    return false;
+                };
+                digit.is_ascii_digit() && usize::from(*digit - b'0') < observation.milestones.len()
+            });
         if !existing && !assigned {
             return Err("new milestone identity must be host assigned".into());
         }

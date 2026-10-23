@@ -31,7 +31,10 @@ pub fn actions(cx: &App) -> Vec<(&'static str, String, Box<dyn gpui::Action>)> {
             let key = hints::key(entry.id, cx)
                 .map(std::borrow::Cow::into_owned)
                 .unwrap_or_default();
-            let action = (entry.binding)(entry.default).action().boxed_clone();
+            // only the action is used here, including for unbound entries.
+            let action = (entry.binding)(entry.default.unwrap_or("cmd-e"))
+                .action()
+                .boxed_clone();
             (entry.name, key, action)
         })
         .collect()

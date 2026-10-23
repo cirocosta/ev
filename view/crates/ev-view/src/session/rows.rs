@@ -114,7 +114,7 @@ pub(crate) struct Folds {
     /// Prompts and open calls that show all of their text, not only its
     /// start.
     pub(super) full: HashSet<Key>,
-    /// Machine results shown as raw output, independently of the text cap.
+    /// Structured results shown as raw output, independently of the text cap.
     pub(super) raw: HashSet<Key>,
     /// Plans the reader opened or folded, by their first call: a plan is
     /// open while its turn runs, and folds once the turn ends.
@@ -273,9 +273,18 @@ pub(super) struct ToolCache {
     /// Whether each call's diff is within the session directory, worked
     /// out once: every layout of open turns asks again.
     diff_inside: RefCell<FxHashMap<(Key, bool), bool>>,
+    raw_focus: RefCell<FxHashMap<Key, gpui::FocusHandle>>,
 }
 
 impl ToolCache {
+    pub(super) fn raw_focus(&self, key: Key, cx: &mut gpui::App) -> gpui::FocusHandle {
+        self.raw_focus
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
     /// Completed calls never change; pending calls must not hide a later failure.
     pub(super) fn failed(&self, key: Key, tool: &ev_protocol::ToolCallItem) -> bool {
         if tool.result.is_none() {
@@ -292,6 +301,7 @@ impl ToolCache {
     /// Keeps only the entries of calls `keep` accepts.
     pub(super) fn retain(&self, mut keep: impl FnMut(&Key) -> bool) {
         self.failures.borrow_mut().retain(|key, _| keep(key));
+        self.raw_focus.borrow_mut().retain(|key, _| keep(key));
         self.views.borrow_mut().retain(|(key, _, _), _| keep(key));
         self.diff_lens.borrow_mut().retain(|(key, _), _| keep(key));
         self.diff_inside
@@ -301,6 +311,7 @@ impl ToolCache {
 
     pub(super) fn clear(&self) {
         self.failures.borrow_mut().clear();
+        self.raw_focus.borrow_mut().clear();
         self.views.borrow_mut().clear();
         self.diff_lens.borrow_mut().clear();
         self.diff_inside.borrow_mut().clear();
@@ -313,6 +324,7 @@ pub(super) struct ToolView {
     pub(super) body: tools::Body,
     pub(super) tests: Option<tools::Tests>,
     pub machines: Option<Vec<tools::Machine>>,
+    pub browser: Option<tools::BrowserSnapshot>,
     /// What a presenter read from an MCP call's result.
     pub(super) outcome: Option<tools::present::Outcome>,
 }
@@ -439,8 +451,10 @@ fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool, scratch: &mut 
     steps.clear();
     let plan = first_plan(turn).filter(|_| turn.plan().is_some());
     let mut item = 0;
+    let mut run = 0;
     while item < turn.items.len() {
-        if let Some(&(start, end)) = runs.iter().find(|r| r.0 == item) {
+        if let Some(&(start, end)) = runs.get(run).filter(|r| r.0 == item) {
+            run += 1;
             steps.push(Step::Run(entry, start));
             if open(start) {
                 let calls = (start..end).filter(|i| !is_plan(&turn.items[*i]));
@@ -510,6 +524,7 @@ pub(super) fn tool_view_with(
                 },
                 tests: tools::tests(&tool.call, result),
                 machines: tools::machines(&tool.call, result),
+                browser: tools::browser_snapshot(&tool.call, result),
                 outcome: tools::present::outcome(tool),
             })
         })
@@ -853,9 +868,10 @@ pub(super) fn stream_rows(
                 .fold(0, |shape, hash| shape ^ hash)
         })
     };
-    let mut rows: Vec<(Row, u64)> = (0..kept.len())
-        .map(|part| (Row::Stream(entry, part), sources(&kept[part..=part])))
-        .collect();
+    let mut rows = Vec::with_capacity(kept.len() + 1);
+    rows.extend(
+        (0..kept.len()).map(|part| (Row::Stream(entry, part), sources(&kept[part..=part]))),
+    );
     if !tail.is_empty() || rows.is_empty() {
         let shape = streamed.text.len() as u64 ^ sources(tail);
         rows.push((Row::Stream(entry, kept.len()), shape));
@@ -2094,5 +2110,140 @@ mod setup_tests {
         view.update(visual, |v, _| assert!(v.folds.setup.contains(&0)));
         visual.simulate_keystrokes("space");
         view.update(visual, |v, _| assert!(!v.folds.setup.contains(&0)));
+    }
+}
+
+#[cfg(all(test, feature = "perf"))]
+mod workload_perf {
+    use super::*;
+    use crate::bench::{Timer, headless};
+    use std::hint::black_box;
+
+    #[test]
+    #[ignore = "manual headless performance comparison"]
+    fn bench_workload_run_rows() {
+        for count in [4, 100, 1000] {
+            for opened in [false, true] {
+                let mut transcript =
+                    Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+                let Entry::Turn(turn) = transcript
+                    .entries
+                    .iter_mut()
+                    .find(|e| matches!(e, Entry::Turn(_)))
+                    .unwrap()
+                else {
+                    panic!("turn")
+                };
+                let mut tool = turn
+                    .items
+                    .iter()
+                    .find(|item| matches!(item, Item::Tool(_)))
+                    .unwrap()
+                    .clone();
+                if let Item::Tool(call) = &mut tool {
+                    call.result = None;
+                }
+                turn.items = (0..count)
+                    .flat_map(|_| {
+                        [
+                            tool.clone(),
+                            tool.clone(),
+                            Item::Assistant {
+                                seq: 0,
+                                time: turn.start,
+                                text: "next group".into(),
+                                interrupted: false,
+                                marks: Vec::new(),
+                            },
+                        ]
+                    })
+                    .collect();
+                let mut folds = Folds::default();
+                for (entry, e) in transcript.entries.iter().enumerate() {
+                    if let Entry::Turn(turn) = e {
+                        folds.open.insert(entry);
+                        if opened {
+                            for (start, _) in runs(turn) {
+                                folds.runs.insert(Key::top(entry, start));
+                            }
+                        }
+                    }
+                }
+                let children = HashMap::new();
+                let views = ToolCache::default();
+                headless::measure(
+                    &format!("viewer.run_rows.{count}.open{opened}"),
+                    count,
+                    || {
+                        let timer = Timer::start();
+                        black_box(rows_with(
+                            black_box(&transcript),
+                            &folds,
+                            &children,
+                            &views,
+                            0,
+                        ));
+                        (timer.stop(), 1)
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn run_steps_keep_item_order_when_boundaries_advance() {
+        for count in [0, 1, 2, 1000] {
+            let mut transcript =
+                Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+            let Entry::Turn(turn) = transcript
+                .entries
+                .iter_mut()
+                .find(|e| matches!(e, Entry::Turn(_)))
+                .unwrap()
+            else {
+                panic!("turn")
+            };
+            let mut tool = turn
+                .items
+                .iter()
+                .find(|item| matches!(item, Item::Tool(_)))
+                .unwrap()
+                .clone();
+            if let Item::Tool(call) = &mut tool {
+                call.result = None;
+            }
+            turn.items = (0..count)
+                .flat_map(|_| {
+                    [
+                        tool.clone(),
+                        tool.clone(),
+                        Item::Assistant {
+                            seq: 0,
+                            time: turn.start,
+                            text: "next group".into(),
+                            interrupted: false,
+                            marks: Vec::new(),
+                        },
+                    ]
+                })
+                .collect();
+            let mut scratch = Scratch::default();
+            steps(turn, 0, |start| start % 2 == 0, &mut scratch);
+            let mut expected = Vec::new();
+            for group in 0..count {
+                let start = group * 3;
+                expected.push(Step::Run(0, start));
+                if start % 2 == 0 {
+                    expected.extend([Step::Nested(0, start), Step::Nested(0, start + 1)]);
+                }
+                expected.push(Step::Item(0, start + 2));
+            }
+            assert_eq!(scratch.steps, expected);
+        }
     }
 }

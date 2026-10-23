@@ -120,6 +120,7 @@ impl SessionView {
     pub(super) fn box_events(editor: &Entity<Editor>, cx: &mut Context<Self>) -> [Subscription; 2] {
         [
             cx.subscribe(editor, |view, _, e: &EditorEvent, cx| match e {
+                _ if view.feed_search.is_some() => {}
                 EditorEvent::Interrupt if view.dictation.is_some() => view.cancel_dictation(cx),
                 _ if view.dictation.is_some() => {}
                 EditorEvent::EditDraft => view.edit_draft(cx),
@@ -778,7 +779,7 @@ impl SessionView {
     }
 
     /// The model and effort the next message runs with.
-    fn picked(&self) -> (String, String) {
+    pub(super) fn picked(&self) -> (String, String) {
         let settings = &self.transcript.state.session.settings;
         let pick = |pick: &String, now: &String| {
             if pick.is_empty() {
@@ -870,6 +871,9 @@ impl SessionView {
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(search) = self.search_composer(view, cx) {
+            return search;
+        }
         let (model, effort) = self.picked();
         let empty = self.editor.read(cx).text().trim().is_empty()
             && self.draft_count() == 0

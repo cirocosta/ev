@@ -1,6 +1,6 @@
 //! Focused, read-only selection within one answer or output panel.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -10,6 +10,8 @@ use gpui::{
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     SharedString, StyledText, TextAlign, TextLayout, Window, fill, point, px, size,
 };
+use unicode_segmentation::GraphemeCursor;
+#[cfg(test)]
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme;
@@ -172,6 +174,51 @@ impl LeafLayout {
         self.row_offsets[row.min(self.row_offsets.len() - 1)]
     }
 
+    fn visible_bytes(&self, mask: Bounds<Pixels>) -> Range<usize> {
+        let bounds = self.layout.bounds();
+        if !bounds.intersects(&mask) {
+            return 0..0;
+        }
+        // include complete edge rows, including aligned and partially clipped glyphs.
+        let start = self
+            .layout
+            .index_for_position(point(bounds.left(), mask.top().max(bounds.top())))
+            .unwrap_or_else(|index| index);
+        let end = self
+            .layout
+            .index_for_position(point(bounds.right(), mask.bottom().min(bounds.bottom())))
+            .unwrap_or_else(|index| index);
+        start..end.saturating_add(1).min(self.text.len())
+    }
+
+    fn search_rectangles(&mut self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        self.align();
+        let mut rects = Vec::new();
+        let Some(content) = self.text.get(range.clone()) else {
+            return rects;
+        };
+        // unlike copy selection, a search hit is bounded to 4 KiB. Start at the
+        // hit rather than walking an arbitrarily large paragraph's prefix.
+        for (offset, ch) in content.char_indices() {
+            let byte = range.start + offset;
+            let Some(from) = self.layout.position_for_index(byte) else {
+                continue;
+            };
+            let Some(to) = self.layout.position_for_index(byte + ch.len_utf8()) else {
+                continue;
+            };
+            append_rectangle(&mut rects, &self.layout, from, to, ch == '\n');
+        }
+        for rect in &mut rects {
+            rect.origin.x += self.row_offset(rect.top());
+            rect.size.width = rect
+                .size
+                .width
+                .min((self.layout.bounds().right() - rect.left()).max(px(0.)));
+        }
+        rects
+    }
+
     fn rectangles(&mut self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
         self.align();
         let mut rects = rectangles(&self.layout, &self.text, range);
@@ -186,6 +233,34 @@ impl LeafLayout {
             }
         }
         rects
+    }
+}
+
+/// Explicit decoration for one document, sorted by logical leaf then byte.
+#[derive(Clone)]
+pub struct Search {
+    pub ranges: Rc<[(usize, Range<usize>)]>,
+    pub active: Option<(usize, Range<usize>)>,
+    pub reveal: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
+}
+
+impl Search {
+    fn leaf(&self, index: usize) -> &[(usize, Range<usize>)] {
+        let from = self.ranges.partition_point(|(leaf, _)| *leaf < index);
+        let to = self.ranges.partition_point(|(leaf, _)| *leaf <= index);
+        &self.ranges[from..to]
+    }
+
+    fn visible(&self, index: usize, bytes: Range<usize>) -> &[(usize, Range<usize>)] {
+        let ranges = self.leaf(index);
+        // literal search hits are sorted and non-overlapping within a leaf.
+        let from = ranges.partition_point(|(_, range)| range.end <= bytes.start);
+        let to = ranges.partition_point(|(_, range)| range.start < bytes.end);
+        &ranges[from..to.max(from)]
+    }
+
+    fn contains(&self, index: usize) -> bool {
+        !self.leaf(index).is_empty() || self.active.as_ref().is_some_and(|(leaf, _)| *leaf == index)
     }
 }
 
@@ -260,9 +335,13 @@ pub struct Slot(usize);
 
 /// The ordered text layouts belonging to a single selection boundary.
 #[derive(Clone)]
-pub struct Selection(Rc<RefCell<Frame>>);
+pub struct Selection(Rc<RefCell<Frame>>, Option<Rc<Search>>);
 
 impl Selection {
+    pub(crate) fn searching(&self) -> bool {
+        self.1.is_some()
+    }
+
     pub fn text(
         &self,
         text: StyledText,
@@ -358,7 +437,7 @@ impl Selection {
         let text = &mut frame.texts[index];
         text.layout = layout;
         text.placed = true;
-        if !frame.lit {
+        if !frame.lit && !self.1.as_ref().is_some_and(|search| search.contains(index)) {
             return child;
         }
         drop(frame);
@@ -480,11 +559,16 @@ fn boundary(text: &str, byte: usize) -> usize {
     if byte >= text.len() {
         return text.len();
     }
-    text.grapheme_indices(true)
-        .map(|(at, _)| at)
-        .take_while(|&at| at <= byte)
-        .last()
-        .unwrap_or(0)
+    let mut at = byte;
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let mut cursor = GraphemeCursor::new(at, text.len(), true);
+    if cursor.is_boundary(text, 0).unwrap_or(false) {
+        at
+    } else {
+        cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0)
+    }
 }
 
 fn distance(bounds: Bounds<Pixels>, at: Point<Pixels>) -> f32 {
@@ -655,18 +739,14 @@ fn rectangles(layout: &TextLayout, text: &str, range: Range<usize>) -> Vec<Bound
             break;
         };
         if offset + logical.len() > range.start {
-            let content = logical.strip_suffix('\n').unwrap_or(logical);
-            let positions = line_positions(&line, content, origin, layout.line_height());
-            for pair in positions.windows(2) {
-                if offset + pair[0].0 >= range.start && offset + pair[0].0 < range.end {
-                    append_rectangle(&mut rectangles, layout, pair[0].1, pair[1].1, false);
-                }
-            }
-            let newline = offset + content.len();
-            if logical.ends_with('\n') && range.contains(&newline) {
-                let from = positions.last().unwrap().1;
-                append_rectangle(&mut rectangles, layout, from, from, true);
-            }
+            append_line_rectangles(
+                &mut rectangles,
+                layout,
+                &line,
+                logical,
+                origin,
+                range.start.saturating_sub(offset)..range.end - offset,
+            );
         }
         offset += logical.len();
         origin.y += line.size(layout.line_height()).height;
@@ -674,24 +754,49 @@ fn rectangles(layout: &TextLayout, text: &str, range: Range<usize>) -> Vec<Bound
     rectangles
 }
 
-fn line_positions(
+fn append_line_rectangles(
+    rectangles: &mut Vec<Bounds<Pixels>>,
+    layout: &TextLayout,
     line: &gpui::WrappedLineLayout,
-    text: &str,
+    logical: &str,
+    origin: Point<Pixels>,
+    range: Range<usize>,
+) {
+    let content = logical.strip_suffix('\n').unwrap_or(logical);
+    let mut positions = line_positions(line, content, origin, layout.line_height());
+    let mut from = positions.next().unwrap();
+    for to in positions {
+        if from.0 >= range.end {
+            break;
+        }
+        if from.0 >= range.start {
+            append_rectangle(rectangles, layout, from.1, to.1, false);
+        }
+        from = to;
+    }
+    if logical.ends_with('\n') && range.contains(&content.len()) {
+        append_rectangle(rectangles, layout, from.1, from.1, true);
+    }
+}
+
+fn line_positions<'a>(
+    line: &'a gpui::WrappedLineLayout,
+    text: &'a str,
     origin: Point<Pixels>,
     height: Pixels,
-) -> Vec<(usize, Point<Pixels>)> {
+) -> impl Iterator<Item = (usize, Point<Pixels>)> + 'a {
     let mut glyphs = line.runs().iter().flat_map(|run| &run.glyphs).peekable();
     let mut wraps = line
         .wrap_boundaries
         .iter()
-        .map(|boundary| &line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix])
+        .map(move |boundary| &line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix])
         .peekable();
     let mut row = origin;
     let mut left = px(0.);
     text.char_indices()
         .map(|(byte, _)| byte)
         .chain([text.len()])
-        .map(|byte| {
+        .map(move |byte| {
             while wraps.peek().is_some_and(|glyph| glyph.index < byte) {
                 left = wraps.next().unwrap().position.x;
                 row.y += height;
@@ -704,7 +809,6 @@ fn line_positions(
                 .map_or(line.unwrapped_layout.width, |glyph| glyph.position.x);
             (byte, point(row.x + x - left, row.y))
         })
-        .collect()
 }
 
 fn append_rectangle(
@@ -741,14 +845,26 @@ pub struct Scope {
 /// an id unique among the scope's siblings, such as an item's key,
 /// keeps the state of rows in a list apart without a wrapping element.
 pub fn scope_as(id: ElementId, build: impl FnOnce(Selection) -> AnyElement) -> Scope {
-    let selection = Selection(Rc::new(RefCell::new(Frame {
-        lit: lit(&id),
-        id: id.clone(),
-        state: None,
-        texts: Vec::new(),
-        next: None,
-        refill: None,
-    })));
+    scope_as_search(id, None, build)
+}
+
+/// Builds a selection with document-local search decoration. No query is global.
+pub fn scope_as_search(
+    id: ElementId,
+    search: Option<Search>,
+    build: impl FnOnce(Selection) -> AnyElement,
+) -> Scope {
+    let selection = Selection(
+        Rc::new(RefCell::new(Frame {
+            lit: lit(&id),
+            id: id.clone(),
+            state: None,
+            texts: Vec::new(),
+            next: None,
+            refill: None,
+        })),
+        search.map(Rc::new),
+    );
     let child = build(selection.clone());
     Scope {
         id,
@@ -864,6 +980,83 @@ struct Leaf {
     index: usize,
 }
 
+// matches may begin inside a combining sequence, but paint whole graphemes.
+fn display_range(text: &str, range: Range<usize>) -> Range<usize> {
+    if range.is_empty() || range.start >= text.len() {
+        return 0..0;
+    }
+    let mut start_byte = range.start;
+    while !text.is_char_boundary(start_byte) {
+        start_byte -= 1;
+    }
+    let mut start = unicode_segmentation::GraphemeCursor::new(start_byte, text.len(), true);
+    let from = if start.is_boundary(text, 0).unwrap_or(false) {
+        start_byte
+    } else {
+        start.prev_boundary(text, 0).ok().flatten().unwrap_or(0)
+    };
+    let mut end = range.end.min(text.len());
+    while !text.is_char_boundary(end) {
+        end += 1;
+    }
+    let mut finish = unicode_segmentation::GraphemeCursor::new(end, text.len(), true);
+    let to = if finish.is_boundary(text, 0).unwrap_or(false) {
+        end
+    } else {
+        finish
+            .next_boundary(text, 0)
+            .ok()
+            .flatten()
+            .unwrap_or(text.len())
+    };
+    from..to
+}
+
+impl Leaf {
+    fn paint_search(&self, window: &mut Window) {
+        let mut frame = self.selection.0.borrow_mut();
+        let Some(search) = &self.selection.1 else {
+            return;
+        };
+        let text = &mut frame.texts[self.index];
+        let mask = window.content_mask().bounds;
+        let visible = text.visible_bytes(mask);
+        for (_, range) in search.visible(self.index, visible) {
+            let range = display_range(&text.text, range.clone());
+            for bounds in text.search_rectangles(range) {
+                if !bounds.intersects(&mask) {
+                    continue;
+                }
+                window.paint_quad(fill(
+                    bounds,
+                    gpui::Hsla::from(theme::accent()).opacity(0.18),
+                ));
+            }
+        }
+        let Some((leaf, range)) = &search.active else {
+            return;
+        };
+        if *leaf != self.index {
+            return;
+        }
+        let range = display_range(&text.text, range.clone());
+        let rects = text.search_rectangles(range);
+        if let Some(reveal) = &search.reveal {
+            // the first wrapped row is the reading target, not the enclosing paragraph.
+            reveal.set(rects.first().copied());
+        }
+        for bounds in rects {
+            if !bounds.intersects(&mask) {
+                continue;
+            }
+            let mut quad = fill(bounds, gpui::Hsla::from(theme::accent()).opacity(0.34));
+            quad.border_widths = px(1.).into();
+            quad.border_color = gpui::Hsla::from(theme::accent()).opacity(0.85);
+            window.paint_quad(quad);
+        }
+    }
+}
+
 impl IntoElement for Leaf {
     type Element = Self;
     fn into_element(self) -> Self {
@@ -917,6 +1110,7 @@ impl Element for Leaf {
             .state
             .as_ref()
             .is_some_and(|state| state.borrow().focus.is_focused(window));
+        self.paint_search(window);
         if focused {
             let range = self.selection.range(self.index);
             let rects = self.selection.0.borrow_mut().texts[self.index].rectangles(range);
@@ -941,6 +1135,7 @@ mod tests {
         align: gpui::TextAlign,
         selection: Option<Selection>,
         focus: FocusHandle,
+        search: Option<Search>,
     }
     impl Render for Output {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -949,25 +1144,29 @@ mod tests {
             div()
                 .size_full()
                 .track_focus(&self.focus)
-                .child(scope(|selection| {
-                    self.selection = Some(selection.clone());
-                    div()
-                        .flex()
-                        .flex_col()
-                        .w(px(100.))
-                        .text_align(self.align)
-                        .child(selection.text(
-                            StyledText::new(self.text.clone()),
-                            self.text.clone(),
-                            Join::BLOCK.aligned(self.align),
-                        ))
-                        .child(selection.text(
-                            StyledText::new("last paragraph"),
-                            "last paragraph",
-                            Join::BLOCK.aligned(self.align),
-                        ))
-                        .into_any_element()
-                }))
+                .child(scope_as_search(
+                    "text-selection".into(),
+                    self.search.clone(),
+                    |selection| {
+                        self.selection = Some(selection.clone());
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(px(100.))
+                            .text_align(self.align)
+                            .child(selection.text(
+                                StyledText::new(self.text.clone()),
+                                self.text.clone(),
+                                Join::BLOCK.aligned(self.align),
+                            ))
+                            .child(selection.text(
+                                StyledText::new("last paragraph"),
+                                "last paragraph",
+                                Join::BLOCK.aligned(self.align),
+                            ))
+                            .into_any_element()
+                    },
+                ))
         }
     }
 
@@ -976,6 +1175,7 @@ mod tests {
             text: "hello 世界\nsecond line".into(),
             align: gpui::TextAlign::Left,
             selection: None,
+            search: None,
             focus: cx.focus_handle(),
         });
         cx.update(|window, cx| window.draw(cx).clear());
@@ -1000,6 +1200,130 @@ mod tests {
 
     fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
         cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    #[cfg(feature = "perf")]
+    #[gpui::test]
+    #[ignore = "manual headless performance comparison"]
+    fn bench_workload_selection_rectangles(cx: &mut TestAppContext) {
+        use crate::bench::{Timer, headless};
+        use std::hint::black_box;
+        for (name, text) in [
+            ("small", "hello 世界".to_owned()),
+            ("wrapped", "hello 世界 😀 ".repeat(1024)),
+            ("lines", "hello 世界 😀\n".repeat(1024)),
+        ] {
+            let bytes = text.len();
+            let (view, cx) = cx.add_window_view(|_, cx| Output {
+                text,
+                align: gpui::TextAlign::Left,
+                selection: None,
+                search: None,
+                focus: cx.focus_handle(),
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            let selection = selection(&view, cx);
+            let mut frame = selection.0.borrow_mut();
+            let leaf = &mut frame.texts[0];
+            assert_eq!(leaf.text.len(), bytes);
+            headless::measure(&format!("selection.rectangles.{name}"), bytes, || {
+                let timer = Timer::start();
+                for _ in 0..4 {
+                    black_box(leaf.rectangles(black_box(0..bytes)));
+                }
+                (timer.stop(), 4)
+            });
+        }
+    }
+
+    #[test]
+    fn search_visible_ranges_exclude_offscreen_hits_and_keep_crossing_hits() {
+        let search = Search {
+            ranges: Rc::new([(0, 0..3), (0, 5..9), (0, 12..16), (1, 0..3)]),
+            active: Some((0, 0..3)),
+            reveal: None,
+        };
+        assert_eq!(search.visible(0, 7..12), &[(0, 5..9)]);
+        assert_eq!(search.visible(0, 3..5), &[]);
+        assert_eq!(search.visible(0, 0..0), &[]);
+        assert_eq!(search.active, Some((0, 0..3)));
+    }
+
+    #[test]
+    fn search_display_ranges_expand_partial_graphemes() {
+        assert_eq!(display_range("e\u{301}😀z", 1..3), 0..3);
+        assert_eq!(display_range("e\u{301}😀z", 4..5), 3..7);
+        assert_eq!(display_range("abc", 10..12), 0..0);
+        assert_eq!(display_range("abc", 1..1), 0..0);
+    }
+
+    #[gpui::test]
+    fn search_clips_large_leaf_but_reports_offscreen_active_geometry(cx: &mut TestAppContext) {
+        let (view, cx) = fixture(cx);
+        let reveal = Rc::new(Cell::new(None));
+        view.update(cx, |view, cx| {
+            view.text = "word ".repeat(2000);
+            view.search = Some(Search {
+                ranges: (0..2000).map(|at| (0, at * 5..at * 5 + 4)).collect(),
+                active: Some((0, 9995..9999)),
+                reveal: Some(reveal.clone()),
+            });
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let selected = selection(&view, cx);
+        let mask = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(40.)));
+        let mut frame = selected.0.borrow_mut();
+        let text = &mut frame.texts[0];
+        let visible = text.visible_bytes(mask);
+        let search = selected.1.as_ref().unwrap();
+        let hits = search.visible(0, visible);
+        assert_ne!(hits.len(), 0);
+        assert!(hits.len() < 20, "only visible rows select hits");
+        let expected = text.search_rectangles(9995..9999)[0];
+        assert_eq!(reveal.get(), Some(expected));
+        assert!(expected.top() > mask.bottom());
+        assert_eq!(
+            text.visible_bytes(Bounds::new(
+                point(px(0.), px(-100.)),
+                size(px(100.), px(10.)),
+            )),
+            0..0
+        );
+    }
+
+    #[gpui::test]
+    fn search_reveals_without_copy_focus_and_preserves_clipboard(cx: &mut TestAppContext) {
+        let (view, cx) = fixture(cx);
+        let reveal = Rc::new(Cell::new(None));
+        view.update(cx, |view, cx| {
+            view.text = "a long line that wraps twice e\u{301} 世界".into();
+            view.search = Some(Search {
+                ranges: Rc::new([(0, 0..30), (0, 31..33)]),
+                active: Some((0, 31..33)),
+                reveal: Some(reveal.clone()),
+            });
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(
+            reveal.get().is_some(),
+            "active geometry does not need copy focus"
+        );
+        let selected = selection(&view, cx);
+        let expected = {
+            let mut frame = selected.0.borrow_mut();
+            let text = &mut frame.texts[0];
+            let range = display_range(&text.text, 31..33);
+            text.rectangles(range)[0]
+        };
+        assert_eq!(reveal.get(), Some(expected));
+        cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into()));
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(clipboard(cx), Some("sentinel".into()));
+        drag(cx, at(&selected, 0, 0), at(&selected, 0, 1));
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(clipboard(cx), Some("a".into()));
     }
 
     #[gpui::test]
@@ -1349,5 +1673,63 @@ mod tests {
             2,
             "the first click on the other reference must open it"
         );
+    }
+}
+
+#[cfg(all(test, feature = "perf"))]
+mod workload_perf {
+    use super::*;
+    use crate::bench::{Timer, headless};
+    use std::hint::black_box;
+
+    #[test]
+    #[ignore = "manual headless performance comparison"]
+    fn bench_workload_selection_boundary() {
+        for (name, text) in [
+            ("small", "a😀e\u{301}".to_owned()),
+            (
+                "large",
+                "a😀e\u{301}👩\u{200d}👩🇺🇸\u{600}a\r\n".repeat(8192),
+            ),
+        ] {
+            headless::measure(&format!("selection.boundary.{name}"), text.len(), || {
+                let timer = Timer::start();
+                for _ in 0..32 {
+                    black_box(boundary(black_box(&text), black_box(text.len() * 3 / 4)));
+                }
+                (timer.stop(), 32)
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn snapping_matches_complete_grapheme_boundaries() {
+        for text in [
+            "",
+            "a😀e\u{301}",
+            "🇺🇸🇫🇷🇩",
+            "👩\u{200d}👩\u{200d}👧",
+            "\u{600}a\u{301}b",
+            "क्षि",
+            "\r\n\r\r\n",
+        ] {
+            for byte in 0..=text.len() + 1 {
+                let expected = if byte >= text.len() {
+                    text.len()
+                } else {
+                    text.grapheme_indices(true)
+                        .map(|(i, _)| i)
+                        .take_while(|&i| i <= byte)
+                        .last()
+                        .unwrap_or(0)
+                };
+                assert_eq!(boundary(text, byte), expected, "{text:?}/{byte}");
+            }
+        }
     }
 }

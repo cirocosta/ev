@@ -25,6 +25,7 @@ import (
 
 // Deps are what sessions need from their server.
 type Deps struct {
+	Build string
 	// Projects owns managed Git resources; nil disables project creation.
 	Projects *project.Provisioner
 	// ProjectSettings is read once for each new managed creation.
@@ -57,6 +58,10 @@ type Deps struct {
 	// Memory keeps the machine and project facts; nil turns memory off,
 	// so that sessions offer no memory tool and see no facts.
 	Memory *memory.Store
+	// BugReportWake schedules committed reports; nil omits the tool.
+	BugReportWake func(string)
+	// Decide evaluates explicit model questions; nil omits the tool.
+	Decide tool.Decider
 	// AuditGoal judges each chunk of a goal's work; nil refuses goals.
 	AuditGoal GoalAuditor
 	// AuditAvailable checks dynamic decisions availability before taking the session lock.
@@ -71,6 +76,9 @@ type Deps struct {
 // Manager owns the sessions of a server. Sessions load from disk on first
 // use and stay loaded until shutdown.
 type Manager struct {
+	bugSources     sync.Map
+	bugIndexMu     sync.Mutex
+	bugIndexed     bool
 	companionLocks sync.Map
 	companions     sync.Map
 	deps           *Deps

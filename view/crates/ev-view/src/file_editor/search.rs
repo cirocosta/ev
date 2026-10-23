@@ -88,25 +88,28 @@ fn scan(source: &str, query: &str, cancelled: impl Fn() -> bool) -> Vec<Range<us
         if cancelled() {
             return Vec::new();
         }
-        let mut end = (at + 65536).min(source.len());
-        while !source.is_char_boundary(end) {
-            end += 1;
-        }
-        let mut lookahead = end.saturating_add(query.len()).min(source.len());
-        while !source.is_char_boundary(lookahead) {
-            lookahead += 1;
-        }
-        if let Some(found) = source[at..lookahead].find(query) {
+        let end = ceil_char_boundary(source, (at + 65536).min(source.len()));
+        let lookahead =
+            ceil_char_boundary(source, end.saturating_add(query.len()).min(source.len()));
+        let mut next = end;
+        for (found, _) in source[at..lookahead].match_indices(query) {
             let found = at + found;
-            if found < end {
-                ranges.push(found..found + query.len());
-                at = found + query.len();
-                continue;
+            if found >= end {
+                break;
             }
+            ranges.push(found..found + query.len());
+            next = next.max(found + query.len());
         }
-        at = end;
+        at = next;
     }
     ranges
+}
+
+fn ceil_char_boundary(source: &str, mut end: usize) -> usize {
+    while !source.is_char_boundary(end) {
+        end += 1;
+    }
+    end
 }
 
 pub(super) enum Focus {
@@ -205,6 +208,10 @@ impl FileEditor {
                     self.search.jump = Some((self.cursor(), key == "N"));
                     self.request_search(cx);
                 }
+            }
+            " " if self.buffer.visual_mode().is_none() => {
+                self.search.visible = false;
+                cx.notify();
             }
             "escape" if self.search.visible => {
                 self.search.visible = false;
@@ -630,5 +637,29 @@ mod tests {
         });
         assert_eq!(result, Vec::<Range<usize>>::new());
         assert_eq!(calls.get(), 2);
+    }
+}
+
+#[cfg(all(test, feature = "perf"))]
+mod workload_perf {
+    use super::*;
+    use crate::bench::{Timer, headless};
+    use std::hint::black_box;
+
+    #[test]
+    #[ignore = "manual headless performance comparison"]
+    fn bench_workload_editor_search() {
+        for (name, source, query) in [
+            ("small", "hello needle end".to_owned(), "needle"),
+            ("dense", "x needle ".repeat(1 << 16), "needle"),
+            ("absent", "x needle ".repeat(1 << 16), "absent"),
+            ("unicode", "é😀needle🇺🇸 ".repeat(1 << 14), "😀needle"),
+        ] {
+            headless::measure(&format!("editor.search.{name}"), source.len(), || {
+                let timer = Timer::start();
+                black_box(scan(black_box(&source), black_box(query), || false));
+                (timer.stop(), 1)
+            });
+        }
     }
 }

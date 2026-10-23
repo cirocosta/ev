@@ -248,6 +248,7 @@ fn menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("Toggle Sidebar", layout::ToggleSidebar),
                 MenuItem::action("Toggle Inspector", layout::ToggleInspector),
+                MenuItem::action("Toggle Files", session::OpenExplorer),
                 MenuItem::action("Start or End Voice", voice::ToggleVoice),
             ],
         },

@@ -12,7 +12,7 @@ use gpui::{
     UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px,
     relative, size,
 };
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 use crate::theme;
 
@@ -359,17 +359,25 @@ impl Editor {
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
-        self.text
-            .grapheme_indices(true)
-            .rev()
-            .find_map(|(i, _)| (i < offset).then_some(i))
+        let offset = offset.min(self.text.len());
+        let at = self.clamp(offset);
+        let mut cursor = GraphemeCursor::new(at, self.text.len(), true);
+        if at < offset && cursor.is_boundary(&self.text, 0).unwrap_or(false) {
+            return at;
+        }
+        cursor
+            .prev_boundary(&self.text, 0)
+            .ok()
+            .flatten()
             .unwrap_or(0)
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
-        self.text
-            .grapheme_indices(true)
-            .find_map(|(i, _)| (i > offset).then_some(i))
+        let at = self.clamp(offset);
+        GraphemeCursor::new(at, self.text.len(), true)
+            .next_boundary(&self.text, 0)
+            .ok()
+            .flatten()
             .unwrap_or(self.text.len())
     }
 
@@ -880,8 +888,12 @@ impl Shaped {
         };
         let local = (offset - start).min(line.len());
         let rows = row_starts(line);
-        let row = rows.iter().filter(|r| **r <= local).count();
-        let row_start = if row == 0 { 0 } else { rows[row - 1] };
+        let row = rows.clone().filter(|&start| start <= local).count();
+        let row_start = if row == 0 {
+            0
+        } else {
+            rows.clone().nth(row - 1).unwrap_or(0)
+        };
         let layout = &line.unwrapped_layout;
         let x = layout.x_for_index(local) - layout.x_for_index(row_start);
         #[allow(clippy::cast_precision_loss)] // a row count
@@ -901,17 +913,22 @@ impl Shaped {
             return 0;
         };
         let rows = row_starts(line);
+        let row_count = rows.clone().count();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a row count
-        let row = (((at.y - *top) / self.line_height).max(0.) as usize).min(rows.len());
-        let row_start = if row == 0 { 0 } else { rows[row - 1] };
-        let row_end = rows.get(row).copied().unwrap_or(line.len());
+        let row = (((at.y - *top) / self.line_height).max(0.) as usize).min(row_count);
+        let row_start = if row == 0 {
+            0
+        } else {
+            rows.clone().nth(row - 1).unwrap_or(0)
+        };
+        let row_end = rows.clone().nth(row).unwrap_or(line.len());
         let layout = &line.unwrapped_layout;
         let index = layout
             .closest_index_for_x(at.x + layout.x_for_index(row_start))
             .clamp(row_start, row_end);
         // the end of a wrapped row is the start of the next; stay on this
         // row, before its last character.
-        let index = if index == row_end && row < rows.len() {
+        let index = if index == row_end && row < row_count {
             line.text[..row_end]
                 .char_indices()
                 .next_back()
@@ -946,12 +963,11 @@ impl Shaped {
 }
 
 /// Where each wrapped row after the first starts, in bytes of the line.
-fn row_starts(line: &WrappedLine) -> Vec<usize> {
+fn row_starts(line: &WrappedLine) -> impl Iterator<Item = usize> + Clone + '_ {
     let runs = &line.unwrapped_layout.runs;
     line.wrap_boundaries()
         .iter()
-        .filter_map(|b| Some(runs.get(b.run_ix)?.glyphs.get(b.glyph_ix)?.index))
-        .collect()
+        .filter_map(move |b| Some(runs.get(b.run_ix)?.glyphs.get(b.glyph_ix)?.index))
 }
 
 fn shape(
@@ -1321,3 +1337,11 @@ mod tests {
 }
 
 mod dictating;
+
+#[cfg(all(test, feature = "perf"))]
+#[path = "editor/workload_perf.rs"]
+mod workload_perf;
+
+#[cfg(test)]
+#[path = "editor/regression_tests.rs"]
+mod regression_tests;

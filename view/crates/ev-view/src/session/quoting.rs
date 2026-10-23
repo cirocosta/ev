@@ -22,21 +22,37 @@ impl SessionView {
         arguments: bool,
         cx: &mut gpui::Context<Self>,
     ) {
+        if let Some(text) = self
+            .original_tool(key)
+            .and_then(|tool| mcp_original(tool, arguments))
+        {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+    }
+
+    pub(crate) fn copy_browser_original(&mut self, key: Key, cx: &mut gpui::Context<Self>) {
+        let Some(tool) = self
+            .original_tool(key)
+            .filter(|tool| tool.call.name == "browser")
+        else {
+            return;
+        };
+        if let Some(result) = &tool.result {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(result.text.clone()));
+        }
+    }
+
+    fn original_tool(&self, key: Key) -> Option<&ev_protocol::ToolCallItem> {
         let transcript = match key.call {
-            Some(call) => match self.children.get(&call) {
-                Some(child) => &child.transcript,
-                None => return,
-            },
+            Some(call) => &self.children.get(&call)?.transcript,
             None => &self.transcript,
         };
-        let Some(Entry::Turn(turn)) = transcript.entries.get(key.entry) else {
-            return;
+        let Entry::Turn(turn) = transcript.entries.get(key.entry)? else {
+            return None;
         };
-        let Some(Item::Tool(tool)) = turn.items.get(key.item) else {
-            return;
-        };
-        if let Some(text) = mcp_original(tool, arguments) {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        match turn.items.get(key.item)? {
+            Item::Tool(tool) => Some(tool),
+            _ => None,
         }
     }
 
@@ -437,6 +453,68 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[gpui::test]
+    fn copy_browser_original_preserves_uncapped_source_and_child_identity(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let view = quoting_view(cx);
+        let original = format!(
+            "  Page: https://example.test/\n{}\n\n",
+            "- button \"東京\" [ref=e1]\n".repeat(1200)
+        );
+        let key = view.update(cx, |view, _| {
+            let key = install_tool(view);
+            let Entry::Turn(turn) = &mut view.transcript.entries[key.entry] else {
+                panic!("turn")
+            };
+            let Item::Tool(tool) = &mut turn.items[key.item] else {
+                panic!("tool")
+            };
+            tool.call.name = "browser".into();
+            tool.result.as_mut().unwrap().text = original.clone();
+            let mut child = crate::subagent::Child::new("remote".into(), "child".into());
+            child.transcript = view.transcript.clone();
+            view.children.insert((2, 3), child);
+            let Entry::Turn(turn) = &mut view.transcript.entries[key.entry] else {
+                panic!("turn")
+            };
+            let Item::Tool(tool) = &mut turn.items[key.item] else {
+                panic!("tool")
+            };
+            tool.result.as_mut().unwrap().text = "top result".into();
+            key
+        });
+        for (key, expected) in [
+            (key, "top result".to_string()),
+            (Key::child((2, 3), key.entry, key.item), original),
+        ] {
+            view.update(cx, |view, cx| view.copy_browser_original(key, cx));
+            cx.update(|cx| {
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some(expected)
+                );
+            });
+        }
+        view.update(cx, |view, cx| {
+            let Entry::Turn(turn) = &mut view.transcript.entries[key.entry] else {
+                panic!("turn")
+            };
+            let Item::Tool(tool) = &mut turn.items[key.item] else {
+                panic!("tool")
+            };
+            tool.call.name = "shell".into();
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".into()));
+            view.copy_browser_original(key, cx);
+        });
+        cx.update(|cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("sentinel".into())
+            );
+        });
     }
 
     #[test]

@@ -116,105 +116,106 @@ impl SessionView {
         view: &Entity<Self>,
     ) -> AnyElement {
         let id = crate::cards::hashed("answer-selection", key);
-        crate::selection::scope_as(id, |selection| {
-            // the answer's diagrams share one scale, though drawn block by block.
-            let diagrams = diagrams
-                .grouped(&[blocks.as_slice()])
-                .selectable(selection.clone());
-            // comment cards change heights as the reader writes them.
-            let commented = self.answer_commented(key);
-            let width = self.list_width.get().filter(|_| !commented);
-            let stamp = heights_key(blocks, &diagrams);
-            let heights = width.map(|width| (stamp, column_width(width)));
-            let keep = match self.reviewing.hovered.get() {
-                Some(Spot {
-                    entry,
-                    item,
-                    part: Part::Block(b, _),
-                }) if (entry, item) == (key.entry, key.item) => Some(b),
-                _ => None,
-            };
-            let lean = if self.at_tail.get() {
-                Lean::Tail
-            } else {
-                Lean::Head
-            };
-            let shift = Shift {
-                row: ix,
-                pending: self.shift.clone(),
-            };
-            let estimates = Rc::clone(blocks);
-            let mut out = markdown::column::Column::new(
-                "blocks".into(),
-                heights,
-                Some(selection.clone()),
-                keep,
-            )
-            .container_width(self.list_width.get())
-            .guessed(
-                move |b, width| markdown::estimate(&estimates[b], width),
-                lean,
-                Some(shift),
-            );
-            if commented {
-                self.commented_blocks(ix, key, blocks, &diagrams, &selection, view, &mut out);
-                return out.into_any_element();
-            }
-            let plain = PlainBlocks {
-                blocks: Rc::clone(blocks),
-                diagrams,
-                view: view.clone(),
-                hovered: Rc::clone(&self.reviewing.hovered),
-                ix,
-                key,
-            };
-            // a column laid out whole builds every block anyway, and one of
-            // a few blocks lays most of them out.
-            let lazy = heights.is_some() && blocks.len() >= LAZY_BLOCKS;
-            let known = lazy
-                .then(|| self.answer_texts(key, stamp, blocks.len()))
-                .flatten();
-            // with none known yet, every block builds now, and tells its own.
-            let mut learned = (lazy && known.is_none()).then(|| Vec::with_capacity(blocks.len()));
-            let mut shared: Option<markdown::column::Build> = None;
-            let mut n = 0;
-            for (b, block) in blocks.iter().enumerate() {
-                let first = n;
-                n += anchors(block);
-                let from = selection.len();
-                // a join left waiting crosses blocks: those build now.
-                let joined = selection.joining();
-                match known.as_ref().and_then(|k| k.blocks[b].clone()) {
-                    Some(range) if !joined => {
-                        let known = known.as_ref().expect("known texts");
-                        selection.reserve_all(&known.texts[range]);
-                        let build = shared.get_or_insert_with(|| {
-                            let plain = plain.clone();
-                            Rc::new(move |b| plain.block(b, plain.first(b)))
-                        });
-                        out.later(build, from..selection.len());
-                    }
-                    _ => {
-                        let child = plain.block(b, first);
-                        let to = selection.len();
-                        if let Some(learned) = &mut learned {
-                            learned.push((!joined && !selection.joining()).then_some(from..to));
+        crate::selection::scope_as_search(
+            id,
+            self.search_decoration(key, super::search::Kind::Assistant),
+            |selection| {
+                // the answer's diagrams share one scale, though drawn block by block.
+                let diagrams = diagrams
+                    .grouped(&[blocks.as_slice()])
+                    .selectable(selection.clone());
+                // comment cards change heights as the reader writes them.
+                let commented = self.answer_commented(key);
+                let width = self.list_width.get().filter(|_| !commented);
+                let stamp = heights_key(blocks, &diagrams);
+                let heights = width.map(|width| (stamp, column_width(width)));
+                let hovered = match self.reviewing.hovered.get() {
+                    Some(Spot {
+                        entry,
+                        item,
+                        part: Part::Block(b, _),
+                    }) if (entry, item) == (key.entry, key.item) => Some(b),
+                    _ => None,
+                };
+                let keep = self.active_search_block(key).or(hovered);
+                let lean = if self.at_tail.get() {
+                    Lean::Tail
+                } else {
+                    Lean::Head
+                };
+                let shift = Shift {
+                    row: ix,
+                    pending: self.shift.clone(),
+                };
+                let estimates = Rc::clone(blocks);
+                let mut out = markdown::column::Column::new(
+                    "blocks".into(),
+                    heights,
+                    Some(selection.clone()),
+                    keep,
+                )
+                .container_width(self.list_width.get())
+                .guessed(
+                    move |b, width| markdown::estimate(&estimates[b], width),
+                    lean,
+                    Some(shift),
+                );
+                if commented {
+                    self.commented_blocks(ix, key, blocks, &diagrams, &selection, view, &mut out);
+                    return out.into_any_element();
+                }
+                let plain = PlainBlocks {
+                    blocks: Rc::clone(blocks),
+                    diagrams,
+                    view: view.clone(),
+                    hovered: Rc::clone(&self.reviewing.hovered),
+                    ix,
+                    key,
+                };
+                // a column laid out whole builds every block anyway, and one of
+                // a few blocks lays most of them out.
+                let lazy = heights.is_some() && blocks.len() >= LAZY_BLOCKS;
+                let split_sources = selection.searching() && has_diagram(blocks);
+                let known = lazy
+                    .then(|| self.answer_texts(key, stamp, blocks.len(), split_sources))
+                    .flatten();
+                // with none known yet, every block builds now, and tells its own.
+                let mut learned =
+                    (lazy && known.is_none()).then(|| Vec::with_capacity(blocks.len()));
+                let mut shared: Option<markdown::column::Build> = None;
+                let mut n = 0;
+                for (b, block) in blocks.iter().enumerate() {
+                    let first = n;
+                    n += anchors(block);
+                    let from = selection.len();
+                    // a join left waiting crosses blocks: those build now.
+                    let joined = selection.joining();
+                    match known.as_ref().and_then(|k| k.blocks[b].clone()) {
+                        Some(range) if !joined => {
+                            let known = known.as_ref().expect("known texts");
+                            selection.reserve_all(&known.texts[range]);
+                            let build = shared.get_or_insert_with(|| {
+                                let plain = plain.clone();
+                                Rc::new(move |b| plain.block(b, plain.first(b)))
+                            });
+                            out.later(build, from..selection.len());
                         }
-                        out.block(child, from..to);
+                        _ => {
+                            let child = plain.block(b, first);
+                            let to = selection.len();
+                            if let Some(learned) = &mut learned {
+                                learned.push((!joined && !selection.joining()).then_some(from..to));
+                            }
+                            out.block(child, from..to);
+                        }
                     }
                 }
-            }
-            if let Some(learned) = learned {
-                let texts = AnswerTexts {
-                    texts: selection.texts(0..selection.len()),
-                    blocks: learned,
-                };
-                self.answer_texts
-                    .borrow_mut()
-                    .insert(key, (stamp, Rc::new(texts)));
-            }
-            out.into_any_element()
-        })
+                if let Some(learned) = learned {
+                    self.cache_answer_texts(key, stamp, split_sources, &selection, learned);
+                }
+                out.into_any_element()
+            },
+        )
         .into_any_element()
     }
 
@@ -232,13 +233,39 @@ impl SessionView {
                 .is_some_and(|c| here(&c.spot))
     }
 
+    fn cache_answer_texts(
+        &self,
+        key: Key,
+        stamp: u64,
+        split_sources: bool,
+        selection: &crate::selection::Selection,
+        blocks: Vec<Option<std::ops::Range<usize>>>,
+    ) {
+        let texts = AnswerTexts {
+            split_sources,
+            texts: selection.texts(0..selection.len()),
+            blocks,
+        };
+        self.answer_texts
+            .borrow_mut()
+            .insert(key, (stamp, Rc::new(texts)));
+    }
+
     /// The texts the blocks of the answer at `key` reserved when all
     /// were last built, while `stamp` says they still hold.
-    fn answer_texts(&self, key: Key, stamp: u64, count: usize) -> Option<Rc<AnswerTexts>> {
+    fn answer_texts(
+        &self,
+        key: Key,
+        stamp: u64,
+        count: usize,
+        split_sources: bool,
+    ) -> Option<Rc<AnswerTexts>> {
         self.answer_texts
             .borrow()
             .get(&key)
-            .filter(|(at, texts)| *at == stamp && texts.blocks.len() == count)
+            .filter(|(at, texts)| {
+                *at == stamp && texts.blocks.len() == count && texts.split_sources == split_sources
+            })
             .map(|(_, texts)| Rc::clone(texts))
     }
 
@@ -382,7 +409,15 @@ impl SessionView {
         self.with_fork(
             ix,
             key,
-            comments::review_prompt(ix, key, review, text, full, view),
+            comments::review_prompt(
+                ix,
+                key,
+                review,
+                text,
+                full,
+                view,
+                self.search_decoration(key, super::search::Kind::Review),
+            ),
             view,
         )
     }
@@ -469,6 +504,7 @@ fn with_below(anchor: comments::Anchor, below: Vec<AnyElement>) -> AnyElement {
 /// The texts the blocks of an answer reserve in its selection, and how
 /// each joins the copy, learned when every block was built.
 pub(super) struct AnswerTexts {
+    split_sources: bool,
     texts: crate::selection::Texts,
     /// Each block's range of `texts`; `None` for a block that leaves a
     /// join waiting for the next, or takes one, so it is always built.
@@ -544,6 +580,16 @@ fn anchors(block: &Block) -> usize {
 
 /// What the heights of an answer's blocks depend on at a width: the
 /// blocks, and which diagrams show their source.
+// only diagram sources change reservation topology between ordinary copy and search.
+fn has_diagram(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| match block {
+        Block::Diagram { .. } | Block::Svg { .. } => true,
+        Block::List { items, .. } => items.iter().any(|item| has_diagram(item)),
+        Block::Quote(blocks) => has_diagram(blocks),
+        _ => false,
+    })
+}
+
 fn heights_key(blocks: &Rc<Vec<Block>>, diagrams: &markdown::Diagrams) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hasher = DefaultHasher::new();

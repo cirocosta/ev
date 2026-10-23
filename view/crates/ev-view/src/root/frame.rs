@@ -39,30 +39,13 @@ impl Render for Root {
                 // the centralized guard updates Root, after this listener releases it.
                 cx.defer(crate::settings::quit);
             }))
+            .on_action(cx.listener(Self::find_feed))
             .on_key_down(cx.listener(Self::page_escape))
             .when(!self.tabs.is_empty(), |frame| {
                 frame
                     .on_action(cx.listener(|root, _: &NextTab, _, cx| root.cycle_tab(false, cx)))
                     .on_action(cx.listener(|root, _: &PreviousTab, _, cx| root.cycle_tab(true, cx)))
             })
-            // the session view takes it while it holds the focus.
-            .on_action(
-                cx.listener(|root, _: &crate::session::ToggleChanges, window, cx| {
-                    if let Some(session) = root.session.as_ref().filter(|_| !root.settings.visible)
-                    {
-                        session.update(cx, |v, cx| v.toggle_changes(window, cx));
-                    }
-                }),
-            )
-            .on_action(cx.listener(|root, _: &crate::voice::ToggleVoice, _, cx| {
-                if let Some(session) = root
-                    .session
-                    .as_ref()
-                    .filter(|_| root.page.is_none() && !root.settings.visible)
-                {
-                    session.update(cx, crate::session::SessionView::toggle_voice);
-                }
-            }))
             .on_drag_move(|e: &DragMoveEvent<SidebarEdge>, _, cx| {
                 let width = f32::from(e.event.position.x - e.bounds.left());
                 crate::layout::Panes::drag_sidebar_to(width, e.drag(cx).from, cx);
@@ -113,6 +96,9 @@ impl Render for Root {
 
 impl Root {
     fn frame_actions(&self, frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        let frame = frame.when(!self.archive_review_visible(), |frame| {
+            Self::session_actions(frame, cx)
+        });
         let inspecting = self.archive_presentation
             == super::archive_review::Presentation::Inspecting
             && self.page.is_none()
@@ -128,6 +114,57 @@ impl Root {
             }))
         });
         self.connection_actions(frame, cx)
+    }
+
+    fn session_actions(frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        frame
+            // the session view takes it while it holds the focus.
+            .on_action(
+                cx.listener(|root, _: &crate::session::ToggleChanges, window, cx| {
+                    if let Some(session) = root.session.as_ref().filter(|_| !root.settings.visible)
+                    {
+                        session.update(cx, |v, cx| v.toggle_changes(window, cx));
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|root, _: &crate::session::OpenExplorer, window, cx| {
+                    if let Some(session) = root
+                        .session
+                        .as_ref()
+                        .filter(|_| root.page.is_none() && !root.settings.visible)
+                    {
+                        session.update(cx, |v, cx| v.toggle_explorer(window, cx));
+                    }
+                }),
+            )
+            .on_action(cx.listener(|root, _: &crate::voice::ToggleVoice, _, cx| {
+                if let Some(session) = root
+                    .session
+                    .as_ref()
+                    .filter(|_| root.page.is_none() && !root.settings.visible)
+                {
+                    session.update(cx, crate::session::SessionView::toggle_voice);
+                }
+            }))
+    }
+
+    fn find_feed(
+        &mut self,
+        action: &crate::session::FindFeed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page.is_some()
+            || self.settings.visible
+            || self.connection.is_some()
+            || self.archive_review_visible()
+        {
+            return;
+        }
+        if let Some(session) = &self.session {
+            session.update(cx, |view, cx| view.find_feed(action, window, cx));
+        }
     }
 
     fn connection_actions(&self, frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
@@ -163,7 +200,8 @@ impl Root {
             super::SelectTab5, super::SelectTab6, super::SelectTab7, super::SelectTab8,
             super::SelectLastTab, super::Back, super::FocusComposer,
             super::TogglePalette, super::OpenFilePicker, super::NextNeedingYou,
-            crate::session::ToggleChanges, crate::voice::ToggleVoice,
+            crate::session::ToggleChanges, crate::session::OpenExplorer,
+            crate::session::FindFeed, crate::voice::ToggleVoice,
         )
     }
 
@@ -470,6 +508,50 @@ mod tests {
     use super::*;
 
     #[gpui::test]
+    fn archive_review_does_not_route_shortcuts_to_hidden_session(cx: &mut gpui::TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let key = ("mac".into(), format!("{:032x}", 5));
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(super::super::fixture::at(1)),
+                cx,
+            );
+            root.machines = Ok(super::super::fixture::listing(std::iter::once(
+                super::super::fixture::session(5),
+            )));
+            root.select_tab(&key, cx);
+            root.begin_archive_review(&key, cx);
+            root
+        });
+        cx.update(|_, cx| crate::shortcuts::init(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                root.find_feed(&crate::session::FindFeed, window, cx);
+            });
+        });
+        let inspector = cx.update(|_, cx| crate::layout::Panes::of(cx).inspector_open);
+        for key in ["cmd-f", "cmd-shift-c", "cmd-e"] {
+            cx.simulate_keystrokes(key);
+            cx.update(|_, cx| {
+                assert!(
+                    !root
+                        .read(cx)
+                        .session
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .composer_hidden(),
+                    "{key} must not open a hidden session surface"
+                );
+                assert_eq!(crate::layout::Panes::of(cx).inspector_open, inspector);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn inspection_key_release_does_not_activate_return_banner(cx: &mut gpui::TestAppContext) {
         for key in ["enter", "space"] {
             let (_, rx) = async_channel::bounded(1);
@@ -569,6 +651,34 @@ mod tests {
                     assert_eq!(root.selected.as_ref(), Some(&keys[index]), "{key}");
                 });
             }
+        }
+    }
+
+    #[gpui::test]
+    fn files_shortcut_dispatches_from_root_focus(cx: &mut gpui::TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(super::super::fixture::at(150)),
+                cx,
+            );
+            root.machines = Ok(super::super::fixture::listing(std::iter::once(
+                super::super::fixture::session(5),
+            )));
+            root.select_tab(&("mac".into(), format!("{:032x}", 5)), cx);
+            root
+        });
+        cx.update(|_, cx| {
+            crate::shortcuts::init(cx);
+            crate::layout::Panes::toggle(cx);
+        });
+        cx.run_until_parked();
+        for open in [true, false, true] {
+            cx.update(|window, cx| window.focus(&root.read(cx).focus));
+            cx.simulate_keystrokes("cmd-e");
+            cx.update(|_, cx| assert_eq!(crate::layout::Panes::of(cx).inspector_open, open));
         }
     }
 

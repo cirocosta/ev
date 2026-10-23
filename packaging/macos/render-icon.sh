@@ -16,6 +16,4 @@ for size in 16 32 128 256 512; do
     render $((size * 2)) "$work/ev.iconset/icon_${size}x${size}@2x.png"
 done
 iconutil -c icns "$work/ev.iconset" -o "$work/ev.icns"
-render 256 "$work/ev-icon.png"
 cp "$work/ev.icns" "$root/packaging/macos/ev.icns"
-cp "$work/ev-icon.png" "$root/docs/images/ev-icon.png"

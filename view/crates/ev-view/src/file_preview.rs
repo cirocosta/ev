@@ -58,9 +58,9 @@ impl FilePreview {
                 .await;
             let _ = this.update(cx, |preview, cx| {
                 match parsed {
-                    Ok(blocks) => {
+                    Ok(mut blocks) => {
                         let highlights = Rc::make_mut(&mut preview.highlights);
-                        for block in &blocks {
+                        for block in &mut blocks {
                             block.highlights(highlights);
                         }
                         preview.blocks = blocks
@@ -419,3 +419,6 @@ impl Drop for FilePreview {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
+
+#[cfg(all(test, feature = "perf"))]
+mod workload_perf;

@@ -222,6 +222,9 @@ impl SessionView {
             self.panes.redraw_chrome(cx);
             return;
         }
+        if self.feed_search.is_some() && (!only_activity || reset) {
+            self.sync_search_sources(if reset { 0 } else { from }, reset, cx);
+        }
         if only_text {
             // text frames change only the streaming rows.
             if streamed {

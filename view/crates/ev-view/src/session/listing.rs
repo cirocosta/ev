@@ -14,7 +14,7 @@ use crate::tools;
 impl SessionView {
     /// Keeps the last row in view when it was.
     pub(super) fn keep_tail(&self) {
-        if self.at_tail.get() {
+        if self.at_tail.get() && !self.search_follow.get() {
             // past the end: the list clamps it to show the last rows, even
             // before it has measured them.
             self.list.scroll_to(ListOffset {
@@ -56,7 +56,8 @@ impl SessionView {
                 ^ self.draft_shape(row)
                 ^ self.comment_shape(row)
                 ^ self.verdict_shape(row)
-                ^ self.voice_shape(row);
+                ^ self.voice_shape(row)
+                ^ self.search_row_shape(row);
             (row, shape)
         })
         .collect();
@@ -239,7 +240,12 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Shows a machine result as raw output, without changing its text cap.
+    /// Focus survives list-row replacement when an output disclosure changes height.
+    pub(crate) fn raw_output_focus(&self, key: Key, cx: &mut gpui::App) -> gpui::FocusHandle {
+        self.tool_views.raw_focus(key, cx)
+    }
+
+    /// Shows a structured result as raw output, without changing its text cap.
     pub fn toggle_raw(&mut self, key: Key, cx: &mut Context<Self>) {
         flip(&mut self.folds.raw, key);
         self.relayout_from(false, key.row_entry());

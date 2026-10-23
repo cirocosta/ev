@@ -100,7 +100,7 @@ impl Diff {
 
 /// The diff the server recorded, numbered as the file's lines.
 pub fn from_facts(facts: &DiffFacts) -> Diff {
-    let mut lines = Vec::new();
+    let mut lines = Vec::with_capacity(facts_len(facts));
     // the line after the last hunk, in the old file.
     let mut next = 1;
     for hunk in &facts.hunks {
@@ -261,6 +261,11 @@ fn script<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(Kind, &'a str)> {
         let removed = a.iter().map(|l| (Kind::Removed, *l));
         return removed.chain(b.iter().map(|l| (Kind::Added, *l))).collect();
     }
+    // equal leading lines always match before the table chooses between edits.
+    let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let mut out = Vec::with_capacity(a.len() + b.len() - prefix);
+    out.extend(a[..prefix].iter().map(|line| (Kind::Context, *line)));
+    let (a, b) = (&a[prefix..], &b[prefix..]);
     // common[i][j] is the longest common subsequence of a[i..] and b[j..].
     let width = b.len() + 1;
     let mut common = vec![0u32; (a.len() + 1) * width];
@@ -273,7 +278,6 @@ fn script<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(Kind, &'a str)> {
             };
         }
     }
-    let mut out = Vec::with_capacity(a.len() + b.len());
     let (mut i, mut j) = (0, 0);
     while i < a.len() || j < b.len() {
         if i < a.len() && j < b.len() && a[i] == b[j] {
@@ -940,3 +944,9 @@ mod tests {
         assert_eq!(changed("é1", "é2"), Some((2..3, 2..3)));
     }
 }
+
+#[cfg(all(test, feature = "perf"))]
+mod workload_perf;
+
+#[cfg(test)]
+mod regression_tests;

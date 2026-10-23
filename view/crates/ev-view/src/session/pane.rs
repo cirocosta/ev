@@ -158,9 +158,13 @@ impl Panes {
         let transcript = pane(|view, entity, _, cx| {
             // a cached view's root lays out as a block: fill it, and let
             // the list fill the column.
-            let (moved, left) = (entity.clone(), entity.clone());
+            let (moved, left, keys) = (entity.clone(), entity.clone(), entity.clone());
             div()
                 .id("transcript-pane")
+                .track_focus(&view.feed_focus)
+                .on_key_down(move |event, window, cx| {
+                    keys.update(cx, |view, cx| view.search_key(event, window, cx));
+                })
                 .size_full()
                 .flex()
                 .flex_col()

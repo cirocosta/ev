@@ -7,7 +7,7 @@ pub type Overrides = BTreeMap<String, Option<String>>;
 pub struct Entry {
     pub id: &'static str,
     pub name: &'static str,
-    pub default: &'static str,
+    pub default: Option<&'static str>,
     pub composer: bool,
     pub binding: fn(&str) -> KeyBinding,
 }
@@ -17,7 +17,7 @@ macro_rules! entry {
         Entry {
             id: $id,
             name: $name,
-            default: $key,
+            default: Some($key),
             composer: false,
             binding: |key| KeyBinding::new(key, $action, None),
         }
@@ -26,7 +26,7 @@ macro_rules! entry {
         Entry {
             id: $id,
             name: $name,
-            default: $key,
+            default: Some($key),
             composer: true,
             binding: |key| KeyBinding::new(key, $action, Some("Editor && Composer")),
         }
@@ -138,12 +138,13 @@ pub const CATALOG: &[Entry] = &[
         "cmd-p",
         crate::root::OpenFilePicker
     ),
-    entry!(
-        "app.focus_composer",
-        "Focus Message Box",
-        "cmd-e",
-        crate::root::FocusComposer
-    ),
+    Entry {
+        id: "app.focus_composer",
+        name: "Focus Message Box",
+        default: None,
+        composer: false,
+        binding: |key| KeyBinding::new(key, crate::root::FocusComposer, None),
+    },
     entry!(
         "app.move_tab_left",
         "Move Tab Left",
@@ -228,12 +229,18 @@ pub const CATALOG: &[Entry] = &[
         "cmd-alt-shift-r",
         crate::root::RecoveryDrafts
     ),
+    entry!(
+        "app.explorer",
+        "Toggle Files",
+        "cmd-e",
+        crate::session::OpenExplorer
+    ),
 ];
 
 pub fn effective<'a>(entry: &'a Entry, values: &'a Overrides) -> Option<&'a str> {
     values
         .get(entry.id)
-        .map_or(Some(entry.default), |value| value.as_deref())
+        .map_or(entry.default, |value| value.as_deref())
 }
 
 pub fn canonical(key: &str) -> Result<String, String> {
@@ -289,6 +296,7 @@ fn fixed_conflict(key: &str, composer: bool) -> bool {
     bindings
         .iter()
         .chain(fixed_bindings().iter())
+        .chain(crate::session::search_bindings().iter())
         .any(|binding| binding.keystrokes()[0].as_keystroke().unparse() == key)
 }
 
@@ -352,6 +360,7 @@ pub fn bindings(values: &Overrides) -> Vec<KeyBinding> {
     let mut bindings = editor::bindings();
     bindings.extend(file_editor::bindings());
     bindings.extend(crate::draft_editor::bindings());
+    bindings.extend(crate::session::search_bindings());
     bindings.extend(fixed_bindings());
     bindings.extend(
         CATALOG

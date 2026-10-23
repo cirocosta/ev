@@ -168,8 +168,9 @@ fn build(source: &str, mut builder: Builder) -> Vec<Block> {
 /// emphasis, and links of its one paragraph. Text that is not one
 /// paragraph, such as a list, stays plain.
 pub fn inline(source: &str) -> Inline {
-    match parse(source).as_slice() {
-        [Block::Paragraph(inline)] => inline.clone(),
+    let mut blocks = parse(source).into_iter();
+    match (blocks.next(), blocks.next()) {
+        (Some(Block::Paragraph(inline)), None) => inline,
         _ => Inline {
             text: source.to_string().into(),
             spans: Vec::new(),
@@ -187,17 +188,13 @@ pub fn code_spans(source: &str) -> Inline {
             links: Vec::new(),
         };
     }
-    let mut spans = Vec::new();
+    let mut text = String::with_capacity(source.len());
+    let mut cursor = 0;
+    let mut styled = Vec::new();
     for (event, range) in Parser::new_ext(source, Options::empty()).into_offset_iter() {
         let Event::Code(code) = event else {
             continue;
         };
-        spans.push((range, code.into_string()));
-    }
-    let mut text = String::with_capacity(source.len());
-    let mut cursor = 0;
-    let mut styled = Vec::with_capacity(spans.len());
-    for (range, code) in spans {
         if range.start < cursor {
             continue;
         }
@@ -219,6 +216,10 @@ pub fn code_spans(source: &str) -> Inline {
 /// on a light fill, links in the link color.
 pub fn render_text(inline: &Inline) -> AnyElement {
     render_inline(inline, &Diagrams::default())
+}
+
+pub(crate) fn render_text_selected(inline: &Inline, selection: Selection) -> AnyElement {
+    render_inline(inline, &Diagrams::default().selectable(selection))
 }
 
 /// Whether a fenced code block's source, from its opening fence, ends in
@@ -1195,6 +1196,18 @@ fn selectable_text_exact(
                 )
             })
         }));
+    }
+    if source.is_none()
+        && diagrams
+            .selection
+            .as_ref()
+            .is_some_and(Selection::searching)
+    {
+        // isolate diagram source only while searching; ordinary cross-block copy stays intact.
+        return selection::scope_as("search-diagram-source".into(), |selection| {
+            selection.text(styled, text, Join::BLOCK)
+        })
+        .into_any_element();
     }
     match &diagrams.selection {
         Some(selection) => selection.text(styled, text, selection.join()),
@@ -2200,3 +2213,9 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "perf"))]
+mod workload_perf;
+
+#[cfg(test)]
+mod regression_tests;
