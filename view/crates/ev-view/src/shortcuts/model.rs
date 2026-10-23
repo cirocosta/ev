@@ -181,12 +181,6 @@ pub const CATALOG: &[Entry] = &[
         crate::root::PromoteSurface
     ),
     entry!(
-        "app.expand_children",
-        "Expand Child Deck",
-        "cmd-alt-g",
-        crate::root::ExpandChildren
-    ),
-    entry!(
         "app.widen_pane",
         "Widen Pane",
         "cmd-alt-=",
@@ -346,6 +340,7 @@ pub fn decode(bytes: Option<&[u8]>) -> Result<Overrides, String> {
             .map_err(|e| format!("Invalid shortcuts file: {e}. Correct it and Reload."))?,
         None => Overrides::new(),
     };
+    values.remove("app.expand_children");
     for key in values.values_mut().flatten() {
         *key = canonical(key)?;
     }

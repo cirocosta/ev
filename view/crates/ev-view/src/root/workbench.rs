@@ -24,9 +24,9 @@ pub(super) struct Workbench {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Auxiliary {
     #[default]
+    #[serde(alias = "Children")]
     Hidden,
     Companion,
-    Children,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Group {
@@ -35,11 +35,9 @@ pub(super) struct Group {
     pub companion: Option<Key>,
     #[serde(default)]
     pub dock: Option<Key>,
-    pub child: Option<Key>,
     pub mode: Auxiliary,
     pub swapped: bool,
     pub companion_width: f32,
-    pub child_height: f32,
 }
 
 impl Workbench {
@@ -83,18 +81,12 @@ impl Workbench {
             } else {
                 480.
             };
-            group.child_height = if group.child_height.is_finite() {
-                group.child_height.clamp(0.15, 0.9)
-            } else {
-                0.45
-            };
             if !peer_owners.contains(&group.owner) {
                 continue;
             }
             let target = match group.mode {
                 Auxiliary::Hidden => None,
                 Auxiliary::Companion => group.companion.as_ref(),
-                Auxiliary::Children => group.child.as_ref(),
             };
             if let Some(target) = target
                 && (target == &group.owner || !seen.insert(target.clone()))
@@ -109,7 +101,11 @@ impl Workbench {
     }
 
     pub fn references(&self) -> Vec<Key> {
-        let mut keys: Vec<Key> = self.columns.iter().flat_map(|c| c.tabs.clone()).collect();
+        let mut keys: Vec<Key> = self
+            .columns
+            .iter()
+            .flat_map(|c| c.tabs.iter().cloned())
+            .collect();
         loop {
             let before = keys.len();
             for group in &self.groups {
@@ -119,7 +115,6 @@ impl Workbench {
                 let auxiliary = match group.mode {
                     Auxiliary::Hidden => None,
                     Auxiliary::Companion => group.companion.as_ref(),
-                    Auxiliary::Children => group.child.as_ref(),
                 };
                 for target in [auxiliary, group.dock.as_ref()].into_iter().flatten() {
                     if !keys.contains(target) {
@@ -245,11 +240,9 @@ impl Workbench {
                 companions: Vec::new(),
                 companion: None,
                 dock: None,
-                child: None,
                 mode: Auxiliary::Hidden,
                 swapped: false,
                 companion_width: 480.,
-                child_height: 0.45,
             });
         }
         self.groups.iter_mut().find(|g| &g.owner == owner).unwrap()
@@ -264,7 +257,6 @@ impl Workbench {
                     .any(|column| column.tabs.contains(&g.owner))
                     && match g.mode {
                         Auxiliary::Companion => g.companion.as_ref() == Some(key),
-                        Auxiliary::Children => g.child.as_ref() == Some(key),
                         Auxiliary::Hidden => false,
                     }
             })
@@ -276,9 +268,6 @@ impl Workbench {
             if group.companion.as_ref() == Some(key) {
                 group.mode = Auxiliary::Hidden;
                 group.swapped = false;
-            }
-            if group.child.as_ref() == Some(key) {
-                group.mode = Auxiliary::Hidden;
             }
         }
     }
@@ -432,14 +421,12 @@ mod transition_tests {
         let mut bench = Workbench::default();
         bench.focus(&key("a"));
         bench.companion(&key("a"), &key("b"));
-        bench.group(&key("b")).child = Some(key("old-child"));
         bench.group(&key("a")).swapped = true;
         bench.companion(&key("b"), &key("c"));
         assert_eq!(bench.focused, Some(key("a")));
         assert_eq!(bench.columns.len(), 2);
         assert_eq!(bench.owner_of(&key("c")), Some(key("b")));
         assert_eq!(bench.owner_of(&key("b")), None);
-        assert_eq!(bench.group(&key("b")).child, Some(key("old-child")));
         assert_eq!(bench.group(&key("a")).companions, vec![key("b")]);
         bench.focus(&key("c"));
         assert_eq!(bench.adjacent(false), Some(key("a")));
@@ -449,11 +436,10 @@ mod transition_tests {
         assert!(bench.visible(&key("b")) && bench.visible(&key("c")));
     }
     #[test]
-    fn dock_survives_restore_without_mounting_or_replacing_child_deck() {
+    fn dock_survives_restore_without_mounting_or_replacing_companion() {
         let mut bench = Workbench::default();
         bench.focus(&key("a"));
-        bench.group(&key("a")).child = Some(key("child"));
-        bench.group(&key("a")).mode = Auxiliary::Children;
+        bench.companion(&key("a"), &key("companion"));
         bench.dock(&key("a"), &key("aside"));
         let mut restored: Workbench =
             serde_json::from_slice(&serde_json::to_vec(&bench).unwrap()).unwrap();
@@ -462,7 +448,7 @@ mod transition_tests {
         assert_eq!(restored, bench);
         assert_eq!(
             restored.references(),
-            vec![key("a"), key("child"), key("aside")]
+            vec![key("a"), key("companion"), key("aside")]
         );
         assert!(!restored.visible(&key("aside")));
         assert_eq!(restored.owner_of(&key("aside")), None);
@@ -517,12 +503,46 @@ mod transition_tests {
     }
 
     #[test]
+    fn restore_old_children_mode_as_hidden() {
+        let mut bench: Workbench = serde_json::from_value(serde_json::json!({
+            "columns": [{
+                "id": 1,
+                "tabs": [["m", "a"]],
+                "active": ["m", "a"],
+                "width": 560.0
+            }],
+            "focused": ["m", "child"],
+            "next_id": 1,
+            "groups": [{
+                "owner": ["m", "a"],
+                "companions": [["m", "b"]],
+                "companion": ["m", "b"],
+                "child": ["m", "child"],
+                "mode": "Children",
+                "swapped": false,
+                "companion_width": 480.0,
+                "child_height": 0.45
+            }]
+        }))
+        .unwrap();
+        bench.validate();
+        assert_eq!(bench.groups[0].mode, Auxiliary::Hidden);
+        assert_eq!(bench.groups[0].companions, vec![key("b")]);
+        assert_eq!(bench.groups[0].companion, Some(key("b")));
+        assert_eq!(bench.references(), vec![key("a")]);
+        assert_eq!(bench.owner_of(&key("child")), None);
+        assert_eq!(bench.focused, Some(key("a")));
+        let saved = serde_json::to_value(&bench).unwrap();
+        assert_eq!(saved["groups"][0]["mode"], "Hidden");
+        assert!(saved["groups"][0].get("child").is_none());
+        assert!(saved["groups"][0].get("child_height").is_none());
+    }
+    #[test]
     fn restore_rejects_duplicate_mounts_and_repairs_unreadable_dimensions() {
         let mut bench = Workbench::default();
         bench.focus(&key("a"));
         bench.companion(&key("a"), &key("b"));
         bench.group(&key("a")).companion_width = f32::NAN;
-        bench.group(&key("a")).child_height = f32::INFINITY;
         bench.columns[0].width = -1.;
         let mut duplicate = bench.columns[0].clone();
         duplicate.width = f32::NAN;
@@ -531,7 +551,6 @@ mod transition_tests {
         assert_eq!(bench.columns.len(), 1);
         assert!(bench.columns[0].width >= 400.);
         assert!(bench.group(&key("a")).companion_width.is_finite());
-        assert!(bench.group(&key("a")).child_height <= 0.9);
         let restored: Workbench =
             serde_json::from_slice(&serde_json::to_vec(&bench).unwrap()).unwrap();
         assert_eq!(restored, bench);

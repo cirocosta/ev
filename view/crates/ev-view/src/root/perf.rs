@@ -48,12 +48,7 @@ pub const CASES: &[Case] = &[
     // focus changes the one inspector, not the mounted transcript owners.
     Case::new("workbench.focus", 16_667, workbench_focus),
     Case::new("workbench.resize", 16_667, workbench_resize),
-    Case::new("workbench.companion", 16_667, |cx| {
-        auxiliary_scroll(cx, super::workbench::Auxiliary::Companion)
-    }),
-    Case::new("workbench.child_deck", 16_667, |cx| {
-        auxiliary_scroll(cx, super::workbench::Auxiliary::Children)
-    }),
+    Case::new("workbench.companion", 16_667, companion_scroll),
     // Cmd-K over 2000 sessions: the frame that opens the palette, and
     // then keys typed into its query, each filtering every item.
     Case::new("palette.open", 16_667, palette_open),
@@ -1041,27 +1036,13 @@ fn workbench_resize(cx: &mut App) -> Vec<Sample> {
     samples
 }
 
-/// Both auxiliary layouts reuse retained transcripts. Child provenance belongs
-/// only to this synthetic listing; no server request creates a conversation.
-fn auxiliary_scroll(cx: &mut App, mode: super::workbench::Auxiliary) -> Vec<Sample> {
-    use super::workbench::Auxiliary;
+/// A companion reuses the retained transcript without creating a conversation.
+fn companion_scroll(cx: &mut App) -> Vec<Sample> {
     let (window, keys) = workbench_window(cx, 2);
     window
         .update(cx, |root, _, cx| {
             root.select_tab(&keys[0], cx);
-            if mode == Auxiliary::Companion {
-                root.workbench.companion(&keys[0], &keys[1]);
-            } else {
-                root.listed_mut(&keys[1]).unwrap().parent = Some(ev_protocol::Parent {
-                    machine: keys[0].0.clone(),
-                    session: keys[0].1.clone(),
-                    call: "perf-child".into(),
-                });
-                root.workbench.remove(&keys[1]);
-                let group = root.workbench.group(&keys[0]);
-                group.child = Some(keys[1].clone());
-                group.mode = mode;
-            }
+            root.workbench.companion(&keys[0], &keys[1]);
             cx.notify();
         })
         .unwrap();
