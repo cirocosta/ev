@@ -777,9 +777,9 @@ impl Buffer {
             "enter" => {
                 let command = match self.pending.as_str() {
                     ":w" => Some(Command::Save),
-                    ":q" => Some(Command::Quit),
-                    ":wq" => Some(Command::SaveAndQuit),
-                    ":q!" => Some(Command::ForceQuit),
+                    ":q" | ":quit" => Some(Command::Quit),
+                    ":wq" | ":wq!" | ":x" | ":exit" => Some(Command::SaveAndQuit),
+                    ":q!" | ":quit!" => Some(Command::ForceQuit),
                     _ => None,
                 };
                 self.pending.clear();

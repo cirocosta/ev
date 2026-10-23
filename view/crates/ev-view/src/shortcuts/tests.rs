@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{Focusable, TestAppContext};
+use gpui::{AsKeystroke as _, Focusable, TestAppContext};
 
 #[gpui::test]
 fn draft_shortcut_defaults_rebind_unbind_and_noncomposer_scope(cx: &mut TestAppContext) {
@@ -1029,13 +1029,14 @@ fn window_keys_reach_the_window_from_the_composer(cx: &mut TestAppContext) {
         note!(crate::root::PreviousTab, "previous");
     });
     cx.simulate_keystrokes(
-        "cmd-n cmd-shift-n cmd-w cmd-shift-t cmd-1 cmd-9 cmd-shift-] cmd-shift-[",
+        "cmd-n cmd-shift-n cmd-w ctrl-w cmd-shift-t cmd-1 cmd-9 cmd-shift-] cmd-shift-[",
     );
     assert_eq!(
         *fired.borrow(),
         [
             "new",
             "directory",
+            "close",
             "close",
             "reopen",
             "1",
@@ -1058,4 +1059,20 @@ fn platform_key(key: &str) -> String {
 fn feed_search_key_cannot_be_shadowed_by_an_app_override() {
     let values = Overrides::from([("app.settings".to_string(), Some("cmd-f".to_string()))]);
     assert!(model::validate(&values).is_err());
+}
+
+#[test]
+fn close_tab_control_alias_is_reserved_across_rebindings() {
+    for values in [
+        Overrides::new(),
+        Overrides::from([("app.close_tab".into(), Some("cmd-o".into()))]),
+        Overrides::from([("app.close_tab".into(), None)]),
+    ] {
+        assert!(model::bindings(&values).iter().any(|binding| {
+            binding.keystrokes()[0].as_keystroke().unparse() == "ctrl-w"
+                && binding.action().as_any().is::<crate::root::CloseTab>()
+        }));
+    }
+    let values = Overrides::from([("app.quit".into(), Some("ctrl-w".into()))]);
+    assert!(model::validate(&values).unwrap_err().contains("reserved"));
 }
