@@ -473,10 +473,17 @@ impl SessionView {
     ) -> AnyElement {
         let shown = self.tool_view(key, tool);
         let (status, body, outcome) = (&shown.status, &shown.body, shown.outcome.as_ref());
-        let machines = shown.machines.as_deref().map(|rows| cards::MachineListing {
-            rows,
-            raw: self.folds.raw.contains(&key),
-        });
+        let raw = self.folds.raw.contains(&key);
+        let listing = shown
+            .machines
+            .as_deref()
+            .map(|rows| cards::Listing::Machines { rows, raw })
+            .or_else(|| {
+                shown
+                    .browser
+                    .as_ref()
+                    .map(|snapshot| cards::Listing::Browser { snapshot, raw })
+            });
         if let Some(tests) = &shown.tests {
             // only this session's runs list their files, in the rows under
             // the call.
@@ -518,7 +525,7 @@ impl SessionView {
             ix,
             key,
             tool,
-            (status, body, outcome, machines, shown),
+            (status, body, outcome, listing, shown),
             (machine, self.cwd_for(key)),
             view,
         );

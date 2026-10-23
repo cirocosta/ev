@@ -12,6 +12,7 @@ use gpui::{
 
 use crate::border;
 
+mod browser;
 mod change;
 mod layer;
 mod path;
@@ -775,21 +776,27 @@ pub struct Shown {
     pub live: Option<(String, String)>,
 }
 
-/// Parsed machine facts and their independent original-output disclosure.
-pub struct MachineListing<'a> {
-    pub rows: &'a [tools::Machine],
-    pub raw: bool,
+/// Display-only facts and their independent original-output disclosure.
+pub enum Listing<'a> {
+    Machines {
+        rows: &'a [tools::Machine],
+        raw: bool,
+    },
+    Browser {
+        snapshot: &'a tools::BrowserSnapshot,
+        raw: bool,
+    },
 }
 
 pub fn tool(
     row: usize,
     key: Key,
     tool: &ToolCallItem,
-    (status, body, outcome, machines, shown): (
+    (status, body, outcome, listing, shown): (
         &Status,
         &Body,
         Option<&Outcome>,
-        Option<MachineListing<'_>>,
+        Option<Listing<'_>>,
         Shown,
     ),
     (machine, cwd): (&str, &str),
@@ -850,11 +857,16 @@ pub fn tool(
         let show_all = move |_: &mut gpui::Window, cx: &mut gpui::App| {
             more.update(cx, |v, cx| v.toggle_full(key, cx));
         };
-        card = if let Some(machines) = machines {
-            card.child(machine_body(key, machines.rows, machines.raw, view))
-                .when(machines.raw, |card| {
-                    card.child(expanded_body(body, row, shown.full, show_all))
-                })
+        card = if let Some(listing) = listing {
+            let (summary, raw) = match listing {
+                Listing::Machines { rows, raw } => (machine_body(key, rows, raw, view), raw),
+                Listing::Browser { snapshot, raw } => {
+                    (browser::body(key, snapshot, raw, view), raw)
+                }
+            };
+            card.child(summary).when(raw, |card| {
+                card.child(expanded_body(body, row, shown.full, show_all))
+            })
         } else {
             card.child(expanded_body(body, row, shown.full, show_all))
         };

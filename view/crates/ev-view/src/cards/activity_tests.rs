@@ -427,7 +427,7 @@ impl Render for RawPreview {
                     &Status::Done,
                     &Body::Text(raw),
                     None,
-                    Some(MachineListing {
+                    Some(Listing::Machines {
                         rows: &machines,
                         raw: true,
                     }),
@@ -495,7 +495,7 @@ impl Render for MachineSelections {
                 &Status::Done,
                 &Body::Text(String::new()),
                 None,
-                Some(MachineListing {
+                Some(Listing::Machines {
                     rows: &machines,
                     raw: false,
                 }),

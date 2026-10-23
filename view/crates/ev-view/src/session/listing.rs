@@ -239,7 +239,12 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Shows a machine result as raw output, without changing its text cap.
+    /// Focus survives list-row replacement when an output disclosure changes height.
+    pub(crate) fn raw_output_focus(&self, key: Key, cx: &mut gpui::App) -> gpui::FocusHandle {
+        self.tool_views.raw_focus(key, cx)
+    }
+
+    /// Shows a structured result as raw output, without changing its text cap.
     pub fn toggle_raw(&mut self, key: Key, cx: &mut Context<Self>) {
         flip(&mut self.folds.raw, key);
         self.relayout_from(false, key.row_entry());

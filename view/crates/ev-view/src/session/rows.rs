@@ -114,7 +114,7 @@ pub(crate) struct Folds {
     /// Prompts and open calls that show all of their text, not only its
     /// start.
     pub(super) full: HashSet<Key>,
-    /// Machine results shown as raw output, independently of the text cap.
+    /// Structured results shown as raw output, independently of the text cap.
     pub(super) raw: HashSet<Key>,
     /// Plans the reader opened or folded, by their first call: a plan is
     /// open while its turn runs, and folds once the turn ends.
@@ -273,9 +273,18 @@ pub(super) struct ToolCache {
     /// Whether each call's diff is within the session directory, worked
     /// out once: every layout of open turns asks again.
     diff_inside: RefCell<FxHashMap<(Key, bool), bool>>,
+    raw_focus: RefCell<FxHashMap<Key, gpui::FocusHandle>>,
 }
 
 impl ToolCache {
+    pub(super) fn raw_focus(&self, key: Key, cx: &mut gpui::App) -> gpui::FocusHandle {
+        self.raw_focus
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
     /// Completed calls never change; pending calls must not hide a later failure.
     pub(super) fn failed(&self, key: Key, tool: &ev_protocol::ToolCallItem) -> bool {
         if tool.result.is_none() {
@@ -292,6 +301,7 @@ impl ToolCache {
     /// Keeps only the entries of calls `keep` accepts.
     pub(super) fn retain(&self, mut keep: impl FnMut(&Key) -> bool) {
         self.failures.borrow_mut().retain(|key, _| keep(key));
+        self.raw_focus.borrow_mut().retain(|key, _| keep(key));
         self.views.borrow_mut().retain(|(key, _, _), _| keep(key));
         self.diff_lens.borrow_mut().retain(|(key, _), _| keep(key));
         self.diff_inside
@@ -301,6 +311,7 @@ impl ToolCache {
 
     pub(super) fn clear(&self) {
         self.failures.borrow_mut().clear();
+        self.raw_focus.borrow_mut().clear();
         self.views.borrow_mut().clear();
         self.diff_lens.borrow_mut().clear();
         self.diff_inside.borrow_mut().clear();
@@ -313,6 +324,7 @@ pub(super) struct ToolView {
     pub(super) body: tools::Body,
     pub(super) tests: Option<tools::Tests>,
     pub machines: Option<Vec<tools::Machine>>,
+    pub browser: Option<tools::BrowserSnapshot>,
     /// What a presenter read from an MCP call's result.
     pub(super) outcome: Option<tools::present::Outcome>,
 }
@@ -512,6 +524,7 @@ pub(super) fn tool_view_with(
                 },
                 tests: tools::tests(&tool.call, result),
                 machines: tools::machines(&tool.call, result),
+                browser: tools::browser_snapshot(&tool.call, result),
                 outcome: tools::present::outcome(tool),
             })
         })

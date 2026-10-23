@@ -9,6 +9,8 @@ use std::rc::Rc;
 use crate::diff::{self, Diff};
 
 mod activity_view;
+mod browser;
+pub use browser::{BrowserNode, BrowserSnapshot, browser_snapshot};
 pub mod present;
 pub use activity_view::{Machine, activity_run_tally, machines, shell_action, shell_hint};
 
@@ -1630,6 +1632,23 @@ mod tests {
             body(&edit, Some(&result("no", true))),
             Body::Text(_)
         ));
+    }
+
+    #[test]
+    fn browser_snapshots_have_a_sidecar_and_preserve_raw_body() {
+        let browser = call(
+            "browser",
+            json!({"action": "open", "url": "http://localhost/"}),
+        );
+        let snapshot = result(
+            "Opened http://localhost/\nPage: http://localhost/\n- RootWebArea \"Fixture\" [ref=e55]\n- image [ref=e56]\n",
+            false,
+        );
+        assert!(browser_snapshot(&browser, Some(&snapshot)).is_some());
+        assert_eq!(
+            body(&browser, Some(&snapshot)),
+            Body::Text(snapshot.text.clone())
+        );
     }
 
     #[test]
