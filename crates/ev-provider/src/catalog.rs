@@ -200,14 +200,32 @@ pub fn describe_remote(
     cancel: &AtomicBool,
 ) -> Result<Model, Error> {
     crate::check_cancel(cancel)?;
-    if let Some(known) = catalog(home, id, adapter)
-        .into_iter()
-        .find(|m| m.id == model_id)
-    {
-        return Ok(normalize(known));
+    if builtin(adapter).iter().any(|m| m.id == model_id) {
+        return Ok(describe(home, id, adapter, model_id));
     }
-    let fallback = || model(model_id, 128_000, None);
+    let local = overrides_for(home, id, adapter)
+        .into_iter()
+        .find(|m| m.id == model_id);
+    let overlay = |mut value: Model| {
+        if let Some(local) = &local {
+            if local.context_tokens > 0 {
+                value.context_tokens = local.context_tokens;
+            }
+            if local.vision.is_some() {
+                value.vision = local.vision;
+            }
+            value.auto_compact_tokens = local.auto_compact_tokens;
+        }
+        normalize(value)
+    };
+    let fallback = || overlay(model(model_id, 128_000, None));
     if adapter != "openrouter" {
+        return Ok(fallback());
+    }
+    if local
+        .as_ref()
+        .is_some_and(|m| m.context_tokens > 0 && m.vision.is_some())
+    {
         return Ok(fallback());
     }
     let cache = LIVE.get_or_init(Mutex::default);
@@ -217,7 +235,7 @@ pub fn describe_remote(
         .get(base)
         .map(|models| models.iter().find(|m| m.id == model_id).cloned());
     if let Some(cached) = cached {
-        return Ok(cached.map_or_else(fallback, normalize));
+        return Ok(cached.map_or_else(fallback, overlay));
     }
     let fetched = match openrouter_models(base, cancel) {
         Ok(models) => models,
@@ -228,7 +246,7 @@ pub fn describe_remote(
         .iter()
         .find(|m| m.id == model_id)
         .cloned()
-        .map_or_else(fallback, normalize);
+        .map_or_else(fallback, overlay);
     let mut cache = cache
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -417,6 +435,32 @@ mod live_tests {
         assert_eq!(metadata.context_tokens, 900_000);
         assert_eq!(metadata.vision, Some(true));
         assert_eq!(server.join().unwrap().len(), 2);
+    }
+    #[test]
+    fn partial_overrides_overlay_live_metadata_without_hiding_unset_fields() {
+        let home = std::env::temp_dir().join(format!(
+            "ev-live-overlay-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("models-team.json"),br#"[{"id":"new","auto_compact_tokens":70000},{"id":"explicit","context_tokens":900000,"vision":false}]"#).unwrap();
+        let (base,server)=fixture(vec![(200,serde_json::json!({"data":[{"id":"new","context_length":2_000_000,"architecture":{"input_modalities":["text","image"]}}]}).to_string())]);
+        let cancel = AtomicBool::new(false);
+        let metadata = describe_remote(&home, "team", "openrouter", "new", &base, &cancel).unwrap();
+        assert_eq!(metadata.context_tokens, 2_000_000);
+        assert_eq!(metadata.vision, Some(true));
+        assert_eq!(metadata.auto_compact_tokens, 70_000);
+        assert_eq!(
+            budget_with_window(&home, "team", "openrouter", "new", metadata.context_tokens),
+            (2_000_000, 70_000)
+        );
+        let explicit =
+            describe_remote(&home, "team", "openrouter", "explicit", &base, &cancel).unwrap();
+        assert_eq!(explicit.context_tokens, 900_000);
+        assert_eq!(explicit.vision, Some(false));
+        assert_eq!(server.join().unwrap().len(), 1);
+        std::fs::remove_dir_all(home).unwrap();
     }
     #[test]
     fn custom_chat_instance_named_codex_uses_its_own_overrides() {
