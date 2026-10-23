@@ -142,12 +142,16 @@ func resumable(info session.Info) bool {
 
 func (a *app) sessions(ctx context.Context, args []string) error {
 	var o options
-	rest, err := a.parse("sessions", args, &o, nil)
+	var selection sessionSelection
+	rest, err := a.parse("sessions", args, &o, selection.register)
 	if err != nil {
 		return err
 	}
 	if len(rest) != 0 {
 		return errUsage
+	}
+	if err := selection.validate(); err != nil {
+		return err
 	}
 	t, err := a.connect(ctx, &o)
 	if err != nil {
@@ -158,10 +162,10 @@ func (a *app) sessions(ctx context.Context, args []string) error {
 		return err
 	}
 	if o.project != "" {
-		return a.projectSessions(ctx, t, &o, infos)
+		return a.projectSessions(ctx, t, &o, infos, selection)
 	}
 	if o.remote != "" {
-		return writeSessions(a.io.Out, tag(t.name, infos))
+		return writeSessions(a.io.Out, selection.filter(tag(t.name, infos)))
 	}
 	machines, _ := t.client.Machines(ctx)
 	here := "local"
@@ -169,7 +173,7 @@ func (a *app) sessions(ctx context.Context, args []string) error {
 		here = machines[0].Name
 	}
 	rows := append(tag(here, infos), a.tailnetSessions(ctx, machines)...)
-	return writeSessions(a.io.Out, rows)
+	return writeSessions(a.io.Out, selection.filter(rows))
 }
 
 // tailnetSessions lists the sessions of the other machines of the tailnet.
