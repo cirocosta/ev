@@ -24,6 +24,7 @@ use crate::{diagram, selection, theme};
 
 mod code_text;
 pub mod column;
+pub mod document;
 pub mod frontmatter;
 mod image;
 #[cfg(test)]
@@ -787,6 +788,7 @@ pub type PreviewImages = Rc<HashMap<String, Result<Arc<gpui::RenderImage>, Strin
 pub struct Diagrams {
     pub sources: Rc<HashSet<u64>>,
     pub preview_width: Option<f32>,
+    pub document: bool,
     pub images: Option<PreviewImages>,
     pub highlights: Option<Rc<HashMap<u64, Vec<crate::file_editor::syntax::Span>>>>,
     pub toggle: Option<Toggle>,
@@ -814,6 +816,7 @@ impl Diagrams {
         Self {
             sources,
             preview_width: None,
+            document: false,
             images: None,
             highlights: None,
             toggle,
@@ -822,6 +825,14 @@ impl Diagrams {
             group: Rc::new([]),
             selection: None,
             depth: 0,
+        }
+    }
+
+    /// Nested technical blocks measure only the room their container leaves.
+    fn inset(&self, amount: f32) -> Self {
+        Self {
+            preview_width: self.preview_width.map(|width| (width - amount).max(1.)),
+            ..self.clone()
         }
     }
 
@@ -934,8 +945,12 @@ pub fn render_parts(parts: &[&[Block]], diagrams: &Diagrams) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(10.))
-        .line_height(gpui::relative(1.5))
+        .gap(px(if diagrams.document { 12. } else { 10. }))
+        .line_height(gpui::relative(if diagrams.document {
+            document::LINE_HEIGHT
+        } else {
+            1.5
+        }))
         .children(
             parts
                 .iter()
@@ -950,6 +965,9 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
     match block {
         Block::Frontmatter(metadata) => frontmatter::render(metadata, diagrams),
         Block::Paragraph(inline) => render_inline(inline, diagrams),
+        Block::Heading(level, inline) if diagrams.document => {
+            document::heading(*level, inline, diagrams).into_any_element()
+        }
         Block::Heading(level, inline) => {
             let heading = div()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -964,6 +982,7 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
         // a code block fits its text instead of spanning the column.
         Block::Code { text, language } => div()
             .flex()
+            .min_w_0()
             .child(code_block(text, diagrams, Some(language.as_str())))
             .into_any_element(),
         Block::Image { source, alt } => image::render(source, alt, diagrams),
@@ -1216,6 +1235,36 @@ fn selectable_text_exact(
 }
 
 fn code_block(text: &str, diagrams: &Diagrams, language: Option<&str>) -> gpui::Div {
+    if diagrams.document {
+        return div()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::raised())
+            .children(language.filter(|label| !label.is_empty()).map(|label| {
+                div()
+                    .px(px(18.))
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .text_size(px(12.))
+                    .line_height(gpui::relative(1.5))
+                    .text_color(theme::muted())
+                    .child(label.to_string())
+            }))
+            .child(
+                div()
+                    .p(px(18.))
+                    .font_family(theme::MONO)
+                    .text_size(px(14.))
+                    .line_height(gpui::relative(1.6))
+                    .text_color(theme::code())
+                    .child(selectable_text(text, diagrams, language)),
+            );
+    }
     div()
         .max_w_full()
         .bg(theme::code_bg())
@@ -1233,7 +1282,7 @@ fn list(start: Option<u64>, items: &[Vec<Block>], diagrams: &Diagrams) -> AnyEle
     div()
         .flex()
         .flex_col()
-        .gap_1p5()
+        .gap(px(if diagrams.document { 10. } else { 6. }))
         .children(
             items
                 .iter()
@@ -1251,6 +1300,7 @@ pub fn render_item(
     item: &[Block],
     diagrams: &Diagrams,
 ) -> gpui::Div {
+    let diagrams = &diagrams.inset(22.);
     let Some(selection) = &diagrams.selection else {
         return list_item(start, index, render(item, diagrams));
     };
@@ -1282,13 +1332,14 @@ pub fn list_item(start: Option<u64>, index: usize, body: AnyElement) -> gpui::Di
 }
 
 fn quote(blocks: &[Block], diagrams: &Diagrams) -> AnyElement {
+    let inset = if diagrams.document { 18. } else { 14. };
     crate::border::single(
         div()
-            .pl_3()
+            .pl(px(inset - 2.))
             .border_l_2()
             .border_color(theme::border())
             .text_color(theme::muted())
-            .child(render(blocks, diagrams)),
+            .child(render(blocks, &diagrams.inset(inset))),
     )
     .into_any_element()
 }

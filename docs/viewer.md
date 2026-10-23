@@ -106,6 +106,12 @@ Cmd-P to find a workspace file.
 Cmd-E or `/files` opens the workspace file browser. Cmd-P opens the file picker.
 Choose a file to inspect it without leaving the session.
 
+Markdown files open in Preview with serif headings, larger sans-serif prose, and
+a centered reading column. Tables and diagrams have a wider measure; nested tables
+stay within their list or quote, with horizontal scrolling when needed. Code
+fences retain syntax colors and show their language above the source. This
+presentation follows the light or dark theme without changing conversation text.
+
 The text editor has a small Vim-style command set. Press `i` to insert text and
 Escape to return to normal mode. Use Cmd-S to save. The editor also supports
 `:w`, `:q`, `:wq`, and `:q!`; use the visible save and discard controls if you are
