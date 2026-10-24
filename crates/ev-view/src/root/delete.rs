@@ -1,6 +1,7 @@
 //! Deleting archived sessions for good: a plan captured from the listing,
 //! a confirmation, and requests sent off the UI thread, children first.
-use super::listing::{Keys, Slot, configured_groups, is_child, nest, project_slots};
+use super::ancestry::{Forest, top_level};
+use super::listing::{Keys, Slot, configured_groups, is_child, project_slots};
 use super::sidebar::Archive;
 use super::{Key, Root, archived, entries};
 use crate::cards::clickable;
@@ -105,13 +106,15 @@ impl Root {
             Archive::Sessions(group) => group.machine.as_deref(),
             Archive::Projects(machine) => machine.as_deref(),
         };
-        // match the sidebar's scope before nesting: machine lists include routine runs.
+        // match the sidebar's scope and top level, so this deletes what its
+        // archived row shows: machine lists include routine runs.
         let scoped: Vec<_> = all
             .iter()
             .copied()
             .filter(|(m, s)| machine.map_or_else(|| s.routine.is_none(), |name| name == *m))
             .collect();
-        let (top, _) = nest(&scoped);
+        let forest = Forest::new(&scoped, &self.seen);
+        let top = top_level(forest.as_ref(), &scoped);
         let (groups, configured) = configured_groups(&top, &keys, machines, machine);
         let mut gone = false;
         let mut roots = Vec::new();
@@ -808,6 +811,76 @@ mod tests {
                     assert_eq!(ids, ["child", "archived"]);
                 }
             }
+        });
+    }
+
+    #[gpui::test]
+    fn group_delete_takes_what_the_archived_row_shows(cx: &mut gpui::TestAppContext) {
+        use super::super::sidebar::{Group, Side};
+        use gpui::AppContext;
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                crate::root::Seen::new(super::super::fixture::at(150)),
+                cx,
+            );
+            // a closed aside of a live origin, and an archived session
+            // with its subagent.
+            let sessions = [
+                ("origin", None, None, "idle"),
+                ("aside", None, Some("origin"), "closed"),
+                ("old", None, None, "closed"),
+                ("kid", Some("old"), None, "closed"),
+            ]
+            .map(|(id, parent, fork, status)| {
+                let mut s = target("mac", id, parent, status).session;
+                s.repo = "host/b".into();
+                s.fork = fork.map(|f: &str| ev_protocol::Fork {
+                    session: f.into(),
+                    seq: 1,
+                });
+                s
+            });
+            root.machines = Ok(super::super::fixture::listing(sessions.into_iter()));
+            root
+        });
+        root.update(cx, |root, cx| {
+            let group = Group::project("host/b".into());
+            let archive = Archive::Sessions(group.clone());
+            root.opened.insert(group);
+            root.archives.insert(archive.clone());
+            for id in ["origin", "old"] {
+                root.unfolded.insert(("mac".into(), id.into()));
+            }
+            let machines = root.machines.as_ref().unwrap();
+            let mut shown = HashSet::new();
+            let mut archived_rows = false;
+            for row in root.side_rows(None).0 {
+                match row.side {
+                    Side::Archived { archive: a, .. } => archived_rows = a == archive,
+                    Side::Project { .. } | Side::NewGeneral => archived_rows = false,
+                    Side::Session { at: (mi, si), .. } if archived_rows => {
+                        shown.insert(machines[mi].sessions.as_ref().unwrap()[si].id.clone());
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                shown,
+                HashSet::from(["aside".into(), "old".into(), "kid".into()])
+            );
+            root.delete_group(&archive, cx);
+            let targets: HashSet<String> = root
+                .deletion
+                .as_ref()
+                .unwrap()
+                .targets
+                .iter()
+                .map(|t| t.key.1.clone())
+                .collect();
+            assert_eq!(targets, shown);
         });
     }
 

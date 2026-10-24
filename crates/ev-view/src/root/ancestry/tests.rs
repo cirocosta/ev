@@ -4,9 +4,10 @@ use ev_client::SessionInfo;
 use gpui::{AppContext as _, Modifiers, TestAppContext};
 
 use super::*;
+use crate::root::Root;
 use crate::root::fixture;
+use crate::root::sidebar::INDENT;
 use crate::root::sidebar::{Archive, Group, Side};
-use crate::root::{Key, Root};
 
 // one creation time: the sidebar breaks the tie by id.
 const AT: &str = "2026-01-01T00:00:00Z";
@@ -30,15 +31,14 @@ fn seen() -> Seen {
 }
 
 /// Every conversation the trees show, with every branch open.
-fn walk_open<'a>(forest: &Forest<'a>) -> Vec<(&'a str, u8, usize)> {
+fn walk_open<'a>(forest: &mut Forest<'a>) -> Vec<(&'a str, u8, usize)> {
+    forest.open.fill(true);
     let mut rows = Vec::new();
     for root in forest.roots().collect::<Vec<_>>() {
         let root = forest.find(root).unwrap();
-        forest.walk(
-            root,
-            |_| true,
-            |n| rows.push((n.entry.1.id.as_str(), n.depth, n.descendants)),
-        );
+        forest.walk(root, |n| {
+            rows.push((n.entry.1.id.as_str(), n.depth, n.descendants));
+        });
     }
     rows
 }
@@ -66,9 +66,9 @@ fn family() -> Vec<SessionInfo> {
 fn branches_follow_listing_order_beneath_their_origin() {
     let sessions = family();
     let all = on_mac(&sessions);
-    let forest = Forest::new(&all, &seen()).unwrap();
+    let mut forest = Forest::new(&all, &seen()).unwrap();
     assert_eq!(
-        walk_open(&forest),
+        walk_open(&mut forest),
         [
             ("root", 0, 4),
             ("agent", 1, 1),
@@ -92,12 +92,13 @@ fn archived_origin_frees_independent_branches_but_keeps_its_subagents() {
     ];
     sessions[0].status = "closed".into();
     let all = on_mac(&sessions);
-    let forest = Forest::new(&all, &seen()).unwrap();
+    let mut forest = Forest::new(&all, &seen()).unwrap();
     let roots: Vec<&str> = forest.roots().map(|(_, s)| s.id.as_str()).collect();
     assert_eq!(roots, ["root", "fork"]);
     assert_eq!(forest.gone, [true, true, false, false]);
     let mut gone = Vec::new();
-    forest.walk(0, |_| true, |n| gone.push(n.origin_gone));
+    forest.open.fill(true);
+    forest.walk(0, |n| gone.push(n.origin_gone));
     assert_eq!(gone, [false, true], "the open subagent is archived with it");
 }
 
@@ -114,10 +115,10 @@ fn missing_origins_and_cycles_never_hide_or_duplicate_conversations() {
         on_mac(&sessions),
         on_mac(&sessions).into_iter().rev().collect(),
     ] {
-        let forest = Forest::new(&all, &seen()).unwrap();
+        let mut forest = Forest::new(&all, &seen()).unwrap();
         let roots: HashSet<&str> = forest.roots().map(|(_, s)| s.id.as_str()).collect();
         assert_eq!(roots, HashSet::from(["a", "self", "orphan"]));
-        let shown: Vec<&str> = walk_open(&forest).into_iter().map(|r| r.0).collect();
+        let shown: Vec<&str> = walk_open(&mut forest).into_iter().map(|r| r.0).collect();
         assert_eq!(shown.len(), sessions.len());
         assert_eq!(shown.iter().collect::<HashSet<_>>().len(), sessions.len());
     }
@@ -132,8 +133,8 @@ fn deep_chains_share_the_last_level() {
         })
         .collect();
     let all = on_mac(&sessions);
-    let forest = Forest::new(&all, &seen()).unwrap();
-    let rows = walk_open(&forest);
+    let mut forest = Forest::new(&all, &seen()).unwrap();
+    let rows = walk_open(&mut forest);
     assert_eq!(rows.len(), 40);
     assert_eq!(rows[0], ("s0", 0, 39));
     assert!(rows[DEPTH as usize..].iter().all(|r| r.1 == DEPTH));
@@ -167,17 +168,13 @@ fn folded_branches_carry_their_most_pressing_mark() {
     sessions[2].status = "approval".into();
     sessions[4].status = "running".into();
     let all = on_mac(&sessions);
-    let forest = Forest::new(&all, &seen()).unwrap();
+    let mut forest = Forest::new(&all, &seen()).unwrap();
     let mut folded = Vec::new();
-    forest.walk(0, |_| false, |n| folded.push((n.descendants, n.hidden)));
+    forest.walk(0, |n| folded.push((n.descendants, n.hidden)));
     assert_eq!(folded, [(4, Mark::Approval)]);
     let mut open = Vec::new();
-    let root: Key = ("mac".into(), "root".into());
-    forest.walk(
-        0,
-        |(m, s)| m == root.0 && s.id == root.1,
-        |n| open.push((n.entry.1.id.as_str(), n.hidden)),
-    );
+    forest.unfold(&HashSet::from([("mac".into(), "root".into())]));
+    forest.walk(0, |n| open.push((n.entry.1.id.as_str(), n.hidden)));
     assert_eq!(
         open,
         [
@@ -200,11 +197,17 @@ fn root_with(cx: &mut TestAppContext, sessions: Vec<SessionInfo>) -> gpui::Entit
 
 /// The project rows' conversations, with their depth.
 fn project_sessions(root: &Root) -> Vec<(String, u8)> {
+    sessions_at(root, 2. * INDENT)
+}
+
+/// The conversations of rows at `indent`, with their depth: those of
+/// Projects at two indents, those of a machine's list at three.
+fn sessions_at(root: &Root, indent: f32) -> Vec<(String, u8)> {
     let machines = root.machines.as_ref().unwrap();
     root.side_rows(None)
         .0
         .into_iter()
-        .filter(|row| row.indent.to_bits() == (2. * crate::root::sidebar::INDENT).to_bits())
+        .filter(|row| row.indent.to_bits() == indent.to_bits())
         .filter_map(|row| match row.side {
             Side::Session {
                 at: (mi, si),
@@ -343,4 +346,141 @@ fn folding_keeps_the_selection_and_shows_hidden_attention(cx: &mut TestAppContex
     cx.simulate_click(fold.center(), Modifiers::default());
     draw(cx);
     assert_eq!(drawn(cx).len(), 4, "the branch opens as it was");
+}
+
+#[gpui::test]
+fn closed_asides_stay_with_the_archived(cx: &mut TestAppContext) {
+    let mut sessions = family();
+    // closing an aside archives it.
+    sessions[4].fork = Some(ev_protocol::Fork {
+        session: "root".into(),
+        seq: 3,
+    });
+    sessions[4].status = "closed".into();
+    let root = root_with(cx, sessions);
+    root.update(cx, |root, _| {
+        root.reveal("mac", "deep");
+        root.unfolded.insert(("mac".into(), "fork".into()));
+        assert_eq!(
+            project_sessions(root),
+            [
+                ("root".into(), 0),
+                ("agent".into(), 1),
+                ("deep".into(), 2),
+                ("fork".into(), 1),
+            ]
+        );
+        let rows = root.side_rows(None).0;
+        let counts: Vec<_> = rows
+            .iter()
+            .filter_map(|row| match &row.side {
+                Side::Session { descendants, .. } if *descendants > 0 => Some(*descendants),
+                Side::Archived { label, .. } => {
+                    assert_eq!(label, "1 archived");
+                    None
+                }
+                Side::Project { count, .. } if row.indent.to_bits() == INDENT.to_bits() => {
+                    assert_eq!(count.0, 4, "the project counts its live branches");
+                    None
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(counts, [3, 1], "a count says what unfolding shows");
+        root.archives
+            .insert(Archive::Sessions(Group::project("host/family".into())));
+        assert_eq!(project_sessions(root).last(), Some(&("aside".into(), 0)));
+    });
+}
+
+#[gpui::test]
+fn a_machine_list_starts_branches_at_origins_it_lists(cx: &mut TestAppContext) {
+    let root = root_with(cx, Vec::new());
+    root.update(cx, |root, _| {
+        let mut machines = fixture::listing([session("origin", None, None)].into_iter());
+        let mut xps = machines[0].clone();
+        xps.server.machine = "xps".into();
+        xps.sessions = Ok(vec![session("child", Some("origin"), None)]);
+        machines.push(xps);
+        root.machines = Ok(machines);
+        root.opened_machines.extend(["mac".into(), "xps".into()]);
+        root.reveal("xps", "child");
+        root.opened.insert(Group {
+            machine: Some("mac".into()),
+            key: "host/family".into(),
+        });
+        assert_eq!(
+            project_sessions(root),
+            [("origin".into(), 0), ("child".into(), 1)]
+        );
+        assert_eq!(
+            sessions_at(root, 3. * INDENT),
+            [("origin".into(), 0), ("child".into(), 0)],
+            "each machine lists its own conversations at the top"
+        );
+    });
+}
+
+#[gpui::test]
+fn a_fork_of_a_routine_run_shows_among_the_projects(cx: &mut TestAppContext) {
+    let mut run = session("run", None, None);
+    run.routine = Some(ev_client::RoutineRun {
+        id: "routine".into(),
+        name: "Task".into(),
+        source: None,
+    });
+    let root = root_with(cx, vec![run, session("fork", None, Some("run"))]);
+    root.update(cx, |root, _| {
+        root.opened_machines.insert("mac".into());
+        root.reveal("mac", "fork");
+        assert_eq!(project_sessions(root), [("fork".into(), 0)]);
+        // the machine's list holds the run, so the fork nests under it.
+        assert!(root.unfolded.contains(&("mac".into(), "run".into())));
+        assert_eq!(
+            sessions_at(root, 3. * INDENT),
+            [("run".into(), 0), ("fork".into(), 1)]
+        );
+    });
+}
+
+#[gpui::test]
+fn replacing_the_listing_forgets_branches_no_longer_listed(cx: &mut TestAppContext) {
+    let root = root_with(cx, family());
+    root.update(cx, |root, _| {
+        root.reveal("mac", "deep");
+        root.unfolded.insert(("xps".into(), "elsewhere".into()));
+        let mut machines = root.machines.clone();
+        machines.as_mut().unwrap()[0]
+            .sessions
+            .as_mut()
+            .unwrap()
+            .retain(|s| s.id != "agent");
+        root.replace_listing(machines);
+        // a machine not listed now may be back with its branches.
+        assert_eq!(
+            root.unfolded,
+            HashSet::from([
+                ("mac".into(), "root".into()),
+                ("xps".into(), "elsewhere".into()),
+            ])
+        );
+    });
+}
+
+#[test]
+fn a_repeated_listing_does_not_draw_the_first_tree_twice() {
+    let sessions = [
+        session("root", None, None),
+        session("root", None, None),
+        session("kid", Some("root"), None),
+    ];
+    let all = on_mac(&sessions);
+    let forest = Forest::new(&all, &seen()).unwrap();
+    assert_eq!(forest.find(all[0]), Some(0));
+    assert_eq!(
+        forest.find(all[1]),
+        None,
+        "the repeat draws as a row of its own"
+    );
+    assert_eq!(forest.parent[2], Some(0));
 }
