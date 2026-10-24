@@ -311,7 +311,7 @@ fn fork_closes_an_open_nested_call_before_its_program() {
 #[test]
 fn programs_iterate_search_results_without_approval_in_ask_mode() {
     let source = r#"(let files (get (call "glob_files" {"pattern":"*.json","path":"parts"}) "data" "matches")
-        (reduce total 0 f files (+ total (len (json (get (call "read_file" {"path":f}) "data" "content"))))))"#;
+        (reduce total 0 f files (+ total (len (json (get (call "read_file" {"path":(concat "parts/" f)}) "data" "content"))))))"#;
     let script = Script::new(vec![program("outer", source)]);
     let (root, manager, session) = fixture(&script);
     ask(&session);

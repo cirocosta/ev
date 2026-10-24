@@ -47,8 +47,8 @@ impl Hit {
     }
 }
 
-/// Returns code-mode data when `data` is set: `{matches, limited}`, where
-/// each match path joins the search `path` so `read_file` accepts it.
+/// Returns code-mode data when `data` is set: `{matches, limited}`, with
+/// paths relative to the search `path` as in the text.
 pub(crate) fn glob(
     directory: &Path,
     a: &GlobArgs,
@@ -58,7 +58,6 @@ pub(crate) fn glob(
     let matcher = glob_matcher(&a.pattern)?;
     collect(
         &resolve(directory, &a.path),
-        &a.path,
         a.limit,
         cancelled,
         data,
@@ -89,7 +88,6 @@ pub(crate) fn grep(
     };
     collect(
         &resolve(directory, &a.path),
-        &a.path,
         a.limit,
         cancelled,
         data,
@@ -159,7 +157,6 @@ fn glob_matcher(pattern: &str) -> Result<Matcher> {
 }
 fn collect(
     root: &Path,
-    base: &str,
     limit: usize,
     cancelled: &AtomicBool,
     data: bool,
@@ -190,21 +187,14 @@ fn collect(
     if facts.limited {
         text.push_str("\n[limit reached; narrow the search]");
     }
+    // paths stay relative to the search path, exactly as the text shows them.
     let data = data.then(|| {
-        let joined = |path: &str| {
-            let base = base.trim_end_matches('/');
-            if base.is_empty() || base == "." {
-                path.to_string()
-            } else {
-                format!("{base}/{path}")
-            }
-        };
         let matches: Vec<serde_json::Value> = lines
             .iter()
             .map(|hit| match &hit.line {
-                None => serde_json::Value::String(joined(&hit.path)),
+                None => serde_json::Value::String(hit.path.clone()),
                 Some((number, text)) => {
-                    serde_json::json!({"path": joined(&hit.path), "line": number, "text": text})
+                    serde_json::json!({"path": hit.path, "line": number, "text": text})
                 }
             })
             .collect();

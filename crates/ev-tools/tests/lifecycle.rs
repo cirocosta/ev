@@ -186,7 +186,7 @@ fn exited_shell_leader_remains_an_owned_group_anchor_until_cleanup() {
 }
 
 #[test]
-fn searches_give_programs_paths_that_read_file_accepts() {
+fn searches_give_programs_paths_as_their_text_shows_them() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(directory.path().join("orders/deep")).unwrap();
     std::fs::write(directory.path().join("orders/a.json"), "[1]\nneedle here\n").unwrap();
@@ -213,7 +213,7 @@ fn searches_give_programs_paths_that_read_file_accepts() {
     };
     assert_eq!(
         data,
-        serde_json::json!({"matches":["orders/a.json","orders/deep/b.json"],"limited":false})
+        serde_json::json!({"matches":["a.json","deep/b.json"],"limited":false})
     );
     let (_, data) = run("grep_files", serde_json::json!({"query":"needle"}));
     let ev_tools::codemode::Data::Value(data) = data else {

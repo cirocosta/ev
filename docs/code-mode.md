@@ -87,8 +87,8 @@ result text. `data` is:
   `exit_code`, `output`, and truncation fields), whole even when the journaled
   text is cut at 64 KiB. A nonzero exit code is data, not a tool failure.
 - `glob_files`: `{matches, limited}` with matching paths; `grep_files`:
-  `{matches, limited}` with `{path, line, text}` objects. Paths include the
-  search `path`, so `read_file` accepts them.
+  `{matches, limited}` with `{path, line, text}` objects. Paths are relative to
+  the search `path`, as in the text; join them with it for `read_file`.
 - Other tools: the text parsed as JSON when it is JSON, otherwise `null`. MCP
   results include `structuredContent` in their text.
 
