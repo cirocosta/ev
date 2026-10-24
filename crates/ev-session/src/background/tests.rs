@@ -128,6 +128,35 @@ fn cleanup(root: PathBuf, manager: Arc<Manager>, background: Arc<Background>) {
 }
 
 #[test]
+fn refresh_prompt_describes_session_for_archive_retrieval() {
+    let script = Script::new();
+    script.reply(&label_reply());
+    let (root, manager, background) = fixture(script.clone(), 10);
+    let session = source_session(&manager, &root);
+    let id = text(&session.info(), "id").to_owned();
+    background
+        .refresh_label(&id, &AtomicBool::new(false))
+        .unwrap();
+    let requests = lock(&script.requests);
+    let instructions = &requests.last().unwrap().instructions;
+    for guidance in [
+        "recognize and find it later in the archive",
+        "lead with the concrete problem or goal and the work actually done",
+        "distinctive supported decision, discovery, tradeoff, or approach",
+        "Preserve useful search terms",
+        "Describe the session as a whole",
+        "Do not turn it into a progress report",
+        "Do not invent interesting details or imply unfinished work was completed",
+        "Keep live status and remaining steps in briefing, state, and next",
+    ] {
+        assert!(instructions.contains(guidance), "missing: {guidance}");
+    }
+    assert!(requests.last().unwrap().tools.is_empty());
+    drop(requests);
+    cleanup(root, manager, background);
+}
+
+#[test]
 fn companion_is_tool_free_durable_and_does_not_regenerate_unchanged_sources() {
     let script = Script::new();
     script.reply(&label_reply());
