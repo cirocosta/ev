@@ -755,7 +755,7 @@ fn footer(
         .mt_2()
         .flex()
         // only takeover needs another row; ordinary pickers shrink their labels.
-        .when(taking, |row| row.flex_wrap())
+        .when(taking, Styled::flex_wrap)
         .items_center()
         .text_xs()
         .child(pickers.pr_3())
