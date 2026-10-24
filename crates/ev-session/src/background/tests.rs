@@ -1074,3 +1074,113 @@ fn failed_scheduler_join_still_joins_sync_worker_and_closes_companions() {
     drop(Journal::open(&path).unwrap());
     cleanup(root, manager, background);
 }
+
+#[test]
+fn companion_request_omits_native_ciphertext_and_cites_later_outcome() {
+    let script = Script::new();
+    let (root, manager, background) = fixture(script.clone(), 10);
+    let session = source_session(&manager, &root);
+    let id = text(&session.info(), "id").to_owned();
+    let sentinel = "opaque-native-sentinel".repeat(600);
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"t"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        for index in 0..7 {
+            session.append(&mut owner, "message", "message", json!({
+                "role":"assistant", "phase":"commentary", "text":"visible assistant evidence",
+                "future":{"encrypted_content":"unrelated metadata"},
+                "tool_calls":[{"id":format!("c{index}"),"name":"shell","arguments":{"command":"check","encrypted_content":"readable argument"}}],
+                "replay":{"provider":"codex-output","model":"native","future":"retained replay metadata","items":[
+                    {"type":"reasoning","encrypted_content":sentinel,"summary":[{"type":"summary_text","text":"visible reasoning summary"}],"content":[{"text":"visible reasoning content"}],"future":{"encrypted_content":"nested evidence"}},
+                    {"type":"message","phase":"commentary","content":[{"type":"output_text","text":"visible native text"}]},
+                    {"type":"function_call","call_id":format!("c{index}"),"name":"shell"}
+                ]}
+            }), AppendClass::Normal).unwrap();
+        }
+        session.append(&mut owner, "message", "message", json!({"role":"tool","tool_call_id":"c6","text":"validation failed; release blocked","failed":true,"facts":{"shell":{"exit_code":7,"background":false}},"edit":{"path":"result.txt","status":"retained"}}), AppendClass::Normal).unwrap();
+    }
+    let before = session.events();
+    let messages = lock(&session.inner).state.messages.clone();
+    let path = manager.config.directory.join(format!("{id}.jsonl"));
+    let durable = fs::read(&path).unwrap();
+    let outcome = before.last().unwrap();
+    let seq = outcome["seq"].as_u64().unwrap();
+    let reply = |citation| {
+        json!({"label":{"title":"Validation blocked","state":"working","summary":"Release blocked by validation"},"milestones":[{"seq":citation,"title":"Validation failed","detail":"Release remains blocked"}]}).to_string()
+    };
+    script.reply(&reply(1));
+    assert!(background.observe(&id, &AtomicBool::new(false)).is_err());
+    assert!(lock(&session.inner).state.view.label.is_none());
+    let request = lock(&script.requests)[0].clone();
+    let input = &request.messages.last().unwrap().text;
+    assert!(!input.contains("opaque-native-sentinel"));
+    let batch: Value = serde_json::from_str(input).unwrap();
+    assert!(input.len() <= BATCH_BYTES);
+    let sources = batch["sources"].as_array().unwrap();
+    assert!(sources.len() <= 32);
+    assert_eq!(batch["base"], 0);
+    assert_eq!(batch["through"], seq);
+    assert_eq!(
+        sources.iter().map(|s| s["seq"].clone()).collect::<Vec<_>>(),
+        before
+            .iter()
+            .filter(|e| source_kind(text(e, "type")))
+            .map(|e| e["seq"].clone())
+            .collect::<Vec<_>>()
+    );
+    for (source, original) in sources
+        .iter()
+        .zip(before.iter().filter(|e| source_kind(text(e, "type"))))
+    {
+        assert_eq!(source["truncated"], false);
+        let mut expected = original.clone();
+        if expected["message"]["replay"]["provider"] == "codex-output" {
+            expected["message"]["replay"]["items"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("encrypted_content");
+        }
+        assert_eq!(
+            serde_json::from_str::<Value>(source["content"].as_str().unwrap()).unwrap(),
+            expected
+        );
+        if original["message"]["role"] == "assistant" {
+            assert_eq!(
+                serde_json::from_str::<Value>(source["calls"].as_str().unwrap()).unwrap(),
+                original["message"]["tool_calls"]
+            );
+        }
+    }
+    let last = sources.last().unwrap();
+    assert_eq!(last["outcome"], "recorded tool failure");
+    assert_eq!(last["exit_code"], 7);
+    assert_eq!(last["running"], false);
+    assert_eq!(fs::read(&path).unwrap(), durable);
+    script.reply(&reply(seq));
+    let label = background.observe(&id, &AtomicBool::new(false)).unwrap();
+    assert_eq!(label["through"], seq);
+    assert_eq!(label["timeline"][0]["seq"], seq);
+    assert_eq!(
+        serde_json::from_value::<Time>(label["timeline"][0]["time"].clone()).unwrap(),
+        serde_json::from_value::<Time>(outcome["time"].clone()).unwrap()
+    );
+    let events = session.events();
+    assert_eq!(&events[..before.len()], before);
+    assert!(fs::read(&path).unwrap().starts_with(&durable));
+    assert_eq!(lock(&session.inner).state.messages, messages);
+    assert_eq!(&Journal::snapshot(&path).unwrap()[..before.len()], before);
+    assert_eq!(
+        background.observe(&id, &AtomicBool::new(false)).unwrap(),
+        label
+    );
+    assert_eq!(lock(&script.requests).len(), 2);
+    cleanup(root, manager, background);
+}

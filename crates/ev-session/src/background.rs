@@ -727,7 +727,7 @@ fn companion_batch(owner: &Inner) -> Result<Batch> {
         if event["seq"].as_u64().unwrap_or(0) <= batch.base || !source_kind(text(event, "type")) {
             continue;
         }
-        let bytes = serde_json::to_string(event)?;
+        let bytes = companion_source_text(event)?;
         let message = &event["message"];
         let calls = if message.is_object() {
             serde_json::to_string(&message["tool_calls"])?
@@ -782,6 +782,56 @@ fn companion_batch(owner: &Inner) -> Result<Batch> {
         batch.through = event["seq"].as_u64().unwrap_or(0);
     }
     Ok(batch)
+}
+fn companion_source_text(event: &Value) -> Result<String> {
+    let message = &event["message"];
+    let replay = &message["replay"];
+    let Some(items) = replay["items"].as_array().filter(|_| {
+        text(event, "type") == "message"
+            && text(message, "role") == "assistant"
+            && matches!(
+                replay["provider"].as_str(),
+                Some("" | "codex" | "codex-output")
+            )
+    }) else {
+        return Ok(serde_json::to_string(event)?);
+    };
+    let mut projected = Value::Array(
+        items
+            .iter()
+            .map(|item| {
+                if matches!(
+                    text(item, "type"),
+                    "reasoning" | "compaction" | "compaction_summary"
+                ) && item["encrypted_content"].is_string()
+                {
+                    Value::Object(
+                        item.as_object()
+                            .expect("native replay item")
+                            .iter()
+                            .filter(|(key, _)| key.as_str() != "encrypted_content")
+                            .map(|(key, value)| (key.clone(), value.clone()))
+                            .collect(),
+                    )
+                } else {
+                    item.clone()
+                }
+            })
+            .collect(),
+    );
+    // rebuild only the source projection, without copying opaque native fields
+    for (parent, field) in [(replay, "items"), (message, "replay"), (event, "message")] {
+        let mut object: serde_json::Map<String, Value> = parent
+            .as_object()
+            .expect("native replay source")
+            .iter()
+            .filter(|(key, _)| key.as_str() != field)
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        object.insert(field.into(), projected);
+        projected = Value::Object(object);
+    }
+    Ok(serde_json::to_string(&projected)?)
 }
 fn source_kind(kind: &str) -> bool {
     matches!(
