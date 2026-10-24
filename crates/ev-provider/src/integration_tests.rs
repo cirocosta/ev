@@ -587,3 +587,230 @@ fn provider_errors_preserve_operator_recovery_hints_without_echoing_keys() {
         handle.join().unwrap();
     }
 }
+
+fn codex_fixture(temp: &Scratch, address: &str) -> codex::Codex {
+    let token = format!(
+        "a.{}.c",
+        URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&json!({"exp":chrono::Utc::now().timestamp()+3600})).unwrap()
+        )
+    );
+    auth::replace(
+        &temp.0.join("auth.json"),
+        &serde_json::to_vec(&json!({"tokens":{"access_token":token,"account_id":"account"}}))
+            .unwrap(),
+    )
+    .unwrap();
+    codex::Codex::new(codex::Config {
+        model: "m".into(),
+        effort: "low".into(),
+        home: temp.0.join("ev"),
+        codex_home: temp.0.clone(),
+        version: "fixture".into(),
+    })
+    .unwrap()
+    .with_test_endpoint(address)
+    .unwrap()
+}
+fn checkpoint() -> String {
+    event(
+        json!({"type":"response.completed","response":{"output":[{"type":"compaction","encrypted_content":"checkpoint"}],"usage":{"input_tokens":10,"output_tokens":2}}}),
+    )
+}
+#[test]
+fn codex_compaction_retries_transient_failure() {
+    let temp = Scratch::new();
+    let (address, handle, count) = server(vec![
+        (503, "{\"error\":{\"message\":\"busy\"}}".into()),
+        (200, checkpoint()),
+    ]);
+    let result =
+        codex_fixture(&temp, &address).compact(&Request::default(), &AtomicBool::new(false));
+    let requests = handle.join().unwrap();
+    let response = result.unwrap();
+    assert_eq!(count.load(Ordering::Acquire), 2);
+    assert_eq!(requests.len(), 2);
+    assert_eq!(response.stats.retries, 1);
+    assert_eq!(
+        response.message.replay.unwrap().items[0]["encrypted_content"],
+        "checkpoint"
+    );
+}
+#[test]
+fn codex_compaction_exhausts_three_attempts_with_causal_error() {
+    let temp = Scratch::new();
+    let (address, handle, _) = server(vec![
+        (503, "{\"error\":{\"message\":\"still busy\"}}".into());
+        3
+    ]);
+    let error = codex_fixture(&temp, &address)
+        .compact(&Request::default(), &AtomicBool::new(false))
+        .unwrap_err();
+    assert_eq!(handle.join().unwrap().len(), 3);
+    assert!(error.to_string().contains("still busy"), "{error}");
+}
+
+#[test]
+fn codex_compaction_discards_partial_checkpoint_and_accumulates_usage() {
+    let temp = Scratch::new();
+    let failed = event(
+        json!({"type":"response.output_item.done","output_index":0,"item":{"type":"compaction","encrypted_content":"discard"}}),
+    ) + &event(
+        json!({"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"busy"},"usage":{"input_tokens":20,"output_tokens":3}}}),
+    );
+    let (address, handle, _) = server(vec![(200, failed), (200, checkpoint())]);
+    let response = codex_fixture(&temp, &address)
+        .compact(&Request::default(), &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(handle.join().unwrap().len(), 2);
+    assert_eq!(response.usage.input_tokens, 30);
+    assert_eq!(response.usage.output_tokens, 5);
+    assert_eq!(
+        response.message.replay.unwrap().items,
+        vec![json!({"type":"compaction","encrypted_content":"checkpoint"})]
+    );
+}
+#[test]
+fn codex_compaction_single_attempt_and_malformed_checkpoint_are_terminal() {
+    for (body, single_attempt) in [
+        ("{\"error\":{\"message\":\"busy\"}}".into(), true),
+        (
+            event(
+                json!({"type":"response.completed","response":{"output":[{"type":"compaction","encrypted_content":""}]}}),
+            ),
+            false,
+        ),
+    ] {
+        let temp = Scratch::new();
+        let status = if single_attempt { 503 } else { 200 };
+        let (address, handle, _) = server(vec![(status, body)]);
+        let error = codex_fixture(&temp, &address)
+            .compact(
+                &Request {
+                    single_attempt,
+                    ..Request::default()
+                },
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
+        assert_eq!(handle.join().unwrap().len(), 1);
+        assert!(if single_attempt {
+            matches!(error.cause(), Error::Provider { status: 503, .. })
+        } else {
+            matches!(error.cause(), Error::Protocol(_))
+        });
+    }
+}
+#[test]
+fn codex_completion_still_does_not_retry_after_output() {
+    let temp = Scratch::new();
+    let body = event(json!({"type":"response.output_text.delta","delta":"started"}));
+    let (address, handle, _) = server(vec![(200, body)]);
+    let error = codex_fixture(&temp, &address)
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap_err();
+    assert!(matches!(error.cause(), Error::Transport(_)));
+    assert_eq!(handle.join().unwrap().len(), 1);
+}
+#[test]
+fn codex_compaction_idle_timeout_bounds_headers_stream_and_error_body() {
+    for head in [
+        "",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000\r\n\r\n",
+        "HTTP/1.1 503 Busy\r\nContent-Length: 1000\r\n\r\n",
+    ] {
+        let temp = Scratch::new();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/responses", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            stream.write_all(head.as_bytes()).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        });
+        let mut provider = codex_fixture(&temp, &address);
+        provider.set_compaction_read_timeout(Duration::from_millis(100));
+        let error = provider
+            .compact(
+                &Request {
+                    single_attempt: true,
+                    ..Request::default()
+                },
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
+        handle.join().unwrap();
+        assert!(matches!(error.cause(), Error::Transport(_)), "{error:?}");
+        assert!(error.to_string().contains("timed out"), "{error}");
+        assert!(!matches!(error.cause(), Error::Cancelled));
+    }
+}
+#[test]
+fn codex_compaction_read_timeout_resets_on_heartbeats() {
+    let temp = Scratch::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/responses", listener.local_addr().unwrap());
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_request(&mut stream);
+        let body = checkpoint();
+        let heartbeat = ": heartbeat\n\n";
+        write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()+heartbeat.len()*30).unwrap();
+        for _ in 0..30 {
+            stream.write_all(heartbeat.as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        stream.write_all(body.as_bytes()).unwrap();
+    });
+    let mut provider = codex_fixture(&temp, &address);
+    provider.set_compaction_read_timeout(Duration::from_secs(1));
+    let started = Instant::now();
+    let response = provider
+        .compact(
+            &Request {
+                single_attempt: true,
+                ..Request::default()
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    handle.join().unwrap();
+    assert!(started.elapsed() > Duration::from_secs(1));
+    assert_eq!(response.stats.retries, 0);
+    assert!(response.message.replay.is_some());
+}
+#[test]
+fn codex_compaction_cancellation_interrupts_headers_stream_and_backoff() {
+    for head in [
+        "",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000\r\n\r\n",
+        "HTTP/1.1 503 Busy\r\nRetry-After: 10\r\nContent-Length: 0\r\n\r\n",
+    ] {
+        let temp = Scratch::new();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/responses", listener.local_addr().unwrap());
+        let flag = Arc::new(AtomicBool::new(false));
+        let set = flag.clone();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            stream.write_all(head.as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            set.store(true, Ordering::Release);
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        });
+        let provider = codex_fixture(&temp, &address);
+        let started = Instant::now();
+        let error = provider.compact(&Request::default(), &flag).unwrap_err();
+        assert!(matches!(error.cause(), Error::Cancelled), "{error:?}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(provider);
+        handle.join().unwrap();
+    }
+}

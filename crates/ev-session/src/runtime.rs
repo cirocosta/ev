@@ -14,6 +14,9 @@ use std::{
     time::Instant,
 };
 
+// stream inactivity is bounded by the provider; this also bounds heartbeats and summaries.
+const COMPACTION_DEADLINE: Duration = Duration::from_mins(30);
+
 impl Session {
     #[expect(
         clippy::too_many_lines,
@@ -582,7 +585,18 @@ impl Session {
         usage: &mut Usage,
         cancel: &AtomicBool,
     ) -> Result<()> {
+        self.compact_with_deadline(provider, request, usage, cancel, COMPACTION_DEADLINE)
+    }
+    fn compact_with_deadline(
+        &self,
+        provider: &dyn Provider,
+        request: &Request,
+        usage: &mut Usage,
+        cancel: &AtomicBool,
+        deadline: Duration,
+    ) -> Result<()> {
         let started = crate::now();
+        let timeout_ms = deadline.as_millis();
         let (turn, attempt) = {
             let mut owner = lock(&self.inner);
             let turn = owner
@@ -602,22 +616,23 @@ impl Session {
                 })
                 .count()
                 + 1;
-            self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"implementation":"rust","turn":turn,"started":started,"attempt":attempt,"phase":"started","timeout_ms":120_000,"call":{"start":started}}), AppendClass::Normal)?;
+            self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"implementation":"rust","turn":turn,"started":started,"attempt":attempt,"phase":"started","timeout_ms":timeout_ms,"call":{"start":started}}), AppendClass::Normal)?;
             (turn, attempt)
         };
         let clock = Instant::now();
         let operation_cancel = AtomicBool::new(cancel.load(Ordering::Acquire));
+        let timed_out = AtomicBool::new(false);
         let result = thread::scope(|scope| {
             let (finished, receiver) = std::sync::mpsc::channel::<()>();
             let operation = &operation_cancel;
+            let timed_out = &timed_out;
             scope.spawn(move || {
                 loop {
                     match receiver.recv_timeout(Duration::from_millis(25)) {
                         Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            if cancel.load(Ordering::Acquire)
-                                || clock.elapsed() >= Duration::from_secs(120)
-                            {
+                            if cancel.load(Ordering::Acquire) || clock.elapsed() >= deadline {
+                                timed_out.store(!cancel.load(Ordering::Acquire), Ordering::Release);
                                 operation.store(true, Ordering::Release);
                                 break;
                             }
@@ -625,13 +640,23 @@ impl Session {
                     }
                 }
             });
-            let result = self.compact_inner(provider, request, usage, &operation_cancel);
+            let result = self.compact_inner(provider, request, usage, &operation_cancel, cancel);
             drop(finished);
             result
         });
+        let result = if result.is_err()
+            && timed_out.load(Ordering::Acquire)
+            && !cancel.load(Ordering::Acquire)
+        {
+            Err(SessionError::unavailable(format!(
+                "compaction exceeded overall deadline of {timeout_ms} ms"
+            )))
+        } else {
+            result
+        };
         let mut owner = lock(&self.inner);
         owner.compaction_failed = result.is_err() && !cancel.load(Ordering::Acquire);
-        self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"implementation":"rust","turn":turn,"started":started,"attempt":attempt,"phase":"finished","timeout_ms":120_000,"call":{"start":started,"duration_ms":clock.elapsed().as_millis()},"error":result.as_ref().err().map(ToString::to_string).unwrap_or_default()}), AppendClass::Normal)?;
+        self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"implementation":"rust","turn":turn,"started":started,"attempt":attempt,"phase":"finished","timeout_ms":timeout_ms,"call":{"start":started,"duration_ms":clock.elapsed().as_millis()},"error":result.as_ref().err().map(ToString::to_string).unwrap_or_default()}), AppendClass::Normal)?;
         result
     }
     fn compact_inner(
@@ -640,6 +665,7 @@ impl Session {
         request: &Request,
         usage: &mut Usage,
         cancel: &AtomicBool,
+        turn_cancel: &AtomicBool,
     ) -> Result<()> {
         if request.messages.len() < 4 {
             return Err(SessionError::conflict(
@@ -662,8 +688,11 @@ impl Session {
                 usage.add(error.usage());
                 return Err(SessionError::conflict("compaction cancelled"));
             }
-            Err(error) => {
+            Err(error) if matches!(error.cause(), ev_provider::Error::CompactionUnsupported) => {
                 usage.add(error.usage());
+                if cancel.load(Ordering::Acquire) || turn_cancel.load(Ordering::Acquire) {
+                    return Err(SessionError::conflict("compaction cancelled"));
+                }
                 let transcript = serde_json::to_string(&prefix.messages)?;
                 let summary=Request {session:request.session.clone(),instructions:"Summarize this coding conversation for continuation. Preserve requests, constraints, exact paths, decisions, errors, completed work, and next actions. Answer with the summary only.".into(),messages:vec![Message {role:"user".into(),text:ev_tools::cap_at(&transcript,512<<10),..Default::default()}],single_attempt:true,..Request::default()};
                 provider
@@ -673,6 +702,10 @@ impl Session {
                         SessionError::unavailable(e.to_string())
                     })?
             }
+            Err(error) => {
+                usage.add(error.usage());
+                return Err(SessionError::unavailable(error.to_string()));
+            }
         };
         usage.add(response.usage);
         if response.message.replay.is_none() && response.message.text.trim().is_empty() {
@@ -681,6 +714,9 @@ impl Session {
             ));
         }
         let mut owner = lock(&self.inner);
+        if cancel.load(Ordering::Acquire) || turn_cancel.load(Ordering::Acquire) {
+            return Err(SessionError::conflict("compaction cancelled"));
+        }
         let start = owner.state.messages.len().saturating_sub(keep);
         self.append(
             &mut owner,
@@ -1191,6 +1227,271 @@ mod compaction_tests {
         );
         reopened.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
+    }
+    fn with_compaction_session(check: impl FnOnce(&Arc<Session>, &Request)) {
+        let root = std::env::temp_dir().join(format!("ev-compaction-{}", new_id()));
+        std::fs::create_dir(&root).unwrap();
+        let mut config = crate::Config::new(root.join("sessions"));
+        config.config_directory = root.join("home");
+        config.user_home = root.clone();
+        let manager = crate::Manager::open(config).unwrap();
+        let session = manager
+            .create(
+                &new_id(),
+                root.to_str().unwrap(),
+                vec![],
+                Settings {
+                    permissions: "full-access".into(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        session
+            .append(
+                &mut lock(&session.inner),
+                "turn.start",
+                "turn_start",
+                json!({"id":"compact-turn"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        let request = Request {
+            messages: (0..6)
+                .map(|index| Message {
+                    role: if index % 2 == 0 { "user" } else { "assistant" }.into(),
+                    text: format!("message{index}"),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        for message in &request.messages {
+            session.record(json!(message)).unwrap();
+        }
+        check(&session, &request);
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    struct NativeFailure(bool);
+    impl Provider for NativeFailure {
+        fn model(&self) -> &'static str {
+            "fixture"
+        }
+        fn compact(
+            &self,
+            _: &Request,
+            _: &AtomicBool,
+        ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
+            Err(if self.0 {
+                ev_provider::Error::Transport("compaction stream timed out".into())
+            } else {
+                ev_provider::Error::Protocol("malformed checkpoint".into())
+            })
+        }
+        fn complete(
+            &self,
+            _: &Request,
+            _: &AtomicBool,
+            _: &mut dyn FnMut(Progress),
+        ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
+            panic!("native failures must not fall back to a lossy summary")
+        }
+    }
+    #[test]
+    fn native_failures_preserve_history_without_fallback_or_checkpoint() {
+        for transport in [true, false] {
+            with_compaction_session(|session, request| {
+                let before = lock(&session.inner).state.messages.clone();
+                let error = session
+                    .compact(
+                        &NativeFailure(transport),
+                        request,
+                        &mut Usage::default(),
+                        &AtomicBool::new(false),
+                    )
+                    .unwrap_err();
+                assert!(error.to_string().contains(if transport {
+                    "timed out"
+                } else {
+                    "malformed checkpoint"
+                }));
+                assert_eq!(lock(&session.inner).state.messages, before);
+                assert!(
+                    !session
+                        .events()
+                        .iter()
+                        .any(|event| event["type"] == "compact")
+                );
+                assert!(lock(&session.inner).compaction_failed);
+                let events = session.events();
+                let attempt = &events.last().unwrap()["compact_attempt"];
+                assert_eq!(attempt["timeout_ms"], 1_800_000);
+                assert_eq!(attempt["error"], error.to_string());
+            });
+        }
+    }
+    struct SummaryOnly;
+    impl Provider for SummaryOnly {
+        fn model(&self) -> &'static str {
+            "summary-only"
+        }
+        fn complete(
+            &self,
+            request: &Request,
+            _: &AtomicBool,
+            _: &mut dyn FnMut(Progress),
+        ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
+            assert!(request.single_attempt);
+            Ok(ev_provider::Response {
+                message: Message {
+                    role: "assistant".into(),
+                    text: "summary".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        }
+    }
+    #[test]
+    fn unsupported_native_compaction_still_uses_summary() {
+        with_compaction_session(|session, request| {
+            session
+                .compact(
+                    &SummaryOnly,
+                    request,
+                    &mut Usage::default(),
+                    &AtomicBool::new(false),
+                )
+                .unwrap();
+            let events = session.events();
+            let compact = events
+                .iter()
+                .find(|event| event["type"] == "compact")
+                .unwrap();
+            assert_eq!(compact["compact"]["summary"], "summary");
+            assert_eq!(compact["compact"]["start"], 4);
+        });
+    }
+    struct CancelBeforeCheckpoint<'a>(&'a AtomicBool);
+    impl Provider for CancelBeforeCheckpoint<'_> {
+        fn model(&self) -> &'static str {
+            "cancelling"
+        }
+        fn compact(
+            &self,
+            _: &Request,
+            proxy: &AtomicBool,
+        ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
+            assert!(!proxy.load(Ordering::Acquire));
+            self.0.store(true, Ordering::Release);
+            Ok(ev_provider::Response {
+                message: Message {
+                    role: "assistant".into(),
+                    text: "checkpoint".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        }
+        fn complete(
+            &self,
+            _: &Request,
+            _: &AtomicBool,
+            _: &mut dyn FnMut(Progress),
+        ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
+            unreachable!()
+        }
+    }
+    #[test]
+    fn original_cancellation_prevents_checkpoint_before_watchdog_propagates() {
+        with_compaction_session(|session, request| {
+            let original = AtomicBool::new(false);
+            let proxy = AtomicBool::new(false);
+            let error = session
+                .compact_inner(
+                    &CancelBeforeCheckpoint(&original),
+                    request,
+                    &mut Usage::default(),
+                    &proxy,
+                    &original,
+                )
+                .unwrap_err();
+            assert!(error.to_string().contains("compaction cancelled"));
+            assert!(
+                !session
+                    .events()
+                    .iter()
+                    .any(|event| event["type"] == "compact")
+            );
+        });
+    }
+    struct WaitForCancel;
+    impl Provider for WaitForCancel {
+        fn model(&self) -> &'static str {
+            "waiting"
+        }
+        fn compact(
+            &self,
+            _: &Request,
+            cancel: &AtomicBool,
+        ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
+            while !cancel.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            // even a late successful response must not install a checkpoint.
+            Ok(ev_provider::Response {
+                message: Message {
+                    role: "assistant".into(),
+                    text: "late checkpoint".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        }
+        fn complete(
+            &self,
+            _: &Request,
+            _: &AtomicBool,
+            _: &mut dyn FnMut(Progress),
+        ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
+            panic!("cancelled compaction must not summarize")
+        }
+    }
+    #[test]
+    fn overall_deadline_is_distinct_from_cancellation_and_rejects_late_checkpoint() {
+        for cancelled in [false, true] {
+            with_compaction_session(|session, request| {
+                let error = session
+                    .compact_with_deadline(
+                        &WaitForCancel,
+                        request,
+                        &mut Usage::default(),
+                        &AtomicBool::new(cancelled),
+                        Duration::from_millis(10),
+                    )
+                    .unwrap_err();
+                assert!(
+                    error.to_string().contains(if cancelled {
+                        "compaction cancelled"
+                    } else {
+                        "overall deadline of 10 ms"
+                    }),
+                    "{error}"
+                );
+                assert_eq!(lock(&session.inner).compaction_failed, !cancelled);
+                assert!(
+                    !session
+                        .events()
+                        .iter()
+                        .any(|event| event["type"] == "compact")
+                );
+                let events = session.events();
+                let attempt = &events.last().unwrap()["compact_attempt"];
+                assert_eq!(attempt["timeout_ms"], 10);
+                assert_eq!(attempt["error"], error.to_string());
+            });
+        }
     }
     #[test]
     fn suffix_keeps_the_assistant_that_issued_each_tool_call() {

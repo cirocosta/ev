@@ -73,6 +73,7 @@ pub struct Response {
 #[derive(Debug)]
 pub enum Error {
     Cancelled,
+    CompactionUnsupported,
     ContextLimit(String),
     Credentials(String),
     Protocol(String),
@@ -96,6 +97,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cancelled => f.write_str("provider request cancelled"),
+            Self::CompactionUnsupported => {
+                f.write_str("provider does not support native compaction")
+            }
             Self::ContextLimit(s)
             | Self::Credentials(s)
             | Self::Protocol(s)
@@ -186,9 +190,7 @@ pub trait Provider: Send + Sync {
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Response, Error>;
     fn compact(&self, _request: &Request, _cancel: &AtomicBool) -> Result<Response, Error> {
-        Err(Error::Protocol(
-            "provider does not support native compaction".into(),
-        ))
+        Err(Error::CompactionUnsupported)
     }
     fn context_budget(&self) -> Option<(usize, usize)> {
         None
@@ -368,11 +370,13 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, Error> {
         .build()
         .map_err(Error::Io)
 }
-pub(crate) fn client() -> Result<reqwest::Client, Error> {
-    Ok(reqwest::Client::builder()
+pub(crate) fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(30))
-        .build()?)
+}
+pub(crate) fn client() -> Result<reqwest::Client, Error> {
+    Ok(client_builder().build()?)
 }
 pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
     if attempt >= 5 {

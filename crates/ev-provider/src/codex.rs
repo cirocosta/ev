@@ -20,10 +20,14 @@ pub struct Config {
     pub codex_home: PathBuf,
     pub version: String,
 }
+const COMPACTION_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const COMPACTION_MAX_ATTEMPTS: usize = 3;
+
 pub struct Codex {
     config: Config,
     runtime: tokio::runtime::Runtime,
     client: reqwest::Client,
+    compaction_client: reqwest::Client,
     endpoint: String,
     budget: Option<(usize, usize)>,
 }
@@ -33,14 +37,20 @@ impl Codex {
             return Err(Error::Protocol("missing Codex model".into()));
         }
         let runtime = crate::runtime()?;
-        let client = {
+        let (client, compaction_client) = {
             let _enter = runtime.enter();
-            crate::client()?
+            (
+                crate::client()?,
+                crate::client_builder()
+                    .read_timeout(COMPACTION_IDLE_TIMEOUT)
+                    .build()?,
+            )
         };
         Ok(Self {
             config,
             runtime,
             client,
+            compaction_client,
             endpoint: "https://chatgpt.com/backend-api/codex/responses".into(),
             budget: None,
         })
@@ -66,9 +76,21 @@ impl Codex {
         self.endpoint = endpoint.into();
         Ok(self)
     }
+    #[cfg(test)]
+    pub(crate) fn set_compaction_read_timeout(&mut self, timeout: Duration) {
+        let _enter = self.runtime.enter();
+        self.compaction_client = crate::client_builder()
+            .read_timeout(timeout)
+            .build()
+            .unwrap();
+    }
     pub fn body(&self, request: &Request) -> Result<Value, Error> {
         body(&self.config.model, &self.config.effort, request)
     }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "retry budgets, partial output and usage accounting share one loop"
+    )]
     async fn execute(
         &self,
         request: &Request,
@@ -92,10 +114,22 @@ impl Codex {
         let mut metrics = Stats::default();
         let start = Instant::now();
         let mut refreshed = false;
-        for attempt in 1..=5 {
+        let mut usage = Usage::default();
+        let max_attempts = if request.single_attempt {
+            1
+        } else if compact {
+            COMPACTION_MAX_ATTEMPTS
+        } else {
+            5
+        };
+        let client = if compact {
+            &self.compaction_client
+        } else {
+            &self.client
+        };
+        for attempt in 1..=max_attempts {
             let mut state = Stream::new(&self.config.model, progress, start, compact);
-            let send = self
-                .client
+            let send = client
                 .post(&self.endpoint)
                 .bearer_auth(&credentials.token)
                 .header("Accept", "text/event-stream")
@@ -128,13 +162,16 @@ impl Codex {
             }.await;
             match result {
                 Ok(mut response) => {
+                    usage.add(response.usage);
+                    response.usage = usage;
                     metrics.first_output = response.stats.first_output;
                     response.stats = metrics;
                     return Ok(response);
                 }
                 Err(error) => {
-                    let observed = state.observed;
-                    if observed {
+                    usage.add(state.usage);
+                    // compaction has no externally emitted work; discard partial checkpoints.
+                    if state.observed && !compact {
                         let error = if matches!(error.cause(), Error::ContextLimit(_)) {
                             Error::Protocol(format!(
                                 "Codex completion failed after output: {error}"
@@ -142,27 +179,38 @@ impl Codex {
                         } else {
                             error
                         };
-                        return Err(error.with_usage(state.usage));
+                        return Err(error.with_usage(usage));
                     }
+                    let error = if compact && matches!(error.cause(), Error::Transport(_)) {
+                        Error::Transport(format!("Codex compaction: {error}"))
+                    } else {
+                        error
+                    };
                     let unauthorized = matches!(&error, Error::Provider { status: 401, .. });
                     if unauthorized && !refreshed {
-                        credentials = auth.credentials_async(true, cancel).await?;
+                        credentials = auth
+                            .credentials_async(true, cancel)
+                            .await
+                            .map_err(|error| error.with_usage(usage))?;
                         refreshed = true;
-                        if request.single_attempt || compact {
+                        if attempt == max_attempts {
                             return Err(Error::Credentials(
                                 "Codex credentials refreshed; retry the request".into(),
-                            ));
+                            )
+                            .with_usage(usage));
                         }
                         metrics.retries += 1;
                         continue;
                     }
-                    if request.single_attempt || compact {
-                        return Err(error.with_usage(state.usage));
+                    if attempt == max_attempts {
+                        return Err(error.with_usage(usage));
                     }
                     let Some(delay) = crate::retry_delay(attempt, &error) else {
-                        return Err(error.with_usage(state.usage));
+                        return Err(error.with_usage(usage));
                     };
-                    metrics.retry_wait += crate::wait_retry(delay, cancel).await?;
+                    metrics.retry_wait += crate::wait_retry(delay, cancel)
+                        .await
+                        .map_err(|error| error.with_usage(usage))?;
                     metrics.retries += 1;
                 }
             }
