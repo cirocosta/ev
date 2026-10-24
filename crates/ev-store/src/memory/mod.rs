@@ -531,8 +531,9 @@ impl Store {
                     && version.fact.scope == key
                     && !version.by.machine.is_empty()
             })
-            .map(|version| version.by.machine.clone())
+            .map(|version| &version.by.machine)
             .min()
+            .cloned()
             .unwrap_or_default())
     }
     pub fn tidied(&self, ids: &[String]) -> Result<BTreeMap<String, Tidy>> {
