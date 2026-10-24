@@ -748,6 +748,8 @@ impl<'a> Ui<'a> {
             } else if !message.text.trim().is_empty() {
                 let text = replay::clip(&replay::unmark(&message.text, &message.marks), 16 << 10);
                 match message.role.as_str() {
+                    // peer mail is attributed data, not the person's input.
+                    "user" if !message.mail.is_empty() => self.emit(feed::block("~", &text))?,
                     "user" => self.emit(feed::block(">", &text))?,
                     "assistant" => self.emit(feed::block(" ", &text))?,
                     _ => {}
@@ -1530,6 +1532,25 @@ mod tests {
         assert_eq!(ui.controller, "other");
         assert_eq!(&*ui.draft, "unrelated notes");
     }
+    #[test]
+    fn peer_mail_is_not_shown_as_the_persons_input() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        ui.message(
+            1,
+            Some(ev_protocol::Message {
+                role: "user".into(),
+                mail: "m".into(),
+                text: "[ev peer message m from session s on this machine]\nupdate".into(),
+                ..ev_protocol::Message::default()
+            }),
+        )
+        .unwrap();
+        let replay = ui.replay.take();
+        assert_eq!(replay.len(), 1);
+        assert!(replay[0].starts_with("~ [ev peer message"), "{replay:?}");
+    }
+
     #[test]
     fn replay_uses_the_same_compact_feed_as_live_messages() {
         let app = test_app();

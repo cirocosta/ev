@@ -160,7 +160,8 @@ impl Session {
             self.deliver(&mut owner, input)?;
         }
         let delivered = self.deliver_delegations(&mut owner)?;
-        Ok(!inputs.is_empty() || delivered)
+        let mail = self.deliver_mail(&mut owner)?;
+        Ok(!inputs.is_empty() || delivered || mail)
     }
     pub(crate) fn pending_steer(&self) -> bool {
         lock(&self.inner)
@@ -294,6 +295,9 @@ impl Session {
         if tools.is_some() && !session["aside"].is_object() && !session["parent"].is_object() {
             specs.push(question_spec());
             specs.push(crate::delegation::subagent_spec());
+        }
+        if tools.is_some() && !session["aside"].is_object() {
+            specs.extend(ev_tools::sessions::definitions());
         }
         if tools.is_some() && !session["aside"].is_object() && self.config.bugs.is_some() {
             specs.push(crate::bugs::spec());
@@ -813,45 +817,58 @@ impl Session {
                 first += 1;
                 continue;
             }
-            let result = if call.name == "ask" {
-                self.ask(call, cancel)?
-            } else if call.name == "report_bug" {
-                match ev_tools::bug::effect(&call.arguments) {
-                    Err(error) => ev_tools::ToolResult::failure(error),
-                    Ok(effect) => {
-                        let allowed = effect.is_none()
-                            || settings.permissions == "full-access"
-                            || self.approve(call, effect.as_deref().unwrap_or_default(), cancel)?;
-                        if allowed {
-                            self.bug_tool(call, cancel)
-                        } else {
-                            ev_tools::ToolResult::failure("the user declined this report")
-                        }
-                    }
-                }
-            } else if call.name == "memory" {
-                self.memory_tool(call)
-            } else if call.name == "subagent" {
-                self.subagent(call, cancel)
-            } else {
-                match tools.effect(call) {
-                    Err(error) => ev_tools::ToolResult::failure(error),
-                    Ok(effect) => {
-                        let allowed = effect.is_none()
-                            || settings.permissions == "full-access"
-                            || self.approve(call, effect.as_deref().unwrap_or_default(), cancel)?;
-                        if allowed {
-                            tools.execute(call, cancel)
-                        } else {
-                            ev_tools::ToolResult::failure(DECLINED)
-                        }
-                    }
-                }
-            };
+            let result = self.serial_call(tools, call, offered, settings, cancel)?;
             self.record_tool(call, result)?;
             first += 1;
         }
         Ok(())
+    }
+    /// Runs one call that cannot share a read group, after its approval.
+    fn serial_call(
+        self: &Arc<Self>,
+        tools: &Arc<ev_tools::ToolSet>,
+        call: &ToolCall,
+        offered: &[ev_protocol::model::ToolSpec],
+        settings: &Settings,
+        cancel: &AtomicBool,
+    ) -> Result<ev_tools::ToolResult> {
+        Ok(if call.name == "ask" {
+            self.ask(call, cancel)?
+        } else if call.name == "report_bug" {
+            match ev_tools::bug::effect(&call.arguments) {
+                Err(error) => ev_tools::ToolResult::failure(error),
+                Ok(effect) => {
+                    let allowed = effect.is_none()
+                        || settings.permissions == "full-access"
+                        || self.approve(call, effect.as_deref().unwrap_or_default(), cancel)?;
+                    if allowed {
+                        self.bug_tool(call, cancel)
+                    } else {
+                        ev_tools::ToolResult::failure("the user declined this report")
+                    }
+                }
+            }
+        } else if call.name == "memory" {
+            self.memory_tool(call)
+        } else if call.name == "subagent" {
+            self.subagent(call, cancel)
+        } else if ev_tools::sessions::is_session_tool(&call.name) {
+            self.session_tool(call, offered, cancel)
+        } else {
+            match tools.effect(call) {
+                Err(error) => ev_tools::ToolResult::failure(error),
+                Ok(effect) => {
+                    let allowed = effect.is_none()
+                        || settings.permissions == "full-access"
+                        || self.approve(call, effect.as_deref().unwrap_or_default(), cancel)?;
+                    if allowed {
+                        tools.execute(call, cancel)
+                    } else {
+                        ev_tools::ToolResult::failure(DECLINED)
+                    }
+                }
+            }
+        })
     }
     fn record_tool(&self, call: &ToolCall, result: ev_tools::ToolResult) -> Result<()> {
         let ev_tools::ToolResult {
@@ -881,13 +898,29 @@ impl Session {
         Ok(owner.state.last_seq)
     }
     fn approve(&self, call: &ToolCall, effect: &str, cancel: &AtomicBool) -> Result<bool> {
+        self.approve_with(call, effect, false, cancel)
+    }
+    /// Waits for a person's decision. `required` marks authority that the
+    /// permission mode cannot grant; callers skip this only for ordinary effects.
+    pub(crate) fn approve_with(
+        &self,
+        call: &ToolCall,
+        effect: &str,
+        required: bool,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
         let mut owner = lock(&self.inner);
         owner.decision = None;
+        let mut approval =
+            json!({"id":new_id(),"call_id":call.id,"tool":call.name,"effect":effect});
+        if required {
+            approval["required"] = json!(true);
+        }
         self.append(
             &mut owner,
             "approval",
             "approval",
-            json!({"id":new_id(),"call_id":call.id,"tool":call.name,"effect":effect}),
+            approval,
             AppendClass::Normal,
         )?;
         while owner.decision.is_none() && !cancel.load(Ordering::Acquire) && owner.broken.is_none()

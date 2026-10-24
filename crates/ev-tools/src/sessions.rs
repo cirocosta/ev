@@ -1,0 +1,393 @@
+//! Bounded arguments for the native session coordination tools. The session
+//! owner resolves identities, applies access policy, and performs effects.
+use crate::{Result, ToolError, spec};
+use ev_protocol::model::ToolSpec;
+use ev_protocol::peer::{
+    MAX_EVIDENCE, MAX_MACHINE, MAX_MAIL_KEY, MAX_MAIL_TEXT, MAX_PAGE, MAX_RECIPIENTS, PeerAddress,
+    check_body, valid_session,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub const SELF: &str = "session_self";
+pub const LIST: &str = "session_list";
+pub const READ: &str = "session_read";
+pub const SEND: &str = "session_send";
+pub const ATTENTION: &str = "session_attention";
+pub const CONTEXT: &str = "session_context";
+/// Items of a page when a request omits `limit`.
+pub const DEFAULT_PAGE: usize = 10;
+
+pub fn is_session_tool(name: &str) -> bool {
+    matches!(name, SELF | LIST | READ | SEND | ATTENTION | CONTEXT)
+}
+
+/// One session through a caller-relative machine route.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Target {
+    pub session: String,
+    pub machine: String,
+}
+impl Target {
+    pub fn address(&self) -> PeerAddress {
+        PeerAddress {
+            machine: self.machine.trim().to_owned(),
+            session: self.session.clone(),
+        }
+    }
+    fn check(&self) -> Result<()> {
+        if !valid_session(&self.session) {
+            return Err(ToolError(
+                "session needs a full ID of 32 lowercase hexadecimal characters".into(),
+            ));
+        }
+        check_machine(&self.machine)
+    }
+}
+
+/// Where `session_list` looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// The verified task tree, on any machine.
+    Tree,
+    /// Every session of one machine; outside the tree this needs approval.
+    Machine,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListRequest {
+    pub scope: Scope,
+    pub machine: String,
+    pub after: u64,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadRequest {
+    pub target: Target,
+    pub after: u64,
+    pub limit: usize,
+}
+
+/// A public record to share as frozen evidence.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EvidenceRef {
+    pub session: String,
+    pub machine: String,
+    pub seq: u64,
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SendRequest {
+    pub recipients: Vec<Target>,
+    pub key: String,
+    pub text: String,
+    pub evidence: Vec<EvidenceRef>,
+}
+
+/// The part of the latest captured request that `session_context` pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Overview,
+    Instructions,
+    Tools,
+    Messages,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextRequest {
+    pub section: Section,
+    pub after: u64,
+    pub limit: usize,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PageArgs {
+    scope: String,
+    machine: String,
+    session: String,
+    section: String,
+    after: u64,
+    limit: Option<usize>,
+}
+
+fn check_machine(machine: &str) -> Result<()> {
+    if machine.len() > MAX_MACHINE || machine.chars().any(char::is_control) {
+        return Err(ToolError(format!(
+            "machine needs at most {MAX_MACHINE} bytes without control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn limit(limit: Option<usize>) -> Result<usize> {
+    match limit {
+        None => Ok(DEFAULT_PAGE),
+        Some(limit) if (1..=MAX_PAGE).contains(&limit) => Ok(limit),
+        Some(_) => Err(ToolError(format!("limit must be 1 to {MAX_PAGE}"))),
+    }
+}
+
+fn page(value: &Value) -> Result<PageArgs> {
+    if value.is_null() {
+        return Ok(PageArgs::default());
+    }
+    crate::decode(value)
+}
+
+/// Checks that a tool without arguments received none.
+pub fn parse_empty(value: &Value) -> Result<()> {
+    if value.is_null() || value.as_object().is_some_and(serde_json::Map::is_empty) {
+        Ok(())
+    } else {
+        Err(ToolError("this tool takes no arguments".into()))
+    }
+}
+
+pub fn parse_list(value: &Value) -> Result<ListRequest> {
+    let args = page(value)?;
+    if !args.session.is_empty() || !args.section.is_empty() {
+        return Err(ToolError(
+            "session_list accepts scope, machine, after, and limit".into(),
+        ));
+    }
+    check_machine(&args.machine)?;
+    let scope = match args.scope.as_str() {
+        "" | "tree" => Scope::Tree,
+        "machine" => Scope::Machine,
+        _ => return Err(ToolError("scope must be tree or machine".into())),
+    };
+    if scope == Scope::Tree && !args.machine.is_empty() {
+        return Err(ToolError(
+            "scope tree spans machines; give machine only with scope machine".into(),
+        ));
+    }
+    Ok(ListRequest {
+        scope,
+        machine: args.machine.trim().to_owned(),
+        after: args.after,
+        limit: limit(args.limit)?,
+    })
+}
+
+pub fn parse_read(value: &Value) -> Result<ReadRequest> {
+    let args = page(value)?;
+    if !args.scope.is_empty() || !args.section.is_empty() {
+        return Err(ToolError(
+            "session_read accepts session, machine, after, and limit".into(),
+        ));
+    }
+    let target = Target {
+        session: args.session,
+        machine: args.machine,
+    };
+    target.check()?;
+    Ok(ReadRequest {
+        target,
+        after: args.after,
+        limit: limit(args.limit)?,
+    })
+}
+
+pub fn parse_send(value: &Value) -> Result<SendRequest> {
+    if serde_json::to_vec(value)?.len() > 32 << 10 {
+        return Err(ToolError(
+            "session_send needs one JSON object of at most 32 KiB".into(),
+        ));
+    }
+    let request: SendRequest = crate::decode(value)?;
+    if request.recipients.is_empty() || request.recipients.len() > MAX_RECIPIENTS {
+        return Err(ToolError(format!(
+            "session_send needs 1 to {MAX_RECIPIENTS} recipients"
+        )));
+    }
+    check_body(&request.key, &request.text).map_err(ToolError)?;
+    for (index, target) in request.recipients.iter().enumerate() {
+        target.check()?;
+        if request.recipients[..index]
+            .iter()
+            .any(|other| other.session == target.session)
+        {
+            return Err(ToolError(format!(
+                "recipient {} appears more than once",
+                target.session
+            )));
+        }
+    }
+    if request.evidence.len() > MAX_EVIDENCE {
+        return Err(ToolError(format!(
+            "at most {MAX_EVIDENCE} evidence references"
+        )));
+    }
+    for reference in &request.evidence {
+        Target {
+            session: reference.session.clone(),
+            machine: reference.machine.clone(),
+        }
+        .check()?;
+        if reference.seq == 0
+            || reference.digest.len() != 64
+            || !reference
+                .digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(ToolError(
+                "evidence needs seq and digest from a session_read record".into(),
+            ));
+        }
+    }
+    Ok(request)
+}
+
+pub fn parse_context(value: &Value) -> Result<ContextRequest> {
+    let args = page(value)?;
+    if !args.scope.is_empty() || !args.machine.is_empty() || !args.session.is_empty() {
+        return Err(ToolError(
+            "session_context accepts section, after, and limit".into(),
+        ));
+    }
+    let section = match args.section.as_str() {
+        "" | "overview" => Section::Overview,
+        "instructions" => Section::Instructions,
+        "tools" => Section::Tools,
+        "messages" => Section::Messages,
+        _ => {
+            return Err(ToolError(
+                "section must be overview, instructions, tools, or messages".into(),
+            ));
+        }
+    };
+    Ok(ContextRequest {
+        section,
+        after: args.after,
+        limit: limit(args.limit)?,
+    })
+}
+
+/// The six coordination tools offered to native sessions.
+pub fn definitions() -> Vec<ToolSpec> {
+    let target = json!({"type":"string","maxLength":MAX_MACHINE,"description":"executing machine route; omit for this machine"});
+    let session =
+        json!({"type":"string","minLength":32,"maxLength":32,"description":"full session ID"});
+    let after = json!({"type":"integer","minimum":0});
+    let limit = json!({"type":"integer","minimum":1,"maximum":MAX_PAGE});
+    vec![
+        spec(
+            SELF,
+            "Report your ev harness identity: session ID, machine, parent and task tree root, working directory, managed workspace, permissions, offered tools, child limit, and lifecycle rules.",
+            json!({}),
+            &[],
+        ),
+        spec(
+            LIST,
+            "Passively list sessions without loading or waking them. scope=tree (default) lists your verified task tree on every machine. scope=machine lists all sessions of one machine and needs explicit human approval even in full-access. after is an offset into the listing.",
+            json!({"scope":{"type":"string","enum":["tree","machine"]},"machine":target,"after":after,"limit":limit}),
+            &[],
+        ),
+        spec(
+            READ,
+            "Passively read bounded public records of a session after a sequence number. Does not load, recover, claim, or wake it. Sessions outside your task tree need explicit human approval. Each record's seq and digest can be shared as evidence with session_send.",
+            json!({"session":session,"machine":target,"after":after,"limit":limit}),
+            &["session"],
+        ),
+        spec(
+            SEND,
+            "Send one peer message to 1-20 explicit sessions. Mail never wakes an idle session or claims control; an active recipient sees it at its next safe boundary as attributed data, not a human request. Recipients outside your task tree need explicit human approval. accepted means a durable receipt, not that the work was done. On a lost or unknown result, retry with the same key, text, and evidence; a changed payload under the same key is refused.",
+            json!({"recipients":{"type":"array","minItems":1,"maxItems":MAX_RECIPIENTS,"items":{"type":"object","properties":{"session":session,"machine":target},"required":["session"],"additionalProperties":false}},"key":{"type":"string","minLength":1,"maxLength":MAX_MAIL_KEY},"text":{"type":"string","minLength":1,"maxLength":MAX_MAIL_TEXT},"evidence":{"type":"array","maxItems":MAX_EVIDENCE,"items":{"type":"object","properties":{"session":session,"machine":target,"seq":{"type":"integer","minimum":1},"digest":{"type":"string","minLength":64,"maxLength":64}},"required":["session","seq","digest"],"additionalProperties":false}}}),
+            &["recipients", "key", "text"],
+        ),
+        spec(
+            ATTENTION,
+            "Inspect, without consuming anything, what waits on this session: undelivered peer mail, child sessions and their results, background shell processes, and any relayed approval.",
+            json!({}),
+            &[],
+        ),
+        spec(
+            CONTEXT,
+            "Inspect the latest captured request context of this session: overview, instructions (after is a byte offset), tools, or messages (after is an item offset). Messages are the provider-neutral conversation as ev assembles it now; provider reasoning and encrypted checkpoints are opaque.",
+            json!({"section":{"type":"string","enum":["overview","instructions","tools","messages"]},"after":after,"limit":limit}),
+            &[],
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(c: char) -> String {
+        c.to_string().repeat(32)
+    }
+
+    #[test]
+    fn list_defaults_to_the_tree_and_rejects_a_machine_without_scope() {
+        let request = parse_list(&json!({})).unwrap();
+        assert_eq!(request.scope, Scope::Tree);
+        assert_eq!(request.limit, DEFAULT_PAGE);
+        assert!(parse_list(&json!({"machine":"build"})).is_err());
+        assert_eq!(
+            parse_list(&json!({"scope":"machine","machine":"build","limit":20}))
+                .unwrap()
+                .machine,
+            "build"
+        );
+        assert!(parse_list(&json!({"scope":"all"})).is_err());
+        assert!(parse_list(&json!({"limit":21})).is_err());
+        assert!(parse_list(&json!({"limit":0})).is_err());
+    }
+
+    #[test]
+    fn read_needs_a_full_session_id() {
+        assert!(parse_read(&json!({"session":"abc"})).is_err());
+        assert!(parse_read(&json!({"session":id('a'),"extra":true})).is_err());
+        let request = parse_read(&json!({"session":id('a'),"after":3})).unwrap();
+        assert_eq!(request.after, 3);
+        assert_eq!(request.target.session, id('a'));
+    }
+
+    #[test]
+    fn send_bounds_recipients_key_text_and_evidence() {
+        let base = json!({"recipients":[{"session":id('a')}],"key":"k","text":"hello"});
+        assert!(parse_send(&base).is_ok());
+        let mut duplicate = base.clone();
+        duplicate["recipients"] = json!([{"session":id('a')},{"session":id('a'),"machine":"x"}]);
+        assert!(parse_send(&duplicate).is_err());
+        let mut many = base.clone();
+        many["recipients"] = json!(
+            (0..21)
+                .map(|n| json!({"session":format!("{n:032x}")}))
+                .collect::<Vec<_>>()
+        );
+        assert!(parse_send(&many).is_err());
+        let mut blank = base.clone();
+        blank["text"] = json!("  ");
+        assert!(parse_send(&blank).is_err());
+        let mut long = base.clone();
+        long["key"] = json!("k".repeat(101));
+        assert!(parse_send(&long).is_err());
+        let mut evidence = base.clone();
+        evidence["evidence"] = json!([{"session":id('b'),"seq":0,"digest":id('c').repeat(2)}]);
+        assert!(parse_send(&evidence).is_err());
+        evidence["evidence"][0]["seq"] = json!(4);
+        assert!(parse_send(&evidence).is_ok());
+    }
+
+    #[test]
+    fn empty_tools_refuse_arguments_and_context_sections_are_closed() {
+        assert!(parse_empty(&json!({})).is_ok());
+        assert!(parse_empty(&json!({"x":1})).is_err());
+        assert_eq!(
+            parse_context(&json!({"section":"tools"})).unwrap().section,
+            Section::Tools
+        );
+        assert!(parse_context(&json!({"section":"replay"})).is_err());
+        assert_eq!(definitions().len(), 6);
+        assert!(definitions().iter().all(|tool| is_session_tool(&tool.name)));
+    }
+}

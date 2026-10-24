@@ -11,6 +11,9 @@ use ev_protocol::model::ToolCall;
 use sha2::{Digest as _, Sha256};
 use std::{sync::Weak, thread, time::Instant};
 
+/// Children one parent may have active at a time.
+pub(crate) const MAX_ACTIVE_CHILDREN: usize = 10;
+
 pub(crate) struct ManagerLink {
     config: Weak<Config>,
     sessions: Weak<Mutex<HashMap<String, Arc<Session>>>>,
@@ -162,11 +165,11 @@ impl Session {
                     .iter()
                     .filter(|d| !d.terminal())
                     .count()
-                    >= 10
+                    >= MAX_ACTIVE_CHILDREN
                 {
-                    return Err(SessionError::conflict(
-                        "at most 10 children may be active; wait for one",
-                    ));
+                    return Err(SessionError::conflict(format!(
+                        "at most {MAX_ACTIVE_CHILDREN} children may be active; wait for one"
+                    )));
                 }
                 let child = derive(&format!("{}/{}", text(&owner.state.session, "id"), call.id));
                 let intent = json!({"action":"start","machine":text(request,"machine"),"source_machine":source_machine,"child":child,"call":call.id,"task":task,"cwd":text(request,"cwd"),"provider":text(request,"provider"),"model":text(request,"model"),"effort":text(request,"effort"),"permissions":owner.state.session["settings"]["permissions"],"status":"starting"});
