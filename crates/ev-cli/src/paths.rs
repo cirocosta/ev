@@ -234,3 +234,117 @@ impl Drop for DetachedChild {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::mpsc;
+
+    enum Progress {
+        PollWhileLocked,
+        Finished(std::result::Result<(), String>),
+    }
+
+    fn accept(listener: &UnixListener, expected: &str) -> BufReader<UnixStream> {
+        let until = Instant::now() + Duration::from_secs(3);
+        let socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < until =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("private shutdown fixture accept: {error}"),
+            }
+        };
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut request = BufReader::new(socket);
+        let mut line = String::new();
+        request.read_line(&mut line).unwrap();
+        assert_eq!(line, format!("{expected} HTTP/1.1\r\n"));
+        loop {
+            let mut line = String::new();
+            assert!(request.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                return request;
+            }
+        }
+    }
+
+    #[test]
+    fn acknowledged_shutdown_tolerates_truncated_polls_but_waits_for_daemon_lock() {
+        use rustix::fs::{FlockOperation, flock};
+        for truncated in [
+            "",
+            "HTTP/1.1 200 OK\r\nContent-Length:",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let paths = Paths {
+                state: root.path().into(),
+                config: root.path().join("home"),
+                codex: root.path().join("codex"),
+            };
+            let lock = OpenOptions::new()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .open(root.path().join("server.lock"))
+                .unwrap();
+            flock(&lock, FlockOperation::LockExclusive).unwrap();
+            let socket = root.path().join("ev.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let (progress, receive) = mpsc::channel();
+            let (release, wait_release) = mpsc::channel();
+            let report = progress.clone();
+            let fixture = std::thread::spawn(move || {
+                // the shutdown acknowledgement completes before probes begin.
+                accept(&listener, "GET /v1/info")
+                    .get_mut()
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{\"api\":7}")
+                    .unwrap();
+                accept(&listener, "POST /v1/shutdown")
+                    .get_mut()
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                    .unwrap();
+                accept(&listener, "GET /v1/info")
+                    .get_mut()
+                    .write_all(truncated.as_bytes())
+                    .unwrap();
+                // another poll proves EOF did not falsely report success while locked.
+                let mut last = accept(&listener, "GET /v1/info");
+                report.send(Progress::PollWhileLocked).unwrap();
+                wait_release.recv_timeout(Duration::from_secs(3)).unwrap();
+                flock(&lock, FlockOperation::Unlock).unwrap();
+                drop(lock);
+                drop(listener);
+                fs::remove_file(socket).unwrap();
+                last.get_mut().write_all(truncated.as_bytes()).unwrap();
+            });
+            let stop = std::thread::spawn(move || {
+                let result = paths
+                    .stop(&paths.client("shutdown-test"))
+                    .map_err(|error| error.to_string());
+                progress.send(Progress::Finished(result)).unwrap();
+            });
+            let first = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(
+                matches!(first, Progress::PollWhileLocked),
+                "stop must continue polling until the daemon lock is released"
+            );
+            release.send(()).unwrap();
+            match receive.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Progress::Finished(result) => result.unwrap(),
+                Progress::PollWhileLocked => panic!("unexpected duplicate poll barrier"),
+            }
+            fixture.join().unwrap();
+            stop.join().unwrap();
+        }
+    }
+}

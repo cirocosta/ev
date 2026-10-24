@@ -1531,10 +1531,14 @@ mod tests {
                 body.len()
             )
         };
+        let summary = r#"{"summary":"New"}"#;
         let (endpoint, server) = serve(vec![
             answer("404 page not found\n"),
             answer(r#"{"error":"no such session","code":"not_found"}"#),
-            "HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n{\"summary\":\"New\"}".into(),
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{summary}",
+                summary.len()
+            ),
         ]);
         let client = Client::new(endpoint, "viewer");
         let old = client.refresh_label("s").unwrap_err();

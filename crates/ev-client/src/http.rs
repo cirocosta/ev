@@ -437,7 +437,13 @@ impl Read for Framed {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match &mut self.frame {
             Some(Frame::Chunked(c)) => c.read(buf),
-            Some(Frame::Length(t)) => t.read(buf),
+            Some(Frame::Length(t)) => {
+                let n = t.read(buf)?;
+                if n == 0 && !buf.is_empty() && t.limit() > 0 {
+                    return Err(incomplete("connection closed inside a content-length body"));
+                }
+                Ok(n)
+            }
             None => Ok(0),
         }
     }
@@ -582,8 +588,8 @@ fn read_line(reader: &mut impl BufRead) -> io::Result<String> {
     if line.len() > 16 << 10 {
         return Err(invalid("HTTP metadata line exceeds 16 KiB"));
     }
-    if n == 0 {
-        return Err(invalid("connection closed before the response ended"));
+    if n == 0 || !line.ends_with('\n') {
+        return Err(incomplete("connection closed before the response ended"));
     }
     line.truncate(line.trim_end_matches(['\r', '\n']).len());
     Ok(line)
@@ -691,15 +697,21 @@ impl<R: BufRead> Read for Chunked<R> {
             .min(buf.len());
         let n = self.inner.read(&mut buf[..want])?;
         if n == 0 {
-            return Err(invalid("connection closed inside a chunk"));
+            return Err(incomplete("connection closed inside a chunk"));
         }
         self.left -= n as u64;
         if self.left == 0 {
             // each chunk ends with CRLF.
-            read_line(&mut self.inner)?;
+            if !read_line(&mut self.inner)?.is_empty() {
+                return Err(invalid("bad chunk delimiter"));
+            }
         }
         Ok(n)
     }
+}
+
+fn incomplete(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::UnexpectedEof, message.to_owned())
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -726,6 +738,61 @@ mod tests {
     fn refuses_a_truncated_chunk() {
         assert!(chunked("5\r\nhel").is_err());
         assert!(chunked("zz\r\n").is_err());
+    }
+
+    #[test]
+    fn incomplete_response_metadata_and_chunk_payloads_report_unexpected_eof() {
+        for raw in ["", "HTTP/1.1 200", "HTTP/1.1 200 OK\r"] {
+            assert_eq!(
+                read_status(&mut raw.as_bytes()).unwrap_err().kind(),
+                io::ErrorKind::UnexpectedEof,
+                "status {raw:?}"
+            );
+        }
+        for raw in ["", "Content-Length: 0\r\n", "X: value", "X: value\r\n\r"] {
+            assert_eq!(
+                read_headers(&mut raw.as_bytes()).err().unwrap().kind(),
+                io::ErrorKind::UnexpectedEof,
+                "header {raw:?}"
+            );
+        }
+        for raw in [
+            "",
+            "1",
+            "1\r\n",
+            "2\r\nx",
+            "1\r\nx",
+            "1\r\nx\r",
+            "1\r\nx\r\n",
+            "0\r\n",
+            "0\r\nTrailer: x",
+            "0\r\nTrailer: x\r\n",
+        ] {
+            assert_eq!(
+                chunked(raw).unwrap_err().kind(),
+                io::ErrorKind::UnexpectedEof,
+                "chunk {raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn complete_malformed_metadata_remains_invalid_data() {
+        for raw in ["garbage\r\n", "HTTP/1.1 bad\r\n"] {
+            assert_eq!(
+                read_status(&mut raw.as_bytes()).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        for raw in ["bad header\r\n", "Content-Length: nope\r\n"] {
+            assert_eq!(
+                read_headers(&mut raw.as_bytes()).err().unwrap().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        for raw in ["zz\r\n", "1\r\nxmissing-delimiter\r\n0\r\n\r\n"] {
+            assert_eq!(chunked(raw).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
     }
 
     #[test]
@@ -950,6 +1017,76 @@ mod pool_tests {
         assert_eq!(fetch(&endpoint), "one");
         assert_eq!(fetch(&endpoint), "two");
         task.join().unwrap();
+    }
+
+    #[test]
+    fn truncated_content_length_is_not_success_or_a_reusable_connection() {
+        let (listener, endpoint) = server();
+        let task = std::thread::spawn(move || {
+            reply(
+                &mut accept(&listener),
+                "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n{}",
+            )
+            .unwrap();
+            answer(&mut accept(&listener), "next").unwrap();
+        });
+        let mut response = get(
+            &endpoint,
+            "/",
+            "test",
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(response.body.read(&mut []).unwrap(), 0);
+        assert_eq!(
+            response
+                .body
+                .read_to_end(&mut Vec::new())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        drop(response);
+        assert_eq!(fetch(&endpoint), "next");
+        task.join().unwrap();
+    }
+
+    #[test]
+    fn eof_does_not_replay_an_accepted_mutation_on_a_pooled_connection() {
+        for response in ["", "HTTP/1.1 200 OK\r\nContent-Length:"] {
+            let (listener, endpoint) = server();
+            let (returned, wait_returned) = std::sync::mpsc::channel();
+            let task = std::thread::spawn(move || {
+                let mut conn = accept(&listener);
+                answer(&mut conn, "warm").unwrap();
+                reply(&mut conn, "").unwrap();
+                let mut body = [0; 2];
+                conn.read_exact(&mut body).unwrap();
+                assert_eq!(&body, b"{}");
+                conn.get_mut().write_all(response.as_bytes()).unwrap();
+                drop(conn);
+                wait_returned.recv_timeout(Duration::from_secs(2)).unwrap();
+                listener.set_nonblocking(true).unwrap();
+                assert!(
+                    matches!(listener.accept(),Err(error) if error.kind()==io::ErrorKind::WouldBlock),
+                    "a fully sent mutation must not be replayed after EOF"
+                );
+            });
+            assert_eq!(fetch(&endpoint), "warm");
+            let error = post(
+                &endpoint,
+                "/mutate",
+                "test",
+                b"{}",
+                Duration::from_millis(500),
+            )
+            .err()
+            .expect("truncated response must fail");
+            returned.send(()).unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+            task.join().unwrap();
+        }
     }
 
     #[test]

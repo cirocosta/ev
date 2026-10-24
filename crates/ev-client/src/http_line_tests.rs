@@ -8,7 +8,6 @@ fn metadata_trimming_preserves_the_original_text_contract() {
         ("value\r\n", "value"),
         ("value\r\r\n", "value"),
         ("界e\u{301}\r\n", "界e\u{301}"),
-        ("value\r", "value"),
         (" \tvalue \t\r\n", " \tvalue \t"),
         ("\r\n", ""),
     ] {
@@ -34,8 +33,11 @@ fn raw_metadata_limit_precedes_trimming() {
 
 #[test]
 fn metadata_eof_and_utf8_errors_are_preserved() {
-    let error = read_line(&mut Cursor::new(&b""[..])).unwrap_err();
-    assert!(error.to_string().contains("connection closed"));
+    for text in ["", "value", "value\r"] {
+        let error = read_line(&mut Cursor::new(text.as_bytes())).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnexpectedEof);
+        assert!(error.to_string().contains("connection closed"));
+    }
     let error = read_line(&mut Cursor::new(&b"\xff\n"[..])).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidData);
 }
