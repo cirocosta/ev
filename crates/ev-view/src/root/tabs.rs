@@ -389,9 +389,6 @@ impl Root {
     }
 
     pub(super) fn close_tab(&mut self, key: &Key, cx: &mut Context<Self>) {
-        if !self.leave_archive_review(cx) {
-            return;
-        }
         self.workbench.clear_dock(key);
         self.bind_context_docks(cx);
         let Some(index) = self.tabs.iter().position(|tab| tab == key) else {
@@ -440,7 +437,7 @@ impl Root {
     /// Closes a tab the reader asked to close, remembering it for Reopen
     /// Closed Tab; tabs closed for them, such as deleted sessions, are not.
     pub(super) fn close_tab_by_reader(&mut self, key: &Key, cx: &mut Context<Self>) {
-        if !self.tabs.contains(key) {
+        if !self.tabs.contains(key) || !self.leave_archive_review(cx) {
             return;
         }
         let aside = self
