@@ -118,8 +118,8 @@ func TestContextLimitCompactsAndRetries(t *testing.T) {
 		text("answer"),
 	}}
 	h := &activityHost{host: host{messages: []llm.Message{
-		{Role: llm.User, Text: strings.Repeat("old ", 100)},
-		{Role: llm.Assistant, Text: strings.Repeat("answer ", 60)},
+		{Role: llm.User, Text: strings.Repeat("old ", 1000)},
+		{Role: llm.Assistant, Text: strings.Repeat("answer ", 600)},
 		{Role: llm.User, Text: "question"},
 	}}}
 	l := loop(provider)

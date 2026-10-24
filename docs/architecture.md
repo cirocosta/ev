@@ -34,6 +34,12 @@ require approval. Independent native reads can overlap; writes and other ordered
 actions form boundaries between read groups. Steering lets started calls settle
 and records skipped calls before the model continues with new input.
 
+Lisp code mode compiles a small expression to bytecode and runs on the native
+loop goroutine. Nested calls are serial and use the same approval/execution path.
+Their journal messages carry `parent_call`: the fold retains their tool facts and
+outstanding-call recovery evidence without adding their raw results to model
+conversation or compaction indexes. See [code mode](code-mode.md).
+
 The log stores replay material that may exceed what a client displays, including
 provider-specific reasoning. Treat journals as sensitive data. Provider context
 compaction does not erase the recorded conversation.

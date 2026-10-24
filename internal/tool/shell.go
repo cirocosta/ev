@@ -61,7 +61,11 @@ func shellTool(dir string, shells *shell.Manager) Tool {
 				return Result{}, err
 			}
 			text, facts, err := runShell(ctx, shells, Resolve(dir, a.Cwd), a)
-			return Result{Text: text, Facts: facts}, err
+			var data json.RawMessage
+			if err == nil && CallFrom(ctx).Structured {
+				data = boundedData(json.RawMessage(text))
+			}
+			return Result{Text: text, Data: data, Facts: facts}, err
 		},
 	}
 }

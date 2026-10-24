@@ -517,6 +517,8 @@ pub struct MCPCall {
 #[allow(clippy::struct_excessive_bools)] // independent flags mirror the wire protocol.
 pub struct Message {
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parent_call: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub delegation: String,
     pub role: String,
     #[serde(default)]

@@ -74,7 +74,8 @@ type State struct {
 	queue []Input
 	seen  map[string]bool
 	// turnMessages bounds unresolved calls to the current turn.
-	turnMessages int
+	turnMessages   int
+	nestedMessages []Message
 	// touched holds the files a tool changed, so that only the first
 	// change of a file keeps its first version.
 	touched map[string]bool
@@ -222,13 +223,14 @@ func (s *State) ConversationFor(provider, model string) []llm.Message {
 // may interleave assistant messages and steering before a call finishes.
 func (s *State) OpenCalls() []llm.ToolCall {
 	answered := make(map[string]bool)
-	for _, m := range s.Messages[s.turnMessages:] {
+	messages := s.callMessages()
+	for _, m := range messages {
 		if m.Role == llm.Tool {
 			answered[m.ToolCallID] = true
 		}
 	}
 	var calls []llm.ToolCall
-	for _, m := range s.Messages[s.turnMessages:] {
+	for _, m := range messages {
 		for _, c := range m.ToolCalls {
 			if !answered[c.ID] {
 				calls = append(calls, c)
@@ -353,6 +355,7 @@ func (s *State) applyTurnStart(e Event) error {
 	s.diagramLatest = 0
 	s.Turn, s.TurnStart = e.TurnStart.ID, e.Time
 	s.turnMessages = len(s.Messages)
+	s.nestedMessages = nil
 	return nil
 }
 
@@ -365,7 +368,11 @@ func (s *State) applyMessage(e Event) error {
 		return fmt.Errorf("message outside a turn")
 	case m.Delegation != "" && !s.validDelegationMessage(m):
 		return fmt.Errorf("invalid delegation delivery")
-	case m.Input != "" && !s.dequeue(m.Input):
+	}
+	if err := s.checkNestedMessage(m); err != nil {
+		return err
+	}
+	if m.Input != "" && !s.dequeue(m.Input) {
 		return fmt.Errorf("message delivers input %s that is not queued", m.Input)
 	}
 	if m.Delegation != "" {
@@ -374,6 +381,20 @@ func (s *State) applyMessage(e Event) error {
 			d.Delivered = true
 		}
 	}
+	if m.ParentCall != "" {
+		s.nestedMessages = append(s.nestedMessages, *m)
+		s.rememberCall(m)
+		s.rememberToolFacts(m)
+		return nil
+	}
+	s.appendModelMessage(e)
+	s.rememberCall(m)
+	s.rememberToolFacts(m)
+	return nil
+}
+
+func (s *State) appendModelMessage(e Event) {
+	m := e.Message
 	if m.Role == llm.Assistant {
 		if s.diagramAssistants == nil {
 			s.diagramAssistants = make(map[uint64]int)
@@ -386,9 +407,6 @@ func (s *State) applyMessage(e Event) error {
 	if m.Voice {
 		s.voice.pending = ""
 	}
-	s.rememberCall(m)
-	s.rememberToolFacts(m)
-	return nil
 }
 
 func (s *State) rememberToolFacts(m *Message) {

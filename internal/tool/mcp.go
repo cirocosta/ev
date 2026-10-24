@@ -131,16 +131,28 @@ func (s *Set) mcpTool(name string) (Tool, bool) {
 				CapAt(compactJSON(args), 4<<10))
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (Result, error) {
-			text, failed, err := s.mcp.Call(ctx, name, args)
-			if err != nil {
-				return Result{}, err
-			}
-			if failed {
-				return Result{}, failure(text)
-			}
-			return Result{Text: text}, nil
+			return s.runMCP(ctx, name, args)
 		},
 	}, true
+}
+
+func (s *Set) runMCP(ctx context.Context, name string, args json.RawMessage) (Result, error) {
+	var text string
+	var failed bool
+	var data json.RawMessage
+	var err error
+	if CallFrom(ctx).Structured {
+		text, failed, data, err = s.mcp.CallStructured(ctx, name, args)
+	} else {
+		text, failed, err = s.mcp.Call(ctx, name, args)
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	if failed {
+		return Result{Data: boundedData(data)}, failure(text)
+	}
+	return Result{Text: text, Data: boundedData(data)}, nil
 }
 
 func compactJSON(raw json.RawMessage) string {

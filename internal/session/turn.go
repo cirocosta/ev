@@ -268,6 +268,13 @@ func (t *turn) Activity(text string) {
 	})
 }
 
+// HasPlan reports durable plan state, including plans recorded by nested calls.
+func (t *turn) HasPlan() bool {
+	t.s.mu.Lock()
+	defer t.s.mu.Unlock()
+	return t.s.state.Plan != nil
+}
+
 func (t *turn) Conversation() []llm.Message {
 	t.s.mu.Lock()
 	defer t.s.mu.Unlock()

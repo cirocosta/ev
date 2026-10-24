@@ -1,6 +1,7 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use crate::event::{
     Approval, Compact, Event, Input, Plan, QUEUE, Question, ROLE_TOOL, STEER, Session, TYPE_ANSWER,
@@ -9,6 +10,14 @@ use crate::event::{
 };
 
 const TITLE_CHARS: usize = 80;
+
+fn call_id_key(id: &str) -> Option<[u8; 32]> {
+    // nested IDs come from the server's NewID, never from provider-generated names.
+    if !valid_id(id) {
+        return None;
+    }
+    Some(id.as_bytes().try_into().expect("validated call ID length"))
+}
 
 /// The fold of a session log. It applies the same rules as
 /// `event.State.Apply` in Go, so an event the server would refuse is
@@ -50,6 +59,9 @@ pub struct State {
     /// Changed only by `apply` and `skip`.
     pub last_seq: u64,
 
+    audit_calls: HashMap<String, (String, bool, bool)>,
+    // only canonical IDs can collide with nested calls; other IDs need no index.
+    seen_call_ids: Option<Arc<HashSet<[u8; 32]>>>,
     diagram_latest: u64,
     diagram_assistants: Vec<u64>,
     diagram_request_seq: u64,
@@ -59,6 +71,7 @@ pub struct State {
     queue: Vec<Input>,
     seen: HashMap<String, u64>,
     observation_sources: Vec<(u64, crate::Time)>,
+    observation_latest: u64,
     observation_seen: HashMap<String, crate::Observation>,
 }
 
@@ -173,6 +186,11 @@ impl State {
         };
         result.map_err(fail)?;
         self.last_seq = e.seq;
+        self.remember_observation_source(e);
+        Ok(())
+    }
+
+    fn remember_observation_source(&mut self, e: &Event) {
         if matches!(
             e.kind.as_str(),
             TYPE_INPUT
@@ -186,8 +204,12 @@ impl State {
                 | TYPE_DISCARD
         ) {
             self.observation_sources.push((e.seq, e.time));
+            // audit receipts remain valid for replay, but do not make summaries stale.
+            if e.kind != TYPE_MESSAGE || e.message.as_ref().is_none_or(|m| m.parent_call.is_empty())
+            {
+                self.observation_latest = e.seq;
+            }
         }
-        Ok(())
     }
 
     /// Steps over the next event without folding it, for a viewer that
@@ -218,7 +240,7 @@ impl State {
 
     /// The newest recorded source event, excluding generated updates and metadata.
     pub fn source_seq(&self) -> u64 {
-        self.observation_sources.last().map_or(0, |(seq, _)| *seq)
+        self.observation_latest
     }
 
     fn observation_time(&self, seq: u64) -> Option<&crate::Time> {
@@ -547,6 +569,10 @@ impl State {
     fn apply_turn_start(&mut self, e: &Event) -> Result<(), String> {
         match &e.turn_start {
             Some(start) if self.turn.is_none() => {
+                self.audit_calls.clear();
+                if let Some(ids) = &mut self.seen_call_ids {
+                    Arc::make_mut(ids).clear();
+                }
                 self.diagram_latest = 0;
                 self.diagram_assistants.clear();
                 self.diagram_target = None;
@@ -565,6 +591,7 @@ impl State {
         if self.turn.is_none() {
             return Err("message outside a turn".into());
         }
+        self.check_nested_message(message)?;
         if !message.delegation.is_empty() {
             let child = self
                 .delegations
@@ -601,6 +628,10 @@ impl State {
         {
             child.delivered = true;
         }
+        self.remember_audit_calls(message);
+        if !message.parent_call.is_empty() {
+            return Ok(());
+        }
         if message.role == crate::ROLE_ASSISTANT {
             // Go validates content hashes; the viewer retains only event references.
             self.diagram_latest = e.seq;
@@ -608,6 +639,99 @@ impl State {
         }
         self.messages += 1;
         Ok(())
+    }
+
+    fn check_nested_message(&self, m: &crate::Message) -> Result<(), String> {
+        // ordinary turns need neither provenance lookups nor call-ID hashing.
+        if m.parent_call.is_empty() && self.audit_calls.is_empty() {
+            return Ok(());
+        }
+        self.check_audit_message(m)
+    }
+
+    fn check_audit_message(&self, m: &crate::Message) -> Result<(), String> {
+        if m.parent_call.is_empty() {
+            if m.role != ROLE_TOOL {
+                return Ok(());
+            }
+            let Some((parent, _, codemode)) = self.audit_calls.get(&m.tool_call_id) else {
+                return Ok(());
+            };
+            if !parent.is_empty() {
+                return Err("nested result requires parent_call".into());
+            }
+            if *codemode
+                && self
+                    .audit_calls
+                    .values()
+                    .any(|(parent, open, _)| parent == &m.tool_call_id && *open)
+            {
+                return Err("parent result requires all nested calls to be resolved".into());
+            }
+            return Ok(());
+        }
+        if !m.input.is_empty()
+            || !m.delegation.is_empty()
+            || !self
+                .audit_calls
+                .get(&m.parent_call)
+                .is_some_and(|(p, open, codemode)| p.is_empty() && *open && *codemode)
+        {
+            return Err("parent_call requires an unresolved codemode call".into());
+        }
+        if m.role == crate::ROLE_ASSISTANT && !m.tool_calls.is_empty() && m.tool_call_id.is_empty()
+        {
+            let mut seen = std::collections::HashSet::new();
+            for c in &m.tool_calls {
+                let Some(key) = call_id_key(&c.id) else {
+                    return Err("nested calls require canonical server IDs".into());
+                };
+                if c.name == "codemode"
+                    || self
+                        .seen_call_ids
+                        .as_ref()
+                        .is_some_and(|ids| ids.contains(&key))
+                    || !seen.insert(&c.id)
+                {
+                    return Err("invalid nested tool call".into());
+                }
+            }
+            return Ok(());
+        }
+        if m.role == ROLE_TOOL
+            && m.tool_calls.is_empty()
+            && self
+                .audit_calls
+                .get(&m.tool_call_id)
+                .is_some_and(|(p, open, _)| p == &m.parent_call && *open)
+        {
+            return Ok(());
+        }
+        Err("invalid nested message".into())
+    }
+
+    fn remember_audit_calls(&mut self, m: &crate::Message) {
+        for c in &m.tool_calls {
+            if let Some(key) = call_id_key(&c.id) {
+                let ids = self
+                    .seen_call_ids
+                    .get_or_insert_with(|| Arc::new(HashSet::new()));
+                Arc::make_mut(ids).insert(key);
+            }
+            // retain full identities only for parents and nested provenance.
+            if c.name == "codemode" || !m.parent_call.is_empty() {
+                self.audit_calls.insert(
+                    c.id.clone(),
+                    (m.parent_call.clone(), true, c.name == "codemode"),
+                );
+            }
+        }
+        if !self.audit_calls.is_empty()
+            && m.role == ROLE_TOOL
+            && let Some((_, open, _)) = self.audit_calls.get_mut(&m.tool_call_id)
+        {
+            *open = false;
+        }
     }
 
     fn apply_diagram_repair(&mut self, e: &Event) {
@@ -897,6 +1021,141 @@ mod diagram_tests {
         let mut e = event(s.last_seq + 1, "diagram.repair", serde_json::Value::Null);
         e.diagram_repair = Some(Box::new(r.clone()));
         s.apply(&e).unwrap();
+    }
+
+    #[test]
+    fn nested_call_ids_require_canonical_server_identity() {
+        let id = "0123456789abcdef0123456789abcdef";
+        assert_eq!(call_id_key(id), Some(*b"0123456789abcdef0123456789abcdef"));
+        for invalid in [
+            "call_provider",
+            "inner",
+            "",
+            "0123456789ABCDEF0123456789ABCDEF",
+        ] {
+            assert!(call_id_key(invalid).is_none());
+        }
+        let mut s = state();
+        s.apply(&event(s.last_seq + 1, "message", serde_json::json!({
+            "role":"assistant", "tool_calls":[{"id":"call_provider", "name":"read_file", "arguments":{}}]
+        }))).unwrap();
+        assert!(s.seen_call_ids.is_none());
+        assert!(s.audit_calls.is_empty());
+    }
+
+    #[test]
+    fn nested_audit_rejects_reused_ordinary_call_without_retaining_its_string() {
+        use serde_json::json;
+        let mut s = state();
+        for m in [
+            json!({"role":"assistant", "tool_calls":[{"id":"22222222222222222222222222222222", "name":"read_file", "arguments":{}}]}),
+            json!({"role":"tool", "tool_call_id":"22222222222222222222222222222222", "text":"ok"}),
+            json!({"role":"assistant", "tool_calls":[{"id":"outer", "name":"codemode", "arguments":{}}]}),
+        ] {
+            s.apply(&event(s.last_seq + 1, "message", m)).unwrap();
+        }
+        assert_eq!(s.audit_calls.len(), 1);
+        assert!(
+            !s.audit_calls
+                .contains_key("22222222222222222222222222222222")
+        );
+        let nested = json!({"role":"assistant", "parent_call":"outer", "tool_calls":[{"id":"22222222222222222222222222222222", "name":"shell", "arguments":{}}]});
+        assert!(s.apply(&event(s.last_seq + 1, "message", nested)).is_err());
+        let source = s.source_seq();
+        let copy = s.clone();
+        assert!(Arc::ptr_eq(
+            s.seen_call_ids.as_ref().unwrap(),
+            copy.seen_call_ids.as_ref().unwrap()
+        ));
+        let valid = json!({"role":"assistant", "parent_call":"outer", "tool_calls":[{"id":"11111111111111111111111111111111", "name":"shell", "arguments":{}}]});
+        s.apply(&event(s.last_seq + 1, "message", valid)).unwrap();
+        assert_eq!(s.source_seq(), source);
+        assert!(s.observation_time(s.last_seq).is_some());
+        assert!(
+            !copy
+                .seen_call_ids
+                .as_ref()
+                .unwrap()
+                .contains(&call_id_key("11111111111111111111111111111111").unwrap())
+        );
+        assert!(
+            s.seen_call_ids
+                .as_ref()
+                .unwrap()
+                .contains(&call_id_key("11111111111111111111111111111111").unwrap())
+        );
+    }
+
+    #[test]
+    fn nested_audit_rejects_early_parent_result() {
+        use serde_json::json;
+        let mut s = state();
+        for m in [
+            json!({"role":"assistant", "tool_calls":[{"id":"outer", "name":"codemode", "arguments":{}}]}),
+            json!({"role":"assistant", "parent_call":"outer", "tool_calls":[{"id":"11111111111111111111111111111111", "name":"shell", "arguments":{}}]}),
+        ] {
+            s.apply(&event(s.last_seq + 1, "message", m)).unwrap();
+        }
+        let seq = s.last_seq;
+        let messages = s.messages;
+        let outer = json!({"role":"tool", "tool_call_id":"outer", "text":"answer"});
+        assert!(s.apply(&event(seq + 1, "message", outer.clone())).is_err());
+        assert_eq!(s.last_seq, seq);
+        assert_eq!(s.messages, messages);
+        assert!(s.audit_calls.get("outer").unwrap().1);
+        assert!(
+            s.audit_calls
+                .get("11111111111111111111111111111111")
+                .unwrap()
+                .1
+        );
+        s.apply(&event(
+            seq + 1,
+            "message",
+            json!({"role":"tool", "parent_call":"outer", "tool_call_id":"11111111111111111111111111111111"}),
+        ))
+        .unwrap();
+        s.apply(&event(seq + 2, "message", outer)).unwrap();
+        assert!(!s.audit_calls.get("outer").unwrap().1);
+        assert!(
+            !s.audit_calls
+                .get("11111111111111111111111111111111")
+                .unwrap()
+                .1
+        );
+    }
+
+    #[test]
+    fn nested_audit_keeps_transcript_tools_but_not_compaction_indices() {
+        use serde_json::json;
+        let mut s = state();
+        let messages = [
+            json!({"role":"assistant", "tool_calls":[{"id":"outer", "name":"codemode", "arguments":{}}]}),
+            json!({"role":"assistant", "parent_call":"outer", "tool_calls":[{"id":"11111111111111111111111111111111", "name":"shell", "arguments":{}}]}),
+            json!({"role":"tool", "parent_call":"outer", "tool_call_id":"11111111111111111111111111111111", "text":"audit", "facts":{"plan":{"title":"nested", "steps":[]}}}),
+            json!({"role":"tool", "tool_call_id":"outer", "text":"answer"}),
+        ];
+        for m in messages {
+            s.apply(&event(s.last_seq + 1, "message", m)).unwrap();
+        }
+        assert_eq!(s.messages, 3); // includes state()'s ordinary assistant.
+        assert!(s.plan.is_some());
+        s.apply(&event(
+            s.last_seq + 1,
+            "compact",
+            json!({"start":3, "summary":""}),
+        ))
+        .unwrap();
+        assert!(
+            s.apply(&event(
+                s.last_seq + 1,
+                "compact",
+                json!({"start":4, "summary":""})
+            ))
+            .is_err()
+        );
+        let invalid = json!({"role":"assistant", "parent_call":"outer", "tool_calls":[{"id":"33333333333333333333333333333333", "name":"shell", "arguments":{}}]});
+        assert!(s.apply(&event(s.last_seq + 1, "message", invalid)).is_err());
     }
 
     #[test]

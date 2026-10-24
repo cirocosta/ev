@@ -138,7 +138,8 @@ func (b *forkBuilder) finish(at time.Time) error {
 						ToolCallID: call.ID,
 						Text:       "Historical call interrupted at fork; its outcome is unknown. Source side effects are not owned by this session.",
 					},
-					Failed: true,
+					Failed:     true,
+					ParentCall: b.state.ParentCall(call.ID),
 				},
 			},
 		); err != nil {

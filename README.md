@@ -75,6 +75,7 @@ and [remote machines](docs/remote.md) to run work elsewhere.
 | Delegate work or schedule sessions | [Subagents and routines](docs/subagents-and-routines.md) |
 | Reuse facts across sessions | [Memory](docs/memory.md) |
 | Add instructions, skills, and external tools | [Skills and MCP](docs/skills-and-mcp.md) |
+| Compose tools and filter results in Lisp | [Code mode](docs/code-mode.md) |
 | Use a browser or control a Mac desktop | [Browser and computer](docs/browser-and-computer.md) |
 | Dictate or talk to a session | [Voice](docs/voice.md) |
 | Render and validate visual output | [Diagrams](docs/diagrams.md) |

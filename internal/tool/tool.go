@@ -44,7 +44,9 @@ type Tool struct {
 // Result is the outcome of one call: the text and attachments the model
 // sees, whether it failed, and facts that only clients see.
 type Result struct {
-	Text        string
+	Text string
+	// Data is optional machine-readable output, never a presentation replacement.
+	Data        json.RawMessage
 	Failed      bool
 	Facts       *event.Facts
 	Attachments []llm.Attachment
@@ -74,6 +76,7 @@ func New(dir string, shells *shell.Manager, subagents Subagents) *Set {
 		planTool(),
 		browserTool(),
 		computerTool(),
+		codeModeTool(),
 	}
 	if subagents != nil {
 		tools = append(tools, subagentTool(subagents), machinesTool(subagents))
@@ -127,6 +130,12 @@ func (s *Set) Run(ctx context.Context, call llm.ToolCall) Result {
 	result.Failed = result.Failed || err != nil
 	result.Text = Cap(result.Text)
 	return result
+}
+
+// Has checks execution availability without promoting pending MCP selections.
+func (s *Set) Has(name string) bool {
+	_, ok := s.find(name)
+	return ok
 }
 
 func (s *Set) find(name string) (Tool, bool) {
@@ -197,4 +206,14 @@ func Resolve(dir, path string) string {
 		return filepath.Clean(path)
 	}
 	return filepath.Join(dir, path)
+}
+
+// boundedData preserves valid JSON and reports oversize data without changing native output.
+func boundedData(data json.RawMessage) json.RawMessage {
+	if len(data) > 1<<20 {
+		return json.RawMessage(
+			`{"error":"structured data exceeds 1 MiB; request a smaller window","truncated":true}`,
+		)
+	}
+	return data
 }

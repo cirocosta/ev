@@ -7,6 +7,7 @@ package agent
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -25,6 +26,8 @@ var tooManySubagents = fmt.Sprintf(
 // maxEmpty is how many responses with neither text nor tool calls are
 // accepted in a row before the turn fails.
 const maxEmpty = 2
+
+const deniedActionResult = "the user denied this action; do not retry it unchanged"
 
 // maxCommentary bounds the answers in a row that say they are not final,
 // which continue the turn without a tool call.
@@ -101,7 +104,8 @@ type turn struct {
 	// commentary counts consecutive nonfinal answers without tool calls.
 	commentary int
 	// calls counts the tool calls run so far.
-	calls int
+	calls   int
+	planned bool
 	// nudged is set once the turn was reminded to plan.
 	nudged  bool
 	repairs int
@@ -220,6 +224,9 @@ func (l *Loop) request(h Host) llm.Request {
 // outcome is the result of one tool call. err is set when the call ran
 // no tool and has no result to record.
 type outcome struct {
+	nestedCalls int
+	planned     bool
+	data        json.RawMessage
 	text        string
 	attachments []llm.Attachment
 	failed      bool
@@ -248,6 +255,15 @@ func (l *Loop) call(ctx context.Context, h Host, t *turn, calls []llm.ToolCall) 
 }
 
 func (l *Loop) execute(ctx context.Context, h Host, t *turn, calls []llm.ToolCall) (int, error) {
+	if calls[0].Name == tool.CodeModeTool {
+		o, err := l.codeMode(ctx, h, calls[0])
+		if err != nil {
+			return 1, err
+		}
+		outcomes := []outcome{o}
+		t.count(h, outcomes)
+		return 1, record(ctx, h, calls[:1], outcomes)
+	}
 	if l.Tools.ReadKey(calls[0]) != "" {
 		return l.reads(ctx, h, t, calls)
 	}
@@ -288,7 +304,17 @@ func (t *turn) continues(message llm.Message) bool {
 
 func (t *turn) count(h Host, outcomes []outcome) {
 	t.calls += len(outcomes)
-	if !t.nudged && t.calls >= nudgeAfter && !planned(h.Conversation()) {
+	for _, o := range outcomes {
+		t.calls += o.nestedCalls
+		t.planned = t.planned || o.planned
+	}
+	hasPlan := t.planned
+	if signal, ok := h.(interface{ HasPlan() bool }); ok {
+		hasPlan = signal.HasPlan()
+	} else {
+		hasPlan = hasPlan || planned(h.Conversation())
+	}
+	if !t.nudged && t.calls >= nudgeAfter && !hasPlan {
 		t.nudged = nudge(outcomes)
 	}
 }
@@ -425,7 +451,7 @@ func (l *Loop) run(ctx context.Context, h Host, call llm.ToolCall) outcome {
 		}
 		if !approved {
 			return outcome{
-				text:   "the user denied this action; do not retry it unchanged",
+				text:   deniedActionResult,
 				failed: true,
 			}
 		}
@@ -439,6 +465,7 @@ func (l *Loop) run(ctx context.Context, h Host, call llm.ToolCall) outcome {
 	result := l.Tools.Run(withCall(ctx, h, call), call)
 	return outcome{
 		text:        result.Text,
+		data:        result.Data,
 		attachments: result.Attachments,
 		failed:      result.Failed,
 		facts:       result.Facts,

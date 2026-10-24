@@ -81,7 +81,7 @@ forward `--effort` to them.
 ## Provider differences
 
 Native providers use ev's files, shell processes, approvals, memory, planning,
-subagents, browser, MCP, and automatic context compaction. Tool availability can
+subagents, browser, MCP, [Lisp code mode](code-mode.md), and automatic context compaction. Tool availability can
 also depend on platform and installed prerequisites. Provider-specific replay
 data stays private in the session journal and is reused only with a matching
 provider/model. Treat those logs as sensitive.

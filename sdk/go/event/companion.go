@@ -66,6 +66,9 @@ type CompanionBoundary struct {
 
 // ObservationSource excludes observer and operational events from eligibility.
 func ObservationSource(e Event) bool {
+	if e.Type == TypeMessage && e.Message != nil && e.Message.ParentCall != "" {
+		return false
+	}
 	switch e.Type {
 	case TypeInput, TypeMessage, TypeTurnStart, TypeTurnEnd, TypeApproval,
 		TypeQuestion, TypeAnswer, TypeDecision, TypeDiscard:
@@ -265,10 +268,13 @@ func (s *State) observationTimeline(operations []Milestone) []Milestone {
 }
 
 func (s *State) rememberObservationSource(e Event) {
-	if !ObservationSource(e) {
+	if ObservationSource(e) {
+		s.sourceSeq = e.Seq
+	} else if e.Type != TypeMessage || e.Message == nil || e.Message.ParentCall == "" {
 		return
 	}
-	s.sourceSeq = e.Seq
+	// retain legacy audit receipt boundaries for replay and pending publication,
+	// but never make audit-only activity eligible for new inference.
 	if s.observationSources == nil {
 		s.observationSources = make(map[uint64]time.Time)
 	}

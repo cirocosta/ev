@@ -38,7 +38,7 @@ func (f files) read() Tool {
 			fmt.Sprintf(`{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},`+
 				`"line_count":{"type":"integer","minimum":1,"maximum":%d}}`, maxLineCount),
 			"path"),
-		Run: func(_ context.Context, args json.RawMessage) (Result, error) {
+		Run: func(ctx context.Context, args json.RawMessage) (Result, error) {
 			var a struct {
 				Path      string `json:"path"`
 				StartLine int    `json:"start_line"`
@@ -54,7 +54,11 @@ func (f files) read() Tool {
 			}
 			read := event.ReadFacts{Path: path, Start: max(a.StartLine, 1)}
 			out := numberLines(text, &read, a.LineCount)
-			return Result{Text: out, Facts: &event.Facts{Read: &read}}, nil
+			var data json.RawMessage
+			if CallFrom(ctx).Structured {
+				data = readData(text, path, read)
+			}
+			return Result{Text: out, Data: data, Facts: &event.Facts{Read: &read}}, nil
 		},
 	}
 }
@@ -308,4 +312,32 @@ func writeFile(path, content string) error {
 		return err
 	}
 	return os.Rename(temp.Name(), path)
+}
+
+// readWindow keeps original line endings and never includes lines outside the read.
+func readWindow(text string, start, end int) string {
+	if end < start {
+		return ""
+	}
+	lines := splitLines(text)
+	return strings.Join(lines[start-1:end], "")
+}
+
+// readData rejects obviously oversized content before allocating its JSON encoding.
+func readData(text, path string, read event.ReadFacts) json.RawMessage {
+	content := readWindow(text, read.Start, read.End)
+	if len(content) > 1<<20 {
+		return json.RawMessage(
+			`{"error":"structured data exceeds 1 MiB; request a smaller window","truncated":true}`,
+		)
+	}
+	data, _ := json.Marshal(struct {
+		Content    string `json:"content"`
+		Path       string `json:"path"`
+		StartLine  int    `json:"start_line"`
+		EndLine    int    `json:"end_line"`
+		TotalLines int    `json:"total_lines"`
+		Truncated  bool   `json:"truncated"`
+	}{content, path, read.Start, read.End, read.Total, read.End > 0 && read.End < read.Total})
+	return boundedData(data)
 }

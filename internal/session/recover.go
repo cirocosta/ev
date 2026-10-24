@@ -27,8 +27,9 @@ func (s *Session) closeCallsLocked(cause error) error {
 		err = errors.Join(
 			err,
 			s.endLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
-				Message: llm.Message{Role: llm.Tool, ToolCallID: call.ID, Text: text},
-				Failed:  true,
+				Message:    llm.Message{Role: llm.Tool, ToolCallID: call.ID, Text: text},
+				Failed:     true,
+				ParentCall: s.state.ParentCall(call.ID),
 			}}),
 		)
 	}

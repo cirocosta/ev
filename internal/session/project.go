@@ -462,8 +462,10 @@ func (s *Session) recoverRuntimeState() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var err error
-	for _, m := range s.state.Messages {
-		if m.Facts != nil && m.Facts.Shell != nil {
+	for _, e := range s.events {
+		if m := e.Message; e.Type == event.TypeMessage && m != nil && m.Facts != nil &&
+			m.Facts.Shell != nil {
+			// audit-only code-mode calls still own historical process IDs.
 			s.shells.ReserveID(m.Facts.Shell.ID)
 		}
 	}

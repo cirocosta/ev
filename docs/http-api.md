@@ -65,7 +65,12 @@ Events use `application/x-ndjson`: one JSON object per line, not SSE.
 The stream replays persisted events after `after` (default `0`), sends a `live`
 frame, then follows new events. Use `curl -N` to display frames as they arrive.
 Persisted events carry a positive `seq`; transient frames such as `live`, `text`,
-`control`, and the 15-second `ping` have no sequence. Reconnect with the last
+`control`, and the 15-second `ping` have no sequence. Message events with
+`parent_call` are nested code-mode audit calls/results: display them as tool
+activity, but do not include them in model conversation or compaction indexes.
+They retain their own tool IDs, facts, and timings. Nested tool IDs are generated
+by the server as 32 lowercase hexadecimal characters; outer provider IDs remain
+opaque. Reconnect with the last
 persisted `seq` as `after`. A cursor beyond the log returns `409` / `cursor`.
 
 API errors contain `{"error":"explanation","code":"machine_readable_code"}`.

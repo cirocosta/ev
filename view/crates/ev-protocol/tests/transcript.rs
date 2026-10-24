@@ -1105,3 +1105,26 @@ fn unknown_event_types_and_fields_fold_as_nothing() {
     assert!(turn.end.is_some());
     assert_eq!(turn.items.len(), 2, "{:?}", turn.items);
 }
+
+#[test]
+fn nested_audit_tools_render_with_results_without_counting_model_messages() {
+    let log = events(&[
+        r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w"}}"#,
+        r#"{"seq":2,"time":"2026-10-18T10:00:01Z","type":"turn.start","turn_start":{"id":"t"}}"#,
+        r#"{"seq":3,"time":"2026-10-18T10:00:02Z","type":"message","message":{"role":"assistant","tool_calls":[{"id":"outer","name":"codemode","arguments":{}}]}}"#,
+        r#"{"seq":4,"time":"2026-10-18T10:00:03Z","type":"message","message":{"role":"assistant","parent_call":"outer","tool_calls":[{"id":"11111111111111111111111111111111","name":"shell","arguments":{}}]}}"#,
+        r#"{"seq":5,"time":"2026-10-18T10:00:04Z","type":"message","message":{"role":"tool","parent_call":"outer","tool_call_id":"11111111111111111111111111111111","text":"nested evidence"}}"#,
+        r#"{"seq":6,"time":"2026-10-18T10:00:05Z","type":"message","message":{"role":"tool","tool_call_id":"outer","text":"answer"}}"#,
+    ]);
+    let transcript = Transcript::from_events(&log);
+    assert_eq!(transcript.state.last_seq, 6);
+    assert_eq!(transcript.state.messages, 2);
+    let calls = tools(only_turn(&transcript));
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|tool| tool.result.is_some()));
+    let mut owned = Transcript::default();
+    for event in log {
+        owned.push_owned(Box::new(event));
+    }
+    assert_eq!(owned.entries, transcript.entries);
+}

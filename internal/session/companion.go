@@ -223,6 +223,10 @@ func (s *Session) companionBatch() (companionBatch, error) {
 }
 
 func sourceRecord(e event.Event) companionSourceRecord {
+	// defense in depth: audit payloads must never enter model or exchange text.
+	if e.Message != nil && e.Message.ParentCall != "" {
+		return companionSourceRecord{Seq: e.Seq, Time: e.Time, Type: e.Type}
+	}
 	data, _ := json.Marshal(e)
 	text := string(data)
 	truncated := len(text) > 4096
@@ -305,8 +309,12 @@ func prepareCompanion(
 	for _, msg := range request.Messages {
 		size += len(msg.Text)
 	}
-	if size > companionContextBytes || companionNeedsGrounding(p.state, label) {
+	auditContext := companionHasAuditContext(p.state)
+	if size > companionContextBytes || companionNeedsGrounding(p.state, label) || auditContext {
 		grounding := companionGrounding(label)
+		if auditContext {
+			grounding = "Prior companion context omitted because it included nested audit records."
+		}
 		if err := p.append(
 			event.Event{
 				Type:              event.TypeCompanionBoundary,
@@ -344,6 +352,14 @@ func companionRequest(p *pendingJournal, input string) llm.Request {
 		Instructions:  companionInstructions,
 		SingleAttempt: true,
 	}
+	// old journals may contain raw audit inputs and replies derived from them.
+	// omit the entire continuation until prepareCompanion records a boundary.
+	if companionHasAuditContext(p.state) {
+		if input != "" {
+			r.Messages = append(r.Messages, llm.Message{Role: llm.User, Text: input})
+		}
+		return r
+	}
 	if p.state.CompanionGrounding != "" {
 		r.Messages = append(
 			r.Messages,
@@ -357,6 +373,25 @@ func companionRequest(p *pendingJournal, input string) llm.Request {
 		r.Messages = append(r.Messages, llm.Message{Role: llm.User, Text: input})
 	}
 	return r
+}
+
+// source content can be explicitly truncated JSON, so inspect the decoded
+// record text rather than requiring a complete nested event to decode.
+func companionHasAuditContext(state event.State) bool {
+	for _, x := range state.CompanionExchanges[state.CompanionContext:] {
+		var batch companionBatch
+		if json.Unmarshal([]byte(x.Input), &batch) != nil {
+			// unknown historical input cannot be proven safe to continue.
+			return true
+		}
+		for _, source := range batch.Sources {
+			if (source.Type == event.TypeMessage && source.Truncated) ||
+				strings.Contains(source.Content, `"parent_call":`) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type companionStream struct{}

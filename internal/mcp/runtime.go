@@ -310,44 +310,70 @@ func (m *Manager) Call(
 	name string,
 	args json.RawMessage,
 ) (string, bool, error) {
+	text, failed, _, err := m.call(ctx, name, args, false)
+	return text, failed, err
+}
+
+// CallStructured also returns remote structuredContent without parsing presentation text.
+func (m *Manager) CallStructured(
+	ctx context.Context,
+	name string,
+	args json.RawMessage,
+) (string, bool, json.RawMessage, error) {
+	return m.call(ctx, name, args, true)
+}
+
+func (m *Manager) call(
+	ctx context.Context,
+	name string,
+	args json.RawMessage,
+	structured bool,
+) (string, bool, json.RawMessage, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.active[name]
 	if !ok {
-		return "", false, errors.New("MCP tool was not advertised; select it for the next request")
+		return "", false, nil, errors.New(
+			"MCP tool was not advertised; select it for the next request",
+		)
 	}
 	if err := validArguments(args); err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
 	p := m.peers[s.entry.Name]
 	ctx, cancel := context.WithTimeout(ctx, p.entry.Server.OperationTimeout())
 	defer cancel()
 	if err := m.ready(ctx, p); err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
 	// Refresh even without notifications: servers need not advertise listChanged.
 	tools, err := catalog(ctx, p.session, p.entry)
 	if err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
 	p.tools = tools
 	now, ok := tools[s.remote]
 	if !ok || string(now.Parameters) != string(s.spec.Parameters) ||
 		now.Description != s.spec.Description {
-		return "", false, safeError(ctx, s.entry.Name, "tool schema changed")
+		return "", false, nil, safeError(ctx, s.entry.Name, "tool schema changed")
 	}
 	if err := m.current(ctx, s.entry); err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
 	result, err := p.session.CallTool(ctx, &sdk.CallToolParams{Name: s.remote, Arguments: args})
 	if err != nil {
-		return "", false, safeError(
+		return "", false, nil, safeError(
 			ctx,
 			s.entry.Name,
 			"call failed; outcome may be unknown, do not blindly repeat", err,
 		)
 	}
-	return projectResult(result)
+	text, failed, err := projectResult(result)
+	var data json.RawMessage
+	if structured && err == nil && result.StructuredContent != nil {
+		data, err = json.Marshal(result.StructuredContent)
+	}
+	return text, failed, data, err
 }
 
 func validArguments(args []byte) error {

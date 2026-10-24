@@ -21,6 +21,8 @@ const (
 // SessionFacts, and Project on its turn's context; the agent loop adds ID
 // and Approve for each call.
 type Call struct {
+	// Structured requests optional machine-readable output for nested code calls.
+	Structured bool
 	// Computer owns transient native window handles for the session.
 	Computer *computer.Computer
 	// Browser is the session-owned, initially inactive browser.

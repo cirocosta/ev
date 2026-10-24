@@ -254,6 +254,8 @@ type MCPCall struct {
 // facts about what the call did. Call and Run time the model call of an
 // assistant message and the run of a tool call; older logs have neither.
 type Message struct {
+	// ParentCall marks audit-only execution inside an outer codemode call.
+	ParentCall string `json:"parent_call,omitempty"`
 	Delegation string `json:"delegation,omitzero"`
 	llm.Message
 	MCPCalls    map[string]MCPCall `json:"mcp_calls,omitzero"`
