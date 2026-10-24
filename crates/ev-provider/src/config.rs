@@ -53,9 +53,25 @@ impl Store {
             }
             Err(e) => return Err(e),
         };
-        let config: Config = serde_json::from_slice(&bytes).map_err(|_| {
+        let mut config: Config = serde_json::from_slice(&bytes).map_err(|_| {
             Error::Protocol("invalid provider settings JSON; repair or remove the file".into())
         })?;
+        // replace legacy picker aliases without guessing the model of saved assignments.
+        for connection in &mut config.connections {
+            if connection.adapter == "claude"
+                && connection
+                    .models
+                    .iter()
+                    .any(|id| crate::claude::is_alias(id))
+            {
+                connection.models.retain(|id| !crate::claude::is_alias(id));
+                for id in default_models("claude") {
+                    if !connection.models.contains(&id) {
+                        connection.models.push(id);
+                    }
+                }
+            }
+        }
         validate(&config)?;
         Ok((config, format!("{:x}", Sha256::digest(bytes))))
     }
@@ -114,7 +130,10 @@ impl Store {
             .filter(|c| supports(&c.adapter, "session"))
             .map(|c| {
                 let mut models = Vec::new();
-                if c.id == config.defaults.work.connection && !config.defaults.work.model.is_empty()
+                if c.id == config.defaults.work.connection
+                    && !config.defaults.work.model.is_empty()
+                    && !(c.adapter == "claude"
+                        && crate::claude::is_alias(&config.defaults.work.model))
                 {
                     models.push(config.defaults.work.model.clone());
                 }
@@ -127,7 +146,7 @@ impl Store {
                         models.push(id);
                     }
                 }
-                json!({"name":c.id,"models":models})
+                json!({"name":c.id,"models":models,"efforts":if c.adapter == "claude" { vec!["low","medium","high"] } else { vec!["minimal","low","medium","high"] }})
             })
             .collect();
         let models = providers
@@ -433,9 +452,10 @@ pub fn adapters() -> Value {
 fn default_models(adapter: &str) -> Vec<String> {
     match adapter {
         "codex" => vec!["gpt-6.1-sol".into()],
-        "claude" => ["default", "opus", "sonnet", "fable"]
-            .map(str::to_owned)
-            .to_vec(),
+        "claude" => crate::catalog::builtin("claude")
+            .into_iter()
+            .map(|m| m.id)
+            .collect(),
         "router" => vec!["zai-org/GLM-5.3-Flash".into()],
         "openrouter" => vec!["z-ai/glm-5.3-flash".into()],
         "typesafe" => vec!["jev-1.14.0".into()],
@@ -719,6 +739,53 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+    #[test]
+    fn claude_catalog_replaces_legacy_picker_aliases_but_preserves_saved_assignment() {
+        let temp = Scratch::new();
+        let mut config = seed();
+        let expected = vec!["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"];
+        let claude = config
+            .connections
+            .iter_mut()
+            .find(|c| c.adapter == "claude")
+            .unwrap();
+        assert_eq!(claude.models, expected);
+        claude.models = ["default", "opus", "sonnet", "fable", "claude-custom-1"]
+            .map(str::to_owned)
+            .to_vec();
+        config.defaults.work.connection = "claude".into();
+        config.defaults.work.model = "sonnet".into();
+        let path = temp.0.join("providers.json");
+        fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let (loaded, _) = store.config().unwrap();
+        assert_eq!(loaded.defaults.work.model, "sonnet");
+        let catalog = store.catalog().unwrap();
+        let claude = catalog["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "claude")
+            .unwrap();
+        assert_eq!(claude["efforts"], json!(["low", "medium", "high"]));
+        let models = catalog["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "claude")
+            .unwrap()["models"]
+            .clone();
+        assert_eq!(
+            models,
+            json!([
+                "claude-custom-1",
+                "claude-sonnet-5-5",
+                "claude-opus-5-5",
+                "claude-haiku-5-5"
+            ])
+        );
     }
     fn chat(c: &mut Config, url: &str) {
         c.connections.push(Connection {

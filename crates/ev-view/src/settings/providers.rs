@@ -689,6 +689,11 @@ impl Providers {
             .and_then(|p| p.models.first())
             .cloned()
             .unwrap_or_default();
+        let claude = self.snapshot.as_ref().is_some_and(|s| {
+            s.providers
+                .iter()
+                .any(|p| p.id == id && p.adapter == "claude")
+        });
         let a = &mut *self.draft.defaults.roles_mut()[role];
         id.clone_into(&mut a.connection);
         a.model = match role {
@@ -696,7 +701,11 @@ impl Providers {
             4 => String::new(),
             _ => model,
         };
-        a.effort.clear();
+        a.effort = if claude && role < 2 {
+            "low".into()
+        } else {
+            String::new()
+        };
         a.voice.clear();
         self.build_fields(cx);
     }
@@ -757,18 +766,25 @@ impl Providers {
             row = row.child(
                 div()
                     .debug_selector(move || format!("role-{i}-effort"))
-                    .when(p.adapter == "codex" && i < 2, |row| {
-                        row.flex()
-                            .flex_col()
-                            .gap_2()
-                            .child("Effort")
-                            .child(self.options(
-                                i * 4 + 1,
-                                &["", "minimal", "low", "medium", "high"],
-                                editable,
-                                cx,
-                            ))
-                    }),
+                    .when(
+                        matches!(p.adapter.as_str(), "codex" | "claude") && i < 2,
+                        |row| {
+                            row.flex()
+                                .flex_col()
+                                .gap_2()
+                                .child("Effort")
+                                .child(self.options(
+                                    i * 4 + 1,
+                                    if p.adapter == "claude" {
+                                        &["low", "medium", "high"]
+                                    } else {
+                                        &["", "minimal", "low", "medium", "high"]
+                                    },
+                                    editable,
+                                    cx,
+                                ))
+                        },
+                    ),
             );
         }
         row
