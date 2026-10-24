@@ -118,6 +118,7 @@ pub fn compile(source: &str, limits: &Limits) -> Result<Program, Error> {
         bytes: source.as_bytes(),
         at: 0,
         limit: limits.depth,
+        closed: false,
     };
     reader.space();
     if reader.at == source.len() {
@@ -140,6 +141,9 @@ pub fn compile(source: &str, limits: &Limits) -> Result<Program, Error> {
         max_ops: limits.instructions,
         argc: 0,
     };
+    if let Some((m, at)) = overfull(&root).filter(|_| reader.closed) {
+        return Err(fail(m, at));
+    }
     c.expr(&root).map_err(|(m, at)| fail(m, at))?;
     Ok(Program {
         ops: c.ops,
@@ -162,6 +166,8 @@ struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
     limit: u32,
+    /// Whether the end of the source closed open forms.
+    closed: bool,
 }
 
 impl Reader<'_> {
@@ -197,7 +203,10 @@ impl Reader<'_> {
                         }
                         // models often drop final parentheses; the end of the
                         // source closes every open form, which reorders nothing.
-                        None => break,
+                        None => {
+                            self.closed = true;
+                            break;
+                        }
                         _ => items.push(self.node(depth + 1)?),
                     }
                 }
@@ -282,7 +291,10 @@ impl Reader<'_> {
                     break;
                 }
                 // like an unclosed list, the end of the source closes it.
-                None => break,
+                None => {
+                    self.closed = true;
+                    break;
+                }
                 Some(b')' | b']' | b'}') => {
                     return Err(("mismatched closing bracket".into(), to_u32(self.at)));
                 }
@@ -367,6 +379,45 @@ impl Reader<'_> {
     }
 }
 
+/// The most arguments each fixed-arity form takes.
+fn most_arguments(name: &str) -> Option<usize> {
+    Some(match name {
+        "not" | "len" | "keys" | "json" | "str" | "reverse" => 1,
+        "and" | "or" | "has" | "split" | "contains" | "call" | "=" | "<" | ">" | "<=" | ">="
+        | "-" | "/" | "round" => 2,
+        "if" | "map" | "filter" | "sort-by" | "group-by" | "get-or" | "assoc" | "slice" => 3,
+        "reduce" => 5,
+        _ => return None,
+    })
+}
+
+/// Finds the innermost fixed-arity form with too many arguments. A
+/// missing ) moves later forms inside it, and the end of the source then
+/// closes the rest, so this names the real mistake instead of an outer one.
+fn overfull(node: &Spanned) -> Option<(String, u32)> {
+    let Node::List(items) = &node.node else {
+        return None;
+    };
+    if let Some(found) = items.iter().find_map(overfull) {
+        return Some(found);
+    }
+    let Some(Spanned {
+        node: Node::Name(head),
+        ..
+    }) = items.first()
+    else {
+        return None;
+    };
+    let most = most_arguments(head)?;
+    let n = items.len() - 1;
+    (n > most).then(|| {
+        (
+            format!("({head} ...) has {n} arguments but takes at most {most}; a closing parenthesis is probably missing inside it, so the forms after it moved in"),
+            node.at,
+        )
+    })
+}
+
 struct Compiler {
     ops: Vec<Op>,
     at: Vec<u32>,
@@ -377,13 +428,6 @@ struct Compiler {
     /// Arguments of the form being compiled, for arity errors.
     argc: usize,
 }
-
-const FORMS: &[&str] = &[
-    "let", "do", "if", "and", "or", "map", "filter", "reduce", "sort-by", "list", "object", "get",
-    "has", "len", "keys", "+", "-", "*", "/", "=", "<", ">", "<=", ">=", "not", "json", "call",
-    "concat", "split", "contains", "slice", "str", "group-by", "assoc", "get-or", "round",
-    "reverse",
-];
 
 impl Compiler {
     fn emit(&mut self, op: Op, at: u32) -> Result<usize, Fail> {
@@ -413,12 +457,7 @@ impl Compiler {
         let Node::Name(text) = &name.node else {
             return Err(("expected a variable name".into(), name.at));
         };
-        if FORMS.contains(&text.as_str()) {
-            return Err((
-                format!("{text} is a built-in form, not a variable name"),
-                name.at,
-            ));
-        }
+        // heads always name forms, so a variable may share a form's name.
         let slot = to_u32(self.scope.len());
         self.scope.push((text.clone(), slot));
         self.slots = self.slots.max(slot + 1);
@@ -491,6 +530,18 @@ impl Compiler {
         self.argc = n;
         let builtin = match name {
             "let" => {
+                // an even count is all bindings and no body: a ) is misplaced.
+                if n >= 2
+                    && n.is_multiple_of(2)
+                    && let Node::Name(last) = &args[n - 2].node
+                {
+                    return Err((
+                        format!(
+                            "let has no body after its last binding {last}; a closing parenthesis is probably misplaced"
+                        ),
+                        at,
+                    ));
+                }
                 self.arity(
                     name,
                     n >= 3 && n % 2 == 1,
