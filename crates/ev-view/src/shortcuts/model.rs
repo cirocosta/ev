@@ -159,25 +159,25 @@ pub const CATALOG: &[Entry] = &[
     ),
     entry!(
         "app.close_column",
-        "Close Column (Move Tabs)",
+        "Merge Pane (Keep Tabs)",
         "cmd-alt-w",
         crate::root::CloseColumn
     ),
     entry!(
         "app.collapse_auxiliary",
-        "Collapse Auxiliary",
+        "Merge Pane",
         "cmd-alt-down",
         crate::root::CollapseAuxiliary
     ),
     entry!(
         "app.swap_companion",
-        "Swap Companion",
+        "Swap Panes",
         "cmd-alt-s",
         crate::root::SwapCompanion
     ),
     entry!(
         "app.promote_surface",
-        "Promote Auxiliary",
+        "Move Tab Beside",
         "cmd-alt-up",
         crate::root::PromoteSurface
     ),

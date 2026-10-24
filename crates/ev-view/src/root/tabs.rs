@@ -178,30 +178,44 @@ impl Root {
                     .h_full()
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_scroll)
-                    .children(
-                        self.workbench
-                            .local_tabs()
-                            .iter()
-                            .enumerate()
-                            .map(|(index, key)| self.conversation_tab(index, key, cx)),
-                    ),
+                    .children(self.workbench.local_tabs().iter().enumerate().map(
+                        |(index, key)| {
+                            self.conversation_tab(
+                                index,
+                                key,
+                                self.selected.as_ref() == Some(key),
+                                false,
+                                cx,
+                            )
+                        },
+                    )),
             )
     }
 
-    fn conversation_tab(
+    pub(super) fn conversation_tab(
         &self,
         index: usize,
         key: &Key,
+        selected: bool,
+        peer: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let selected = self.selected.as_ref() == Some(key);
         let (select, close) = (key.clone(), key.clone());
         let title = self.tab_title(key).to_owned();
         let hint = format!("{} ({})", title, key.0);
         let mark = self.tab_mark(key);
+        let menu = key.clone();
+        let debug_key = key.1.clone();
+        let close_debug = key.1.clone();
         div()
             .id(crate::cards::hashed("conversation-tab", key))
-            .debug_selector(move || format!("conversation-tab-{index}"))
+            .debug_selector(move || {
+                if peer {
+                    format!("peer-tab-{debug_key}")
+                } else {
+                    format!("conversation-tab-{index}")
+                }
+            })
             .group("conversation-tab")
             .flex()
             .flex_shrink_0()
@@ -229,10 +243,24 @@ impl Root {
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .on_click(cx.listener(move |root, _, _, cx| {
+            .on_click(cx.listener(move |root, event: &gpui::ClickEvent, _, cx| {
+                if !event.standard_click() {
+                    return;
+                }
                 root.select_tab(&select, cx);
                 root.focus_composer(cx);
             }))
+            .on_drag(
+                super::workbench_ui::PaneTab(key.clone()),
+                |tab, _, _, cx| cx.new(|_| tab.clone()),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |root, e: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    root.open_menu(menu.clone(), e.position, cx);
+                }),
+            )
             .tooltip(move |_, cx| cx.new(|_| TabHint(hint.clone())).into())
             .when(mark != crate::attention::Mark::Quiet, |tab| {
                 tab.child(crate::attention::dot(mark, None))
@@ -241,7 +269,13 @@ impl Root {
             .child(
                 div()
                     .id(crate::cards::hashed("close-conversation-tab", key))
-                    .debug_selector(move || format!("close-conversation-tab-{index}"))
+                    .debug_selector(move || {
+                        if peer {
+                            format!("peer-close-{close_debug}")
+                        } else {
+                            format!("close-conversation-tab-{index}")
+                        }
+                    })
                     .flex()
                     .flex_none()
                     .items_center()

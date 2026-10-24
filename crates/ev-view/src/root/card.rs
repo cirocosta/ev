@@ -719,6 +719,9 @@ impl Root {
         let s = self.listed(&key)?;
         let items = self.menu_actions(&key, s);
         let beside = key.clone();
+        let merge = key.clone();
+        let swap = key.clone();
+        let mounted = self.workbench.columns.iter().any(|c| c.tabs.contains(&key));
         let menu = div()
             .id("session-menu")
             .occlude()
@@ -751,14 +754,49 @@ impl Root {
             .child(div().my_1().h(px(1.)).bg(theme::border()))
             .child(
                 menu_row("open-beside".into())
-                    .child("Open Beside")
+                    .debug_selector(|| "tab-menu-beside".into())
+                    .child(if mounted {
+                        "Move Tab Beside"
+                    } else {
+                        "Open Beside"
+                    })
                     .on_click(cx.listener(move |root, _, _, cx| {
                         root.menu = None;
+                        if let Some(source) = root
+                            .selected
+                            .clone()
+                            .filter(|source| !mounted && source != &beside)
+                        {
+                            root.workbench.open_right(&source, &beside);
+                        } else {
+                            root.workbench.beside(&beside);
+                        }
                         root.select_tab(&beside, cx);
-                        root.workbench.beside(&beside);
                         root.focus_composer(cx);
                     })),
             )
+            .when(mounted, |menu| {
+                menu.child(
+                    menu_row("merge-pane".into())
+                        .debug_selector(|| "tab-menu-merge".into())
+                        .child("Merge Pane (Keep Tabs)")
+                        .on_click(cx.listener(move |root, _, _, cx| {
+                            root.menu = None;
+                            root.select_tab(&merge, cx);
+                            root.collapse_auxiliary(cx);
+                        })),
+                )
+                .child(
+                    menu_row("swap-panes".into())
+                        .debug_selector(|| "tab-menu-swap".into())
+                        .child("Swap Panes")
+                        .on_click(cx.listener(move |root, _, _, cx| {
+                            root.menu = None;
+                            root.select_tab(&swap, cx);
+                            root.swap_companion(cx);
+                        })),
+                )
+            })
             .child(Self::menu_next(cx))
             .children((s.status == SESSION_CLOSED).then(|| Self::menu_delete(&key, cx)));
         Some(
