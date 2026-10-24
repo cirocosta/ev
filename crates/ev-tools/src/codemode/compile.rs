@@ -12,6 +12,7 @@ pub enum Iter {
     Filter,
     Reduce,
     Sort,
+    Group,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,11 @@ pub enum Op {
     Contains,
     Slice,
     Str,
+    Assoc,
+    GetOr,
+    Reverse,
+    /// Rounds to an integer, or to the number of decimals below it.
+    Round(u32),
     /// Pops an array and opens an iteration frame.
     Start(Iter),
     /// Binds the next item to a slot, or jumps once the array is exhausted.
@@ -188,7 +194,9 @@ impl Reader<'_> {
                             self.at += 1;
                             break;
                         }
-                        None => return Err(("unclosed (".into(), at)),
+                        // models often drop final parentheses; the end of the
+                        // source closes every open form, which reorders nothing.
+                        None => break,
                         _ => items.push(self.node(depth + 1)?),
                     }
                 }
@@ -273,7 +281,8 @@ struct Compiler {
 const FORMS: &[&str] = &[
     "let", "do", "if", "and", "or", "map", "filter", "reduce", "sort-by", "list", "object", "get",
     "has", "len", "keys", "+", "-", "*", "/", "=", "<", ">", "<=", ">=", "not", "json", "call",
-    "concat", "split", "contains", "slice", "str",
+    "concat", "split", "contains", "slice", "str", "group-by", "assoc", "get-or", "round",
+    "reverse",
 ];
 
 impl Compiler {
@@ -374,12 +383,25 @@ impl Compiler {
         let n = args.len();
         let builtin = match name {
             "let" => {
-                Self::arity(name, n >= 3, "name value body...", at)?;
-                self.expr(&args[1])?;
-                let slot = self.bind(&args[0])?;
-                self.emit(Op::Store(slot), at)?;
-                self.sequence(&args[2..], at)?;
-                return self.unbind(slot, at);
+                Self::arity(
+                    name,
+                    n >= 3 && n % 2 == 1,
+                    "name value [name value]... body",
+                    at,
+                )?;
+                // each value sees the bindings before it.
+                let mut slots = Vec::new();
+                for pair in args[..n - 1].chunks(2) {
+                    self.expr(&pair[1])?;
+                    let slot = self.bind(&pair[0])?;
+                    self.emit(Op::Store(slot), at)?;
+                    slots.push(slot);
+                }
+                self.expr(&args[n - 1])?;
+                for slot in slots.into_iter().rev() {
+                    self.unbind(slot, at)?;
+                }
+                return Ok(());
             }
             "do" => {
                 Self::arity(name, n >= 1, "expression...", at)?;
@@ -417,12 +439,13 @@ impl Compiler {
                 self.patch(end);
                 return Ok(());
             }
-            "map" | "filter" | "sort-by" => {
+            "map" | "filter" | "sort-by" | "group-by" => {
                 Self::arity(name, n == 3, "item array expression", at)?;
                 self.expr(&args[1])?;
                 let kind = match name {
                     "map" => Iter::Map,
                     "filter" => Iter::Filter,
+                    "group-by" => Iter::Group,
                     _ => Iter::Sort,
                 };
                 self.emit(Op::Start(kind), at)?;
@@ -488,7 +511,15 @@ impl Compiler {
             "has" => (Op::Has, Some((2, "container key"))),
             "len" => (Op::Len, Some((1, "value"))),
             "keys" => (Op::Keys, Some((1, "object"))),
-            "-" => (Op::Sub, Some((2, "number number"))),
+            "-" if n == 1 => {
+                // (- a) negates: 0 - a.
+                let index = to_u32(self.consts.len());
+                self.consts.push(Const::Num(0.0));
+                self.emit(Op::Const(index), at)?;
+                self.expr(&args[0])?;
+                return self.emit(Op::Sub, at).map(drop);
+            }
+            "-" => (Op::Sub, Some((2, "a b, or (- a) to negate"))),
             "/" => (Op::Div, Some((2, "number number"))),
             "=" => (Op::Eq, Some((2, "left right"))),
             "<" => (Op::Lt, Some((2, "left right"))),
@@ -502,6 +533,13 @@ impl Compiler {
             "contains" => (Op::Contains, Some((2, "haystack needle"))),
             "slice" => (Op::Slice, Some((3, "value start end"))),
             "str" => (Op::Str, Some((1, "value"))),
+            "reverse" => (Op::Reverse, Some((1, "array"))),
+            "assoc" => (Op::Assoc, Some((3, "object \"key\" value"))),
+            "get-or" => (Op::GetOr, Some((3, "container key default"))),
+            "round" => {
+                Self::arity(name, n == 1 || n == 2, "number [decimals]", at)?;
+                (Op::Round(to_u32(n)), None)
+            }
             _ if self.scope.iter().any(|(n, _)| n == name) => {
                 return Err((
                     format!("{name} is a variable; there are no user-defined functions"),

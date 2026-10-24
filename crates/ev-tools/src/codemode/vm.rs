@@ -32,7 +32,7 @@ struct Vm<'a> {
 }
 
 /// Drops a value without calling drop glue for variants that own nothing.
-#[inline(always)]
+#[inline]
 fn release(value: Value) {
     match value {
         Value::Null | Value::Bool(_) | Value::Num(_) => std::mem::forget(value),
@@ -40,11 +40,12 @@ fn release(value: Value) {
     }
 }
 
-#[inline(always)]
+#[inline]
 fn put(slot: &mut Value, value: Value) {
     release(std::mem::replace(slot, value));
 }
 
+#[expect(clippy::too_many_lines, reason = "hot ops stay in one dispatch loop")]
 pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Result<String, Fail> {
     let limits = &program.limits;
     let consts: Vec<Value> = program.consts.iter().map(super::Const::value).collect();
@@ -206,7 +207,7 @@ impl Vm<'_> {
                 Value::Bool(false) => {}
                 _ => return Err("filter predicates must return booleans".into()),
             },
-            Iter::Sort => {
+            Iter::Sort | Iter::Group => {
                 frame.out.push(frame.items.items[frame.next - 1].clone());
                 frame.keys.push(v);
             }
@@ -342,6 +343,57 @@ impl Vm<'_> {
                 let v = pop(stack);
                 stack.push(slice(&v, &start, &end, budget)?);
             }
+            Op::Reverse => {
+                let Value::Arr(array) = pop(stack) else {
+                    return Err("reverse needs an array".into());
+                };
+                budget.values(array.items.len() + 1)?;
+                let items = match Rc::try_unwrap(array) {
+                    Ok(array) => array.items,
+                    Err(shared) => shared.items.clone(),
+                };
+                stack.push(Value::array(items.into_iter().rev().collect())?);
+            }
+            Op::Assoc => {
+                let item = pop(stack);
+                let key = pop(stack);
+                let (Value::Obj(object), Value::Str(key)) = (pop(stack), key) else {
+                    return Err("assoc needs an object and a string key".into());
+                };
+                budget.values(1)?;
+                let mut entries = object.entries.clone();
+                match entries.binary_search_by(|(k, _)| (**k).cmp(&key)) {
+                    Ok(i) => entries[i].1 = item,
+                    Err(i) => entries.insert(i, (key, item)),
+                }
+                stack.push(Value::object_sorted(entries)?);
+            }
+            Op::GetOr => {
+                let fallback = pop(stack);
+                let key = pop(stack);
+                let container = pop(stack);
+                let found = match (&container, &key) {
+                    (Value::Obj(o), Value::Str(k)) => o.get(k).cloned(),
+                    (Value::Arr(a), Value::Num(i)) => {
+                        index(*i, a.items.len()).map(|i| a.items[i].clone())
+                    }
+                    _ => {
+                        return Err(format!(
+                            "get-or needs an object and string key, or an array and index; got {} and {}",
+                            container.kind(),
+                            key.kind()
+                        ));
+                    }
+                };
+                stack.push(found.unwrap_or(fallback));
+            }
+            Op::Round(n) => {
+                let decimals = if n == 2 { Some(pop(stack)) } else { None };
+                let Value::Num(x) = pop(stack) else {
+                    return Err("round needs a number".into());
+                };
+                stack.push(Value::Num(round(x, decimals.as_ref())?));
+            }
             Op::Call => {
                 let arguments = pop(stack);
                 let name = pop(stack);
@@ -379,7 +431,11 @@ impl Vm<'_> {
                     items,
                     next: 0,
                     out: Vec::with_capacity(capacity),
-                    keys: Vec::with_capacity(if kind == Iter::Sort { capacity } else { 0 }),
+                    keys: Vec::with_capacity(if matches!(kind, Iter::Sort | Iter::Group) {
+                        capacity
+                    } else {
+                        0
+                    }),
                 });
             }
             Op::End => {
@@ -387,6 +443,12 @@ impl Vm<'_> {
                 let out = match frame.kind {
                     Iter::Reduce => None,
                     Iter::Sort => Some(sort(frame.out, &frame.keys)?),
+                    Iter::Group => {
+                        let groups = group(frame.out, frame.keys)?;
+                        budget.values(groups.len() + 1)?;
+                        stack.push(Value::object_sorted(groups)?);
+                        None
+                    }
                     Iter::Map | Iter::Filter => Some(frame.out),
                 };
                 if let Some(out) = out {
@@ -400,7 +462,7 @@ impl Vm<'_> {
     }
 }
 
-#[inline(always)]
+#[inline]
 fn pop(stack: &mut Vec<Value>) -> Value {
     stack.pop().expect("compiled stack effects balance")
 }
@@ -478,6 +540,47 @@ fn sort(items: Vec<Value>, keys: &[Value]) -> Result<Vec<Value>, String> {
         .into_iter()
         .map(|i| slots[i].take().expect("a permutation"))
         .collect())
+}
+
+/// Groups items by string keys, keeping item order within each group.
+fn group(items: Vec<Value>, keys: Vec<Value>) -> Result<Vec<(Rc<str>, Value)>, String> {
+    let mut groups: Vec<(Rc<str>, Vec<Value>)> = Vec::new();
+    let mut index = std::collections::HashMap::new();
+    for (item, key) in items.into_iter().zip(keys) {
+        let Value::Str(key) = key else {
+            return Err(format!(
+                "group-by keys must be strings, not {}; wrap them in (str ...)",
+                key.kind()
+            ));
+        };
+        let at = *index.entry(key.clone()).or_insert_with(|| {
+            groups.push((key, Vec::new()));
+            groups.len() - 1
+        });
+        groups[at].1.push(item);
+    }
+    groups.sort_by(|a, b| a.0.cmp(&b.0));
+    groups
+        .into_iter()
+        .map(|(key, items)| Ok((key, Value::array(items)?)))
+        .collect()
+}
+
+fn round(x: f64, decimals: Option<&Value>) -> Result<f64, String> {
+    let rounded = match decimals {
+        None => x.round(),
+        Some(Value::Num(d)) if d.fract() == 0.0 && (0.0..=15.0).contains(d) => {
+            #[expect(clippy::cast_possible_truncation, reason = "checked from 0 to 15")]
+            let scale = 10f64.powi(*d as i32);
+            (x * scale).round() / scale
+        }
+        Some(_) => return Err("round decimals must be an integer from 0 to 15".into()),
+    };
+    if rounded.is_finite() {
+        Ok(rounded)
+    } else {
+        Err("arithmetic result is not finite".into())
+    }
 }
 
 fn concat(parts: Vec<Value>, budget: &mut Budget) -> Result<Value, String> {

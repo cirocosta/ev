@@ -160,9 +160,10 @@ impl Parser<'_, '_> {
             shape.keys.len() == keys.len()
                 && shape.keys.iter().zip(keys).all(|(a, b)| Rc::ptr_eq(a, b))
         });
-        let index = match found {
-            Some(index) => index,
-            None => {
+        let index = if let Some(index) = found {
+            index
+        } else {
+            {
                 let mut sorted: Vec<(Rc<str>, u32)> = keys
                     .iter()
                     .enumerate()
