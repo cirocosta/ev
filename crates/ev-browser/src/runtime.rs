@@ -101,10 +101,8 @@ impl Runtime {
         let binary = chrome_binary(&config.environment)?;
         sweep_profiles();
         let (profile, profile_lock) = private_profile()?;
-        let (child_input, parent_output) =
-            nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC).map_err(|e| err(e.to_string()))?;
-        let (parent_input, child_output) =
-            nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC).map_err(|e| err(e.to_string()))?;
+        let (child_input, parent_output) = cdp_channel().map_err(|e| err(e.to_string()))?;
+        let (parent_input, child_output) = cdp_channel().map_err(|e| err(e.to_string()))?;
 
         let mut command = Command::new(binary);
         command
@@ -1311,6 +1309,12 @@ fn executable(path: &std::path::Path) -> bool {
     })
 }
 
+// use private channels with close-on-exec on both supported platforms.
+fn cdp_channel() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    let (first, second) = std::os::unix::net::UnixStream::pair()?;
+    Ok((first.into(), second.into()))
+}
+
 struct Cdp {
     input: BufReader<File>,
     output: File,
@@ -1468,8 +1472,8 @@ mod tests {
     use super::*;
     use std::sync::{Arc, atomic::Ordering};
     fn pipes() -> (Cdp, Cdp) {
-        let (a, b) = nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC).unwrap();
-        let (c, d) = nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC).unwrap();
+        let (a, b) = cdp_channel().unwrap();
+        let (c, d) = cdp_channel().unwrap();
         (
             Cdp::new(File::from(a), File::from(d)).unwrap(),
             Cdp::new(File::from(c), File::from(b)).unwrap(),
