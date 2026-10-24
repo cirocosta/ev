@@ -1422,3 +1422,158 @@ fn append_capacity_precedes_authority_validation_without_writing() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn prompt_capture_keeps_idle_rejection_and_same_turn_publication() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let subscription = session.subscribe(0, "").unwrap();
+    let mut request = Request {
+        instructions: "first policy".into(),
+        tools: vec![ev_protocol::model::ToolSpec {
+            name: "read_fixture".into(),
+            description: "read fixture".into(),
+            parameters: json!({"type":"object","properties":{}}),
+        }],
+        ..Request::default()
+    };
+    let initial = session.events();
+    let error = session.capture_prompt(&request, "system").unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(error.message, "prompt requires an active turn");
+    assert_eq!(session.events(), initial);
+    assert!(matches!(
+        subscription.receiver.try_recv(),
+        Err(flume::TryRecvError::Empty)
+    ));
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"capture"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        subscription.receiver.try_recv().unwrap()["type"],
+        "turn.start"
+    );
+    session.capture_prompt(&request, "system").unwrap();
+    let first = subscription.receiver.try_recv().unwrap();
+    assert_eq!(first["prompt"]["instructions"], request.instructions);
+    let recorded = session.events();
+    let (seq, retained) = {
+        let owner = lock(&session.inner);
+        (owner.state.last_seq, owner.state.view.prompt.clone())
+    };
+    session.capture_prompt(&request, "system").unwrap();
+    assert_eq!(session.events(), recorded);
+    {
+        let owner = lock(&session.inner);
+        assert_eq!(owner.state.last_seq, seq);
+        assert_eq!(owner.state.view.prompt, retained);
+        assert!(!owner.journal.pending());
+    }
+    assert!(matches!(
+        subscription.receiver.try_recv(),
+        Err(flume::TryRecvError::Empty)
+    ));
+    for (instructions, scope) in [("changed policy", "system"), ("changed policy", "diagram")] {
+        instructions.clone_into(&mut request.instructions);
+        let count = session.events().len();
+        session.capture_prompt(&request, scope).unwrap();
+        let event = subscription.receiver.try_recv().unwrap();
+        assert_eq!(event["type"], "prompt");
+        assert_eq!(
+            event["prompt"],
+            json!({"turn":"capture","instructions":instructions,"scope":scope,"tools":request.tools})
+        );
+        assert_eq!(session.events().len(), count + 1);
+    }
+    drop(subscription);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn prompt_capture_preserves_numeric_schemas_and_opaque_historical_tools() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let schema: Value = serde_json::from_str(r#"{"type":"object","big":123456789012345678901234567890123456789,"negative_zero":-0.0,"nested":[1.0,1e100,{"tiny":1e-1000}]}"#).unwrap();
+    let request = Request {
+        instructions: "numeric schema policy".into(),
+        tools: vec![ev_protocol::model::ToolSpec {
+            name: "numeric_fixture".into(),
+            description: "correctness-only schema".into(),
+            parameters: schema,
+        }],
+        ..Request::default()
+    };
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"raw-tools"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    session.capture_prompt(&request, "system").unwrap();
+    let expected = json!(request.tools);
+    assert_eq!(
+        session.events().last().unwrap()["prompt"]["tools"],
+        expected
+    );
+    let recorded = session.events();
+    session.capture_prompt(&request, "system").unwrap();
+    assert_eq!(session.events(), recorded);
+    // admission retains integer -0 as 0; the raw request still needs a new capture.
+    let mut integer_zero = request.clone();
+    integer_zero.tools[0].parameters["integer_negative_zero"] = serde_json::from_str("-0").unwrap();
+    session.capture_prompt(&integer_zero, "system").unwrap();
+    {
+        let owner = lock(&session.inner);
+        let previous = owner.state.view.prompt.as_ref().unwrap();
+        assert_eq!(
+            previous.tools[0]["parameters"]["integer_negative_zero"],
+            json!(0)
+        );
+    }
+    let count = session.events().len();
+    session.capture_prompt(&integer_zero, "system").unwrap();
+    let events = session.events();
+    assert_eq!(events.len(), count + 1);
+    assert_eq!(
+        events.last().unwrap()["prompt"]["tools"],
+        json!(integer_zero.tools)
+    );
+    let mut unknown = expected[0].clone();
+    unknown["future"] = json!({"must_preserve":true});
+    for historic in [
+        unknown,
+        Value::Null,
+        json!("opaque scalar"),
+        json!({"name":"numeric_fixture"}),
+    ] {
+        {
+            let mut owner = lock(&session.inner);
+            session.append(&mut owner, "prompt", "prompt", json!({"turn":"raw-tools","instructions":request.instructions,"scope":"system","tools":[historic]}), AppendClass::Normal).unwrap();
+        }
+        let count = session.events().len();
+        session.capture_prompt(&request, "system").unwrap();
+        let events = session.events();
+        assert_eq!(events.len(), count + 1);
+        assert_eq!(events.last().unwrap()["prompt"]["tools"], expected);
+        assert_eq!(
+            serde_json::to_vec(&events.last().unwrap()["prompt"]["tools"]).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

@@ -526,15 +526,20 @@ impl Session {
             .turn
             .clone()
             .ok_or_else(|| SessionError::conflict("prompt requires an active turn"))?;
-        let prompt = json!({"turn":turn,"instructions":request.instructions,"scope":scope,"tools":request.tools});
-        if owner.state.view.prompt.as_ref().is_some_and(|previous| {
+        let previous = owner.state.view.prompt.as_ref().filter(|previous| {
             previous.turn == turn
                 && previous.instructions == request.instructions
                 && previous.scope == scope
-                && serde_json::to_value(&previous.tools).ok() == Some(prompt["tools"].clone())
-        }) {
+        });
+        let tools = json!(request.tools);
+        if previous.is_some_and(|previous| tools.as_array() == Some(&previous.tools)) {
             return Ok(());
         }
+        let mut prompt = json!({"turn":turn,"instructions":request.instructions,"scope":scope});
+        prompt
+            .as_object_mut()
+            .expect("constructed prompt object")
+            .insert("tools".into(), tools);
         self.append(&mut owner, "prompt", "prompt", prompt, AppendClass::Normal)
     }
     fn annotation_sources(&self, settings: &Settings) -> Vec<Value> {
