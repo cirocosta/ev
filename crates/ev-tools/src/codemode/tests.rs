@@ -49,7 +49,10 @@ fn bindings_are_lexical_and_scoped() {
     assert_eq!(ok("(let x 1 (do (let x 2 x) x))"), "1");
     assert!(err("(let x 1 y)").contains("unknown variable y"));
     assert!(err("(let x x 1)").contains("unknown variable x"));
-    assert!(err("(let list 1 list)").contains("built-in form"));
+    assert_eq!(
+        ok(r#"(let keys (list 2 1) (list (len keys) (keys {"a": keys})))"#),
+        r#"[2,["a"]]"#
+    );
     assert!(err("(let f 1 (f 2))").contains("no user-defined functions"));
     // comments and whitespace
     assert_eq!(ok("; leading\n(+ 1 ; inline\n 2)\n"), "3");
@@ -438,7 +441,8 @@ fn let_binds_several_names_in_order() {
         "[1,2,20]"
     );
     assert_eq!(ok("(let a 1 a (+ a 1) a)"), "2");
-    assert!(err("(let a 1 b 2)").contains("(let name value [name value]... body)"));
+    assert!(err("(let a 1 b 2)").contains("no body after its last binding b"));
+    assert!(err("(let a)").contains("(let name value [name value]... body); got 1 argument"));
     assert!(err("(let a 1 (list a) 2 a)").contains("expected a variable name"));
 }
 
@@ -479,7 +483,10 @@ fn the_end_of_the_source_closes_open_forms() {
     assert_eq!(ok("(do (list 1 (list 2"), "[1,[2]]");
     // extra or misplaced parentheses still fail.
     assert!(err("(list 1))").contains("one expression"));
-    assert!(err("(call \"x\" (object) (list 1)").contains("(call \"tool_name\" argument_object)"));
+    assert!(
+        err("(call \"x\" (object) (list 1)")
+            .contains("(call ...) has 3 arguments but takes at most 2")
+    );
     assert!(err("(list \"open").contains("unterminated string"));
 }
 
@@ -547,6 +554,20 @@ fn string_literals_may_span_lines() {
     assert_eq!(ok("\"a\n\tb\""), r#""a\n\tb""#);
     assert_eq!(ok("(len \"line one\nline two\")"), "17");
     assert!(err("\"\u{1}\"").contains("control character"));
+}
+
+#[test]
+fn a_missing_parenthesis_points_at_the_form_that_swallowed_the_rest() {
+    // the ) that should close reduce is missing; sorted moved inside it.
+    let source =
+        "(let rows [1 2]\n  total (reduce t 0 r rows (+ t r)\n  doubled (* total 2)\n  doubled)";
+    let e = eval(source).unwrap_err();
+    assert_eq!(e.at, Some((2, 9)), "{e}");
+    assert!(
+        e.message
+            .contains("(reduce ...) has 8 arguments but takes at most 5"),
+        "{e}"
+    );
 }
 
 #[test]
