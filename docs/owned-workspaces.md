@@ -62,8 +62,21 @@ The following spellings are reserved for the next implementation slices:
 Source create/update take alias, sanitized endpoint, and default branch. Create
 uses revision 1; update compares the expected revision and increments it. Removal
 retains an identity tombstone and blocks new acquisition, not inspection. Catalog
-administration requires executing-server account configuration authority. The
-catalog backend and its persistence are not implemented yet.
+administration requires executing-server account configuration authority.
+
+`ev-store::git_sources::Catalog` now persists a bounded mutation ledger in a
+separate private directory. Independent handles serialize compare-and-write under
+a stable file lock. Updates require the expected revision; aliases are unique
+among active sources. Removal preserves the last snapshot and a permanent identity
+tombstone. Atomic replacement syncs data before publication and the containing
+directory afterward. Invalid or incomplete ledgers fail closed, not as an empty
+catalog. This backend is not yet connected to administration routes or CLI commands.
+
+The catalog offers admission checks against the full approved snapshot and a
+separate acquisition checkpoint that rejects removed identities while allowing
+accepted snapshots to survive edits. These checks do not reserve a destination,
+append session events, grant permission, or execute Git. Callers must still supply
+configuration authority and perform the execution-owner integration below.
 
 Only credential-free `https://` and `ssh://` network endpoint contracts are
 accepted. Local paths, `file://`, SCP syntax, URL userinfo, query strings, and
@@ -120,10 +133,13 @@ server-wide (`MAX_PROVISIONING`); these constants do not themselves run workers.
 
 ## Next implementation boundary
 
-Implement the revisioned source catalog/tombstones and storage journal first.
-Then connect owner admission, policy, exclusive path reservation, bounded Git
-workers, pinned acquisition, crash reconciliation, cancellation, and truthful
-inspection to the shared transitions. Do not publish attachment capability until
+The revisioned source catalog/tombstones are available as a storage backend.
+Implement the allocation/operation/instance ownership journal next. Then connect
+owner admission, policy, exclusive path reservation, bounded Git workers, pinned
+acquisition, crash reconciliation, cancellation, and truthful inspection to the
+shared transitions. The legacy project provisioner's staging retry recreates
+partial staging; do not reuse that lifecycle for retained attachment allocations.
+Do not publish attachment capability until
 those effects and transport are available. CLI/tool consumers precede viewer
 parity. The approved [PRD](prds/001-session-first-git-attachment.md) remains the
 full acceptance scope, including independent review and live verification.

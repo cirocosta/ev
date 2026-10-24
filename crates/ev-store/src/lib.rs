@@ -2,6 +2,7 @@
 //! the session runtime; these stores never reconstruct or snapshot session state.
 
 pub mod fs;
+pub mod git_sources;
 pub mod instructions;
 pub mod memory;
 pub mod notify;
