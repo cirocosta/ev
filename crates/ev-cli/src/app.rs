@@ -40,11 +40,16 @@ pub fn run(input: &[String]) -> Result<()> {
     match command {
         "serve" => app.serve(rest),
         "stop" | "restart" => {
-            let args = Args::plain(rest, &[], &[])?;
+            let booleans: &[&str] = if command == "restart" {
+                &["force"]
+            } else {
+                &[]
+            };
+            let args = Args::plain(rest, &[], booleans)?;
             no_words(&args)?;
             let client = app.paths.client(&app.id);
             if command == "restart" {
-                app.paths.restart(&client)?;
+                app.paths.restart(&client, args.flag("force"))?;
             } else {
                 app.paths.stop(&client)?;
             }

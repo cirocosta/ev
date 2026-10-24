@@ -93,7 +93,8 @@ ev sessions --remote local
 ev restart
 ```
 
-`ev restart` refuses to replace a backend with active work. Sessions retain their
+`ev restart` refuses to replace a backend with active work. `ev restart --force`
+replaces it anyway and interrupts that work. Sessions retain their
 journals across a restart, and attached clients reconnect. Detaching a terminal
 or closing a viewer window leaves its session running.
 
