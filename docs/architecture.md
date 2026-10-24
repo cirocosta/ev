@@ -1,88 +1,178 @@
 # Architecture
 
-ev is a Rust workspace with one executable, a server, a terminal client, and a
-GPUI desktop viewer. The server owns session execution. Clients submit commands
-and follow events. Each executing machine owns its credentials, files, and processes.
+ev is a Rust workspace whose server owns coding sessions and execution resources.
+The terminal and desktop viewer submit commands and follow events. A client can
+leave while its session continues. This separation lets the same clients work
+with a local daemon or an executing machine reached over the network.
 
-## Crate boundaries
+Read [sessions](sessions.md) for the user workflow and [the HTTP API](http-api.md)
+for client integration. This page explains the ownership rules contributors must
+preserve when changing either side.
+
+## Workspace boundaries
+
+The workspace has 17 crates. Root default builds select the CLI and headless visual
+validator; the desktop viewer has its own build target. Shared dependency versions,
+Rust edition, and lint policy live in the root `Cargo.toml`.
 
 | Crate | Responsibility |
 | --- | --- |
-| `ev-protocol` | Wire types, provider-neutral messages, strict durable fold, viewer projection |
-| `ev-client` | Shared blocking client, replay streams, remote profiles and pooled transport |
-| `ev-session` | Journal, recovery, lifecycle, agent loop, delegation and background work |
-| `ev-provider` | Native model streams, replay, credentials, configuration and Claude adapter |
-| `ev-tools` | Native files/search/shell tools, skills, permissions and integration adapters |
-| `ev-store` | Managed repositories, memory versions, routines and notifications |
-| `ev-server` | HTTP API, transport admission, listeners and host assembly |
-| `ev-cli` | The `ev` executable, daemon lifecycle, commands and terminal UI |
-| `ev-remote` | SSH workers, immutable bundles and same-owner Tailscale discovery |
-| `ev-mcp` | MCP configuration, trust, OAuth and lazy clients |
-| `ev-browser` | Session-owned Chrome profile and CDP control |
-| `ev-computer` | Desktop control through macOS helpers |
-| `ev-voice` | Dictation, realtime transport, audio codecs and native audio helpers |
-| `ev-view` | Desktop presentation and interaction |
-| `ev-mermaid` | Diagram parsing, layout and rendering |
-| `ev-visuals` | Shared static SVG validation and rendering |
-| `ev-validate` | Headless visual validation executable |
+| `ev-protocol` | Shared wire types, provider-neutral messages, authoritative event admission, and presentation folds. |
+| `ev-client` | Blocking API client, event following, remote profiles, and HTTP transport. |
+| `ev-session` | Session journal, recovery, turn loop, lifecycle, delegation, memory integration, and background work. |
+| `ev-provider` | Provider selection, credentials, native model streams, replay, and the Claude Code adapter. |
+| `ev-tools` | Native files, search, shell execution, permissions, skills, and tool adapters. |
+| `ev-store` | Managed project resources, durable memory versions, routine definitions, and notifications. |
+| `ev-server` | HTTP routes, listener admission, host assembly, and service shutdown. |
+| `ev-cli` | The `ev` executable, daemon commands, terminal interaction, and viewer launch. |
+| `ev-remote` | Same-owner Tailscale discovery, SSH workers, and immutable worker bundles. |
+| `ev-mcp` | Execution-host MCP configuration, trust, OAuth, and lazy clients. |
+| `ev-browser` | Lazy Chrome startup, session profiles, and CDP control. |
+| `ev-computer` | Session-owned desktop references and macOS desktop helpers. |
+| `ev-voice` | Dictation, realtime transport, audio codecs, attachment ownership, and native audio helpers. |
+| `ev-view` | GPUI desktop presentation and interaction. |
+| `ev-mermaid` | Diagram parsing, layout, and rendering. |
+| `ev-visuals` | Shared static SVG validation and rendering. |
+| `ev-validate` | Headless validation of chat visuals. |
 
-The workspace centralizes shared dependencies and lint rules. Protocol and client
-crates do not depend on the backend or GUI. Provider configuration types are shared
-by server and client. The backend uses the client for outbound remote-session
-operations instead of maintaining another HTTP implementation.
+Portable contracts stay below execution and presentation. `ev-protocol` depends on
+no other ev crate. `ev-client` may depend on `ev-protocol`, but neither depends on
+server or GUI code. [The boundary check](../scripts/check-crates.sh) enforces this
+for normal, build, and development dependencies.
 
-## Durable state and recovery
+The server also uses `ev-client` for outbound operations on remote sessions.
+Those calls share transport and wire behavior with user clients. Provider-neutral
+messages live in `ev-protocol`; credentials and adapter details stay with the
+executing provider. A new reusable component should have an ownership or dependency
+boundary that justifies its crate, rather than splitting presentation by file size.
 
-A session's append-only journal is its durable source of truth. The authoritative
-fold retains provider replay, messages, workspaces, approvals, goals, and control
-state. The viewer projection keeps the subset needed for presentation. Raw journal
-records retain fields that a projection does not interpret.
+## A session is its journal
 
-The journal has one locked writer. Admission validates a transition before writing;
-successful persistence precedes state publication. Recovery repairs interrupted
-tails and records unfinished work. A failed or uncertain write cannot be treated
-as completed execution. Reading a live session can trigger recovery.
+Each session has an append-only JSON journal with one locked writer. The journal
+is the durable source of truth for messages, provider replay, tool results,
+approvals, questions, workspace binding, and lifecycle transitions. Raw records
+retain fields that a particular projection does not interpret.
 
-Session state has an explicit owner. Provider calls, tools, remote operations, and
-background services return results to that owner. Execution does not change process
-cwd or environment. Closing a client does not terminate a session. Archiving and
-history deletion are explicit operations with resource-ownership checks.
+`AuthoritativeState` in `ev-protocol` admits durable transitions and retains the
+state needed to execute them. Its presentation fold exposes the subset used by
+clients. The viewer can rebuild its presentation from the stream; a sidebar cache
+or rendered transcript does not become another authority.
 
-## A turn
+The session owner holds its state mutex across admission and durable publication:
 
-The server records input and assembles context from the journal, execution policy,
-captured project instructions, skills, and memory. Native providers use ev's tool
-loop. Claude Code uses its external runtime and tools with approval mediation.
+1. Construct the event with its next sequence and timestamp.
+2. Encode it once and check the journal's capacity.
+3. Prepare the authoritative transition without mutating retained state.
+4. Recheck append admission, write the owned bytes, and sync the journal.
+5. Apply the prepared transition, then publish the event and change notification.
 
-Independent native reads have bounded concurrency. Writes and other effects form
-ordering boundaries. Tool observations and provider replay are retained so later
-turns do not infer that an unfinished external operation succeeded. A captured turn
-identity prevents stale asynchronous results from mutating newer work.
+The prepared transition and encoded record borrow the same immutable event.
+The journal retains its own raw record after persistence. This makes execution
+and subscriber updates depend on a successful durable append.
 
-Managed projects record immutable workspace intent and a selected commit before
-materialization. Retries use the recorded binding. Forked conversation history does
-not imply independent files. Subagents are sessions with explicit parent ownership.
-Background companions have tool-free contexts and bounded budgets.
+An I/O error can leave an uncertain write. The journal keeps the exact pending
+bytes; the owner fences further execution and publication. Repair truncates to
+the last acknowledged prefix and retries those bytes before advancing state.
+A successful acknowledgement and a lost connection therefore have different
+meanings. [The HTTP API](http-api.md) explains which client retries have safe
+identities.
 
-## Transport and presentation
+On restart, replay reconstructs state and recovery accounts for unfinished work.
+A torn terminal record can be removed; interior journal corruption is an error.
+Interrupted turns and undelivered work receive explicit recovery transitions.
+Loading a session can perform recovery, so reading history is not a substitute
+for copying files behind an active writer.
 
-Local clients use a private Unix socket. Explicit TCP listeners use bearer tokens;
-Tailscale listeners admit devices belonging to the same owner. SSH uses verified
-local forwarding and immutable worker bundles. Browser Origin headers are rejected.
-See [remote machines](remote.md) and the [HTTP API](http-api.md).
+## From input to a turn
 
-Event streams use NDJSON and sequence cursors. Transient live frames do not replace
-durable records. Clients distinguish accepted requests from finished work and retry
-only mutations with safe identities. Blocking client work runs outside UI loops.
+A client claims a session, submits an input identity, and observes acceptance.
+Acceptance records the request. A running turn later delivers it into the
+conversation. The result arrives through tool and message records followed by a
+turn ending; an HTTP acknowledgement does not establish completion.
 
-The viewer reads summaries for the sidebar instead of following every journal.
-Its caches remain subordinate to events. The crate split follows reusable behavior
-and dependency boundaries; GPUI presentation remains together in `ev-view`.
+The native turn loop assembles context from retained conversation and replay,
+execution policy, captured project instructions, memory, and requested skills.
+It records the provider-facing prompt before dispatch. If that append fails, the
+provider request does not start. See [providers](providers.md) for adapters and
+[tools](tools.md) for permissions and integrations.
 
-## Rust migration
+Native providers use ev's tool loop. Claude Code uses its external runtime and
+native tools, with ev mediating permissions and retaining resulting evidence.
+Their context and tool inventories differ; adapter boundaries preserve those
+differences instead of presenting every provider as the same execution engine.
 
-The unreleased Go implementation has been removed. This is a clean slate Rust
-implementation; historical byte-for-byte compatibility is not a release contract.
-Language-neutral fixtures retain useful behavioral evidence. See
-[the migration record](rust-migration.md) for capability coverage, validation,
-and platform limits.
+Provider calls, tools, subprocesses, and discovery run outside the session state
+mutex. Their results return to the owner for admission. A captured turn identity
+prevents a stale result from modifying newer work. Durable observations record
+what happened without assuming that cancellation undid an external effect.
+
+Eligible native reads execute in bounded groups, currently at most four. Read
+policy also prevents conflicting operations on the same resource from sharing a
+group. Writes and other effects form ordering boundaries. Tool results are retained
+even when cancellation arrives as a batch finishes. This policy belongs to the
+execution layer, not to a provider's request ordering or a UI worker pool.
+
+## Resource ownership and shutdown
+
+The component that starts a resource owns cancellation and cleanup. Sessions own
+shell processes, browser profiles, tool contexts, and their subscriptions. Closing
+a terminal or viewer only disconnects that client. Archiving and deletion are
+explicit session operations with checks for retained work and related resources.
+
+Cancellation is a request to stop work, not proof that a remote write or tool effect
+never occurred. Cleanup joins owned workers, closes subscriptions, and reaps owned
+processes. Error paths need the same ownership discipline as successful paths;
+a failed worker must not prevent cleanup of the remaining resources.
+
+Execution passes cwd and environment explicitly to child processes and requests.
+It does not change the server process's cwd, environment, or umask for a session.
+Tools use the server account's access. A managed project workspace is a separate
+working directory, not an operating-system sandbox.
+
+Managed projects record workspace intent and the selected commit before
+materialization. Recovery uses that recorded binding. Forking conversation history
+does not imply an independent filesystem. Subagents have explicit parent ownership;
+background companions keep separate tool-free conversations with bounded budgets.
+Read [projects](projects.md) and [automation](automation.md) for their workflows.
+
+Optional integrations open resources when used. Browser and MCP clients, native
+voice devices, and SSH worker pools do not need to start simply because an idle
+client exists. Credential and provider policy checks happen on the executing host.
+See [voice](voice.md), [tools](tools.md), and [remote machines](remote.md).
+
+## Transport and derived presentation
+
+Local clients use a private Unix socket. Explicit TCP listeners require a bearer
+token; Tailscale admission identifies devices of the same owner. SSH uses verified
+forwarding and worker bundles. Network listeners reject browser Origin requests,
+and selected operations remain private-socket-only. Transport authentication and
+session controller ownership are distinct checks.
+
+Session streams carry durable NDJSON records and transient live frames. Reconnect
+uses the last processed durable cursor. Partial text, activity, and current control
+restore live presentation without advancing that cursor. A slow subscriber can
+reconnect and rebuild from the journal.
+
+`ev-client` is blocking. Terminal and viewer code place those calls on workers
+rather than blocking rendering or async executor threads. The desktop sidebar uses
+summaries instead of opening every session's full stream. Rendering caches and
+optimistic edits remain subordinate to server events and accepted versions.
+
+The viewer's performance work belongs at measured boundaries: decoding,
+projection, layout, drawing, and animation. Resource and protocol changes must
+preserve those ownership rules. Smaller source files or fewer crates do not by
+themselves establish a faster frame or a shorter turn.
+
+## Working on the system
+
+Start with [development](development.md) for build and test commands and
+[CONTRIBUTING](../CONTRIBUTING.md) for review requirements. A transport change needs
+coverage for cursor and retry semantics; an execution change needs coverage for
+admission, cancellation, recovery, and resource cleanup.
+
+Use [configuration](configuration.md) to isolate state and credentials during
+experiments. Use [troubleshooting](troubleshooting.md) to distinguish transport
+failure, provider failure, and a durable storage problem. The
+[viewer guide](viewer.md) covers the desktop client; [installation](install.md)
+covers the executable and platform dependencies. [The repository overview](../README.md)
+connects these guides to the user workflow.

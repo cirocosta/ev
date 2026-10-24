@@ -1,79 +1,143 @@
 # Voice and dictation
 
-Dictation inserts speech into a message draft. Voice attaches a live spoken
-conversation that can delegate work to the coding session. Both currently need
-a Codex subscription login on the local Mac, even if the coding session uses
-another provider or runs remotely.
+Voice has two separate paths. Dictation converts speech into draft text.
+Realtime voice holds a spoken conversation that can send work to a session.
+Both use the audio host's Codex login and provider-role configuration.
 
-## Prerequisites
+Native microphone and speaker access currently requires macOS. A Rust backend
+on another platform can run text sessions without native audio. File-based
+audio inputs support testing without a microphone.
 
-Use macOS on arm64 or amd64, a microphone, and `codex login`. Voice also needs
-audio output; headphones help prevent feedback. Grant microphone access to
-the responsible app or terminal in macOS System Settings.
+See [installation](install.md), [providers](providers.md), and
+[troubleshooting](troubleshooting.md) for prerequisites and failures.
 
-In **Settings > Defaults**, enable **Dictation** or **Realtime** on the local
-machine. These use the Codex subscription adapter. Public API keys do not
-replace its login. Voice uses an experimental subscription protocol whose
-availability can change independently of ev.
+## Prepare the audio host
+
+Install Codex and run `codex login` on the host that captures audio. In that
+host's provider settings, choose **Automatic** for its Codex connection.
+A login on a remote session's execution host does not configure local audio.
+
+Under **Settings > Defaults**, enable the role you need:
+
+| Role | Purpose | Selection |
+| --- | --- | --- |
+| Dictation | Speech to text in the draft editor | Codex connection; no model field |
+| Realtime | Spoken conversation | Codex connection; `gpt-live-1-codex` |
+
+The realtime voice defaults to `maple`. Supported voice names are `arbor`,
+`breeze`, `cove`, `ember`, `juniper`, `maple`, `sol`, `spruce`, and `vale`.
+`EV_VOICE` overrides the selected voice name.
+
+The session's text provider is independent of these roles. You can speak to a
+session whose text turns use another connection.
+
+Native audio uses a Swift helper. macOS must allow microphone access for the
+process that runs it. Computer-control permissions do not replace microphone
+permission. A headless host without a usable audio session cannot capture
+native microphone audio.
 
 ## Dictate a draft
 
-In the viewer, focus the message box:
+In the macOS viewer, hold **left Option + Space** while speaking. Release Space
+or left Option to finish. The transcription is inserted into the draft; it is
+not submitted automatically. Review it, then send it with the normal editor
+controls.
 
-1. Hold left Option-Space.
-2. Wait for **Listening**, then speak.
-3. Release either key to finish.
+Press Escape or change focus to cancel. A failed or canceled attempt preserves
+the draft. Editor actions are suspended during capture so they do not race with
+the arriving transcript.
 
-Confirmed text appears in the editable draft. It is never sent automatically.
-Review it, then press Enter to send. Esc or Cancel discards the dictation;
-focus loss or switching session/window also cancels and restores the old draft.
-Recording is limited to five minutes.
+Dictation is unavailable while realtime voice is attached or connecting. End
+voice before starting dictation. Each dictation attempt has a five-minute limit.
 
-Dictation does not use the clipboard or require Accessibility/Input Monitoring.
-Captured audio goes to the subscription transcription service. ev does not save
-the audio or provisional transcript; text you send becomes ordinary history.
+Dictation runs through the local `ev dictate` helper. The helper resolves the
+local dictation role before opening audio. If authentication or role selection
+changes during an attempt, it can fail; start a new attempt after fixing the
+configuration.
 
-## Talk to a session
+## Start a spoken conversation
 
-Attach to a session and enter `/voice`, or use Cmd-Shift-V in the viewer.
-Wait for the live status before speaking. One voice conversation runs at a time;
-starting it on another session moves it there.
+Select a session in the viewer and use **Start or End Voice** from the session
+menu. The action starts an attachment or closes the current attachment. Voice
+controls also expose mute and unmute.
 
-| Command | Action |
+The viewer attaches through its local server, even when the selected text
+session is on another machine. Microphone capture, speaker output, and realtime
+credentials belong to that audio server. Session tools continue to run on the
+selected session's execution host.
+
+A server owns one realtime attachment at a time. Starting another attachment
+closes the previous one. Ending voice closes the audio and realtime connection;
+it leaves the text session running.
+
+The spoken conversation can submit a request as durable session input and
+follow the resulting work. Speech does not change session tool permissions.
+Use the session's normal approval controls for pending effects. See
+[tools](tools.md) for permission modes and [sessions](sessions.md) for steering
+and interruption.
+
+The attachment captures its selected realtime connection at startup. A later
+logout or incompatible configuration change can stop credential refresh.
+Restart voice after correcting the configuration.
+
+## Use the dictation helper directly
+
+`ev dictate` is a single-attempt helper for programs that manage dictation.
+It writes newline-delimited JSON events to standard output and reads control
+lines from standard input. Keep diagnostics separate from this event stream.
+
+```sh
+ev dictate --stdio
+```
+
+Send `finish` followed by a newline to finish capture, or `cancel` followed by
+a newline to cancel. Events include:
+
+| Event | Meaning |
 | --- | --- |
-| `/voice` | Start here or show status |
-| `/voice status` | Show the active attachment |
-| `/voice mute` | Stop listening without ending voice |
-| `/voice unmute` | Resume listening |
-| `/voice off` | End voice without stopping accepted session work |
+| `ready` | Capture is ready |
+| `level` | Current audio level |
+| `preview` | Interim text |
+| `finishing` | Capture has ended; transcription is completing |
+| `final` | Final text |
+| `error` | Attempt failed |
 
-The Realtime assignment selects the voice. `EV_VOICE` overrides it in the local
-server environment. The coding session keeps its provider, directory, tools,
-and permission mode.
+Do not treat a preview as the final transcript. Consume the final event or error
+before starting the next attempt.
 
-The voice model cannot run coding tools directly. It sends requested work as
-input to the session, which reports progress and results. A spoken acknowledgment
-is not proof that a command ran. Check the transcript for the actual outcome.
+For a file-based attempt:
 
-**Spoken approval does not authorize tools.** Approve by typing or clicking in
-the existing approval interface. `/voice off` does not cancel work already
-accepted by the session; use Esc to interrupt that turn.
+```sh
+ev dictate --input /absolute/path/input.wav
+```
 
-## Remote sessions and data
+Input must be WAV with PCM16 mono audio at 24 kHz. It still requires configured
+Codex authentication and can make a provider request. It is not an offline
+transcription mode.
 
-The local server owns microphone capture and playback. A remote coding session
-receives text delegations and transcript context, not the microphone stream.
-The local voice service still sends audio to OpenAI through your subscription.
+## Diagnose audio failures
 
-Starting voice sends a bounded handoff of the session's title, summary, goal,
-plan, and recent conversation. Ending it adds up to 8 KiB of role-labeled transcript context
-to the session's next turn. Transcription and spoken claims can be wrong.
+Check the host that actually owns audio, then check these conditions:
 
-Normal operation records final transcript lines, voice lifecycle events, and
-delegations in the session journal, not audio. Developer audio fixtures can
-explicitly record playback; see the implementation's
-[Rust voice implementation](../crates/ev-voice/src/lib.rs).
+- The appropriate role is enabled and points to a logged-in Codex connection.
+- The Swift helper can run on macOS and has microphone permission.
+- No other realtime attachment is replacing the one you are using.
+- Dictation is not competing with an active realtime attachment.
+- The target machine remains reachable for remote session updates.
 
-Voice stops on explicit shutdown, session closure, server shutdown, or an audio
-or connection failure. It does not automatically reconnect or replay requests.
-Inspect session results before repeating a request after a failure.
+For controlled realtime testing, `EV_VOICE_INPUT` selects a WAV input file and
+`EV_VOICE_OUTPUT` selects an output file or `none`. These settings belong to the
+audio server process. They are distinct from `EV_VOICE`, which selects a voice.
+Do not set file overrides when you expect microphone and speaker audio.
+
+The [HTTP API](http-api.md) exposes voice state, control, and event streaming.
+Use [remote access](remote.md) to diagnose target reachability independently
+from local microphone or login errors.
+
+## Implementation references
+
+- [Dictation CLI and role binding](../crates/ev-cli/src/dictate.rs)
+- [Dictation protocol](../crates/ev-voice/src/dictate.rs) and [WAV format](../crates/ev-voice/src/audio.rs)
+- [Viewer dictation state](../crates/ev-view/src/session/dictating.rs)
+- [Server voice attachment](../crates/ev-server/src/voice.rs#L41)
+- [Voice ownership and target events](../crates/ev-voice/src/owner.rs#L56)

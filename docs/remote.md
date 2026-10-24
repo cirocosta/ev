@@ -1,16 +1,17 @@
 # Remote machines
 
-A remote session runs on another ev server. That server supplies the directory,
-tools, provider credentials, and project configuration. Connecting does not
-copy your repository or environment.
+Remote sessions run on another ev server. That server owns the working directory,
+tools, provider credentials, and project configuration. A connection does not
+copy your checkout or environment.
 
-Use Tailscale for same-user device discovery, SSH workers for existing SSH
-access, or a named HTTP remote for an explicitly configured endpoint.
+Choose Tailscale for device discovery, SSH workers for existing SSH access, or a
+named HTTP remote for an explicitly configured endpoint. Install ev locally
+first; see [installation](install.md).
 
-## Tailscale
+## Connect through Tailscale
 
-Run Tailscale and ev on each machine. `ev serve` keeps a server in the foreground;
-ordinary session commands start the local server when needed.
+Run Tailscale and ev on each machine. `ev serve` runs in the foreground; ordinary
+session commands start a local server when needed.
 
 ```sh
 ev machines
@@ -19,54 +20,64 @@ ev sessions --remote MACHINE
 ev resume --remote MACHINE SESSION_ID
 ```
 
-Replace `MACHINE` and `SESSION_ID` with the discovered name and session ID.
-Without `--cwd`, a remote session uses the server's start directory. Avoid an
-unquoted `~` in remote CLI paths: your local shell would expand it first.
+Replace `MACHINE` with a discovered name and use a directory on that server.
+Without `--cwd`, a remote session uses the server's start directory. An unquoted
+`~` expands in your local shell before ev receives it; prefer absolute paths.
 
-The server admits Tailscale devices belonging to the same user without a bearer
-token. Tailnet serving is enabled by default. Set `"tailscale": false` in the
-server's `$EV_HOME/settings.json`, or start with `ev serve --tailscale=false`,
-to disable it. This does not disable SSH workers.
+Tailnet serving is enabled by default. The listener accepts devices belonging to
+the same Tailscale user as the server owner without a bearer token. To disable
+it, set `"tailscale": false` in the server's settings or start:
 
-## SSH workers
+```sh
+ev serve --tailscale=false
+```
 
-First verify SSH authentication and the host key with `ssh ALIAS` in a terminal.
-Use OpenSSH with Unix-socket forwarding and multiplexing support. ev does not
-accept unknown host keys or perform interactive SSH authentication.
+This does not disable SSH workers. See [configuration](configuration.md).
 
-In the viewer, select **Find SSH hosts** or **Add machine manually** beside a
+## Connect through SSH
+
+First run `ssh ALIAS` in a terminal to verify authentication and the host key.
+ev requires OpenSSH with Unix-socket forwarding and multiplexing support.
+It does not accept unknown host keys or perform interactive SSH authentication.
+
+In the viewer, choose **Find SSH hosts** or **Add machine manually** beside a
 machine selector or the sidebar's **Cluster** header:
 
-1. Choose an SSH alias or enter `user@host`.
-2. Select **Connect** to inspect that host and discover its ev socket.
-3. If setup is needed, review the separate confirmation before starting or
-   installing ev there.
+1. Select an SSH alias or enter `user@host`.
+2. Choose **Connect** to inspect the host and discover its ev socket.
+3. If setup is needed, review the separate confirmation before installing or
+   starting ev there.
 
-Host suggestions come from local SSH configuration; listing them does not
-connect or execute SSH. **Advanced** accepts a custom connection name, config
-file, or absolute remote socket path. Use a socket override when the remote
-service has a custom `EV_STATE` that discovery cannot infer.
+Listing SSH suggestions reads local configuration without connecting. **Advanced**
+accepts a connection name, config file, or absolute remote socket path. Use a
+socket override when the remote server has a custom state directory.
 
-Install locally with `make install INSTALL_WORKERS=1` to create the
-[worker bundle](install.md), or supply prebuilt `WORKER_ARTIFACTS`. Plain
-`make install` installs only the native CLI and viewer. Setup can transfer a
-bundled Rust binary for Linux or macOS on amd64 or arm64. The host needs no Rust
-toolchain. ev checks the binary's SHA-256, uses no sudo,
-and does not overwrite a binary on `PATH`. It installs under
-`~/.local/share/ev/ssh/bin/DIGEST/ev`, where `DIGEST` is its SHA-256, and uses state under
-`~/.local/share/ev/ssh/state`, a Unix listener, and Tailscale disabled.
-It does not replace a running server. Provider credentials remain your
-responsibility on that host. The viewer and standalone validator are not in the
-worker bundle.
+Setup needs the optional portable worker bundle on your local installation:
 
-A failed or cancelled setup can leave an installed binary or running service.
-Inspect the destination before retrying. Removing a connection stops the local
-tunnel, not the remote service.
+```sh
+make install INSTALL_WORKERS=1
+```
 
-### Saved connections
+This is separate from plain `make install`, which installs native `ev` and
+`ev-view`. See [installation](install.md) for producer prerequisites and prebuilt
+`WORKER_ARTIFACTS`.
 
-Manage connections in **Settings > General > SSH workers**, or merge entries
-into the local daemon's `$EV_HOME/settings.json`:
+The bundle contains Rust workers for Linux and macOS on amd64 and arm64.
+The destination needs no Rust toolchain. Setup verifies SHA-256, uses no sudo,
+and does not overwrite an executable on `PATH`. It installs a digest-addressed
+binary below `~/.local/share/ev/ssh/bin/` and uses
+`~/.local/share/ev/ssh/state` for its Unix-only server, with Tailscale disabled.
+It does not replace a running server. Configure provider credentials on that host;
+see [providers](providers.md).
+
+Failed or cancelled setup may leave a binary or service behind. Inspect the host
+before retrying. Removing a connection stops the local tunnel, not the remote
+service.
+
+## Save an SSH worker
+
+Use **Settings > General > SSH workers**, or merge this into the local daemon's
+`$EV_HOME/settings.json`:
 
 ```json
 {
@@ -80,14 +91,12 @@ into the local daemon's `$EV_HOME/settings.json`:
 }
 ```
 
-Replace the host and socket with your actual SSH alias and remote socket.
-An optional `config` field selects an absolute SSH config file. Config and socket
-paths are literal: no tilde or environment expansion, colons, percent signs,
-dollar signs, or control characters. Socket paths also exclude backslashes.
-Names use lowercase letters, digits, underscores, and hyphens, beginning with a
-letter or digit. `local` is reserved; at most 32 workers can be configured.
+Replace the host and socket. Optional `config` selects an absolute SSH config file.
+Config and socket paths are literal; they do not expand `~` or environment
+variables. Names use lowercase letters, digits, underscores, and hyphens, starting
+with a letter or digit. `local` is reserved. At most 32 workers are allowed.
 
-Always use the qualified identity:
+Use the qualified name:
 
 ```sh
 ev machines
@@ -95,35 +104,33 @@ ev --remote ssh:build --cwd /home/me/project --permissions ask
 ev resume --remote ssh:build SESSION_ID
 ```
 
-The daemon maintains and retries tunnels in the background. Worker settings
-reload automatically; invalid settings preserve the last good workers and
-produce a server-log diagnostic. Remove an entry or use `"ssh_workers": []`
-to stop its tunnel.
+Settings reload automatically. Invalid updates keep the last valid workers and
+produce a server-log diagnostic. Remove an entry or set `"ssh_workers": []` to
+stop its tunnel. The daemon retries disconnected tunnels in the background.
 
 SSH configuration is trusted executable configuration: `ProxyCommand` and
-`Match exec` can execute local programs when connecting. The forwarded Unix
-API grants the remote account's ev authority, not just permission to create a
-session. Workers are local connections; other servers do not recursively
-discover them, and they do not participate in memory synchronization.
+`Match exec` can run local programs. The forwarded API grants the remote account's
+ev authority. Other servers do not recursively discover these workers, and SSH
+workers do not participate in project-memory synchronization.
 
-## Named HTTP remotes
+## Add a named HTTP remote
 
-On the destination, choose an address on a trusted private network:
+Choose an address on a trusted private network on the destination:
 
 ```sh
 ev serve --listen 192.168.1.20:7448
 ```
 
-The listener uses plain HTTP with a bearer token, not TLS. Do not expose it to
-an untrusted network. The server prints an add command. For the default state
-path, transfer the token through SSH without printing it:
+This listener uses plain HTTP with a bearer token, not TLS. Do not expose it to an
+untrusted network. The server prints an add command. For the default state path,
+transfer the token through SSH without printing it:
 
 ```sh
 ssh host 'cat ~/.local/state/ev/server-token' | \
   ev remote add host --url http://192.168.1.20:7448 --token-stdin
 ```
 
-Replace `host`, address, and token path for your server. Then use:
+Replace the host, address, and token path. Then use:
 
 ```sh
 ev remote list
@@ -131,17 +138,11 @@ ev --remote host --permissions ask
 ev remote remove host
 ```
 
-`--default` on `remote add` chooses the entry used by `--remote default`; it does
-not make ordinary local commands remote. Saved URLs and tokens live in the
-client's private `$EV_STATE/remotes.json`.
+Adding `--default` selects the entry used by `--remote default`; ordinary local
+commands remain local. Saved URLs and tokens live in private
+`$EV_STATE/remotes.json` on the client.
 
-## Diagnose a connection
-
-`ev machines` shows availability and diagnostics for discovered machines and
-SSH workers. Verify remote directory paths, credentials, and socket permissions
-on the destination. A lost session-creation response does not mean creation
-failed; inspect existing sessions before trying again.
-
-[Project retry](projects.md#resume-or-retry) preserves an original request.
-[Diagnostic steps](troubleshooting.md#a-remote-machine-is-unavailable) cover
-transport failures.
+`ev machines` reports discovery and SSH diagnostics. Check paths and credentials
+on the destination when a connection works but execution fails. For a lost project
+creation response, use the saved [project retry](projects.md) request.
+See [troubleshooting](troubleshooting.md) for connection failures.

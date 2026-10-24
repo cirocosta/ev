@@ -61,26 +61,15 @@ and [remote machines](docs/remote.md) to run work elsewhere.
 
 ## Documentation
 
-| Task | Guide |
-| --- | --- |
-| Install the CLI, viewer, or helpers | [Install](docs/install.md) |
-| Start, steer, resume, and close work | [Sessions](docs/sessions.md) |
-| Review conversations and edit files | [Viewer](docs/viewer.md) |
-| Choose models and configure credentials | [Providers](docs/providers.md) |
-| Create isolated Git workspaces | [Projects](docs/projects.md) |
-| Connect through Tailscale, SSH, or HTTP | [Remote machines](docs/remote.md) |
-| Integrate with the server | [HTTP API](docs/http-api.md) |
-| Plan work and run toward an objective | [Planning and goals](docs/planning-and-goals.md) |
-| Delegate work or schedule sessions | [Subagents and routines](docs/subagents-and-routines.md) |
-| Reuse facts across sessions | [Memory](docs/memory.md) |
-| Add instructions, skills, and external tools | [Skills and MCP](docs/skills-and-mcp.md) |
-| Use a browser or control a Mac desktop | [Browser and computer](docs/browser-and-computer.md) |
-| Dictate or talk to a session | [Voice](docs/voice.md) |
-| Render and validate visual output | [Diagrams](docs/diagrams.md) |
-| Locate settings and stored data | [Configuration](docs/configuration.md) |
-| Diagnose setup and runtime failures | [Troubleshooting](docs/troubleshooting.md) |
-| Integrate another client | [Rust client](docs/sdk.md) |
-| Understand the implementation | [Architecture](docs/architecture.md) |
+Use the [documentation index](docs/README.md) to find a task guide.
 
-For build checks, integration testing, and development practices, read
-[CONTRIBUTING.md](CONTRIBUTING.md).
+- [Sessions](docs/sessions.md) and [Viewer](docs/viewer.md): run and review work.
+- [Configuration](docs/configuration.md) and [Providers](docs/providers.md):
+  choose settings and credentials on the executing machine.
+- [Projects](docs/projects.md), [Remote machines](docs/remote.md), and
+  [Automation](docs/automation.md): isolate, distribute, and schedule work.
+- [HTTP API](docs/http-api.md): integrate another client.
+- [Architecture](docs/architecture.md) and [Development](docs/development.md):
+  understand ownership, run checks, and measure changes.
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing the implementation.

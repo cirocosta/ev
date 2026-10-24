@@ -1,95 +1,204 @@
 # HTTP API
 
-`ev serve` exposes the same `/v1` API over a private Unix socket, Tailscale,
-and an optional TCP listener. This page covers the core session workflow.
+Use the API to build a client that creates sessions, submits work, and follows
+results. The Rust client and the desktop viewer use this same API. Start with
+[installation](install.md) and [configuration](configuration.md) if no server is
+running. For interactive use, see [sessions](sessions.md).
 
-## Connect
+## Connect and identify the client
 
-The local socket is `$EV_STATE/ev.sock`; it requires no bearer token.
-See [configuration](configuration.md) for the default state directory.
-For a separate local server, run:
-
-```sh
-EV_STATE=/tmp/ev-api EV_HOME=/tmp/ev-api/home ev serve --tailscale=false
-```
-
-In another terminal:
+The private Unix socket is `$EV_STATE/ev.sock`. Its mode is `0600`; access to the
+server account's socket grants local API access without a bearer token. Find the
+default state path in [configuration](configuration.md). With a scratch server
+whose `EV_STATE` is `/tmp/ev-api`, check it with:
 
 ```sh
 curl --unix-socket /tmp/ev-api/ev.sock http://localhost/v1/info
 ```
 
-Check the response's `api` version (currently `7`) and `capabilities` before
-using optional features. The `/v1` path alone does not establish compatibility.
-Send a stable, distinct `X-Ev-Client` header for each client; session actions
-and event streams require it. Send JSON bodies with `Content-Type: application/json`.
+`GET /v1/info` returns `api`, `build`, `capabilities`, and effective defaults.
+The current API version is `7`. Check both the version and the capability needed
+by an optional feature; the `/v1` path alone does not establish compatibility.
+Capabilities can depend on provider configuration.
 
-`ev serve --listen HOST:PORT` uses plain HTTP and requires
-`Authorization: Bearer TOKEN`, with the token stored in `$EV_STATE/server-token`.
-Network listeners reject requests with an `Origin` header. See
-[remote machines](remote.md) for Tailscale access and network trust boundaries.
+Send a stable, distinct `X-Ev-Client` value for each client. Session routes,
+session listing, and session creation require this header. It identifies who
+controls a session; it is separate from transport authentication. Send JSON
+request bodies with `Content-Type: application/json`. Core session requests reject
+unknown top-level JSON fields.
 
-## Sessions
+An explicit `ev serve --listen 127.0.0.1:7448` listener uses plain HTTP and
+requires `Authorization: Bearer TOKEN`. The listen address must be a numeric IP
+address and port. The server creates `$EV_STATE/server-token` unless
+an explicit token is configured. Keep the token private and use a trusted network
+or protected tunnel. Tailscale admission can authenticate a device belonging to
+the server's owner. Network requests with a nonempty `Origin` header are refused.
 
-All paths below start with `/v1`. Use full session IDs in `{id}`.
-Session and input IDs are client-generated strings of 32 lowercase hex digits.
+Authentication does not grant every local operation over the network. Operations
+such as server shutdown, credential changes, and voice attachment control require
+the executing machine's private socket. Read [remote machines](remote.md) for
+Tailscale and SSH trust boundaries. Paths and tools refer to the executing server's
+filesystem and account.
+
+## Use the Rust client
+
+`ev-client` exposes the blocking `Client`, `Endpoint`, session operations, and
+stream helpers. `ev-protocol` defines shared wire types. Use checkout dependencies;
+the workspace packages are configured with `publish = false`.
+
+Replace `/path/to/ev` with the absolute checkout path in your application's
+`Cargo.toml`:
+
+```toml
+[dependencies]
+ev-client = { path = "/path/to/ev/crates/ev-client" }
+```
+
+This complete read-only example connects to an existing local server:
+
+```rust
+use ev_client::{Client, Endpoint, default_socket, new_client_id};
+
+fn main() -> Result<(), ev_client::Error> {
+    let client = Client::new(Endpoint::Socket(default_socket()), new_client_id());
+    let info = client.info()?;
+    println!("API {}", info.api);
+    for session in client.list()? {
+        println!("{} {}", session.id, session.title);
+    }
+    Ok(())
+}
+```
+
+The library does not start a server. Run blocking calls outside UI loops and async
+executor threads, using a worker or a blocking pool. For an explicit HTTP or HTTPS
+origin, use `Client::remote(url, bearer_token, client_id)`. The remote transport
+refuses redirects. Keep the same client identity while claiming and controlling
+a session.
+
+Read the public [client exports](../crates/ev-client/src/lib.rs) and
+[protocol exports](../crates/ev-protocol/src/lib.rs), or generate API documentation
+from the repository root:
+
+```sh
+cargo doc -p ev-client -p ev-protocol --no-deps
+```
+
+## Create and control a session
+
+All paths in this table start with `/v1`. Replace `{id}` with a full session ID.
+Session IDs and input IDs contain exactly 32 lowercase hexadecimal characters.
+The Rust client provides `new_input_id()` for these request identities.
 
 | Method and path | Request or result |
 | --- | --- |
-| `GET /info` | API version, build, defaults, capabilities. |
-| `GET /models` | Providers, models, reasoning efforts. |
-| `GET /sessions` | Array of session summaries; supports `ETag` / `If-None-Match`. |
-| `POST /sessions` | `{"id":"...","cwd":"/absolute/server/path","permissions":"ask"}`; returns a session summary. Omitted settings use server defaults. |
-| `GET /sessions/{id}/events?after=0&claim=1` | Follow events and take control as `X-Ev-Client`. Omit `claim=1` to observe. |
-| `POST /sessions/{id}/claim` | Take control without opening a stream; no body. |
-| `POST /sessions/{id}/input` | `{"id":"...","text":"Explain this project","mode":"queue"}`. Use `steer` to redirect an active turn. |
+| `GET /info` | API version, build, capabilities, and defaults. |
+| `GET /models` | Available providers, models, and reasoning efforts. |
+| `GET /sessions` | Session summaries; supports `ETag` and `If-None-Match`. |
+| `POST /sessions` | `{"id":"...","cwd":"/absolute/server/path","permissions":"ask"}`; returns a summary. |
+| `GET /sessions/{id}/events?after=0` | Observe durable replay and live frames. Add `claim=1` to take control. |
+| `POST /sessions/{id}/claim` | Take control without a stream; no body. |
+| `POST /sessions/{id}/input` | `{"id":"...","text":"Explain this project","mode":"queue"}`. |
 | `POST /sessions/{id}/interrupt` | `{"turn":"..."}`; interrupt the named turn. |
-| `POST /sessions/{id}/discard` | `{"input":"..."}`; remove pending input. |
-| `POST /sessions/{id}/decide` | `{"approval":"...","approved":true}`; resolve a tool approval. |
-| `POST /sessions/{id}/answer` | `{"question":"...","answers":[{"text":"Use Go"}]}`; answer a question. |
-| `POST /sessions/{id}/settings` | Change provider, model, or effort; see model-selection rules below. |
+| `POST /sessions/{id}/discard` | `{"input":"..."}`; discard an undelivered input. |
+| `POST /sessions/{id}/decide` | `{"approval":"...","approved":true}`; resolve an approval. |
+| `POST /sessions/{id}/answer` | `{"question":"...","answers":[{"text":"Use Rust"}]}`; one reply per query. |
+| `POST /sessions/{id}/settings` | Change `provider`, `model`, or `effort`. |
 | `POST /sessions/{id}/close` | Archive; `{"keep_workspace":true}` retains a managed workspace. |
 
-Claim control before submitting input or changing turn state. A new claim takes
-control from the previous client. Successful actions return `200` with `{}`;
-input acceptance does not mean the turn has finished. Observe its events.
-Retrying an accepted input ID has no effect; use a new ID for new input.
+Creation uses server defaults for omitted settings. An explicit `cwd` is a path
+on the server. See [projects](projects.md) for managed workspace creation.
+For session settings changes, empty fields keep their current values. Supplying
+`provider` without `model` selects that provider's default model; if none exists,
+supply a model. See [providers](providers.md) for selection and credentials.
 
-Empty settings fields keep their current values, except that supplying
-`provider` without `model` selects that provider's default model. If it has no
-default, supply `model` or the request fails.
+A new claim replaces the previous controller. Claim before submitting new input
+or changing turn state. Observer streams do not claim control. Closing a stream
+or client leaves session execution running.
 
-## Event stream and errors
+For example, after creating session `0123456789abcdef0123456789abcdef`, claim it:
 
-Events use `application/x-ndjson`: one JSON object per line, not SSE.
-The stream replays persisted events after `after` (default `0`), sends a `live`
-frame, then follows new events. Use `curl -N` to display frames as they arrive.
-Persisted events carry a positive `seq`; transient frames such as `live`, `text`,
-`control`, and the 15-second `ping` have no sequence. Reconnect with the last
-persisted `seq` as `after`. A cursor beyond the log returns `409` / `cursor`.
+```sh
+curl --unix-socket /tmp/ev-api/ev.sock \
+  -H 'X-Ev-Client: api-example' -X POST \
+  http://localhost/v1/sessions/0123456789abcdef0123456789abcdef/claim
+```
 
-The durable `prompt` event records `turn`, `instructions`, `scope`, and optional
-`tools` before a turn's provider request. Native requests use scope `system`;
-Claude Code uses `append`, containing only ev's additions, not Claude's hidden
-system prompt or native tool definitions. Identical prompts are omitted within a
-turn; the first prompt is always recorded each turn, and changed MCP tool sets
-produce another event. A persistence failure prevents the request. The fold
-retains the latest prompt, including after the turn ends. This records preparation
-for dispatch, not proof of delivery. Auxiliary compaction and companion requests
-are outside this event's scope; recalled memory, planning guidance and skill bodies
-are separately recorded conversation context, not system instruction text.
+Submit input with the same client identity. To start work, send nonblank text or
+attachments. Text is limited to 1 MiB of UTF-8 bytes. Blank text with no attachments
+is a successful no-op and records no input event. Nonempty input starts work using
+the configured provider and the server account's tool access:
 
-Session headers and `workspace_ready` may include `instruction_sources`, an
-ordered list of `{path,text}` for successfully loaded instruction files. Text is
-normalized exactly as embedded in the recorded project instructions. Missing or
-rejected files are not sources. Forks and asides retain this frozen metadata;
-legacy logs may have instructions without structured sources.
+```sh
+curl --unix-socket /tmp/ev-api/ev.sock \
+  -H 'X-Ev-Client: api-example' -H 'Content-Type: application/json' \
+  -d '{"id":"fedcba9876543210fedcba9876543210","text":"Explain this project","mode":"queue"}' \
+  http://localhost/v1/sessions/0123456789abcdef0123456789abcdef/input
+```
+
+Use `queue` to wait for the current turn, or `steer` to deliver input during active
+work. Successful core actions return `200` with `{}`. Acceptance of new work means
+the server recorded the request, not that a model or tool finished it. Follow the
+`input`, delivered user `message`, and `turn.end` events to observe execution.
+Approvals and questions can keep accepted work waiting for a human response.
+
+## Follow events and reconnect
+
+Session streams use `application/x-ndjson`: one JSON object per newline. Use
+`curl -N` to display incoming frames without output buffering:
+
+```sh
+curl -N --unix-socket /tmp/ev-api/ev.sock \
+  -H 'X-Ev-Client: api-example' \
+  'http://localhost/v1/sessions/0123456789abcdef0123456789abcdef/events?after=0'
+```
+
+The stream sends persisted records after `after`, a transient `live` frame, and
+then new events. The `live` frame restores the current controller, activity, and
+partial answer. A quiet stream sends `ping` frames every 15 seconds.
+
+Persisted records have a positive `seq`. Transient frames such as `live`, `text`,
+`status`, and `control` have no durable sequence. They update presentation and do
+not replace recorded messages. Save the last durable sequence you successfully
+processed, and reconnect with that value as `after`. Do not advance it for pings
+or partial text. A cursor beyond the journal returns `409` with code `cursor`;
+rebuild the local projection from `after=0`.
+
+A slow reader can lose its connection. Reconnect and replay rather than treating
+disconnect as session completion. Ignore an incomplete trailing NDJSON line; it
+has not delivered a complete event. Handle unknown event kinds without discarding
+their raw data if you maintain a durable local copy. See the
+[event definitions](../crates/ev-protocol/src/event.rs) for payloads.
+
+`Client::follow` observes without claiming, reconnects after transport loss, and
+reports `Signal::Reset` when its cursor must restart. It also reports unreadable
+persisted events. Applications that require raw-record admission can use
+`follow_raw`; inspect its public documentation for cancellation and cursor rules.
+
+## Errors and retry ambiguity
 
 API errors contain `{"error":"explanation","code":"machine_readable_code"}`.
-Common statuses are `400` (invalid request), `401` (token), `403` (forbidden),
-`404` (not found), `409` (conflict, including `not_controller`), and `410` (closed).
+Check the code as well as the HTTP status. Common cases include `400 / invalid`,
+`401 / unauthorized`, `404 / not_found`, `409 / not_controller`, `409 / cursor`,
+`410 / closed`, and `503 / unavailable`. Local-only operations over a network
+connection return `403 / forbidden`. A storage operation can also return an
+uncertain outcome; reconcile the journal before assuming it failed.
 
-For the full route list and request types, see
-[`ev-server`](../crates/ev-server/src/api.rs); event payloads are defined in
-[`ev-protocol`](../crates/ev-protocol/src/event.rs). Additional routes cover projects,
-files, attachments, providers, MCP, memory, routines, notifications, and voice.
+Retry an input with the same ID and payload when its acknowledgement is lost.
+An already accepted input ID is a no-op; use a new ID for new work. The Rust
+`Client::submit` retries I/O failures using that same identity. A connection error
+after another mutation does not prove the server rejected it. Inspect the resulting
+state or use that operation's identity/version contract before retrying. Do not
+blindly replay approvals, file writes, or resource creation.
+
+## Extended API
+
+This page covers the session integration path. The maintained route definitions
+and JSON allowlists are in [the server dispatcher](../crates/ev-server/src/api.rs)
+and its route modules. Public request types and client methods live in
+[ev-client](../crates/ev-client/src/lib.rs) and [ev-protocol](../crates/ev-protocol/src/lib.rs).
+
+For feature behavior and prerequisites, read [tools](tools.md), [voice](voice.md),
+[projects](projects.md), [automation](automation.md), and [remote machines](remote.md).
+For state ownership, read [architecture](architecture.md); for connection or
+execution failures, read [troubleshooting](troubleshooting.md).

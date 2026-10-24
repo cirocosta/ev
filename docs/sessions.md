@@ -1,147 +1,146 @@
-# Sessions
+# Work with sessions
 
-A session runs on its server. Detaching a terminal or closing a viewer tab does
-not stop it. Tools use that session's working directory and environment.
+A session belongs to its backend and keeps an event journal. A terminal and a
+viewer can observe the same session. Detaching a client leaves the session and
+its work running.
 
-## Start and resume
+Configure a model and credentials with [Providers](providers.md) before starting.
+Commands below use the local backend unless a remote machine is selected.
+
+## Start or resume
+
+Run from the directory where the agent should work:
 
 ```sh
-ev
-ev --permissions ask "fix the failing tests"
-ev --cwd /absolute/path/to/app
-ev ask --permissions ask "summarize the current changes"
-ev sessions
-ev resume
+ev --permissions ask
+ev --permissions ask 'Explain this repository'
+```
+
+Use `--cwd` to select another directory. For a managed repository checkout, use
+[Projects](projects.md). Use [Remote access](remote.md) to select another host.
+
+List sessions and resume one:
+
+```sh
+ev sessions --remote local
+ev resume last
 ev resume SESSION_ID
 ```
 
-Replace `SESSION_ID` with a full ID or unique prefix. Bare `ev resume` selects
-the latest open root session in the current directory. `ev ask` runs without
-the interactive terminal interface and prints the answer to standard output.
-It has no approval or question UI: it denies approval requests and supplies
-empty answers to model questions. It remains attached for child work and the
-parent's continuation. Use interactive `ev` when the task needs your decisions.
+Replace `SESSION_ID` with the ID from the listing. An unambiguous ID prefix also
+works. `last` selects the newest open top-level session in the current directory;
+use `--cwd` to select another directory. Resuming requires an interactive terminal.
 
-Use `--remote NAME` for another server. An explicit remote `--cwd` must be an
-absolute path on that server; omission uses its start directory. Local CLI
-sessions capture the invoking shell's environment. Remote sessions use the
-remote server's environment.
-
-For a private Git workspace per task, use [projects](projects.md). Ordinary
-sessions in the same directory share files, including conversations forked
-from one another.
-
-Native agents can use [experiments](experiments.md) to record a hypothesis and
-expected observation before running a check.
-
-## Terminal controls
-
-| Key | Action |
-| --- | --- |
-| Enter | Send input; steer a running turn |
-| Tab | Queue the draft for a later turn |
-| Ctrl-J | Insert a newline |
-| Esc | Interrupt a turn or deny an approval |
-| Up / Down | Recall earlier input |
-| Ctrl-C | Clear the draft; detach if it is empty |
-| Ctrl-D | Detach if the draft is empty |
-| Ctrl-Z | Suspend the terminal client |
-
-Steering waits for started native tool calls to settle. Calls that have not
-started are recorded as skipped so the model can reconsider them with your
-input. Queued input waits for a later turn.
-
-Use `/help` for terminal commands. `/new` starts another session in the same
-directory; it does not create a new project workspace. `/resume ID` attaches
-to another session and `/quit` leaves the client.
-
-## Permissions and settings
-
-`full-access` is the default. `--permissions ask` requires approval for shell
-commands, writes, edits, and other actions with effects. Native reads do not
-normally ask. Claude Code's integration asks for every tool call in this mode,
-including reads. Approval does not sandbox a process or limit the server
-account's filesystem and network access.
-
-Choose the provider when starting:
-
-```sh
-ev --provider codex --model gpt-6.1-sol --effort low --permissions ask
-```
-
-Within a session, `/provider NAME [MODEL]`, `/model NAME`, and `/effort LEVEL`
-change subsequent turns. `/model` lists models. Provider capabilities differ;
-see [providers](providers.md).
-
-## Find active work
+Without `--remote`, `ev sessions` includes discovered machines. Filter the listing
+when needed:
 
 ```sh
 ev sessions --status running,approval,question --top-level
-ev sessions --status idle --top-level
-ev sessions --remote MACHINE
-ev sessions --project ALIAS
+ev sessions --project PROJECT_ALIAS
 ```
 
-The default listing includes child sessions and archived history. Status filters
-accept `running`, `idle`, `approval`, `question`, `closed`, and `provisioning`.
-`--top-level` hides children independently of status. Without an explicit remote,
-the listing also queries discovered servers.
+Other supported statuses are `idle`, `closed`, and `provisioning`. Explicit-ID
+resume and close commands can search discovered machines when no local match
+exists. Specify `--remote` when you need to select a particular host.
 
-## Ask a side question
+For a graphical client, use `ev view .` to create a session for a directory or
+`ev view open SESSION_ID` to open an existing session. See [Viewer](viewer.md).
 
-`/btw QUESTION` starts a recorded, tool-free side conversation while the main
-work continues. It uses fixed context from the parent and has its own session
-ID for follow-up. The parent does not automatically receive the exchange.
-Each answer has a 90-second deadline. This is available with native providers.
-See [viewer](viewer.md) for side-by-side conversations.
+## Send, queue, and interrupt
 
-## Archive and stop
+| Key | Action |
+| --- | --- |
+| Enter | Send input; steer the active turn when one is running. |
+| Tab | Queue input for later delivery. |
+| Ctrl-J or Alt-Enter | Insert a newline. |
+| Esc | Interrupt current work; deny a pending approval. |
+| Up / Down | Recall input history. |
+| Left / Right, Home / End | Move within the draft. |
+| Ctrl-W / Ctrl-U / Ctrl-K | Delete a word, text before the cursor, or text after it. |
+| Ctrl-C | Clear a draft; detach when the draft is empty. |
+| Ctrl-D | Detach when the draft is empty. |
+| Ctrl-Z | Suspend the terminal client. |
 
-Archiving closes the conversation and preserves its history. For a managed
-project session, it also attempts to remove the owned workspace. Save needed
-files and commits before choosing removal. To keep the workspace explicitly:
+The backend accepts input separately from completing it. Queued input and active
+child work appear in the terminal status. A failed or uncertain submission keeps
+its input identity so a retry does not submit the same input twice.
+
+Only one client controls a session at a time. If another client has control,
+Enter first takes control and keeps the draft. Press Enter again to send it.
+The terminal reconnects after a dropped connection. After a backend restart, it
+may need to take control again before sending.
+
+## Answer approvals and questions
+
+In `ask` permission mode, tools that declare an effect wait for approval. Enter
+`y` or `yes` to approve. Enter `n`, `no`, or an empty reply to deny. Other text
+stays in the draft. Esc also denies a pending approval.
+
+For a question, enter a displayed option number or your own text. Separate option
+numbers with commas when multiple choices are allowed. An empty reply skips that
+question. Invalid numbers and failed sends keep the relevant draft so you can
+correct or retry it.
+
+## Use terminal commands
+
+Enter `/help` for the command list.
+
+| Command | Purpose |
+| --- | --- |
+| `/new` | Create another session using the current directory and settings. |
+| `/resume` or `/resume ID` | List sessions or switch to one. |
+| `/provider NAME [MODEL]` | Select a provider connection and optional model. |
+| `/model ID`, `/effort LEVEL` | Change subsequent model work. |
+| `/btw QUESTION` | Ask an aside about the recorded conversation. |
+| `/plan [on|off]` | Toggle planning mode. |
+| `/goal OBJECTIVE` | Set a goal; `pause`, `resume`, and `clear` change it. |
+| `/voice` | Start or move voice to this session. |
+| `/close` | Archive the session. |
+| `/quit` | Detach the terminal. |
+
+See [Voice](voice.md), [Automation](automation.md), and [Tools](tools.md) for the
+capabilities behind these commands.
+
+## Send one prompt from a script
 
 ```sh
-ev close --keep-workspace SESSION_ID
+ev ask 'Summarize the changes'
+printf '%s\n' 'Explain the test failures' | ev ask
 ```
 
-To archive and allow normal managed-workspace cleanup:
+`ev ask` creates a session, prints its ID to stderr, and writes assistant answers
+to stdout. It cannot collect interactive approvals or answers: it denies approval
+requests and submits skipped question replies. Choose permissions before running
+an unattended task. A failed or interrupted turn returns a nonzero exit status.
+
+## Continue through compaction
+
+In native provider sessions, ev automatically compacts earlier model context
+when the estimated conversation reaches its configured threshold and enough
+history is available. A checkpoint summarizes earlier context for subsequent
+model requests while keeping recent exchanges. Original messages, tool results,
+and the event journal remain available. See [Providers](providers.md) for model
+metadata and compaction thresholds. Hosted Claude sessions use the Claude CLI's
+own tool loop rather than this ev-managed compaction loop.
+
+The viewer shows compaction progress and reports **Compaction paused** or
+**Compaction failed** when appropriate. For a paused attempt, use **Resume** when
+enabled, or send a new message. If another client has control, the button reads
+**Take control and resume**. A compaction failure does not delete the history.
+
+## Archive or stop
+
+Archiving retains the session journal:
 
 ```sh
 ev close SESSION_ID
 ```
 
-If cleanup finds local work, it refuses removal but history is already archived.
-Retry with `--keep-workspace`, or explicitly authorize losing the local work
-with `ev close --discard-workspace SESSION_ID`. The keep and discard flags are
-mutually exclusive. Ordinary directory sessions do not own the directory and
-archiving does not remove it. See [projects](projects.md#close-a-workspace).
+For a managed checkout, a dirty workspace can require an explicit choice.
+`ev close --keep-workspace SESSION_ID` preserves the checkout.
+`ev close --discard-workspace SESSION_ID` allows its removal, including uncommitted
+changes. Inspect the checkout before choosing discard. See [Projects](projects.md).
 
-`ev stop` stops the local server and its work. `ev restart` switches it to the
-invoking build only when no active turn or background command would be lost.
-Neither command is required to detach a client.
-
-## History and recovery
-
-Server restart preserves recorded history, not live process execution. Recovery
-records unfinished work as interrupted. Inspect results before repeating an
-action whose response was lost. Child-result delivery resumes after new
-accepted input; see [subagents](subagents-and-routines.md).
-
-If a session cannot write its journal (for example, the disk is full), it stops
-its current turn. After fixing storage, send again to retry the uncertain log
-write and record the failed turn. Recovery preserves queued input and does not
-rerun tools from the failed turn. A retry with the same input ID is not
-acknowledged until that input's pending write is repaired. Other sessions need
-no restart. If an aside was closing, retry closing it instead; it is not reopened.
-
-Native context compaction reduces what the model receives while retaining the
-recorded transcript. The journal has a 64 MiB limit; when it is full, start a
-new session. Logs can contain prompts, file contents, tool output, and private
-provider replay data. See [configuration](configuration.md#stored-data).
-
-## Report an ev bug
-
-Native agents can use [`report_bug`](bug-reports.md) to queue a transcript-based
-investigation of unexpected ev behavior. Accepted reports can publish a public
-issue in `cirocosta/ev`; status queries return progress and the issue URL.
+`ev stop` shuts down the local backend. `ev restart` replaces it only when active
+work permits. Neither command selects a remote backend. Prefer detaching when
+you want work to continue; see [Configuration](configuration.md) for daemon paths.

@@ -1,74 +1,126 @@
-# Install
+# Install ev
 
-Build ev from a source checkout on macOS or Linux. All application code is Rust.
-Run commands from the repository root.
+Build ev from a source checkout on macOS or Linux. The default install includes
+both the terminal client and the graphical viewer. The same `ev` executable runs
+the backend and starts it when a local command needs it.
 
 ## Prerequisites
 
-- Rust and Cargo. [rust-toolchain.toml](../rust-toolchain.toml) selects the toolchain.
-- Git, Make, a C compiler, and CMake. Bundled Opus builds from C sources.
-- On macOS, Xcode command line tools and Swift for native helpers.
+Install Git, Rust through rustup, a C/C++ compiler, CMake, and Make. Cargo uses the
+version pinned in `rust-toolchain.toml`; native audio dependencies also compile
+during a terminal-only build.
 
-Docker is needed only when explicitly building portable SSH workers.
+On macOS, install the Xcode command-line tools. Native microphone and desktop
+features also need Swift and the relevant macOS permissions; see [Voice](voice.md)
+and [Tools](tools.md).
 
-On macOS, install CMake if it is missing:
+The Linux viewer needs a graphical session and its desktop libraries. GPUI builds
+with X11 and Wayland support and uses xkbcommon and fontconfig. A headless server
+can skip the viewer entirely.
 
-```sh
-brew install cmake
-```
+## Build and install
 
-On Debian or Ubuntu, install the build tools and viewer libraries:
-
-```sh
-sudo apt-get install build-essential cmake pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
-```
-
-The terminal client and headless validator do not require the GUI libraries.
-
-## Install binaries
+Run these commands from the repository root:
 
 ```sh
 make install
+export PATH="$HOME/.cargo/bin:$PATH"
+ev version
+ev help
 ```
 
-This installs `ev` and `ev-view` for the local machine in `~/.cargo/bin`.
-Set `BINDIR` to choose another destination. The default install does not build
-portable workers or the standalone validator, and does not require Docker.
+The default destination is `~/.cargo/bin`. The CLI and viewer files are replaced
+atomically. An already running backend keeps its existing process.
 
-On a headless machine, install only the terminal executable:
+For a terminal-only or headless installation:
 
 ```sh
 make install INSTALL_VIEW=
 ```
 
-Add the destination to `PATH`, then check:
+To choose a different destination:
 
 ```sh
-ev version
-ev help
+make install BINDIR="$HOME/.local/bin"
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The installer replaces the executable atomically. It does not stop a running
-server. Use private installation and state paths when testing a branch; see
-[Contributing](../CONTRIBUTING.md).
+The optional validation helper installs with:
 
-## Portable SSH workers
+```sh
+make install INSTALL_VALIDATE=validate-install
+```
 
-Explicitly include an immutable worker bundle for Linux and macOS on both
-x86-64 and ARM64:
+Keep `ev-view` and `ev-validate` beside `ev`, or make them available on `PATH`.
+`ev view` and `ev validate` look beside the CLI first.
+
+## Run a session
+
+Configure credentials and a work model using [Providers](providers.md). Then run
+from the directory where the agent should work:
+
+```sh
+ev --permissions ask
+```
+
+The CLI starts the local backend if it is absent. With `ask` permissions, tools
+that declare an effect request approval before execution. The machine default is
+`full-access`; choose the permission mode deliberately.
+
+To open a graphical session for the current directory:
+
+```sh
+ev view .
+```
+
+To send one prompt from a script:
+
+```sh
+ev ask 'Explain the test layout'
+```
+
+See [Sessions](sessions.md) for resume, queueing, approvals, and detaching. Use
+[Configuration](configuration.md) to change profile or state locations.
+
+## Update an installation
+
+Install the new executables first. Then wait for active turns and shells to
+finish before replacing the running backend:
+
+```sh
+make install
+ev sessions --remote local
+ev restart
+```
+
+`ev restart` refuses to replace a backend with active work. Sessions retain their
+journals across a restart, and attached clients reconnect. Detaching a terminal
+or closing a viewer window leaves its session running.
+
+A clean CLI build can also replace a different idle local backend when connecting.
+A build whose version contains `-dirty` skips that automatic replacement.
+
+## Optional packaging and workers
+
+On macOS, `make macos-app` creates `dist/ev.app` and an archive for the native
+architecture. The bundle is ad-hoc signed and is not notarized. This target checks
+that bundled executables support macOS 13.0 and link only system libraries.
+
+## Install portable SSH workers
+
+Worker production needs Git and a running Docker daemon. Docker builds the pinned
+cross-compilation image and fetches its dependencies. To build all four targets
+and include their bundle in a native installation:
 
 ```sh
 make install INSTALL_WORKERS=1
 ```
 
-The build uses a pinned Docker cross toolchain, static musl on
-Linux, and a macOS 13.0 deployment target. The first build downloads the toolchain
-and compiles all four workers. It needs more disk space and time than a native
-build. Subsequent builds reuse `.agi.local/workers`; set `EV_WORKER_CACHE` to use
-another cache directory and `WORKER_JOBS` to change the default four build jobs.
+To produce workers separately, run `make workers`. It prints the artifact
+directory after the build and target checks succeed. Pass that directory as
+`WORKER_ARTIFACTS` when installing.
 
-Use `make workers` to build the artifacts without installing them. The command
-prints the output directory. You can also supply existing workers in this layout:
+Prebuilt workers use this directory layout:
 
 ```text
 workers/linux-amd64/ev
@@ -77,74 +129,13 @@ workers/darwin-amd64/ev
 workers/darwin-arm64/ev
 ```
 
-Rust targets are `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`,
-`x86_64-apple-darwin`, and `aarch64-apple-darwin`. Cross builds also need a target
-linker and platform SDK; installing a Rust target alone does not supply them.
-Build the CLI package with an empty `EV_WORKER_BUNDLE_ID` for worker artifacts.
-
-Publish the bundle and bind the local executable to it:
+With `INSTALL_WORKERS` unset, this automatically enables the worker bundle and
+requires no Docker:
 
 ```sh
 make install WORKER_ARTIFACTS="$PWD/workers"
 ```
 
-The manifest binds exact worker bytes. Installation verifies all artifacts before
-publishing the bundle, then builds the local executable with its bundle identity.
-Supplying `WORKER_ARTIFACTS` enables the bundle without Docker or an additional
-flag. With neither worker option, the native executable has no bundled workers;
-it can still connect to configured workers. `INSTALL_WORKERS=0` explicitly
-disables bundles and conflicts with `WORKER_ARTIFACTS`. The installer checks
-worker options and Docker availability before installing the viewer. See
-[remote machines](remote.md) for connection and trust behavior.
-
-## Authenticate and start
-
-Configure credentials on the machine that executes the session. The default
-provider reads the separate Codex CLI login. Other credential sources and providers
-are described in [Providers](providers.md).
-
-```sh
-codex login
-ev --permissions ask "explain this directory"
-ev view
-```
-
-The local server starts on demand. `ev stop` stops the server and its work; closing
-a client only detaches it. See [Sessions](sessions.md) for terminal controls.
-
-## Build without installing
-
-```sh
-make build
-bin/ev version
-```
-
-For just the executable:
-
-```sh
-cargo build --release -p ev-cli
-target/release/ev version
-```
-
-Install the validator with `make validate-install` and the standalone diagram CLI
-with `make mermaid-install`.
-
-## Local macOS app bundle
-
-On macOS:
-
-```sh
-make macos-app MACOS_VERSION=0.1.0 MACOS_BUILD=1
-make macos-test
-```
-
-The target stages a private install and creates an ad-hoc signed app and ZIP for
-the native architecture. It does not notarize or publish a download. Set
-`INSTALL_WORKERS=1` to include portable workers, or supply `WORKER_ARTIFACTS` to
-reuse existing workers. Packaging checks verify
-the declared deployment target and dependencies; Linux checks cannot establish
-native macOS compatibility.
-
-Finder does not inherit interactive shell configuration. Git and provider CLIs
-must be available to the server process. Scripts and the app metadata live in
-[packaging/macos](../packaging/macos).
+All four executables must be present. Do not combine prebuilt artifacts with
+`INSTALL_WORKERS=0`. See [Remote access](remote.md) to use the installed bundle.
+For isolated native builds and checks, see [Development](development.md).
