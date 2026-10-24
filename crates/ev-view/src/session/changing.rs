@@ -957,6 +957,34 @@ mod empty_tests {
     use super::*;
     use gpui::TestAppContext;
 
+    fn drag_sidebar(
+        cx: &mut gpui::VisualTestContext,
+        grip: gpui::Point<gpui::Pixels>,
+        target: gpui::Point<gpui::Pixels>,
+    ) {
+        cx.simulate_mouse_down(grip, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(
+            grip + gpui::point(px(10.), px(0.)),
+            MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        cx.simulate_mouse_move(target, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn reset_sidebar(cx: &mut gpui::VisualTestContext, grip: gpui::Point<gpui::Pixels>) {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: grip,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.simulate_mouse_up(grip, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
     #[gpui::test]
     fn empty_changes_fills_the_panel_and_escape_returns_to_conversation(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::unbounded();
@@ -1009,16 +1037,7 @@ mod empty_tests {
         let panel = cx.debug_bounds("session-changes").unwrap();
         let grip = cx.debug_bounds("changed-files-resize").unwrap().center();
         let target = gpui::point(panel.left() + px(480.), grip.y);
-        cx.simulate_mouse_down(grip, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            grip + gpui::point(px(10.), px(0.)),
-            MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        cx.run_until_parked();
-        cx.simulate_mouse_move(target, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
-        cx.run_until_parked();
+        drag_sidebar(cx, grip, target);
         assert_eq!(
             cx.debug_bounds("changed-files").unwrap().size.width,
             px(480.)
@@ -1053,16 +1072,7 @@ mod empty_tests {
         for (offset, expected) in [(-100., px(180.)), (1200., panel.size.width * 0.7)] {
             let grip = cx.debug_bounds("changed-files-resize").unwrap().center();
             let target = gpui::point(panel.left() + px(offset), grip.y);
-            cx.simulate_mouse_down(grip, MouseButton::Left, gpui::Modifiers::default());
-            cx.simulate_mouse_move(
-                grip + gpui::point(px(10.), px(0.)),
-                MouseButton::Left,
-                gpui::Modifiers::default(),
-            );
-            cx.run_until_parked();
-            cx.simulate_mouse_move(target, MouseButton::Left, gpui::Modifiers::default());
-            cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
-            cx.run_until_parked();
+            drag_sidebar(cx, grip, target);
             let width = cx.debug_bounds("changed-files").unwrap().size.width;
             assert!((width - expected).abs() <= px(1.));
             cx.simulate_mouse_move(grip, MouseButton::Left, gpui::Modifiers::default());
@@ -1070,14 +1080,7 @@ mod empty_tests {
             assert_eq!(cx.debug_bounds("changed-files").unwrap().size.width, width);
         }
         let grip = cx.debug_bounds("changed-files-resize").unwrap().center();
-        cx.simulate_event(gpui::MouseDownEvent {
-            button: MouseButton::Left,
-            position: grip,
-            click_count: 2,
-            ..Default::default()
-        });
-        cx.simulate_mouse_up(grip, MouseButton::Left, gpui::Modifiers::default());
-        cx.run_until_parked();
+        reset_sidebar(cx, grip);
         assert_eq!(
             cx.debug_bounds("changed-files").unwrap().size.width,
             px(FILE_WIDTH)
