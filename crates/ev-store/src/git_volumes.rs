@@ -262,7 +262,24 @@ impl Store {
             provisioner.intent(&key[..32], &a.request.source.alias, &definition, &key, None)?;
         match a.phase {
             Phase::Reserved => {
-                let commit = provisioner.select(&intent, cancellation).await?;
+                // retain selection independently of phase publication: a failed pin
+                // save must never allow a subsequent fetch to advance this operation.
+                let selection = area.join("selection.json");
+                let commit = match fs::read(&selection, 1024) {
+                    Ok(bytes) => {
+                        let commit: String = serde_json::from_value(fs::unique_json(&bytes)?)?;
+                        if !crate::valid_hex(&commit, 40) {
+                            return Err(invalid("invalid retained commit selection"));
+                        }
+                        commit
+                    }
+                    Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                        let commit = provisioner.select(&intent, cancellation).await?;
+                        fs::replace(&selection, &serde_json::to_vec(&commit)?)?;
+                        commit
+                    }
+                    Err(e) => return Err(e),
+                };
                 provisioner.sync_selection(&intent)?;
                 a.commit = Some(commit);
                 a.phase = Phase::Pinned;
@@ -408,6 +425,43 @@ mod tests {
                 )
                 .unwrap();
         }
+    }
+    #[tokio::test]
+    async fn synced_selection_survives_failed_pin_publication() {
+        let f = Fixture::new();
+        f.reserve("op").await;
+        let original = git(&f.repo, &["rev-parse", "HEAD"]);
+        *f.store.fail_before_save.lock().unwrap() = Some(Phase::Pinned);
+        assert!(
+            f.store
+                .advance_inner(
+                    &f.catalog,
+                    "owner",
+                    "op",
+                    &CancellationToken::new(),
+                    Some(&f.repo)
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            f.store.inspect("owner", "op").unwrap().phase,
+            Phase::Reserved
+        );
+        std::fs::write(f.repo.join("file"), "two").unwrap();
+        git(&f.repo, &["commit", "-am", "two"]);
+        let reopened = Store::open(&f.store.root).unwrap();
+        let pin = reopened
+            .advance_inner(
+                &f.catalog,
+                "owner",
+                "op",
+                &CancellationToken::new(),
+                Some(&f.repo),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pin.commit.as_deref(), Some(original.as_str()));
     }
     #[tokio::test]
     async fn pinned_resume_ready_edits_and_independent_instances() {
