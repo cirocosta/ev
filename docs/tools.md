@@ -130,6 +130,18 @@ name. `ev mcp list --connect` also starts or contacts usable servers.
 Use `ev mcp auth NAME` or `ev mcp logout NAME` on the execution host for servers
 with OAuth support. These interactive auth commands do not accept `--remote`.
 
+## Report an ev defect
+
+Ask the native agent to use `report_bug` with a summary, expected behavior, and
+actual behavior. It queues a bounded investigation of recorded session evidence;
+the investigator has no tools to execute reproduction steps. It needs a usable
+provider and authenticated `gh` on the execution host.
+
+The investigation may publish a public issue in `cirocosta/ev`. Keep secrets and
+unrelated private content out of reports and their evidence. In `ask` mode,
+queueing the report requires approval. The tool returns a report ID; its `status`
+action reads progress. Repeating the same report reuses its existing request.
+
 ## Browser and computer
 
 The browser tool owns a private headless Chrome instance for the session.
@@ -153,6 +165,16 @@ The `ev-validate` helper accepts a JSON request on standard input and returns
 per-block validation results. It does not execute diagram scripts or fetch
 network resources. A block's validation error is part of the response; malformed
 requests fail the helper itself.
+
+After installing the optional helper, validate a Markdown request with protocol
+version `1`:
+
+```sh
+printf '%s\n' '{"version":1,"markdown":"```mermaid\nflowchart LR\n  A --> B\n```"}' | ev validate
+```
+
+An empty `error` for each returned block means validation passed. See
+[Install](install.md) for the helper target.
 
 For native provider turns, ev can request automatic diagram repair. Repairs
 have no tools, allow at most two model calls per turn, and cap each response at
