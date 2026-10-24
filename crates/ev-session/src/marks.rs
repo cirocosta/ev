@@ -28,8 +28,14 @@ pub(crate) fn find(answer: &str, messages: &[Value]) -> Vec<Mark> {
         let mut runs = HashSet::new();
         for message in messages {
             for call in message["tool_calls"].as_array().into_iter().flatten() {
+                // run is the default action when a command is given.
+                let arguments = &call["arguments"];
+                let run = match arguments["action"].as_str() {
+                    Some(action) => action == "run",
+                    None => arguments["command"].is_string(),
+                };
                 if call["name"] == "shell"
-                    && call["arguments"]["action"] == "run"
+                    && run
                     && let Some(id) = call["id"].as_str()
                 {
                     runs.insert(id);
@@ -223,6 +229,19 @@ mod tests {
         assert_eq!(
             paths,
             vec![("internal/x.rs", 10, 20), ("y.rs", 3, 4), ("z.rs", 0, 0)]
+        );
+    }
+
+    #[test]
+    fn references_keep_a_run_that_omits_the_action_with_its_polls() {
+        let mut messages = vec![
+            json!({"role":"assistant","tool_calls":[{"id":"bare","name":"shell","arguments":{"command":"cargo test"}}]}),
+            json!({"role":"tool","tool_call_id":"bare","facts":{"shell":{"id":"sh1"}}}),
+        ];
+        messages.extend(shell("poll", "poll", "sh1"));
+        assert_eq!(
+            find("[tests](ev:ref/sh1)", &messages)[0].calls,
+            ["bare", "poll"]
         );
     }
 
