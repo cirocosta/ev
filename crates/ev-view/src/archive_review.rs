@@ -379,6 +379,15 @@ impl Review {
         ];
         if self.editable() {
             handles.push(self.summary.focus_handle(cx));
+        }
+        if self.has_details() {
+            handles.push(self.controls[DETAILS].clone());
+        }
+        handles.push(self.controls[SUBMIT].clone());
+        if self.dirty {
+            handles.push(self.controls[INSPECT].clone());
+        }
+        if self.editable() {
             if !self.refreshing() {
                 handles.push(self.controls[REFRESH].clone());
             }
@@ -386,14 +395,7 @@ impl Review {
             handles.push(self.labels.focus_handle(cx));
             handles.push(self.controls[LEARNING].clone());
         }
-        if self.has_details() {
-            handles.push(self.controls[DETAILS].clone());
-        }
         handles.push(self.controls[CANCEL].clone());
-        handles.push(self.controls[SUBMIT].clone());
-        if self.dirty {
-            handles.push(self.controls[INSPECT].clone());
-        }
         handles
     }
 
@@ -419,24 +421,26 @@ impl Review {
             self.scroll.scroll_to_bottom();
             return;
         }
-        // fixed groups: header, navigation, summary, metadata, notice, footer.
+        // fixed groups: header, navigation, summary, notice, completion, refresh, metadata, back.
         let section = if self.controls[RECORD].is_focused(window)
             || self.controls[TIMELINE].is_focused(window)
         {
             1
-        } else if self.summary.focus_handle(cx).is_focused(window)
-            || self.controls[REFRESH].is_focused(window)
-        {
+        } else if self.summary.focus_handle(cx).is_focused(window) {
             2
+        } else if self.controls[REFRESH].is_focused(window) {
+            5
+        } else if self.controls[CANCEL].is_focused(window) {
+            7
         } else if self.labels.focus_handle(cx).is_focused(window)
             || self.controls[LEARNING].is_focused(window)
             || self.chip_focus.iter().any(|(_, h)| h.is_focused(window))
         {
-            3
+            6
         } else if self.controls[DETAILS].is_focused(window) {
-            4
+            3
         } else {
-            5
+            4
         };
         self.scroll.scroll_to_item(section);
     }
@@ -571,20 +575,6 @@ impl Review {
                         theme::border()
                     },
                 ))
-                .child(
-                    self.action(
-                        "archive-refresh",
-                        REFRESH,
-                        if self.refreshing() {
-                            "Refreshing…"
-                        } else {
-                            "Refresh draft"
-                        },
-                        window,
-                    )
-                    .w(px(124.))
-                    .on_click(cx.listener(|s, _, _, cx| s.activate(REFRESH, cx))),
-                )
             })
             .when(!self.editable(), |d| {
                 d.child(
@@ -594,6 +584,34 @@ impl Review {
                         .text_sm()
                         .child(self.value(cx).summary),
                 )
+            })
+    }
+
+    fn refresh_section(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .border_t_1()
+            .border_color(theme::border())
+            .pt_3()
+            .when(self.editable(), |d| {
+                d.child(div().text_xs().text_color(theme::muted()).child("OPTIONAL"))
+                    .child(
+                        self.action(
+                            "archive-refresh",
+                            REFRESH,
+                            if self.refreshing() {
+                                "Refreshing…"
+                            } else {
+                                "Refresh draft"
+                            },
+                            window,
+                        )
+                        .w(px(124.))
+                        .on_click(cx.listener(|s, _, _, cx| s.activate(REFRESH, cx))),
+                    )
             })
     }
 
@@ -821,10 +839,6 @@ impl Review {
                 .items_center()
                 .gap_2()
                 .child(
-                    self.action("archive-cancel", CANCEL, "Back to chat", window)
-                        .on_click(cx.listener(|s, _, _, cx| s.activate(CANCEL, cx))),
-                )
-                .child(
                     self.action(
                         "archive-submit",
                         SUBMIT,
@@ -973,9 +987,18 @@ impl Render for Review {
                     ),
             )
             .child(self.summary_section(window, cx))
-            .child(self.metadata(window, cx))
             .child(self.notice(window, cx))
             .child(self.footer(window, cx))
+            .when(self.mode != Mode::ConfirmDiscard, |d| {
+                d.child(self.refresh_section(window, cx))
+                    .child(self.metadata(window, cx))
+                    .child(
+                        div().flex_none().flex().child(
+                            self.action("archive-cancel", CANCEL, "Back to chat", window)
+                                .on_click(cx.listener(|s, _, _, cx| s.activate(CANCEL, cx))),
+                        ),
+                    )
+            })
     }
 }
 
@@ -1095,7 +1118,7 @@ mod tests {
         cx.update(|window, cx| {
             window.draw(cx).clear();
             assert!(view.read(cx).mode != Mode::Details);
-            window.focus(&view.read(cx).controls[LEARNING]);
+            window.focus(&view.read(cx).summary.focus_handle(cx));
         });
         cx.simulate_keystrokes("tab");
         cx.update(|window, cx| assert!(view.read(cx).controls[DETAILS].is_focused(window)));
@@ -1255,9 +1278,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         cx.simulate_resize(gpui::size(px(500.), px(400.)));
         cx.update(|window, cx| window.draw(cx).clear());
-        for _ in 0..5 {
-            cx.simulate_keystrokes("tab");
-        }
+        cx.simulate_keystrokes("tab");
         cx.update(|window, cx| {
             window.draw(cx).clear();
             window.draw(cx).clear();
@@ -1268,9 +1289,7 @@ mod tests {
             bounds.top() >= px(0.) && bounds.bottom() <= px(400.),
             "focused footer must be visible: {bounds:?}"
         );
-        for _ in 0..5 {
-            cx.simulate_keystrokes("shift-tab");
-        }
+        cx.simulate_keystrokes("shift-tab");
         cx.update(|window, cx| {
             window.draw(cx).clear();
             window.draw(cx).clear();
@@ -1491,6 +1510,60 @@ mod tests {
     }
 
     #[gpui::test]
+    fn optional_actions_stay_visible_with_tall_metadata(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+        view.update(cx, |view, cx| {
+            view.labels.update(cx, |editor, cx| {
+                editor.set_text(
+                    &(0..30)
+                        .map(|i| format!("label-{i:02}-long"))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    cx,
+                );
+            });
+            view.add_labels(cx);
+        });
+        cx.simulate_resize(gpui::size(px(400.), px(300.)));
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.focus(&view.read(cx).controls[SUBMIT]);
+        });
+        for (keys, selector) in [
+            ("tab", "archive-refresh"),
+            (
+                "shift-tab shift-tab shift-tab shift-tab shift-tab",
+                "archive-cancel",
+            ),
+        ] {
+            cx.simulate_keystrokes(keys);
+            cx.update(|window, cx| {
+                window.draw(cx).clear();
+                window.draw(cx).clear();
+            });
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert!(
+                bounds.top() >= px(0.) && bounds.bottom() <= px(300.),
+                "{selector}: {bounds:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn completion_precedes_optional_controls(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+        cx.simulate_resize(gpui::size(px(900.), px(900.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let summary = cx.debug_bounds("archive-summary").unwrap();
+        let notice = cx.debug_bounds("archive-notice").unwrap();
+        let submit = cx.debug_bounds("archive-submit").unwrap();
+        let refresh = cx.debug_bounds("archive-refresh").unwrap();
+        assert!(summary.bottom() <= notice.top());
+        assert!(notice.bottom() <= submit.top());
+        assert!(submit.bottom() <= refresh.top());
+    }
+
+    #[gpui::test]
     fn tab_from_summary_follows_visual_order(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         cx.update(|window, cx| {
@@ -1498,9 +1571,10 @@ mod tests {
             window.focus(&view.read(cx).summary.focus_handle(cx));
         });
         cx.simulate_keystrokes("tab");
-        cx.update(|window, cx| assert!(view.read(cx).controls[REFRESH].is_focused(window)));
+        cx.update(|window, cx| assert!(view.read(cx).controls[SUBMIT].is_focused(window)));
+        assert!(!view.read_with(cx, |view, _| view.working()));
         cx.simulate_keystrokes("tab");
-        cx.update(|window, cx| assert!(view.read(cx).labels.focus_handle(cx).is_focused(window)));
+        cx.update(|window, cx| assert!(view.read(cx).controls[REFRESH].is_focused(window)));
         cx.simulate_keystrokes("shift-tab shift-tab");
         cx.update(|window, cx| assert!(view.read(cx).summary.focus_handle(cx).is_focused(window)));
     }
@@ -1515,7 +1589,7 @@ mod tests {
         cx.update(|window, cx| {
             window.draw(cx).clear();
         });
-        cx.simulate_keystrokes("tab tab");
+        cx.simulate_keystrokes("tab tab tab");
         cx.update(|window, cx| assert!(view.read(cx).chip_focus[0].1.is_focused(window)));
         cx.simulate_keystrokes("tab");
         cx.update(|window, cx| assert!(view.read(cx).chip_focus[1].1.is_focused(window)));
@@ -1537,7 +1611,7 @@ mod tests {
             window.focus(&view.read(cx).summary.focus_handle(cx));
             window.draw(cx).clear();
         });
-        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("tab tab");
         cx.update(|window, cx| assert!(view.read(cx).labels.focus_handle(cx).is_focused(window)));
         view.update(cx, |v, cx| v.refreshed("Draft", Ok("New draft".into()), cx));
         cx.simulate_keystrokes("shift-tab");
@@ -1632,7 +1706,7 @@ mod tests {
         });
         cx.simulate_keystrokes("tab tab tab tab tab");
         cx.update(|window, cx| assert!(view.read(cx).controls[CANCEL].is_focused(window)));
-        cx.simulate_keystrokes("tab space");
+        cx.simulate_keystrokes("shift-tab space");
         assert!(view.read_with(cx, |v, _| v.working()));
         assert_eq!(view.read_with(cx, |v, cx| v.value(cx).summary), "Draft");
     }
