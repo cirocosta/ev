@@ -1105,3 +1105,32 @@ fn unknown_event_types_and_fields_fold_as_nothing() {
     assert!(turn.end.is_some());
     assert_eq!(turn.items.len(), 2, "{:?}", turn.items);
 }
+
+#[test]
+fn codemode_calls_show_after_their_parent_without_a_model_response() {
+    let t = Transcript::from_events(&events(&[
+        r#"{"seq":1,"time":"2026-10-24T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w"}}"#,
+        r#"{"seq":2,"time":"2026-10-24T10:00:01Z","type":"turn.start","turn_start":{"id":"t"}}"#,
+        r#"{"seq":3,"time":"2026-10-24T10:00:01Z","type":"message","message":{"role":"user","text":"sum"}}"#,
+        r#"{"seq":4,"time":"2026-10-24T10:00:02Z","type":"message","message":{"role":"assistant","tool_calls":[{"id":"outer","name":"codemode","arguments":{"source":"(call \"shell\" (object))"}}]}}"#,
+        r#"{"seq":5,"time":"2026-10-24T10:00:03Z","type":"codemode.call","codemode_call":{"parent":"outer","call":{"id":"n1","name":"shell","arguments":{"action":"run","command":"seq 3"}}}}"#,
+        r#"{"seq":6,"time":"2026-10-24T10:00:04Z","type":"codemode.result","codemode_result":{"parent":"outer","call":"n1","text":"{\"id\":\"sh1\",\"running\":false,\"exit_code\":0,\"output\":\"1\\n2\\n3\\n\"}","facts":{"shell":{"id":"sh1","running":false,"exit_code":0}},"run":{"start":"2026-10-24T10:00:03Z","duration_ms":12}}}"#,
+        r#"{"seq":7,"time":"2026-10-24T10:00:05Z","type":"message","message":{"role":"tool","tool_call_id":"outer","text":"6"}}"#,
+        r#"{"seq":8,"time":"2026-10-24T10:00:06Z","type":"message","message":{"role":"assistant","text":"6"}}"#,
+        r#"{"seq":9,"time":"2026-10-24T10:00:06Z","type":"turn.end","turn_end":{"id":"t","status":"done"}}"#,
+    ]));
+    let turn = only_turn(&t);
+    let calls = tools(turn);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].call.name, "codemode");
+    assert_eq!(calls[0].parent, None);
+    assert_eq!(calls[0].result.as_ref().unwrap().text, "6");
+    assert_eq!(calls[1].parent.as_deref(), Some("outer"));
+    let nested = calls[1].result.as_ref().unwrap();
+    assert_eq!(nested.run.unwrap().duration_ms, 12);
+    assert_eq!(turn.calls.len(), 2, "nested calls are not model responses");
+    assert_eq!(
+        t.state.messages, 4,
+        "nested calls are not conversation messages"
+    );
+}

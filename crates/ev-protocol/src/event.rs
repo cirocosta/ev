@@ -106,6 +106,24 @@ pub const TYPE_OBSERVATION: &str = "observation";
 pub const TYPE_FILE_EDIT: &str = "file.edit";
 pub const TYPE_DIAGRAM_REPAIR: &str = "diagram.repair";
 pub const TYPE_MEMORY: &str = "memory";
+/// A tool call a code-mode program made, recorded before its approval or
+/// execution. It stays out of the model conversation.
+pub const TYPE_CODEMODE_CALL: &str = "codemode.call";
+/// The result of a code-mode program's tool call.
+pub const TYPE_CODEMODE_RESULT: &str = "codemode.result";
+
+/// The tool that runs code-mode programs.
+pub const CODEMODE_TOOL: &str = "codemode";
+/// Tools a code-mode program may not call: itself, the plan the person
+/// sees, and tools that interact with people, memory, or other sessions.
+pub const CODEMODE_FORBIDDEN: &[&str] = &[
+    CODEMODE_TOOL,
+    "plan",
+    "ask",
+    "subagent",
+    "memory",
+    "report_bug",
+];
 /// A voice attachment started or ended, or a final line was spoken.
 pub const TYPE_VOICE: &str = "voice";
 
@@ -207,6 +225,10 @@ pub struct Event {
     pub voice: Option<Box<Voice>>,
     #[serde(default, deserialize_with = "lenient")]
     pub diagram_repair: Option<Box<DiagramRepair>>,
+    #[serde(default)]
+    pub codemode_call: Option<Box<CodeModeCall>>,
+    #[serde(default)]
+    pub codemode_result: Option<Box<CodeModeResult>>,
 
     #[serde(default)]
     pub status: Option<Status>,
@@ -998,6 +1020,38 @@ pub struct Approval {
     pub tool: String,
     #[serde(default)]
     pub effect: String,
+}
+
+/// One tool call of the code-mode call `parent`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodeModeCall {
+    pub parent: String,
+    pub call: ToolCall,
+    /// Display identity captured before execution, for MCP tools.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<MCPCall>,
+}
+
+/// The result of the nested call `call` of the code-mode call `parent`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodeModeResult {
+    pub parent: String,
+    pub call: String,
+    pub text: String,
+    pub failed: bool,
+    /// The turn ended before a result arrived; the outcome is unknown.
+    pub interrupted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facts: Option<Box<Facts>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<Run>,
+    #[serde(
+        deserialize_with = "lenient_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub attachments: Vec<Attachment>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

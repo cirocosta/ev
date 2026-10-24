@@ -17,6 +17,7 @@ fn key(item: usize) -> Key {
 fn call(name: &str, command: &str) -> ToolCallItem {
     let time = chrono::DateTime::parse_from_rfc3339("2026-10-18T12:00:00Z").unwrap();
     ToolCallItem {
+        parent: None,
         time,
         call: ToolCall {
             id: "activity".into(),

@@ -140,6 +140,7 @@ mod tests {
     fn tool(result: &serde_json::Value) -> ToolCallItem {
         let time = chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap();
         ToolCallItem {
+            parent: None,
             time,
             call: ev_protocol::ToolCall {
                 id: "c".into(),

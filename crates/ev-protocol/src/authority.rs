@@ -50,6 +50,10 @@ pub struct AuthoritativeState {
     pub voice_pending: String,
     voice_lines: Vec<String>,
     turn_messages: usize,
+    /// The open nested call of a code-mode call, with its parent call id.
+    nested: Option<(model::ToolCall, String)>,
+    /// Every nested call id of the current turn, which must stay unique.
+    nested_ids: BTreeSet<String>,
     assistant_sequences: BTreeMap<u64, usize>,
     diagram_pending: Option<Value>,
     diagram_target: Option<Value>,
@@ -230,6 +234,12 @@ impl AuthoritativeState {
             .collect()
     }
 
+    /// The nested call a code-mode call is still waiting on, with the id
+    /// of that code-mode call. Close it before its parent.
+    pub fn open_nested_call(&self) -> Option<(model::ToolCall, String)> {
+        self.nested.clone()
+    }
+
     pub fn session_facts(&self) -> Vec<Value> {
         self.memory_order
             .iter()
@@ -301,7 +311,19 @@ impl AuthoritativeState {
         wire::check(&e.kind, &raw[key])?;
         match e.kind.as_str() {
             "session" => check_session(payload(raw, "session")?),
+            "message"
+                if self.nested.as_ref().is_some_and(|(_, parent)| {
+                    text(&raw["message"], "tool_call_id") == parent.as_str()
+                }) =>
+            {
+                Err("a code-mode call cannot finish while its nested call is open".into())
+            }
+            "turn.end" if self.nested.is_some() => {
+                Err("a turn cannot end while a code-mode nested call is open".into())
+            }
             "message" => check_message(payload(raw, "message")?),
+            "codemode.call" => self.check_codemode_call(e),
+            "codemode.result" => self.check_codemode_result(e),
             "workspace_base" | "workspace_ready" | "workspace_error" => {
                 self.check_workspace(raw, e)
             }
@@ -499,6 +521,49 @@ impl AuthoritativeState {
         Ok(())
     }
 
+    fn check_codemode_call(&self, e: &Event) -> Result<()> {
+        let c = e.codemode_call.as_deref().ok_or("missing code-mode call")?;
+        if self.turn.is_none() {
+            return Err("code-mode calls need an active turn".into());
+        }
+        if self.nested.is_some() {
+            return Err("code-mode calls run one at a time".into());
+        }
+        if !self
+            .open_calls()
+            .iter()
+            .any(|call| call.id == c.parent && call.name == crate::CODEMODE_TOOL)
+        {
+            return Err("a nested call needs its open codemode call".into());
+        }
+        let call = &c.call;
+        if call.id.is_empty() || call.name.is_empty() || !call.arguments.is_object() {
+            return Err("a nested call needs an id, a name, and argument object".into());
+        }
+        if crate::CODEMODE_FORBIDDEN.contains(&call.name.as_str()) {
+            return Err(format!("code mode cannot call {}", call.name));
+        }
+        if self.nested_ids.contains(&call.id)
+            || self.messages[self.turn_messages..]
+                .iter()
+                .any(|m| m.tool_call_id == call.id || m.tool_calls.iter().any(|t| t.id == call.id))
+        {
+            return Err("duplicate tool call id".into());
+        }
+        Ok(())
+    }
+
+    fn check_codemode_result(&self, e: &Event) -> Result<()> {
+        let r = e
+            .codemode_result
+            .as_deref()
+            .ok_or("missing code-mode result")?;
+        match &self.nested {
+            Some((call, parent)) if call.id == r.call && *parent == r.parent => Ok(()),
+            _ => Err("a code-mode result needs its open nested call".into()),
+        }
+    }
+
     fn check_review(&self, r: &Value) -> Result<()> {
         if self
             .archive
@@ -594,13 +659,7 @@ impl AuthoritativeState {
                 self.workspace.as_mut().expect("validated managed intent")["error"] =
                     raw["workspace_error"].clone();
             }
-            "turn.start" => {
-                self.turn_messages = self.messages.len();
-                self.assistant_sequences.clear();
-                self.diagram_pending = None;
-                self.diagram_target = None;
-                self.diagram_attempts = 0;
-            }
+            "turn.start" => self.start_turn(),
             "message" => {
                 let record = &raw["message"];
                 let message: model::Message =
@@ -622,6 +681,7 @@ impl AuthoritativeState {
                     "The user saved {:?} in the native file editor ({} lines added, {} removed; content hash {}). Read the file before editing it again.",
                     text(edit,"path"),number(edit,"added"),number(edit,"removed"),text(edit,"after_hash")),..Default::default()});
             }
+            "codemode.call" | "codemode.result" => self.retain_codemode(raw, e),
             "compact" => self.compact = raw["compact"].clone(),
             "turn.end" => {
                 self.close_diagram("interrupted at turn end");
@@ -645,6 +705,35 @@ impl AuthoritativeState {
             }
             "bug.report" => self.retain_bug(&raw["bug_report"], e.time),
             _ => {}
+        }
+    }
+
+    fn start_turn(&mut self) {
+        self.turn_messages = self.messages.len();
+        self.nested_ids.clear();
+        self.assistant_sequences.clear();
+        self.diagram_pending = None;
+        self.diagram_target = None;
+        self.diagram_attempts = 0;
+    }
+
+    fn retain_codemode(&mut self, raw: &Value, e: &Event) {
+        if let Some(c) = e.codemode_call.as_deref() {
+            self.nested_ids.insert(c.call.id.clone());
+            self.nested = Some((
+                model::ToolCall {
+                    id: c.call.id.clone(),
+                    name: c.call.name.clone(),
+                    arguments: c.call.arguments.clone(),
+                },
+                c.parent.clone(),
+            ));
+            return;
+        }
+        self.nested = None;
+        let edit = &raw["codemode_result"]["facts"]["edit"];
+        if present(edit, "path") {
+            self.touched.insert(text(edit, "path").into());
         }
     }
 
@@ -1776,6 +1865,110 @@ mod admission_tests {
         state.apply(&unrelated).unwrap();
         assert_eq!(state.approval.as_ref().unwrap()["id"], "approved");
         assert_eq!(state.question.as_ref().unwrap()["id"], "question");
+    }
+    fn codemode_turn() -> AuthoritativeState {
+        let mut state = AuthoritativeState::default();
+        for raw in [
+            event(1, "session", "session", json!({"id":"s","cwd":"/"})),
+            event(2, "turn.start", "turn_start", json!({"id":"t"})),
+            event(3, "message", "message", json!({"role":"user","text":"go"})),
+            event(
+                4,
+                "message",
+                "message",
+                json!({"role":"assistant","tool_calls":[
+                    {"id":"outer","name":"codemode","arguments":{"source":"1"}},
+                    {"id":"plain","name":"read_file","arguments":{"path":"x"}}]}),
+            ),
+        ] {
+            state.apply(&raw).unwrap();
+        }
+        state
+    }
+    fn nested(seq: u64, parent: &str, id: &str, name: &str) -> Value {
+        event(
+            seq,
+            "codemode.call",
+            "codemode_call",
+            json!({"parent":parent,"call":{"id":id,"name":name,"arguments":{}}}),
+        )
+    }
+    fn nested_result(seq: u64, parent: &str, id: &str) -> Value {
+        event(
+            seq,
+            "codemode.result",
+            "codemode_result",
+            json!({"parent":parent,"call":id,"text":"rows","facts":{"edit":{"path":"/w"}}}),
+        )
+    }
+    #[test]
+    fn nested_calls_stay_out_of_context_and_close_in_order() {
+        let mut state = codemode_turn();
+        let messages = state.messages.clone();
+        state.apply(&nested(5, "outer", "n1", "read_file")).unwrap();
+        assert_eq!(
+            state.open_nested_call().map(|(c, p)| (c.id, p)),
+            Some(("n1".into(), "outer".into()))
+        );
+        let finish = event(
+            6,
+            "message",
+            "message",
+            json!({"role":"tool","tool_call_id":"outer","text":"done"}),
+        );
+        assert!(
+            state
+                .apply(&finish)
+                .unwrap_err()
+                .message
+                .contains("nested call is open")
+        );
+        let end = event(6, "turn.end", "turn_end", json!({"id":"t","status":"done"}));
+        assert!(state.apply(&end).is_err());
+        state.apply(&nested_result(6, "outer", "n1")).unwrap();
+        assert!(state.open_nested_call().is_none());
+        assert!(state.touched.contains("/w"));
+        assert_eq!(
+            state.messages, messages,
+            "nested calls never reach model context"
+        );
+        assert_eq!(state.message_records.len(), messages.len());
+        let mut finish = finish;
+        finish["seq"] = json!(7);
+        state.apply(&finish).unwrap();
+        assert_eq!(state.open_calls().len(), 1);
+    }
+    #[test]
+    fn nested_call_admission_rejects_orphans_duplicates_and_forbidden_tools() {
+        let state = codemode_turn();
+        for (raw, reason) in [
+            (nested(5, "plain", "n1", "read_file"), "open codemode call"),
+            (
+                nested(5, "missing", "n1", "read_file"),
+                "open codemode call",
+            ),
+            (nested(5, "outer", "n1", "plan"), "cannot call plan"),
+            (nested(5, "outer", "n1", "codemode"), "cannot call codemode"),
+            (nested(5, "outer", "plain", "read_file"), "duplicate"),
+            (nested(5, "outer", "outer", "read_file"), "duplicate"),
+            (nested(5, "outer", "", "read_file"), "needs an id"),
+            (nested_result(5, "outer", "n1"), "open nested call"),
+        ] {
+            let mut copy = state.clone();
+            let error = copy.apply(&raw).unwrap_err().message;
+            assert!(error.contains(reason), "{raw}: {error}");
+            assert_eq!(copy, state);
+        }
+        let mut state = state;
+        state.apply(&nested(5, "outer", "n1", "read_file")).unwrap();
+        assert!(state.apply(&nested(6, "outer", "n2", "read_file")).is_err());
+        assert!(state.apply(&nested_result(6, "outer", "other")).is_err());
+        assert!(state.apply(&nested_result(6, "plain", "n1")).is_err());
+        state.apply(&nested_result(6, "outer", "n1")).unwrap();
+        let reused = state
+            .apply(&nested(7, "outer", "n1", "read_file"))
+            .unwrap_err();
+        assert!(reused.message.contains("duplicate"));
     }
     #[test]
     fn strict_server_payloads_reject_malformed_types_without_mutation() {

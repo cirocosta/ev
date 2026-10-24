@@ -213,6 +213,7 @@ mod tests {
 
     fn item(name: &str, mcp: Option<(&str, &str)>, arguments: Value) -> ToolCallItem {
         ToolCallItem {
+            parent: None,
             time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
             call: ToolCall {
                 id: "c".into(),

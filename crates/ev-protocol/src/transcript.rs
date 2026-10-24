@@ -229,6 +229,8 @@ pub struct ToolCallItem {
     pub result: Option<ToolResult>,
     /// The session a `subagent` call runs in.
     pub child: Option<Child>,
+    /// The code-mode call that made this call, which never reached the model.
+    pub parent: Option<Box<str>>,
 }
 
 impl ToolCallItem {
@@ -457,6 +459,16 @@ impl Transcript {
                 }
             }
             crate::TYPE_DELEGATION => self.overlay_delegations(e.time),
+            crate::TYPE_CODEMODE_CALL => {
+                if let Some(c) = &e.codemode_call {
+                    self.nested_call(e.seq, e.time, c);
+                }
+            }
+            crate::TYPE_CODEMODE_RESULT => {
+                if let Some(r) = &e.codemode_result {
+                    self.nested_result(e.seq, e.time, r);
+                }
+            }
             TYPE_APPROVAL => self.approval(e),
             TYPE_DECISION => self.decision(e),
             TYPE_QUESTION => self.question(e),
@@ -779,6 +791,64 @@ impl Transcript {
         }
     }
 
+    /// Shows a code-mode program's call as an ordinary call, after its
+    /// parent; it records no model response.
+    fn nested_call(&mut self, seq: u64, time: Time, c: &crate::CodeModeCall) {
+        let entry = self.entries.len().saturating_sub(1);
+        let Some(turn) = open_turn(&mut self.entries) else {
+            return;
+        };
+        let item = turn.items.len();
+        self.shells.register((entry, item), &c.call);
+        turn.items.push(Item::Tool(ToolCallItem {
+            time,
+            call: c.call.clone(),
+            mcp: c
+                .mcp
+                .clone()
+                .filter(|_| c.call.name.starts_with("mcp__"))
+                .map(Box::new),
+            result: None,
+            child: None,
+            parent: Some(c.parent.as_str().into()),
+        }));
+        self.set_source(seq, (entry, item));
+    }
+
+    fn nested_result(&mut self, seq: u64, time: Time, r: &crate::CodeModeResult) {
+        let entry = self.entries.len().saturating_sub(1);
+        let Some(turn) = open_turn(&mut self.entries) else {
+            return;
+        };
+        let message = Message {
+            role: ROLE_TOOL.into(),
+            tool_call_id: r.call.clone(),
+            text: r.text.clone(),
+            failed: r.failed,
+            interrupted: r.interrupted,
+            facts: r.facts.clone(),
+            run: r.run,
+            attachments: r.attachments.clone(),
+            ..Message::default()
+        };
+        let Some(item) = attach_result(turn, time, message) else {
+            return;
+        };
+        if let Item::Tool(tool) = &turn.items[item]
+            && let Some(result) = &tool.result
+        {
+            self.shells.result((entry, item), seq, &tool.call, result);
+        }
+        self.set_source(seq, (entry, item));
+    }
+
+    fn set_source(&mut self, seq: u64, at: (usize, usize)) {
+        if let Ok(seq) = usize::try_from(seq) {
+            self.sources.resize(seq + 1, None);
+            self.sources[seq] = Some(at);
+        }
+    }
+
     fn add_message(&mut self, seq: u64, time: Time, mut m: Message) {
         // generated context is not a message from the person.
         if m.planning
@@ -866,6 +936,7 @@ impl Transcript {
                         call,
                         mcp,
                         result: None,
+                        parent: None,
                     }));
                 }
             }
