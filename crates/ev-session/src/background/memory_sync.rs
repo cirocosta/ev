@@ -171,7 +171,7 @@ impl Background {
                         .config
                         .memory
                         .as_ref()
-                        .map_or("local", |memory| memory.machine.as_str())
+                        .map_or("local", |memory| memory.machine())
                 ),
             )
             .send();

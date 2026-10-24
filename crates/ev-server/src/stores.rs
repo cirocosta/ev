@@ -24,7 +24,7 @@ pub(crate) fn dispatch(
 ) -> Result<Response, ServerError> {
     let by = FactSource {
         client: client.into(),
-        machine: app.memory.machine.clone(),
+        machine: app.memory.machine().to_owned(),
         ..FactSource::default()
     };
     match (method.as_str(), path) {
@@ -258,7 +258,7 @@ fn memory_list(app: &App, query: &HashMap<String, String>) -> Result<Response, S
         std::collections::BTreeMap::new()
     };
     Ok(json_response(
-        json!({"facts":facts,"seq":seq,"epoch":app.memory.epoch,"machine":app.memory.machine,"project":project,"tidied":tidied,"replaced":replaced}),
+        json!({"facts":facts,"seq":seq,"epoch":app.memory.epoch(),"machine":app.memory.machine(),"project":project,"tidied":tidied,"replaced":replaced}),
     ))
 }
 #[derive(Deserialize)]

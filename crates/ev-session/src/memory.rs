@@ -288,7 +288,7 @@ impl Session {
                             repository.into()
                         }
                     },
-                    machine: store.machine.clone(),
+                    machine: store.machine().to_owned(),
                 },
                 seen,
                 owner.state.turn.clone(),

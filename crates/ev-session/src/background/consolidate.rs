@@ -162,7 +162,7 @@ impl Background {
             )?);
         }
         for key in store.digests().map_err(store_error)?.keys() {
-            if store.steward(key).map_err(store_error)? != store.machine {
+            if store.steward(key).map_err(store_error)? != store.machine() {
                 continue;
             }
             let facts = store.facts("project", key, false).map_err(store_error)?;

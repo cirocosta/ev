@@ -142,8 +142,8 @@ pub fn apply(fact: &Fact, edit: Edit, by: FactSource, now: Time) -> Result<Versi
 
 pub struct Store {
     directory: PathBuf,
-    pub machine: String,
-    pub epoch: String,
+    machine: String,
+    epoch: String,
     inner: Arc<Mutex<Inner>>,
     writer: File,
 }
@@ -193,6 +193,16 @@ pub struct Tidy {
 }
 
 impl Store {
+    /// The local machine identity used for fact provenance.
+    pub fn machine(&self) -> &str {
+        &self.machine
+    }
+
+    /// The replay epoch generated when this store was opened.
+    pub fn epoch(&self) -> &str {
+        &self.epoch
+    }
+
     pub fn open(directory: impl AsRef<Path>, machine: impl Into<String>) -> Result<Self> {
         fs::private_dir(directory.as_ref())?;
         fs::private_dir(&directory.as_ref().join("projects"))?;
