@@ -62,6 +62,7 @@ pub fn run(input: &[String]) -> Result<()> {
         "ask" => app.ask(rest),
         "sessions" => app.sessions(rest),
         "projects" => app.projects(rest),
+        "volumes" => app.volumes(rest),
         "machines" => app.machines(rest),
         "mcp" => app.mcp(rest),
         "close" => app.close(rest),
@@ -187,6 +188,9 @@ impl App {
         if args.has("project") || args.has("project-retry") {
             return self.create_project(client, args);
         }
+        if args.has("input") {
+            return crate::volumes::create(client, args);
+        }
         let cwd = self.cwd(client, args)?;
         Ok(client.create(&Create {
             id: ev_client::new_input_id(),
@@ -255,6 +259,11 @@ impl App {
     fn sessions(&self, input: &[String]) -> Result<()> {
         let args = Args::parse(input, &["status"], &["top-level"])?;
         no_words(&args)?;
+        if args.has("input") || args.has("id") {
+            return Err(Error::Usage(
+                "--input and --id create sessions; ev sessions only lists them".into(),
+            ));
+        }
         if args.has("base") || args.has("project-retry") {
             return Err(Error::Usage(
                 "sessions accepts --project as a filter only".into(),
@@ -752,8 +761,17 @@ fn project_settings(
     if args.has("base") {
         request.base = Some(args.get("base").to_owned());
     }
+    session_settings(client, args, &mut request.settings)
+}
+
+/// Applies the session flags over the server's defaults.
+pub(crate) fn session_settings(
+    client: &Client,
+    args: &Args,
+    settings: &mut ev_protocol::Settings,
+) -> Result<()> {
     if !args.get("provider").is_empty()
-        && (args.get("provider") != request.settings.provider || request.settings.model.is_empty())
+        && (args.get("provider") != settings.provider || settings.model.is_empty())
     {
         let models = client.models()?;
         if !models.providers.is_empty()
@@ -764,22 +782,22 @@ fn project_settings(
         {
             return Err(Error::Usage("unknown provider connection".into()));
         }
-        request.settings.model = models
+        settings.model = models
             .of(args.get("provider"))
             .first()
             .cloned()
             .unwrap_or_default();
-        if request.settings.model.is_empty() && args.get("model").is_empty() {
+        if settings.model.is_empty() && args.get("model").is_empty() {
             return Err(Error::Usage(
                 "provider has no default model; specify --model".into(),
             ));
         }
     }
     for (field, value) in [
-        (&mut request.settings.provider, args.get("provider")),
-        (&mut request.settings.model, args.get("model")),
-        (&mut request.settings.effort, args.get("effort")),
-        (&mut request.settings.permissions, args.get("permissions")),
+        (&mut settings.provider, args.get("provider")),
+        (&mut settings.model, args.get("model")),
+        (&mut settings.effort, args.get("effort")),
+        (&mut settings.permissions, args.get("permissions")),
     ] {
         if !value.is_empty() {
             value.clone_into(field);
@@ -803,7 +821,7 @@ fn endpoint_identity(endpoint: &Endpoint) -> String {
     }
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.len() == 32
         && id
             .bytes()
@@ -825,7 +843,7 @@ fn check(client: &Client) -> Result<()> {
     }
     Ok(())
 }
-fn no_words(args: &Args) -> Result<()> {
+pub(crate) fn no_words(args: &Args) -> Result<()> {
     if args.words.is_empty() {
         Ok(())
     } else {
@@ -833,6 +851,11 @@ fn no_words(args: &Args) -> Result<()> {
     }
 }
 fn reject_project(args: &Args, command: &str) -> Result<()> {
+    if command != "ask" && (args.has("input") || args.has("id")) {
+        return Err(Error::Usage(format!(
+            "--input and --id are unsupported for ev {command}"
+        )));
+    }
     if args.has("project") || args.has("project-retry") || args.has("base") {
         Err(Error::Usage(format!(
             "project creation flags are unsupported for ev {command}"

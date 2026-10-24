@@ -12,12 +12,18 @@ const COMMON: &[&str] = &[
     "project",
     "base",
     "project-retry",
+    "input",
+    "id",
 ];
+
+/// Options that may repeat, each occurrence adding a value.
+const REPEATED: &[&str] = &["input"];
 
 #[derive(Debug, Clone, Default)]
 pub struct Args {
     pub words: Vec<String>,
     values: BTreeMap<String, String>,
+    lists: BTreeMap<String, Vec<String>>,
     booleans: BTreeSet<String>,
     present: BTreeSet<String>,
 }
@@ -77,6 +83,13 @@ impl Args {
                         .cloned()
                         .ok_or_else(|| Error::Usage(format!("--{name} requires a value")))?,
                 };
+                if REPEATED.contains(&name) {
+                    parsed
+                        .lists
+                        .entry(name.to_owned())
+                        .or_default()
+                        .push(value.clone());
+                }
                 parsed.values.insert(name.to_owned(), value);
             } else {
                 return Err(Error::Usage(format!("unknown option --{name}")));
@@ -96,6 +109,18 @@ impl Args {
             return Err(Error::Usage(
                 "--project and --cwd are mutually exclusive".into(),
             ));
+        }
+        if parsed.has("input")
+            && ["project", "project-retry", "cwd"]
+                .iter()
+                .any(|flag| parsed.has(flag))
+        {
+            return Err(Error::Usage(
+                "--input builds the session's own volume; it excludes --project and --cwd".into(),
+            ));
+        }
+        if parsed.has("id") && !parsed.has("input") {
+            return Err(Error::Usage("--id retries a session with --input".into()));
         }
         if parsed.has("base") && !parsed.has("project") {
             return Err(Error::Usage("--base requires --project".into()));
@@ -126,6 +151,11 @@ impl Args {
 
     pub fn get(&self, name: &str) -> &str {
         self.values.get(name).map_or("", String::as_str)
+    }
+
+    /// Every value of a repeated option, in order.
+    pub fn all(&self, name: &str) -> &[String] {
+        self.lists.get(name).map_or(&[], Vec::as_slice)
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -174,5 +204,14 @@ mod tests {
         assert!(parse(&["--project", "ev", "--cwd", "/tmp"]).is_err());
         assert!(parse(&["--project-retry", "id", "--model", "model"]).is_err());
         assert!(parse(&["--base", "main"]).is_err());
+    }
+
+    #[test]
+    fn inputs_repeat_and_exclude_other_workspaces() {
+        let args = parse(&["--input", "api=app", "--input=web=site@abc"]).unwrap();
+        assert_eq!(args.all("input"), ["api=app", "web=site@abc"]);
+        assert!(parse(&["--input", "api=app", "--cwd", "/tmp"]).is_err());
+        assert!(parse(&["--input", "api=app", "--project", "app"]).is_err());
+        assert!(parse(&["--id", "abc"]).is_err());
     }
 }
