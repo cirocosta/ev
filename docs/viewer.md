@@ -53,14 +53,21 @@ observations in later turns. The viewer does not poll or execute commands on its
 own. Output arrives at recorded observation boundaries, not as a live PTY.
 Independent processes keep separate terminals.
 
-The bounded preview follows new output only while you are at its bottom. Scroll
-up to read without being pulled back, or choose **Latest**. **Copy transcript**
-copies the command and all available recorded output, not just the preview.
+The transcript is inline on a transparent background with a thin left rule and a
+compact command/status header. Actions sit behind a menu rather than alongside
+the output. There is no nested vertical scrolling, **Latest** control, or
+terminal-specific follow behavior; use the conversation's scrolling to read.
+
+The output preview is bounded to 12 lines and 1,600 UTF-8 bytes. Choose **Show
+more** to expand to the retained 16 KiB tail, then **Show less** to restore the
+preview. Expansion stays inline rather than opening a scrollable viewport.
 Truncated or unavailable output is explicitly marked; a running observation is
 labelled **Running when last observed**, not proof that it is still running.
 
-**Original observations** exposes the individual recorded tool calls and their
-results, with **Copy original result** for the exact result text. Errors,
+In the menu, **Copy transcript** copies the command and all available recorded
+output, not just the preview or retained tail. **Original observations** exposes
+the individual recorded tool calls and their results, with **Copy original
+result** for the exact result text. Errors,
 structured test results, and attachments remain visible as their own activity.
 Search temporarily exposes original calls; evidence links to a poll reveal that
 specific observation rather than silently redirecting to its command.

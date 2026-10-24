@@ -21,20 +21,24 @@ second simulated conversation renderer.
 
 ## Design and review
 
-Each process owns one terminal surface. Its original command stays above a
-bounded, selectable output viewport. Later observations append there, even in a
-later turn, instead of adding poll cards. Prose keeps its place in the feed;
+Each process owns one inline, selectable transcript on a transparent background
+with a thin left rule and a compact command/status header. Actions sit behind a
+menu. The original command appears once; later observations append there, even
+in a later turn, instead of adding poll cards. Prose keeps its place in the feed;
 independent processes never mix output. Adjacent-command multi-process grouping
 from the initial design study is deferred until that path is proven.
 
-Use **Original observations** to inspect individual calls or copy an exact
-recorded result. Structured tests, attachments, and errors remain ordinary
-activity rows. Search exposes the original calls and restores the terminal
-presentation on exit.
+The output preview is bounded to 12 lines and 1,600 UTF-8 bytes. **Show more**
+expands inline to the retained 16 KiB tail; **Show less** restores the preview.
+Neither state has nested vertical scrolling. There is no **Latest** control or
+terminal-specific follow behavior: reading uses the conversation's scrolling.
+The surface remains idle without timers or animation after replay.
 
-The surface follows only at the bottom, offers **Latest**, and remains idle
-without timers or animation after replay. The retained UI tail is limited to
-16 KiB; **Copy transcript** resolves all available durable output on demand.
+Use the menu's **Original observations** to inspect individual calls or copy an
+exact recorded result. Structured tests, attachments, and errors remain ordinary
+activity rows. Search exposes the original calls and restores the terminal
+presentation on exit. **Copy transcript**, also in the menu, resolves all
+available durable output on demand, not just the preview or retained tail.
 Truncation and missing output remain explicit gaps, not recovered JSON fragments.
 
 See [the viewer guide](viewer.md#shell-output) for normal session behavior.

@@ -14,13 +14,14 @@ fn observation(output: &str) -> ShellObservation {
 
 #[gpui::test]
 fn narrow_terminal_keeps_controls_inside_its_surface(cx: &mut gpui::TestAppContext) {
-    let (_, cx) = cx.add_window_view(|_, _| {
+    let (view, cx) = cx.add_window_view(|_, _| {
         Terminal::new(
             "a long synthetic command".into(),
             Rc::new(|_| {}),
             Rc::new(|_| {}),
         )
     });
+    view.update(cx, |view, cx| view.act(Action::Menu, cx));
     cx.simulate_resize(gpui::size(px(320.), px(800.)));
     cx.update(|window, cx| window.draw(cx).clear());
     let bounds = cx.debug_bounds("process-terminal").unwrap();
@@ -28,7 +29,7 @@ fn narrow_terminal_keeps_controls_inside_its_surface(cx: &mut gpui::TestAppConte
         "collapse-terminal",
         "copy-terminal",
         "original-terminal",
-        "latest-output",
+        "terminal-menu",
     ] {
         let control = cx.debug_bounds(control).unwrap();
         assert!(control.left() >= bounds.left());
@@ -121,7 +122,7 @@ fn observation_is_not_realtime_liveness_and_late_bytes_keep_completion() {
 }
 
 #[gpui::test]
-fn suffix_sync_preserves_scroll_and_callbacks(cx: &mut gpui::TestAppContext) {
+fn suffix_sync_preserves_preview_and_callbacks(cx: &mut gpui::TestAppContext) {
     let copied = Rc::new(Cell::new(0));
     let originals = Rc::new(Cell::new(0));
     let (view, cx) = cx.add_window_view(|_, _| {
@@ -141,15 +142,12 @@ fn suffix_sync_preserves_scroll_and_callbacks(cx: &mut gpui::TestAppContext) {
     };
     view.update(cx, |view, cx| view.sync(&process, cx));
     cx.update(|window, cx| window.draw(cx).clear());
-    view.read_with(cx, |view, _| assert!(view.at_bottom()));
     let command_bounds = cx.debug_bounds("terminal-command").unwrap();
-    view.update(cx, |view, _| {
-        view.scroll.set_offset(gpui::point(px(0.), px(-20.)));
-    });
+    let output_bounds = cx.debug_bounds("terminal-output").unwrap();
     process.observations.push(observation("partial"));
     view.update(cx, |view, cx| {
         view.sync(&process, cx);
-        assert_eq!(view.scroll.offset().y, px(-20.));
+        assert!(!view.expanded);
         let len = view.tail.text.len();
         view.sync(&process, cx);
         assert_eq!(view.tail.text.len(), len);
@@ -160,6 +158,7 @@ fn suffix_sync_preserves_scroll_and_callbacks(cx: &mut gpui::TestAppContext) {
     assert_eq!(originals.get(), 1);
     cx.update(|window, cx| window.draw(cx).clear());
     assert_eq!(cx.debug_bounds("terminal-command").unwrap(), command_bounds);
+    assert_eq!(cx.debug_bounds("terminal-output").unwrap(), output_bounds);
     let collapse = cx.debug_bounds("collapse-terminal").unwrap();
     cx.simulate_click(collapse.center(), gpui::Modifiers::default());
     cx.update(|window, cx| window.draw(cx).clear());
@@ -175,8 +174,67 @@ fn suffix_sync_preserves_scroll_and_callbacks(cx: &mut gpui::TestAppContext) {
         .push(observation(&"new\n".repeat(TAIL_BYTES)));
     view.update(cx, |view, cx| {
         view.sync(&process, cx);
-        assert!(view.expired);
-        view.act(Action::Latest, cx);
-        assert!(!view.expired);
+        assert!(view.tail.omitted);
+        assert!(!view.expanded);
+        view.act(Action::Expand, cx);
+        assert!(view.expanded);
     });
+}
+
+#[test]
+fn preview_bounds_lines_and_utf8_bytes() {
+    assert_eq!(preview("small\noutput"), "small\noutput");
+    let lines = "line\n".repeat(100);
+    assert_eq!(preview(&lines).lines().count(), PREVIEW_LINES);
+    let exact = "line\n".repeat(PREVIEW_LINES);
+    assert_eq!(preview(&exact), exact);
+    assert_eq!(preview(exact.trim_end()), exact.trim_end());
+    let unicode = "😀".repeat(1000);
+    let shown = preview(&unicode);
+    assert!(shown.len() <= PREVIEW_BYTES);
+    assert!(shown.chars().all(|c| c == '😀'));
+    let boundary = format!("{}😀", "a".repeat(PREVIEW_BYTES - 1));
+    assert_eq!(preview(&boundary).len(), PREVIEW_BYTES - 1);
+}
+
+#[gpui::test]
+fn long_output_expands_in_feed_without_a_scroll_viewport(cx: &mut gpui::TestAppContext) {
+    let (view, cx) =
+        cx.add_window_view(|_, _| Terminal::new("demo".into(), Rc::new(|_| {}), Rc::new(|_| {})));
+    let process = ShellProcess {
+        origin: (0, 0),
+        id: "p1".into(),
+        observations: vec![observation(&"line\n".repeat(60))],
+        revision: 1,
+    };
+    view.update(cx, |view, cx| view.sync(&process, cx));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let preview_height = cx.debug_bounds("terminal-output").unwrap().size.height;
+    let expand = cx.debug_bounds("expand-terminal").unwrap();
+    cx.simulate_click(expand.center(), gpui::Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear());
+    let expanded_height = cx.debug_bounds("terminal-output").unwrap().size.height;
+    assert!(expanded_height > preview_height);
+    assert!(expanded_height > px(330.));
+    view.update(cx, |view, cx| view.act(Action::Expand, cx));
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert_eq!(
+        cx.debug_bounds("terminal-output").unwrap().size.height,
+        preview_height
+    );
+}
+
+#[test]
+fn appended_completion_remains_explicitly_hidden_until_expansion() {
+    let mut tail = Tail::default();
+    tail.observe(&observation(&"line\n".repeat(20)));
+    let shown = preview(&tail.text).to_owned();
+    let hidden = tail.text.len() - shown.len();
+    tail.observe(&observation("distinctive failure\n"));
+    assert_eq!(preview(&tail.text), shown);
+    assert_eq!(
+        tail.text.len() - preview(&tail.text).len(),
+        hidden + "distinctive failure\n".len()
+    );
+    assert!(tail.text.ends_with("distinctive failure\n"));
 }
