@@ -34,8 +34,12 @@ impl Root {
         let columns = self.workbench.columns.clone();
         let many = columns.len() > 1;
         let root = cx.weak_entity();
+        let widths = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let measured_widths = widths.clone();
         let mut row = div()
-            .on_children_prepainted(move |_, _, cx| {
+            .on_children_prepainted(move |bounds, _, cx| {
+                *measured_widths.borrow_mut() =
+                    bounds.iter().map(|b| f32::from(b.size.width)).collect();
                 let _ = root.update(cx, |root, cx| {
                     let Some(key) = root.column_reveal.borrow_mut().take() else {
                         return;
@@ -62,7 +66,7 @@ impl Root {
             .overflow_x_scroll()
             .track_scroll(&self.workbench_scroll);
         for column in columns {
-            row = row.child(self.peer_column(&column, many, window, cx));
+            row = row.child(self.peer_column(&column, many, widths.clone(), window, cx));
         }
         let inspector = self
             .focused_session()
@@ -106,6 +110,7 @@ impl Root {
         &mut self,
         column: &super::workbench::Column,
         many: bool,
+        widths: std::rc::Rc<std::cell::RefCell<Vec<f32>>>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -134,7 +139,7 @@ impl Root {
                 theme::border()
             });
         pane = if many {
-            pane.w(px(column.width)).flex_shrink_0()
+            pane.w(px(column.width)).flex_grow().max_w(px(1600.))
         } else {
             pane.flex_1()
         };
@@ -152,18 +157,27 @@ impl Root {
                 .child(strip);
         }
         pane = pane.child(div().flex_1().min_h_0().child(self.surface(&key, cx)));
-        if many {
+        if many
+            && self
+                .workbench
+                .columns
+                .last()
+                .is_some_and(|last| last.id != column.id)
+        {
             let id = column.id;
             pane = pane
                 .relative()
                 .on_drag_move(cx.listener(
                     move |root, event: &gpui::DragMoveEvent<PeerEdge>, _, cx| {
-                        if event.drag(cx).0 == id
-                            && let Some(column) =
-                                root.workbench.columns.iter_mut().find(|c| c.id == id)
-                        {
-                            column.width = f32::from(event.event.position.x - event.bounds.left())
-                                .clamp(400., 1600.);
+                        let edge = event.drag(cx).clone();
+                        if edge.id == id {
+                            let start = edge.start.borrow();
+                            resize_columns(
+                                &mut root.workbench.columns,
+                                id,
+                                &start.widths,
+                                f32::from(event.event.position.x) - start.pointer,
+                            );
                             cx.notify();
                         }
                     },
@@ -179,7 +193,19 @@ impl Root {
                         .w(px(6.))
                         .cursor_col_resize()
                         .hover(|edge| edge.bg(theme::border()))
-                        .on_drag(PeerEdge(id), |edge, _, _, cx| cx.new(|_| edge.clone())),
+                        .on_drag(
+                            PeerEdge {
+                                id,
+                                start: std::rc::Rc::default(),
+                            },
+                            move |edge, _, window, cx| {
+                                *edge.start.borrow_mut() = PeerResize {
+                                    pointer: f32::from(window.mouse_position().x),
+                                    widths: widths.borrow().clone(),
+                                };
+                                cx.new(|_| edge.clone())
+                            },
+                        ),
                 );
         }
         pane.into_any_element()
@@ -354,7 +380,37 @@ impl Root {
 }
 
 #[derive(Clone)]
-struct PeerEdge(u64);
+struct PeerEdge {
+    id: u64,
+    start: std::rc::Rc<std::cell::RefCell<PeerResize>>,
+}
+
+#[derive(Default)]
+struct PeerResize {
+    pointer: f32,
+    widths: Vec<f32>,
+}
+
+fn resize_columns(columns: &mut [super::workbench::Column], id: u64, widths: &[f32], delta: f32) {
+    let Some(index) = columns.iter().position(|column| column.id == id) else {
+        return;
+    };
+    if widths.len() != columns.len() || index + 1 >= columns.len() {
+        return;
+    }
+    let neighbor = index + 1;
+    // freeze the rendered allocation and trade room with a neighbor so flex
+    // growth cannot add spare room back on top of the pointer's movement.
+    let delta = delta.clamp(
+        (400. - widths[index]).max(widths[neighbor] - 1600.),
+        (1600. - widths[index]).min(widths[neighbor] - 400.),
+    );
+    for (column, width) in columns.iter_mut().zip(widths) {
+        column.width = *width;
+    }
+    columns[index].width += delta;
+    columns[neighbor].width -= delta;
+}
 #[derive(Clone)]
 pub(super) struct PaneTab(pub(super) Key);
 macro_rules! empty_drag {
@@ -736,6 +792,119 @@ mod tests {
             1,
             "standalone resize scheduled an extra transcript frame"
         );
+    }
+
+    #[gpui::test]
+    fn grown_column_divider_moves_without_jumping(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root.select_tab(&key(5), cx);
+            root.select_tab(&key(6), cx);
+            root.workbench.beside(&key(6));
+            root.select_tab(&key(5), cx);
+            root
+        });
+        cx.simulate_resize(gpui::size(px(2400.), px(900.)));
+        cx.run_until_parked();
+        let left = cx.debug_bounds("peer-column-1").unwrap();
+        let right = cx.debug_bounds("peer-column-2").unwrap();
+        let widths = [f32::from(left.size.width), f32::from(right.size.width)];
+        assert!(widths[0] > 560.);
+        for delta in [0., 8., -8.] {
+            root.update(cx, |root, cx| {
+                resize_columns(&mut root.workbench.columns, 1, &widths, delta);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let resized = cx.debug_bounds("peer-column-1").unwrap();
+            let neighbor = cx.debug_bounds("peer-column-2").unwrap();
+            assert_eq!(resized.right(), left.right() + px(delta));
+            assert_eq!(neighbor.right(), right.right());
+        }
+    }
+
+    #[gpui::test]
+    fn dragged_columns_contract_after_resize_and_restore(cx: &mut TestAppContext) {
+        for count in [2, 3] {
+            let (_, rx) = async_channel::bounded(1);
+            let (root, cx) = cx.add_window_view(|_, cx| {
+                let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+                root.machines = Ok(fixture::listing((5..5 + count).map(fixture::session)));
+                root.select_tab(&key(5), cx);
+                for id in 6..5 + count {
+                    root.select_tab(&key(id), cx);
+                    root.workbench.beside(&key(id));
+                }
+                root.select_tab(&key(5), cx);
+                root
+            });
+            cx.simulate_resize(gpui::size(px(3000.), px(900.)));
+            cx.run_until_parked();
+            let selectors = ["peer-column-1", "peer-column-2", "peer-column-3"];
+            let widths: Vec<_> = selectors[..count]
+                .iter()
+                .map(|selector| f32::from(cx.debug_bounds(selector).unwrap().size.width))
+                .collect();
+            assert!(widths.iter().all(|width| *width > 560.));
+            root.update(cx, |root, cx| {
+                resize_columns(&mut root.workbench.columns, 1, &widths, 8.);
+                cx.notify();
+            });
+            for restore in [false, true] {
+                if restore {
+                    root.update(cx, |root, cx| {
+                        let saved = serde_json::to_vec(&root.workbench).unwrap();
+                        root.workbench = serde_json::from_slice(&saved).unwrap();
+                        root.workbench.validate();
+                        cx.notify();
+                    });
+                }
+                cx.simulate_resize(gpui::size(px(2000.), px(900.)));
+                cx.run_until_parked();
+                let row = cx.debug_bounds("workbench-columns").unwrap();
+                let total = selectors[..count]
+                    .iter()
+                    .map(|selector| cx.debug_bounds(selector).unwrap().size.width)
+                    .fold(px(0.), |total, width| total + width);
+                assert!(
+                    total <= row.size.width + px(1.),
+                    "{count} columns, restored {restore}: {total:?} in {row:?}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn split_columns_grow_with_available_room(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root.select_tab(&key(5), cx);
+            root.select_tab(&key(6), cx);
+            root.workbench.beside(&key(6));
+            root.select_tab(&key(5), cx);
+            root
+        });
+        for width in [1800., 2400., 4000.] {
+            cx.simulate_resize(gpui::size(px(width), px(900.)));
+            cx.run_until_parked();
+            let row = cx.debug_bounds("workbench-columns").unwrap();
+            let left = cx.debug_bounds("peer-column-1").unwrap();
+            let right = cx.debug_bounds("peer-column-2").unwrap();
+            assert_eq!(left.size.width, right.size.width);
+            assert!(left.size.width > px(560.), "{left:?}");
+            if width > 3200. {
+                assert_eq!(left.size.width, px(1600.));
+            } else {
+                assert!(
+                    (right.right() - row.right()).abs() <= px(1.),
+                    "unused room: row {row:?}, right {right:?}"
+                );
+            }
+        }
     }
 
     #[gpui::test]

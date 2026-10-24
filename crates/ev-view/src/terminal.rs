@@ -229,6 +229,9 @@ impl Terminal {
             .cursor_pointer()
             .px_2()
             .py_1()
+            .when(matches!(action, Action::Collapse | Action::Menu), |d| {
+                d.h(px(24.)).py_0().flex().items_center()
+            })
             .rounded_md()
             .text_size(px(11.5))
             .text_color(theme::muted())
@@ -328,7 +331,7 @@ impl Render for Terminal {
             .id("process-terminal")
             .debug_selector(|| "process-terminal".into())
             .w_full()
-            .my_2()
+            .when(!self.collapsed || self.menu_open, Styled::my_2)
             .flex()
             .flex_col()
             .child(

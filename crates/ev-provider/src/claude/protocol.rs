@@ -18,6 +18,8 @@ pub(super) struct Protocol<'a> {
     pub initialized: bool,
     pub seen: HashSet<String>,
     pub approved: HashMap<String, ToolCall>,
+    pub proposed: HashMap<String, ToolCall>,
+    pub denied: HashMap<String, ToolCall>,
     pub streamed: HashMap<(String, u64), String>,
     pub message_id: String,
     pub blocks: HashMap<String, u64>,
@@ -107,14 +109,37 @@ impl Protocol<'_> {
             name: input["tool_name"].as_str().unwrap_or_default().into(),
             arguments: input["tool_input"].clone(),
         };
-        self.approved.remove(&call.id);
         let valid = request["callback_id"] == "ev-before-tool"
             && input["hook_event_name"] == "PreToolUse"
             && !call.id.is_empty()
             && !call.name.is_empty()
+            && call.arguments.is_object()
+            && self
+                .proposed
+                .get(&call.id)
+                .is_none_or(|proposal| proposal == &call);
+        let eligible = valid
             && !["Agent", "Task"].contains(&call.name.as_str())
-            && input["agent_id"].as_str().is_none_or(str::is_empty)
-            && call.arguments.is_object();
+            && input["agent_id"].as_str().is_none_or(str::is_empty);
+        if let Some(previous) = self
+            .approved
+            .get(&call.id)
+            .or_else(|| self.denied.get(&call.id))
+        {
+            if previous != &call {
+                return Err(Error::Protocol(
+                    "Claude changed an authorization request".into(),
+                ));
+            }
+            let allowed = eligible
+                && self.approved.contains_key(&call.id)
+                && !self.cancel.load(Ordering::Acquire)
+                && !self.signals.canceled.lock().unwrap().contains(id)
+                && !self.signals.read_closed.load(Ordering::Acquire);
+            return Ok(
+                json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":if allowed {"allow"} else {"deny"}}}),
+            );
+        }
         let flag = Arc::new(AtomicBool::new(
             self.signals.canceled.lock().unwrap().contains(id)
                 || self.cancel.load(Ordering::Acquire)
@@ -125,7 +150,7 @@ impl Protocol<'_> {
             .lock()
             .unwrap()
             .insert(id.into(), Arc::clone(&flag));
-        let result = if valid {
+        let result = if eligible {
             self.host.approve(&call, &flag)
         } else {
             Ok(false)
@@ -139,6 +164,8 @@ impl Protocol<'_> {
             && !self.cancel.load(Ordering::Acquire);
         if allowed {
             self.approved.insert(call.id.clone(), call);
+        } else if valid {
+            self.denied.insert(call.id.clone(), call);
         }
         Ok(
             json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":if allowed{"allow"}else{"deny"},"permissionDecisionReason":if allowed{"approved in ev"}else{"ev denied this tool call; do not retry it unchanged"}}}),
@@ -181,6 +208,49 @@ impl Protocol<'_> {
         }
         Ok(())
     }
+    fn proposal(&mut self, block: &Value) -> Result<(), Error> {
+        let call = ToolCall {
+            id: block["id"].as_str().unwrap_or_default().into(),
+            name: block["name"].as_str().unwrap_or_default().into(),
+            arguments: block["input"].clone(),
+        };
+        if call.id.is_empty() || call.name.is_empty() || !call.arguments.is_object() {
+            return Err(Error::Protocol(
+                "Claude proposed an invalid tool call".into(),
+            ));
+        }
+        if let Some(previous) = self.proposed.get(&call.id) {
+            return if previous == &call {
+                Ok(())
+            } else {
+                Err(Error::Protocol(
+                    "Claude changed a proposed tool call".into(),
+                ))
+            };
+        }
+        if self
+            .approved
+            .get(&call.id)
+            .or_else(|| self.denied.get(&call.id))
+            .is_some_and(|decision| decision != &call)
+        {
+            return Err(Error::Protocol(
+                "Claude used a tool without matching ev approval".into(),
+            ));
+        }
+        // Claude announces intent before requesting PreToolUse authorization.
+        self.proposed.insert(call.id.clone(), call.clone());
+        self.host.activity(&call.name);
+        self.host.record(
+            Message {
+                role: "assistant".into(),
+                tool_calls: vec![call],
+                ..Message::default()
+            },
+            false,
+        )?;
+        Ok(())
+    }
     fn block(
         &mut self,
         kind: &str,
@@ -212,36 +282,18 @@ impl Protocol<'_> {
                 )?;
             }
             ("assistant", Some("tool_use")) => {
-                let call = ToolCall {
-                    id: block["id"].as_str().unwrap_or_default().into(),
-                    name: block["name"].as_str().unwrap_or_default().into(),
-                    arguments: block["input"].clone(),
-                };
-                if self.seen.contains(&format!("call:{}", call.id)) {
-                    return Ok(());
-                }
-                if self.approved.get(&call.id) != Some(&call) {
-                    return Err(Error::Protocol(
-                        "Claude used a tool without matching ev approval".into(),
-                    ));
-                }
-                self.seen.insert(format!("call:{}", call.id));
-                self.host.activity(&call.name);
-                self.host.record(
-                    Message {
-                        role: "assistant".into(),
-                        tool_calls: vec![call],
-                        ..Message::default()
-                    },
-                    false,
-                )?;
+                self.proposal(block)?;
             }
             ("user", Some("tool_result")) => {
                 let call_id = block["tool_use_id"].as_str().unwrap_or_default();
                 if self.seen.contains(&format!("result:{call_id}")) {
                     return Ok(());
                 }
-                if !self.approved.contains_key(call_id) {
+                let authorized = self.proposed.get(call_id).is_some_and(|call| {
+                    self.approved.get(call_id) == Some(call)
+                        || self.denied.get(call_id) == Some(call) && block["is_error"] == true
+                });
+                if !authorized {
                     return Err(Error::Protocol(
                         "Claude returned an unapproved tool result".into(),
                     ));
@@ -336,6 +388,8 @@ mod tests {
         messages: Vec<Message>,
         text: String,
         approvals: usize,
+        deny: bool,
+        failures: Vec<bool>,
     }
     impl Host for TestHost {
         fn progress(&mut self, p: Progress) {
@@ -343,18 +397,27 @@ mod tests {
                 self.text.push_str(&text);
             }
         }
-        fn record(&mut self, m: Message, _: bool) -> Result<(), Error> {
+        fn record(&mut self, m: Message, failed: bool) -> Result<(), Error> {
+            self.failures.push(failed);
             self.messages.push(m);
             Ok(())
         }
         fn approve(&mut self, _: &ToolCall, _: &AtomicBool) -> Result<bool, Error> {
             self.approvals += 1;
-            Ok(true)
+            Ok(!self.deny)
         }
     }
     fn run(frames: Vec<Value>) -> (TestHost, Vec<u8>) {
+        let (host, writer, result) = try_run(frames, false);
+        result.unwrap();
+        (host, writer)
+    }
+    fn try_run(frames: Vec<Value>, deny: bool) -> (TestHost, Vec<u8>, Result<(), Error>) {
         let mut writer = Vec::new();
-        let mut host = TestHost::default();
+        let mut host = TestHost {
+            deny,
+            ..TestHost::default()
+        };
         let signals = Signals::default();
         let cancel = AtomicBool::new(false);
         let mut p = Protocol {
@@ -366,15 +429,17 @@ mod tests {
             initialized: true,
             seen: HashSet::new(),
             approved: HashMap::new(),
+            proposed: HashMap::new(),
+            denied: HashMap::new(),
             streamed: HashMap::new(),
             message_id: String::new(),
             blocks: HashMap::new(),
         };
-        for frame in frames {
-            p.consume(&frame).unwrap();
-        }
+        let result = frames
+            .into_iter()
+            .try_for_each(|frame| p.consume(&frame).map(|_| ()));
         drop(p);
-        (host, writer)
+        (host, writer, result)
     }
     #[test]
     fn split_message_envelopes_keep_stream_block_identity_after_thinking() {
@@ -397,6 +462,89 @@ mod tests {
         assert_eq!(host.messages.len(), 2);
         assert_eq!(host.messages[1].text, "observed");
         assert_eq!(host.text, "");
+    }
+    fn proposal() -> Value {
+        json!({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"c","name":"Read","input":{}}]}})
+    }
+    fn hook() -> Value {
+        json!({"type":"control_request","request_id":"r","request":{"subtype":"hook_callback","callback_id":"ev-before-tool","tool_use_id":"c","input":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}}})
+    }
+    fn tool_result(failed: bool) -> Value {
+        json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"result","is_error":failed}]}})
+    }
+    #[test]
+    fn proposal_before_hook_and_repeated_hook_approve_once() {
+        let (host, _) = run(vec![proposal(), hook(), hook(), tool_result(false)]);
+        assert_eq!(host.approvals, 1);
+        assert_eq!(host.messages.len(), 2);
+    }
+    #[test]
+    fn denied_calls_accept_only_error_results_in_both_orders() {
+        for frames in [vec![proposal(), hook()], vec![hook(), proposal()]] {
+            for failed in [false, true] {
+                let mut frames = frames.clone();
+                frames.push(tool_result(failed));
+                let (host, _, result) = try_run(frames, true);
+                assert_eq!(result.is_ok(), failed);
+                assert_eq!(host.approvals, 1);
+                assert_eq!(host.messages.len(), if failed { 2 } else { 1 });
+                if failed {
+                    assert_eq!(host.failures, vec![false, true]);
+                }
+            }
+        }
+    }
+    #[test]
+    fn policy_denial_records_error_and_continues_without_host_approval() {
+        let mut proposal = proposal();
+        proposal["message"]["content"][0]["name"] = json!("Agent");
+        let mut hook = hook();
+        hook["request"]["input"]["tool_name"] = json!("Agent");
+        let (host, _) = run(vec![
+            proposal,
+            hook.clone(),
+            hook,
+            tool_result(true),
+            json!({"type":"assistant","message":{"id":"next","content":[{"type":"text","text":"continuing"}]}}),
+        ]);
+        assert_eq!(host.approvals, 0);
+        assert_eq!(host.failures, vec![false, true, false]);
+        assert_eq!(host.text, "continuing");
+    }
+    #[test]
+    fn repeated_denial_does_not_reprompt() {
+        let (host, _, result) = try_run(vec![proposal(), hook(), hook(), tool_result(true)], true);
+        result.unwrap();
+        assert_eq!(host.approvals, 1);
+        assert_eq!(host.failures, vec![false, true]);
+    }
+    #[test]
+    fn proposals_and_error_results_do_not_grant_authority() {
+        for frames in [
+            vec![tool_result(true)],
+            vec![proposal(), tool_result(true)],
+            vec![proposal(), tool_result(false)],
+        ] {
+            let (_, _, result) = try_run(frames, false);
+            assert!(result.is_err());
+        }
+    }
+    #[test]
+    fn conflicting_proposals_and_decisions_fail_closed() {
+        let mut changed_proposal = proposal();
+        changed_proposal["message"]["content"][0]["input"] = json!({"changed":true});
+        for frames in [
+            vec![proposal(), changed_proposal.clone()],
+            vec![hook(), changed_proposal],
+        ] {
+            assert!(try_run(frames, false).2.is_err());
+        }
+        let mut changed_hook = hook();
+        changed_hook["request"]["input"]["tool_input"] = json!({"changed":true});
+        let (host, reply, _) = try_run(vec![proposal(), changed_hook.clone()], false);
+        assert_eq!(host.approvals, 0);
+        assert!(String::from_utf8(reply).unwrap().contains("deny"));
+        assert!(try_run(vec![hook(), changed_hook], false).2.is_err());
     }
     #[test]
     fn nested_tool_hook_cannot_reuse_full_access_host_authority() {

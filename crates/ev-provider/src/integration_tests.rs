@@ -273,6 +273,7 @@ fn claude_handshake_records_approved_tool_and_deduplicates_streamed_text() {
         &temp,
         r#"
 cat <<'FRAME'
+{"type":"assistant","uuid":"proposal","message":{"id":"m","content":[{"type":"tool_use","id":"c","name":"Read","input":{"file":"a"}}]}}
 {"type":"control_request","request_id":"approval","request":{"subtype":"hook_callback","callback_id":"ev-before-tool","tool_use_id":"c","input":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file":"a"}}}}
 FRAME
 read -r approval
@@ -340,7 +341,7 @@ fn claude_cannot_record_unapproved_native_tool_work() {
     let temp = Scratch::new();
     let provider = script(
         &temp,
-        r#"printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c","name":"Bash","input":{"command":"unsafe"}}]}}'"#,
+        r#"printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"unapproved execution"}]}}'"#,
     );
     let mut host = ClaudeHost::default();
     assert!(
