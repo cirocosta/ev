@@ -329,8 +329,6 @@ impl Transcript {
         transcript
     }
 
-    /// A recorded source's visible item, including an input's delivered message
-    /// and a tool result's original call. Missing evidence is not guessed by time.
     /// The code-mode call that made the tool item at `entry` and `item`.
     pub fn parent(&self, entry: usize, item: usize) -> Option<&str> {
         self.nested
@@ -339,6 +337,8 @@ impl Transcript {
             .map(|i| self.nested[i].1.as_str())
     }
 
+    /// A recorded source's visible item, including an input's delivered message
+    /// and a tool result's original call. Missing evidence is not guessed by time.
     pub fn source(&self, seq: u64) -> Option<(usize, usize)> {
         self.sources
             .get(usize::try_from(seq).ok()?)
