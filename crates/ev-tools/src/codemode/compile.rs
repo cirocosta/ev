@@ -13,6 +13,7 @@ pub enum Iter {
     Reduce,
     Sort,
     Group,
+    Sum,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,7 +386,9 @@ fn most_arguments(name: &str) -> Option<usize> {
         "not" | "len" | "keys" | "json" | "str" | "reverse" => 1,
         "and" | "or" | "has" | "split" | "contains" | "call" | "=" | "<" | ">" | "<=" | ">="
         | "-" | "/" | "round" => 2,
-        "if" | "map" | "filter" | "sort-by" | "group-by" | "get-or" | "assoc" | "slice" => 3,
+        "if" | "map" | "filter" | "sort-by" | "group-by" | "sum" | "get-or" | "assoc" | "slice" => {
+            3
+        }
         "reduce" => 5,
         _ => return None,
     })
@@ -598,13 +601,14 @@ impl Compiler {
                 self.patch(end);
                 return Ok(());
             }
-            "map" | "filter" | "sort-by" | "group-by" => {
+            "map" | "filter" | "sort-by" | "group-by" | "sum" => {
                 self.arity(name, n == 3, "item array expression", at)?;
                 self.expr(&args[1])?;
                 let kind = match name {
                     "map" => Iter::Map,
                     "filter" => Iter::Filter,
                     "group-by" => Iter::Group,
+                    "sum" => Iter::Sum,
                     _ => Iter::Sort,
                 };
                 self.emit(Op::Start(kind), at)?;
