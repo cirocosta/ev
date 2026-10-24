@@ -270,6 +270,7 @@ pub struct SessionView {
     /// Images on their way with the next message, and the thumbnails of
     /// those sent.
     attaching: attaching::Attaching,
+    diagram_preview: Option<visuals::Preview>,
     /// Jev's verdicts on the turns, shown under each turn's end.
     jev: crate::jev::Verdicts,
     /// The window's voice and the subscriptions to it.
@@ -326,10 +327,15 @@ impl SessionView {
             || self.feed_search.is_some()
             || self.attaching.markup.is_some()
             || self.prompt_inspector.is_some()
+            || self.diagram_preview.is_some()
     }
 
     /// Puts the cursor in the message box, for a session just started.
     pub fn focus_box(&self, window: &mut Window, cx: &gpui::App) {
+        if let Some(preview) = &self.diagram_preview {
+            preview.focus.focus(window);
+            return;
+        }
         if let Some(inspector) = &self.prompt_inspector {
             inspector.focus(window);
             return;
@@ -490,6 +496,7 @@ impl SessionView {
             prompt_inspector: None,
             exploring: exploring::Explorer::new(cx),
             attaching: attaching::Attaching::new(cx),
+            diagram_preview: None,
             jev: crate::jev::Verdicts::default(),
             voice,
             voice_lines: Vec::new(),
@@ -603,13 +610,12 @@ impl SessionView {
         self.prepare_search(window, cx);
         let conversation = !self.files.visible && !self.changing.open;
         if self.presentation.focused
-            && conversation
-            && self.draft.is_none()
             && self.prompt_inspector.is_none()
+            && self.diagram_preview.is_none()
         {
-            self.asking.focus_now(window);
-        }
-        if self.presentation.focused && self.prompt_inspector.is_none() {
+            if conversation && self.draft.is_none() {
+                self.asking.focus_now(window);
+            }
             self.focus_naming(window, cx);
         }
         let inspector = (!self.presentation.external)
@@ -678,6 +684,7 @@ impl SessionView {
             .on_drop(|_: &inspector::Resizing, _, cx| crate::layout::Panes::save(cx))
             .children(preview)
             .children(self.prompt_overlay(window, &view))
+            .children(self.diagram_overlay(window, cx))
             .child(
                 div()
                     .flex()
@@ -759,6 +766,9 @@ mod strip;
 #[cfg(test)]
 mod submission_tests;
 mod terminal;
+mod visuals;
+#[cfg(test)]
+mod visuals_tests;
 mod voicing;
 
 use composing::{Confirm, PLACEHOLDER, Slash};

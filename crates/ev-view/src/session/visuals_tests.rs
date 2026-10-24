@@ -1,0 +1,288 @@
+use super::*;
+use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
+use serde_json::json;
+
+fn session<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+) -> (Entity<SessionView>, &'a mut VisualTestContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let (_, rx) = async_channel::unbounded();
+        SessionView::with_feed(
+            "machine".into(),
+            "diagram".into(),
+            crate::bench_client(),
+            Clients::default(),
+            rx,
+            cx,
+        )
+    });
+    view.update(cx, |view, cx| {
+        let events = [
+            json!({"type":"session","session":{"id":"diagram","cwd":"/w"}}),
+            json!({"type":"turn.start","turn_start":{"id":"t"}}),
+            json!({"type":"message","message":{"role":"assistant","text":text}}),
+            json!({"type":"turn.end","turn_end":{"id":"t","status":"done"}}),
+            json!({"type":"live","live":{}}),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut value)| {
+            value["seq"] = (index + 1).into();
+            value["time"] = "2026-10-24T12:00:00Z".into();
+            Followed::Signal(ev_client::Signal::Event(Box::new(
+                serde_json::from_value(value).unwrap(),
+            )))
+        })
+        .collect();
+        view.apply(events, cx);
+        view.editor
+            .update(cx, |editor, cx| editor.set_text("unsent draft", cx));
+    });
+    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    cx.update(|window, cx| view.read(cx).focus_box(window, cx));
+    draw(cx);
+    cx.run_until_parked();
+    draw(cx);
+    (view, cx)
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+}
+
+#[gpui::test]
+fn chat_mermaid_drawing_opens_window_preview(cx: &mut TestAppContext) {
+    let (_, cx) = session(cx, "```mermaid\nflowchart LR\nA --> B\n```");
+    let switch = cx.debug_bounds("mermaid-switch").unwrap();
+    cx.simulate_click(
+        point(px(400.), switch.bottom() + px(40.)),
+        Modifiers::default(),
+    );
+    draw(cx);
+    assert!(
+        cx.debug_bounds("chat-diagram-preview").is_some(),
+        "clicking a chat diagram must expand it"
+    );
+}
+
+fn click_mermaid(cx: &mut VisualTestContext) {
+    let switch = cx.debug_bounds("mermaid-switch").unwrap();
+    cx.simulate_click(
+        point(px(400.), switch.bottom() + px(40.)),
+        Modifiers::default(),
+    );
+    draw(cx);
+}
+
+#[gpui::test]
+fn chat_diagram_dismissal_preserves_draft_focus_and_reading_position(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    let (view, cx) = session(cx, "```mermaid\nflowchart LR\nA --> B\n```");
+    let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+    click_mermaid(cx);
+    cx.update(|window, cx| {
+        let view = view.read(cx);
+        assert!(
+            view.diagram_preview
+                .as_ref()
+                .unwrap()
+                .focus
+                .is_focused(window)
+        );
+        assert!(view.composer_hidden());
+    });
+    view.update(cx, |_, cx| cx.notify());
+    draw(cx);
+    // the panel must absorb inside clicks, not dismiss through the backdrop.
+    let panel = cx.debug_bounds("chat-diagram-panel").unwrap();
+    cx.simulate_click(panel.center(), Modifiers::default());
+    view.read_with(cx, |view, _| assert!(view.diagram_preview.is_some()));
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    cx.update(|window, cx| {
+        let view = view.read(cx);
+        assert!(view.diagram_preview.is_none());
+        assert!(view.editor.read(cx).focus_handle(cx).is_focused(window));
+        assert_eq!(view.editor.read(cx).text(), "unsent draft");
+        let after = view.list.logical_scroll_top();
+        assert_eq!(
+            (after.item_ix, after.offset_in_item),
+            (before.item_ix, before.offset_in_item)
+        );
+    });
+    click_mermaid(cx);
+    cx.simulate_click(point(px(1.), px(1.)), Modifiers::default());
+    view.read_with(cx, |view, _| assert!(view.diagram_preview.is_none()));
+    cx.update(|window, cx| {
+        assert!(
+            view.read(cx)
+                .editor
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+    });
+    click_mermaid(cx);
+    let close = cx.debug_bounds("diagram-close").unwrap().center();
+    cx.simulate_click(close, Modifiers::default());
+    view.read_with(cx, |view, _| assert!(view.diagram_preview.is_none()));
+}
+
+#[gpui::test]
+fn chat_source_switch_and_source_text_do_not_open_preview(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "```mermaid\nflowchart LR\nA --> B\n```");
+    let switch = cx.debug_bounds("mermaid-switch").unwrap();
+    cx.simulate_click(switch.center(), Modifiers::default());
+    draw(cx);
+    view.read_with(cx, |view, _| {
+        assert!(view.diagram_preview.is_none());
+        assert_eq!(view.folds.sources.len(), 1);
+    });
+    cx.simulate_click(
+        point(px(400.), switch.bottom() + px(20.)),
+        Modifiers::default(),
+    );
+    view.read_with(cx, |view, _| assert!(view.diagram_preview.is_none()));
+    cx.simulate_click(switch.center(), Modifiers::default());
+    draw(cx);
+    click_mermaid(cx);
+    view.read_with(cx, |view, _| assert!(view.diagram_preview.is_some()));
+}
+
+#[gpui::test]
+fn chat_svg_expands_beyond_inline_cap_and_stays_inside_resized_window(cx: &mut TestAppContext) {
+    let text = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 1600\"><rect width=\"400\" height=\"1600\" fill=\"red\"/></svg>\n```";
+    let (view, cx) = session(cx, text);
+    cx.simulate_resize(gpui::size(px(1200.), px(1400.)));
+    draw(cx);
+    cx.run_until_parked();
+    draw(cx);
+    let inline = cx.debug_bounds("svg-expand").unwrap();
+    assert!(inline.size.height <= px(600.));
+    cx.simulate_click(inline.center(), Modifiers::default());
+    draw(cx);
+    view.read_with(cx, |view, _| assert!(view.diagram_preview.is_some()));
+    let panel = cx.debug_bounds("chat-diagram-panel").unwrap();
+    assert!(
+        panel.size.height > px(600.),
+        "expanded SVG must not retain the inline height cap"
+    );
+    cx.simulate_resize(gpui::size(px(320.), px(240.)));
+    draw(cx);
+    let panel = cx.debug_bounds("chat-diagram-panel").unwrap();
+    assert!(panel.left() >= px(0.) && panel.top() >= px(0.));
+    assert!(panel.right() <= px(320.) && panel.bottom() <= px(240.));
+    cx.simulate_keystrokes("space");
+    view.read_with(cx, |view, _| assert!(view.diagram_preview.is_none()));
+}
+
+#[gpui::test]
+fn chat_preview_owns_source_across_cache_eviction_and_live_updates(cx: &mut TestAppContext) {
+    let text = "```mermaid\nflowchart LR\nA --> B\n```";
+    let (view, cx) = session(cx, text);
+    click_mermaid(cx);
+    let bounds = cx.debug_bounds("chat-diagram-panel").unwrap();
+    for n in 0..260 {
+        let source = format!("flowchart LR\nA{n} --> B{n}");
+        crate::diagram::check(&source, crate::diagram::hash(&source)).unwrap();
+    }
+    view.update(cx, |view, cx| {
+        let mut event = json!({"type":"turn.start","turn_start":{"id":"running"}});
+        event["seq"] = (view.transcript.state.last_seq + 1).into();
+        event["time"] = "2026-10-24T12:01:00Z".into();
+        view.apply(
+            vec![Followed::Signal(ev_client::Signal::Event(Box::new(
+                serde_json::from_value(event).unwrap(),
+            )))],
+            cx,
+        );
+        // a direct composer Escape must never interrupt through a modal.
+        view.escape(cx);
+        assert_eq!(view.transcript.state.turn.as_deref(), Some("running"));
+        assert!(view.diagram_preview.is_some());
+    });
+    draw(cx);
+    assert_eq!(
+        cx.debug_bounds("chat-diagram-panel").unwrap().size,
+        bounds.size
+    );
+    cx.update(|window, cx| {
+        assert!(
+            view.read(cx)
+                .diagram_preview
+                .as_ref()
+                .unwrap()
+                .focus
+                .is_focused(window)
+        );
+    });
+    cx.simulate_keystrokes("escape");
+    view.read_with(cx, |view, _| {
+        assert!(view.diagram_preview.is_none());
+        assert_eq!(view.transcript.state.turn.as_deref(), Some("running"));
+    });
+}
+
+#[gpui::test]
+fn chat_streamed_nested_diagram_can_expand_before_message_arrives(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "Earlier answer");
+    view.update(cx, |view, cx| {
+        let text = "> ```mermaid\n> flowchart LR\n> A --> B\n> ```\n\nContinuing explanation.";
+        let mut event = json!({"type":"turn.start","turn_start":{"id":"stream"}});
+        event["seq"] = (view.transcript.state.last_seq + 1).into();
+        event["time"] = "2026-10-24T12:01:00Z".into();
+        view.apply(
+            vec![Followed::Signal(ev_client::Signal::Event(Box::new(
+                serde_json::from_value(event).unwrap(),
+            )))],
+            cx,
+        );
+        let mut user =
+            json!({"type":"message","message":{"role":"user","text":"Explain this diagram"}});
+        user["seq"] = (view.transcript.state.last_seq + 1).into();
+        user["time"] = "2026-10-24T12:01:00Z".into();
+        view.apply(
+            vec![Followed::Signal(ev_client::Signal::Event(Box::new(
+                serde_json::from_value(user).unwrap(),
+            )))],
+            cx,
+        );
+        let mut frame = json!({"type":"text","text":{"turn":"stream","offset":0,"delta":text}});
+        frame["time"] = "2026-10-24T12:01:00Z".into();
+        view.apply(
+            vec![Followed::Signal(ev_client::Signal::Event(Box::new(
+                serde_json::from_value(frame).unwrap(),
+            )))],
+            cx,
+        );
+    });
+    draw(cx);
+    click_mermaid(cx);
+    view.read_with(cx, |view, _| assert!(view.diagram_preview.is_some()));
+}
+
+#[gpui::test]
+fn failed_svg_and_svg_source_are_not_expansion_targets(cx: &mut TestAppContext) {
+    let (view, cx) = session(
+        cx,
+        "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\"><script/></svg>\n```",
+    );
+    assert!(cx.debug_bounds("svg-error").is_some());
+    assert!(cx.debug_bounds("svg-expand").is_none());
+    let switch = cx.debug_bounds("svg-switch").unwrap();
+    cx.simulate_click(
+        point(px(400.), switch.bottom() + px(25.)),
+        Modifiers::default(),
+    );
+    view.read_with(cx, |view, _| assert!(view.diagram_preview.is_none()));
+    cx.simulate_click(switch.center(), Modifiers::default());
+    draw(cx);
+    view.read_with(cx, |view, _| {
+        assert!(view.diagram_preview.is_none());
+        assert_eq!(view.folds.sources.len(), 1);
+    });
+}

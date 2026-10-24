@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, Styled,
-    StyledImage, Window, div, img, px,
+    App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
 };
 
 use crate::theme;
@@ -33,8 +33,25 @@ const PENDING: f32 = 120.;
 /// Constructing Markdown elements does not start work; layout requests only the
 /// visuals reached by the transcript's virtual list. `size` is the hint read
 /// at parse time, so the place a visual takes does not change once drawn.
-pub fn visual(source: Arc<str>, hash: u64, size: Option<(f32, f32)>) -> impl IntoElement {
-    Visual { source, hash, size }
+pub fn visual(source: Arc<str>, hash: u64, size: Option<(f32, f32)>) -> Visual {
+    Visual {
+        source,
+        hash,
+        size,
+        expand: None,
+        fit: None,
+    }
+}
+
+/// The same validated, bounded raster, fitted to the expanded viewport.
+pub fn expanded(source: Arc<str>, hash: u64, width: f32, height: f32) -> impl IntoElement {
+    Visual {
+        source,
+        hash,
+        size: None,
+        expand: None,
+        fit: Some((width.max(1.), height.max(1.))),
+    }
 }
 
 /// The size an SVG shows at, read from its root tag alone: its `width` and
@@ -112,10 +129,12 @@ fn frame(width: f32, height: f32) -> Div {
 }
 
 #[derive(IntoElement)]
-struct Visual {
+pub struct Visual {
     source: Arc<str>,
     hash: u64,
     size: Option<(f32, f32)>,
+    expand: Option<crate::markdown::Toggle>,
+    fit: Option<(f32, f32)>,
 }
 
 #[derive(Default)]
@@ -125,6 +144,12 @@ struct Local {
 }
 
 impl Visual {
+    /// Placeholders and failures stay inert; only a completed image can expand.
+    pub fn expandable(mut self, expand: Option<crate::markdown::Toggle>) -> Self {
+        self.expand = expand;
+        self
+    }
+
     fn status(&self, window: &mut Window, cx: &mut App) -> cache::Status {
         window.with_global_id(
             ElementId::NamedInteger("svg-image".into(), self.hash),
@@ -150,14 +175,35 @@ impl Visual {
 impl RenderOnce for Visual {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         match self.status(window, cx) {
-            cache::Status::Ready(raster) => frame(raster.width, raster.height)
+            cache::Status::Ready(raster) => {
+                let picture = if let Some((w, h)) = self.fit {
+                    let scale = (w / raster.width).min(h / raster.height).min(1.);
+                    div()
+                        .relative()
+                        .w(px(raster.width * scale))
+                        .h(px(raster.height * scale))
+                } else {
+                    frame(raster.width, raster.height)
+                }
                 .child(
                     img(raster.image.clone())
                         .object_fit(gpui::ObjectFit::Contain)
                         .absolute()
                         .size_full(),
-                )
-                .into_any_element(),
+                );
+                match self.expand {
+                    Some(expand) => picture
+                        .id(ElementId::NamedInteger("svg-expand".into(), self.hash))
+                        .debug_selector(|| "svg-expand".into())
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            expand(self.hash, window, cx);
+                        })
+                        .into_any_element(),
+                    None => picture.into_any_element(),
+                }
+            }
             cache::Status::Pending => match self.size {
                 Some((w, h)) => frame(w, h),
                 None => div().h(px(PENDING)),

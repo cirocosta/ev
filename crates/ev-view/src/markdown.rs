@@ -793,6 +793,7 @@ pub struct Diagrams {
     pub highlights: Option<Rc<HashMap<u64, Vec<crate::file_editor::syntax::Span>>>>,
     pub toggle: Option<Toggle>,
     pub expand: Option<Toggle>,
+    pub expand_svg: Option<Toggle>,
     /// The message's refs, which the reader can see and open; `None`
     /// while it streams.
     pub refs: Option<Rc<Refs>>,
@@ -821,6 +822,7 @@ impl Diagrams {
             highlights: None,
             toggle,
             expand: None,
+            expand_svg: None,
             refs: None,
             group: Rc::new([]),
             selection: None,
@@ -1013,7 +1015,9 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
         } => diagram_panel(source, *hash, diagrams),
         Block::Svg { source, hash, size } => {
             visual_panel(source, *hash, "svg", "svg-switch", diagrams, || {
-                crate::svg::visual(source.clone(), *hash, *size).into_any_element()
+                crate::svg::visual(source.clone(), *hash, *size)
+                    .expandable(diagrams.expand_svg.clone())
+                    .into_any_element()
             })
             .into_any_element()
         }
