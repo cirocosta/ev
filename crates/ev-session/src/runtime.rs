@@ -15,6 +15,10 @@ use std::{
     time::Instant,
 };
 
+/// A declined effect: models otherwise often stop when a shell command is
+/// declined, though reading needs no approval.
+pub(crate) const DECLINED: &str = "the user declined this action; do not retry it unchanged. Reading needs no approval: read_file, glob_files, grep_files, and codemode programs that only read can still inspect the project";
+
 // stream inactivity is bounded by the provider; this also bounds heartbeats and summaries.
 const COMPACTION_DEADLINE: Duration = Duration::from_mins(30);
 
@@ -839,7 +843,7 @@ impl Session {
                         if allowed {
                             tools.execute(call, cancel)
                         } else {
-                            ev_tools::ToolResult::failure("the user declined this action")
+                            ev_tools::ToolResult::failure(DECLINED)
                         }
                     }
                 }

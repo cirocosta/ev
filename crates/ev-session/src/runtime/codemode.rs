@@ -217,10 +217,7 @@ impl codemode::Host for Host<'_> {
                 if allowed {
                     self.tools.execute_structured(&call, self.cancel)
                 } else {
-                    (
-                        ToolResult::failure("the user declined this action"),
-                        Data::FromText,
-                    )
+                    (ToolResult::failure(super::DECLINED), Data::FromText)
                 }
             }
         };
