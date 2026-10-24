@@ -530,6 +530,13 @@ fn scans_count_as_steps() {
 }
 
 #[test]
+fn string_literals_may_span_lines() {
+    assert_eq!(ok("\"a\n\tb\""), r#""a\n\tb""#);
+    assert_eq!(ok("(len \"line one\nline two\")"), "17");
+    assert!(err("\"\u{1}\"").contains("control character"));
+}
+
+#[test]
 fn json_literals_read_as_data() {
     assert_eq!(
         ok(r#"{"b":[1,{"c":null}],"a":"x"}"#),
