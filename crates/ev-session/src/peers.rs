@@ -10,8 +10,8 @@ use crate::{
 };
 use ev_protocol::authority::AuthoritativeState;
 use ev_protocol::peer::{
-    MAX_PAGE, MAX_PAGE_BYTES, MAX_RECORD_TEXT, Mail, MailReceipt, PeerEdge, PeerList, PeerPage,
-    PeerRecord, PeerSummary,
+    MAX_PAGE, MAX_PAGE_BYTES, MAX_RECORD_TEXT, Mail, MailReceipt, PeerAddress, PeerEdge, PeerList,
+    PeerPage, PeerRecord, PeerSummary,
 };
 use std::fmt::Write as _;
 use std::sync::atomic::Ordering;
@@ -26,16 +26,39 @@ pub(crate) const MAX_EDGES: usize = 128;
 const DELIVERY_COUNT: usize = 20;
 const DELIVERY_BYTES: usize = 64 << 10;
 
-impl Manager {
-    /// The name other machines use for this server; empty without discovery.
-    pub(crate) fn machine_name(&self) -> String {
-        self.config
-            .machine
-            .as_ref()
-            .map(|machine| machine())
-            .unwrap_or_default()
-    }
+/// The name other machines use for this server; empty without discovery.
+pub(crate) fn machine_name(config: &crate::Config) -> String {
+    config
+        .machine
+        .as_ref()
+        .map(|machine| machine())
+        .unwrap_or_default()
+}
 
+/// Whether two normalized addresses name the same session through the
+/// same route. Route names compare without case, as discovery does.
+pub(crate) fn same_address(a: &PeerAddress, b: &PeerAddress) -> bool {
+    a.session == b.session && a.machine.eq_ignore_ascii_case(&b.machine)
+}
+
+/// The sessions of a task tree. Children cannot start children, so a tree is
+/// one root and its delegations, with routes relative to this server.
+#[derive(Clone)]
+pub(crate) struct Tree {
+    pub root: PeerAddress,
+    pub members: Vec<PeerAddress>,
+    pub verified: bool,
+    pub note: String,
+}
+impl Tree {
+    pub fn contains(&self, address: &PeerAddress) -> bool {
+        self.members
+            .iter()
+            .any(|member| same_address(member, address))
+    }
+}
+
+impl Manager {
     /// Reads committed state without loading or recovering an unloaded session.
     fn passive<T>(
         &self,
@@ -61,10 +84,8 @@ impl Manager {
                 .apply(event)
                 .map_err(|e| SessionError::invalid(e.to_string()))?;
         }
-        if text(&state.session, "id") != id
-            || state.session["companion"].is_object()
-            || state.delete.is_some()
-        {
+        // companions keep their journals outside the session directory.
+        if text(&state.session, "id") != id || state.delete.is_some() {
             return Err(SessionError::not_found());
         }
         Ok(read(&state, &records))
@@ -78,7 +99,7 @@ impl Manager {
                 "limit must be 0 to {MAX_PAGE}"
             )));
         }
-        let machine = self.machine_name();
+        let machine = machine_name(&self.config);
         self.passive(id, |state, records| {
             let (records, next_after, has_more) = project(records, after, limit);
             PeerPage {
@@ -116,7 +137,7 @@ impl Manager {
         }
         let next = start + sessions.len();
         Ok(PeerList {
-            machine: self.machine_name(),
+            machine: machine_name(&self.config),
             sessions,
             next_after: next as u64,
             has_more: next < infos.len(),
@@ -147,14 +168,23 @@ impl Manager {
         }
         // the operation fence keeps loading and lifecycle work out while the
         // journal's writer lock is held; recovery stays with the next load.
-        let mut journal = Journal::open(&self.path(id))?;
+        // another writer holds the journal; nothing was written, so a retry is safe.
+        let mut journal = Journal::open(&self.path(id)).map_err(|error| {
+            if error.code == ErrorCode::Conflict {
+                SessionError::unavailable(format!(
+                    "the recipient journal is busy; retry with the same key: {error}"
+                ))
+            } else {
+                error
+            }
+        })?;
         let mut state = AuthoritativeState::default();
         for event in &journal.records {
             state
                 .apply(event)
                 .map_err(|e| SessionError::invalid(e.to_string()))?;
         }
-        if text(&state.session, "id") != id || state.session["companion"].is_object() {
+        if text(&state.session, "id") != id {
             return Err(SessionError::not_found());
         }
         if let Some(receipt) = duplicate(&state, mail)? {

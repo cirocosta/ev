@@ -542,6 +542,9 @@ fn send_reports_each_recipient_and_retries_with_frozen_evidence() {
     // the missing recipient is outside the tree.
     let approval = decide(&parent, true);
     assert!(text(&approval, "effect").contains(&missing));
+    // the person sees the in-tree excerpt the outside recipient would get.
+    assert!(text(&approval, "effect").contains("excerpt from session"));
+    assert!(text(&approval, "effect").contains(&evidence.text));
     decide(&parent, true);
     idle_after_turns(&parent, 2);
 
@@ -704,4 +707,294 @@ fn required_child_approval_relays_to_a_person_in_the_full_access_parent() {
     let result = result_of(&child, "peek");
     assert_eq!(result["failed"], true);
     assert!(text(&result, "text").contains("did not approve"));
+}
+
+#[test]
+fn context_labels_a_compaction_summary_and_aligns_retained_origins() {
+    let fixture = Fixture::new();
+    let session = fixture.session("compacted", &new_id(), None);
+    session.submit("client", input("first request")).unwrap();
+    idle_after_turns(&session, 1);
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "compact",
+                "compact",
+                json!({"start":1,"summary":"earlier work"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    fixture.script("compacted").reply(call(
+        "context",
+        "session_context",
+        json!({"section":"messages","limit":20}),
+    ));
+    session.submit("client", input("second request")).unwrap();
+    idle_after_turns(&session, 2);
+    let page: Value = serde_json::from_str(text(&result_of(&session, "context"), "text")).unwrap();
+    let messages = page["messages"].as_array().unwrap();
+    assert_eq!(messages[0]["origin"], "summary", "{page}");
+    assert!(text(&messages[0], "text").contains("earlier work"));
+    assert_eq!(messages[1]["origin"], "assistant");
+    let second = messages
+        .iter()
+        .find(|m| text(m, "text") == "second request")
+        .unwrap();
+    assert_eq!(second["origin"], "human");
+    assert!(messages.iter().all(|m| text(m, "text") != "first request"));
+}
+
+#[test]
+fn unloaded_mail_write_and_a_concurrent_load_both_complete_once() {
+    let root = std::env::temp_dir().join(format!("ev-peers-race-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let router = Arc::new(Router::default());
+    let ids: Vec<String> = (0..8).map(|_| new_id()).collect();
+    {
+        let manager = Manager::open(config(&root, router.clone())).unwrap();
+        for id in &ids {
+            manager
+                .create(
+                    id,
+                    root.to_str().unwrap(),
+                    vec![],
+                    Settings {
+                        provider: "test".into(),
+                        model: "race".into(),
+                        permissions: "full-access".into(),
+                        ..Settings::default()
+                    },
+                    None,
+                )
+                .unwrap();
+        }
+        manager.shutdown().unwrap();
+    }
+    let manager = Manager::open(config(&root, router)).unwrap();
+    for id in &ids {
+        let message = mail(&new_id(), "k", id, "racing");
+        let (received, loaded) = thread::scope(|scope| {
+            let sender = scope.spawn(|| manager.receive_mail(&message));
+            let loader = scope.spawn(|| manager.get(id));
+            (sender.join().unwrap(), loader.join().unwrap())
+        });
+        received.unwrap();
+        let session = loaded.unwrap();
+        // either order leaves exactly one durable receipt in the loaded owner.
+        assert_eq!(kinds(&session, "mail").len(), 1);
+        assert_eq!(lock(&session.inner).state.inbox.len(), 1);
+        assert!(manager.receive_mail(&message).unwrap().duplicate);
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Routes peer operations to other managers by machine name, as discovery
+/// would route them to other servers.
+#[derive(Default)]
+struct Machines(Mutex<HashMap<String, Manager>>);
+impl Machines {
+    fn manager(&self, machine: &str) -> Result<Manager> {
+        lock(&self.0)
+            .get(machine)
+            .cloned()
+            .ok_or_else(|| SessionError::unavailable(format!("no machine {machine}")))
+    }
+}
+impl crate::RemoteChildren for Machines {
+    fn models(&self, _: &str, _: &AtomicBool) -> Result<Value> {
+        Err(SessionError::unavailable("unused"))
+    }
+    fn launch(&self, _: &str, _: Value, _: Input, _: &AtomicBool) -> Result<crate::RemoteHandle> {
+        Err(SessionError::unavailable("unused"))
+    }
+    fn observe(&self, _: &crate::RemoteHandle, _: &AtomicBool) -> Result<Value> {
+        Err(SessionError::unavailable("unused"))
+    }
+    fn decide(&self, _: &crate::RemoteHandle, _: Decision, _: &AtomicBool) -> Result<()> {
+        Err(SessionError::unavailable("unused"))
+    }
+    fn stop(&self, _: &crate::RemoteHandle, _: &AtomicBool) -> Result<()> {
+        Err(SessionError::unavailable("unused"))
+    }
+    fn machines(&self, _: &AtomicBool) -> Result<Value> {
+        Ok(json!([]))
+    }
+    fn peer_list(
+        &self,
+        machine: &str,
+        after: u64,
+        limit: usize,
+        _: &AtomicBool,
+    ) -> Result<PeerList> {
+        self.manager(machine)?.peer_list(after, limit)
+    }
+    fn peer_page(
+        &self,
+        machine: &str,
+        session: &str,
+        after: u64,
+        limit: usize,
+        _: &AtomicBool,
+    ) -> Result<PeerPage> {
+        self.manager(machine)?.peer_page(session, after, limit)
+    }
+    fn send_mail(&self, machine: &str, mail: &Mail, _: &AtomicBool) -> Result<MailReceipt> {
+        self.manager(machine)?.receive_mail(mail)
+    }
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "two servers, a parent, and both children are assembled in one scenario"
+)]
+fn remote_child_verifies_its_parent_and_mails_a_sibling_across_machines() {
+    let root = std::env::temp_dir().join(format!("ev-peers-remote-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let router = Arc::new(Router::default());
+    let machines = Arc::new(Machines::default());
+    let open = |name: &'static str| {
+        let directory = root.join(name);
+        fs::create_dir(&directory).unwrap();
+        let mut config = config(&directory, router.clone());
+        config.machine = Some(Arc::new(move || name.to_owned()));
+        config.remote_children = Some(machines.clone());
+        let manager = Manager::open(config).unwrap();
+        lock(&machines.0).insert(name.into(), manager.clone());
+        manager
+    };
+    let near = open("near");
+    let far = open("far");
+    let settings = |model: &str| Settings {
+        provider: "test".into(),
+        model: model.into(),
+        permissions: "full-access".into(),
+        ..Settings::default()
+    };
+    let cwd = root.to_str().unwrap();
+    let parent = near
+        .create(&new_id(), cwd, vec![], settings("p"), None)
+        .unwrap();
+    let parent_id = id_of(&parent);
+    let edge = |call: &str, machine: &str| {
+        let child = ev_protocol::child_id(&parent_id, call);
+        let mut owner = lock(&parent.inner);
+        parent
+            .append(
+                &mut owner,
+                "delegation",
+                "delegation",
+                json!({"action":"start","child":child,"call":call,"machine":machine,"task":"t","permissions":"full-access","status":"starting"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        child
+    };
+    let sibling_id = edge("local", "");
+    let child_id = edge("remote", "far");
+    let sibling = near
+        .create(
+            &sibling_id,
+            cwd,
+            vec![],
+            settings("s"),
+            Some(Parent {
+                session: parent_id.clone(),
+                call: "local".into(),
+                machine: String::new(),
+            }),
+        )
+        .unwrap();
+    let child = far
+        .create(
+            &child_id,
+            cwd,
+            vec![],
+            settings("c"),
+            Some(Parent {
+                session: parent_id.clone(),
+                call: "remote".into(),
+                machine: "near".into(),
+            }),
+        )
+        .unwrap();
+    let script = lock(&router.0).entry("c".into()).or_default().clone();
+    script.reply(call("tree", "session_list", json!({})));
+    script.reply(call(
+        "mail",
+        "session_send",
+        json!({"recipients":[{"session":sibling_id,"machine":"near"}],"key":"k","text":"sibling update"}),
+    ));
+    child.submit("parent", input("coordinate")).unwrap();
+    idle_after_turns(&child, 1);
+    // no approval was needed for the verified tree.
+    assert_eq!(kinds(&child, "approval").len(), 0);
+    let listed: Value = serde_json::from_str(text(&result_of(&child, "tree"), "text")).unwrap();
+    assert_eq!(listed["verified"], true, "{listed}");
+    let members: Vec<(String, String)> = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (text(s, "machine").to_owned(), text(s, "session").to_owned()))
+        .collect();
+    assert_eq!(
+        members,
+        vec![
+            ("near".to_owned(), parent_id.clone()),
+            ("near".to_owned(), sibling_id.clone()),
+            (String::new(), child_id.clone()),
+        ]
+    );
+    let sent: Value = serde_json::from_str(text(&result_of(&child, "mail"), "text")).unwrap();
+    assert_eq!(sent["receipts"][0]["status"], "accepted", "{sent}");
+    let received = kinds(&sibling, "mail");
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0]["mail"]["from"]["machine"], "far");
+    // the same session ID through another route is not the tree member.
+    let tree = child.tree(&AtomicBool::new(false));
+    assert!(!tree.contains(&ev_protocol::peer::PeerAddress {
+        machine: "elsewhere".into(),
+        session: sibling_id,
+    }));
+    lock(&machines.0).clear();
+    far.shutdown().unwrap();
+    near.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn waiting_on_a_child_yields_when_mail_arrives() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("waiter", &new_id(), None);
+    let child = fixture.child(&parent, "slow", "spawn");
+    fixture
+        .script("waiter")
+        .reply(call("wait", "subagent", json!({"session":id_of(&child)})));
+    parent.submit("client", input("wait for it")).unwrap();
+    wait(|| {
+        parent
+            .events()
+            .iter()
+            .any(|e| e["message"]["tool_calls"][0]["id"] == "wait")
+    });
+    thread::sleep(Duration::from_millis(50));
+    let started = Instant::now();
+    fixture
+        .manager
+        .receive_mail(&mail(&new_id(), "k", &id_of(&parent), "news"))
+        .unwrap();
+    wait(|| {
+        parent
+            .events()
+            .iter()
+            .any(|e| text(&e["message"], "tool_call_id") == "wait")
+    });
+    // the wait would otherwise last up to a minute.
+    assert!(started.elapsed() < Duration::from_secs(5));
+    idle_after_turns(&parent, 1);
+    assert_eq!(lock(&parent.inner).state.pending_mail().count(), 0);
 }

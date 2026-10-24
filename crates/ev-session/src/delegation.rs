@@ -171,7 +171,7 @@ impl Session {
                         "at most {MAX_ACTIVE_CHILDREN} children may be active; wait for one"
                     )));
                 }
-                let child = derive(&format!("{}/{}", text(&owner.state.session, "id"), call.id));
+                let child = ev_protocol::child_id(text(&owner.state.session, "id"), &call.id);
                 let intent = json!({"action":"start","machine":text(request,"machine"),"source_machine":source_machine,"child":child,"call":call.id,"task":task,"cwd":text(request,"cwd"),"provider":text(request,"provider"),"model":text(request,"model"),"effort":text(request,"effort"),"permissions":owner.state.session["settings"]["permissions"],"status":"starting"});
                 self.append(
                     &mut owner,
@@ -241,9 +241,11 @@ impl Session {
                     .iter()
                     .find(|d| d.child == child)
                     .expect("owned delegation");
+                // steering input and peer mail both wait for the next boundary.
                 if state.terminal()
                     || cancel.load(Ordering::Acquire)
                     || owner.state.queue.iter().any(|i| i.mode == "steer")
+                    || owner.state.pending_mail().next().is_some()
                     || Instant::now() > until
                 {
                     return Ok(delegation_result(
