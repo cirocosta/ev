@@ -273,6 +273,17 @@ impl Reader<'_> {
             .text
             .get(start..self.at)
             .ok_or(("invalid string".to_string(), at))?;
+        // programs embed scripts; raw line breaks and tabs mean themselves.
+        let escaped;
+        let token = if token.bytes().any(|b| matches!(b, b'\n' | b'\r' | b'\t')) {
+            escaped = token
+                .replace('\n', "\\n")
+                .replace('\r', "\\r")
+                .replace('\t', "\\t");
+            escaped.as_str()
+        } else {
+            token
+        };
         let mut budget = super::Budget::unlimited();
         match super::json::parse(token, &mut budget) {
             Ok(Value::Str(s)) => Ok(s.to_string()),
