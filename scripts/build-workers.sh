@@ -42,17 +42,21 @@ else
     source_hash=$(shasum -a 256 "$source_stage/source.tar")
 fi
 source_hash=${source_hash%% *}
+# workspace package paths form part of Cargo's cache identity. Reusing /io for
+# older/newer immutable snapshots can otherwise pass timestamp freshness checks.
+source_root="/io/$source_hash"
 build=$(git describe --always --dirty)
+cp scripts/workers/build.sh "$source_stage/build-workers.sh"
 image=ev-workers-cross:d8313491ec57
 # the Dockerfile pins the base index digest; the thin layer adds CMake for Opus.
 docker build --pull=false --file scripts/workers/Dockerfile --tag "$image" scripts/workers >&2
 docker run --rm --name "$container" --user "$(id -u):$(id -g)" \
     --cpus "$jobs" --memory 8g --pids-limit 1024 \
-    --mount "type=bind,source=$source_stage/source,target=/io,readonly" \
+    --mount "type=bind,source=$source_stage/source,target=$source_root,readonly" \
     --mount "type=bind,source=$cache,target=/cache" \
     --mount "type=bind,source=$artifacts,target=/output" \
-    --mount "type=bind,source=$root/scripts/workers/build.sh,target=/build-workers,readonly" \
-    --workdir /io --env "CARGO_BUILD_JOBS=$jobs" --env "EV_WORKER_SOURCE=$source_hash" --env "EV_BUILD_OVERRIDE=$build" \
+    --mount "type=bind,source=$source_stage/build-workers.sh,target=/build-workers,readonly" \
+    --workdir "$source_root" --env "CARGO_BUILD_JOBS=$jobs" --env "EV_WORKER_SOURCE=$source_hash" --env "EV_BUILD_OVERRIDE=$build" \
     "$image" sh /build-workers >&2
 keep=1
 printf '%s\n' "$artifacts"
