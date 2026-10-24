@@ -6,11 +6,13 @@ pub enum ErrorCode {
     Cancelled,
     Closed,
     Conflict,
+    /// The client's replay cursor exceeds the journal's current boundary.
     Cursor,
     Forbidden,
     Invalid,
     NotController,
     NotFound,
+    /// A file was replaced, but confirmation failed. Reload before retrying.
     SavedUncertain,
     Unavailable,
 }
