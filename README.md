@@ -20,9 +20,8 @@ cd ev
 make install
 ```
 
-Put `~/.cargo/bin` on `PATH`, or set `BINDIR` when installing. On macOS,
-`make install` also installs the viewer. On Linux, install it separately with
-`make view-install`.
+Put `~/.cargo/bin` on `PATH`, or set `BINDIR` when installing. `make install`
+installs `ev` and `ev-view` for the local machine. It does not require Docker.
 
 The default provider uses Codex authentication. Install and authenticate the
 [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) on the machine running ev with `codex login`. ev reads that login;

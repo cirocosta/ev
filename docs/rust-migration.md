@@ -123,9 +123,11 @@ or future mixed version deployment. The Mac snapshot check does not establish a
 Mac Rust daemon cutover. Matching CLI/viewer/backend and worker binaries still
 need verification on the host where they run.
 
-The root [checks](../CONTRIBUTING.md#checks) cover the workspace. Portable worker
-production requires Docker and the pinned cross toolchain; a native-only install
-is an explicit option. ELF/Mach-O and manifest checks verify target identity and
+The root [checks](../CONTRIBUTING.md#checks) cover the workspace. Plain `make install`
+installs native `ev` and `ev-view` without Docker. Portable worker production is
+explicit through `make workers` or `make install INSTALL_WORKERS=1` and requires
+Docker and the pinned cross toolchain. Prebuilt `WORKER_ARTIFACTS` can be supplied
+without Docker. ELF/Mach-O and manifest checks verify target identity and
 bytes. The four-target production build and complete bundle verification passed.
 Private release smoke tests also ran on Linux x86-64, Linux ARM64, and macOS ARM64:
 scripted model turns, actual shell CPU/RSS measurements, durable event replay,

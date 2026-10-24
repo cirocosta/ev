@@ -77,7 +77,7 @@ pub fn open(bundle_id: &str, os: &str, arch: &str) -> Result<Artifact, Error> {
 pub fn open_at(bin: &Path, bundle_id: &str, os: &str, arch: &str) -> Result<Artifact, Error> {
     open_inner(bin, bundle_id, os, arch).map_err(|e| {
         Error(format!(
-            "worker bundle: {e}; rerun make install on the local machine"
+            "worker bundle: {e}; run make install INSTALL_WORKERS=1 or supply WORKER_ARTIFACTS on the local machine"
         ))
     })
 }

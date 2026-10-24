@@ -8,8 +8,8 @@ Run commands from the repository root.
 - Rust and Cargo. [rust-toolchain.toml](../rust-toolchain.toml) selects the toolchain.
 - Git, Make, a C compiler, and CMake. Bundled Opus builds from C sources.
 - On macOS, Xcode command line tools and Swift for native helpers.
-- Docker for the default four-platform SSH worker build. A native-only install
-  can skip Docker with `INSTALL_WORKERS=`.
+
+Docker is needed only when explicitly building portable SSH workers.
 
 On Debian or Ubuntu, install the build tools and viewer libraries:
 
@@ -25,17 +25,14 @@ The terminal client and headless validator do not require the GUI libraries.
 make install
 ```
 
-This installs `ev` and `ev-validate` in `~/.cargo/bin`. It also installs `ev-view`
-on macOS. Set `BINDIR` to choose another destination. On Linux, add the viewer:
+This installs `ev` and `ev-view` for the local machine in `~/.cargo/bin`.
+Set `BINDIR` to choose another destination. The default install does not build
+portable workers or the standalone validator, and does not require Docker.
+
+On a headless machine, install only the terminal executable:
 
 ```sh
-make view-install
-```
-
-To install only the native terminal executable, without portable workers:
-
-```sh
-make install INSTALL_VIEW= INSTALL_VALIDATE= INSTALL_WORKERS=
+make install INSTALL_VIEW=
 ```
 
 Add the destination to `PATH`, then check:
@@ -51,8 +48,14 @@ server. Use private installation and state paths when testing a branch; see
 
 ## Portable SSH workers
 
-`make install` builds an immutable worker bundle for Linux and macOS on both
-x86-64 and ARM64. The build uses a pinned Docker cross toolchain, static musl on
+Explicitly include an immutable worker bundle for Linux and macOS on both
+x86-64 and ARM64:
+
+```sh
+make install INSTALL_WORKERS=1
+```
+
+The build uses a pinned Docker cross toolchain, static musl on
 Linux, and a macOS 13.0 deployment target. The first build downloads the toolchain
 and compiles all four workers. It needs more disk space and time than a native
 build. Subsequent builds reuse `.agi.local/workers`; set `EV_WORKER_CACHE` to use
@@ -81,10 +84,12 @@ make install WORKER_ARTIFACTS="$PWD/workers"
 
 The manifest binds exact worker bytes. Installation verifies all artifacts before
 publishing the bundle, then builds the local executable with its bundle identity.
-`INSTALL_WORKERS=` skips the bundle and disables automatic worker installation
-for that local executable. It can still connect to configured workers. Do not
-combine this option with `WORKER_ARTIFACTS`. See [remote machines](remote.md) for
-connection and trust behavior.
+Supplying `WORKER_ARTIFACTS` enables the bundle without Docker or an additional
+flag. With neither worker option, the native executable has no bundled workers;
+it can still connect to configured workers. `INSTALL_WORKERS=0` explicitly
+disables bundles and conflicts with `WORKER_ARTIFACTS`. The installer checks
+worker options and Docker availability before installing the viewer. See
+[remote machines](remote.md) for connection and trust behavior.
 
 ## Authenticate and start
 
@@ -128,9 +133,9 @@ make macos-test
 ```
 
 The target stages a private install and creates an ad-hoc signed app and ZIP for
-the native architecture, including the default portable worker bundle. It does
-not notarize or publish a download. Set `INSTALL_WORKERS=` for a native-only app,
-or supply `WORKER_ARTIFACTS` to reuse existing workers. Packaging checks verify
+the native architecture. It does not notarize or publish a download. Set
+`INSTALL_WORKERS=1` to include portable workers, or supply `WORKER_ARTIFACTS` to
+reuse existing workers. Packaging checks verify
 the declared deployment target and dependencies; Linux checks cannot establish
 native macOS compatibility.
 

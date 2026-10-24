@@ -1,10 +1,10 @@
-.PHONY: workers build install test test-short check check-modules fmt validate validate-install view view-run view-install view-check view-test view-perf view-perf-baseline mermaid mermaid-install macos-app macos-icon macos-test
+.PHONY: workers build install test test-short test-install check check-modules fmt validate validate-install view view-run view-install view-check view-test view-perf view-perf-baseline mermaid mermaid-install macos-app macos-icon macos-test
 
-INSTALL_WORKERS ?= 1
+INSTALL_WORKERS ?=
 BINDIR ?= $(HOME)/.cargo/bin
 CARGO_TARGET_DIR ?= target
-INSTALL_VIEW ?= $(if $(filter Darwin,$(shell uname -s)),view-install)
-INSTALL_VALIDATE ?= validate-install
+INSTALL_VIEW ?= view-install
+INSTALL_VALIDATE ?=
 VIEW_BIN := $(CARGO_TARGET_DIR)/dist/ev-view
 VALIDATE_BIN := $(CARGO_TARGET_DIR)/release/ev-validate
 
@@ -15,9 +15,12 @@ build:
 	install -m 0755 "$(CARGO_TARGET_DIR)/release/ev" bin/ev
 	install -m 0755 "$(VALIDATE_BIN)" bin/ev-validate
 
-# build all four workers by default; INSTALL_WORKERS= skips them for native dev.
-# WORKER_ARTIFACTS can supply an already built, verified four-target directory.
-install: $(INSTALL_VIEW) $(INSTALL_VALIDATE)
+# native install needs no cross toolchain; portable workers are explicit.
+install:
+	WORKER_ARTIFACTS="$(WORKER_ARTIFACTS)" INSTALL_WORKERS="$(INSTALL_WORKERS)" scripts/install.sh --check
+ifneq ($(strip $(INSTALL_VIEW) $(INSTALL_VALIDATE)),)
+	$(MAKE) $(INSTALL_VIEW) $(INSTALL_VALIDATE)
+endif
 	BINDIR="$(BINDIR)" CARGO_TARGET_DIR="$(CARGO_TARGET_DIR)" WORKER_ARTIFACTS="$(WORKER_ARTIFACTS)" INSTALL_WORKERS="$(INSTALL_WORKERS)" scripts/install.sh
 
 workers:
@@ -34,11 +37,14 @@ check-modules:
 	scripts/check-crates.sh
 
 # deterministic tests use fake providers and scratch paths. Live integrations opt in.
-test:
+test: test-install
 	cargo test --workspace
 
-test-short:
+test-short: test-install
 	cargo test --workspace --exclude ev-view
+
+test-install:
+	sh scripts/test-install.sh
 
 validate:
 	cargo build --release -p ev-validate

@@ -47,14 +47,17 @@ connect or execute SSH. **Advanced** accepts a custom connection name, config
 file, or absolute remote socket path. Use a socket override when the remote
 service has a custom `EV_STATE` that discovery cannot infer.
 
-Install locally with `make install` to create the [worker bundle](install.md).
-A direct `go build` does not create it. Setup can transfer a bundled Go binary for Linux or macOS on amd64 or arm64.
-The host needs no Go installation. ev checks the binary's SHA-256, uses no sudo,
+Install locally with `make install INSTALL_WORKERS=1` to create the
+[worker bundle](install.md), or supply prebuilt `WORKER_ARTIFACTS`. Plain
+`make install` installs only the native CLI and viewer. Setup can transfer a
+bundled Rust binary for Linux or macOS on amd64 or arm64. The host needs no Rust
+toolchain. ev checks the binary's SHA-256, uses no sudo,
 and does not overwrite a binary on `PATH`. It installs under
 `~/.local/share/ev/ssh/bin/DIGEST/ev`, where `DIGEST` is its SHA-256, and uses state under
 `~/.local/share/ev/ssh/state`, a Unix listener, and Tailscale disabled.
 It does not replace a running server. Provider credentials remain your
-responsibility on that host. Optional Rust helpers are not in the worker bundle.
+responsibility on that host. The viewer and standalone validator are not in the
+worker bundle.
 
 A failed or cancelled setup can leave an installed binary or running service.
 Inspect the destination before retrying. Removing a connection stops the local
