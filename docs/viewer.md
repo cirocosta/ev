@@ -27,6 +27,25 @@ and press Enter. Escape closes the palette.
 Cmd-N starts a new session. Cmd-Shift-N opens the directory-session workflow.
 Use [Projects](projects.md) when work needs a managed project workspace.
 
+## Related conversations
+
+The sidebar shows a conversation below the conversation that started it. A
+subagent shows below the session that delegated it. A fork or a `/btw` aside
+shows below its source. A branch shows in the project of its first conversation.
+Each level is indented by a small step, with a faint guide at the left. After
+three levels, deeper conversations stay at the third level.
+
+The control after a title shows how many conversations the branch holds. Click
+it to fold or unfold the branch; the selection does not change. A folded
+conversation shows the most pressing status of its hidden conversations, and
+the waiting count of the project includes them. When you open a conversation,
+the sidebar unfolds the conversations above it.
+
+These guides show only where work came from. Archiving a conversation archives
+its subagents, but not its forks or asides. A fork or aside of an archived
+conversation moves to the top level. A conversation whose source is not listed
+also shows at the top level. Each conversation shows once.
+
 ## Arrange the workspace
 
 Sessions open in tabs. Cmd-Shift-] and Cmd-Shift-[ move between tabs. Cmd-1 through
