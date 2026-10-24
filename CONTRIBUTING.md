@@ -57,7 +57,7 @@ Use private scratch paths for branch builds. Do not replace an installation or
 state directory used by a running personal or shared server.
 
 ```sh
-make install BINDIR=/tmp/ev-check/bin INSTALL_VIEW=
+make install BINDIR=/tmp/ev-check/bin INSTALL_VIEW= INSTALL_WORKERS=
 export EV_STATE=/tmp/ev-check/state
 export EV_HOME=/tmp/ev-check/home
 mkdir -p "$EV_HOME"

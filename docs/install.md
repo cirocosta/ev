@@ -8,6 +8,8 @@ Run commands from the repository root.
 - Rust and Cargo. [rust-toolchain.toml](../rust-toolchain.toml) selects the toolchain.
 - Git, Make, a C compiler, and CMake. Bundled Opus builds from C sources.
 - On macOS, Xcode command line tools and Swift for native helpers.
+- Docker for the default four-platform SSH worker build. A native-only install
+  can skip Docker with `INSTALL_WORKERS=`.
 
 On Debian or Ubuntu, install the build tools and viewer libraries:
 
@@ -30,10 +32,10 @@ on macOS. Set `BINDIR` to choose another destination. On Linux, add the viewer:
 make view-install
 ```
 
-To install only the terminal executable:
+To install only the native terminal executable, without portable workers:
 
 ```sh
-make install INSTALL_VIEW= INSTALL_VALIDATE=
+make install INSTALL_VIEW= INSTALL_VALIDATE= INSTALL_WORKERS=
 ```
 
 Add the destination to `PATH`, then check:
@@ -49,10 +51,15 @@ server. Use private installation and state paths when testing a branch; see
 
 ## Portable SSH workers
 
-A native installation can connect to configured workers. Automatic worker
-installation requires an immutable bundle containing binaries for all four
-supported OS/architecture pairs. Build each worker with its native toolchain or
-a configured cross toolchain, then place the resulting executables in:
+`make install` builds an immutable worker bundle for Linux and macOS on both
+x86-64 and ARM64. The build uses a pinned Docker cross toolchain, static musl on
+Linux, and a macOS 13.0 deployment target. The first build downloads the toolchain
+and compiles all four workers. It needs more disk space and time than a native
+build. Subsequent builds reuse `.agi.local/workers`; set `EV_WORKER_CACHE` to use
+another cache directory and `WORKER_JOBS` to change the default four build jobs.
+
+Use `make workers` to build the artifacts without installing them. The command
+prints the output directory. You can also supply existing workers in this layout:
 
 ```text
 workers/linux-amd64/ev
@@ -61,7 +68,7 @@ workers/darwin-amd64/ev
 workers/darwin-arm64/ev
 ```
 
-Rust targets are `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
+Rust targets are `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`,
 `x86_64-apple-darwin`, and `aarch64-apple-darwin`. Cross builds also need a target
 linker and platform SDK; installing a Rust target alone does not supply them.
 Build the CLI package with an empty `EV_WORKER_BUNDLE_ID` for worker artifacts.
@@ -74,8 +81,10 @@ make install WORKER_ARTIFACTS="$PWD/workers"
 
 The manifest binds exact worker bytes. Installation verifies all artifacts before
 publishing the bundle, then builds the local executable with its bundle identity.
-A normal install without `WORKER_ARTIFACTS` does not provide automatic remote
-installation. See [remote machines](remote.md) for connection and trust behavior.
+`INSTALL_WORKERS=` skips the bundle and disables automatic worker installation
+for that local executable. It can still connect to configured workers. Do not
+combine this option with `WORKER_ARTIFACTS`. See [remote machines](remote.md) for
+connection and trust behavior.
 
 ## Authenticate and start
 
@@ -119,8 +128,9 @@ make macos-test
 ```
 
 The target stages a private install and creates an ad-hoc signed app and ZIP for
-the native architecture. It does not notarize or publish a download. Supply
-`WORKER_ARTIFACTS` to include remote installer binaries. Packaging checks verify
+the native architecture, including the default portable worker bundle. It does
+not notarize or publish a download. Set `INSTALL_WORKERS=` for a native-only app,
+or supply `WORKER_ARTIFACTS` to reuse existing workers. Packaging checks verify
 the declared deployment target and dependencies; Linux checks cannot establish
 native macOS compatibility.
 

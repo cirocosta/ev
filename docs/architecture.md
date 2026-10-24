@@ -79,9 +79,10 @@ The viewer reads summaries for the sidebar instead of following every journal.
 Its caches remain subordinate to events. The crate split follows reusable behavior
 and dependency boundaries; GPUI presentation remains together in `ev-view`.
 
-## Migration checkpoint
+## Rust migration
 
 The unreleased Go implementation has been removed. This is a clean slate Rust
 implementation; historical byte-for-byte compatibility is not a release contract.
 Language-neutral fixtures retain useful behavioral evidence. See
-[the migration checkpoint](rust-migration.md) for validation and deferred work.
+[the migration record](rust-migration.md) for capability coverage, validation,
+and platform limits.
