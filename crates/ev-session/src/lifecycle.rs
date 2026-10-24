@@ -1277,6 +1277,16 @@ fn fork_events(source: &[Value], target: &str, seq: u64) -> Result<Vec<Value>> {
 }
 fn finish_fork(events: &mut Vec<Value>, time: &Value) -> Result<()> {
     let mut state = validate_history(events)?;
+    if let Some((call, parent)) = state.open_nested_call() {
+        branch_event(
+            events,
+            &mut state,
+            time,
+            "codemode.result",
+            "codemode_result",
+            json!({"parent":parent,"call":call.id,"text":"Historical call interrupted at fork; its outcome is unknown. Source side effects are not owned by this session.","failed":true,"interrupted":true}),
+        )?;
+    }
     for call in state.open_calls() {
         branch_event(
             events,
