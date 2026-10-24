@@ -1,12 +1,21 @@
 //! The terminal owns input and display. Blocking requests report back through a queue.
+mod editor;
+mod replay;
+mod replies;
+mod requests;
+mod stream;
+mod voice;
+use editor::Draft;
+pub(crate) use replay::{child_activity, unmark};
+use requests::{Completion, Failure, Requests};
 use std::io::{self, Write};
-use std::ops::ControlFlow;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
 use std::time::Duration;
+use unicode_width::UnicodeWidthStr as _;
 
 use crossterm::{
     cursor,
@@ -24,11 +33,7 @@ use ev_protocol::{
     TYPE_TURN_END, TYPE_TURN_START,
 };
 
-use crate::{
-    Result,
-    app::{App, resolve},
-    args::Args,
-};
+use crate::{Error, Result, app::App, args::Args};
 
 const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears; Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nCommands: /new, /resume [ID], /close, /provider NAME [MODEL], /model ID, /effort LEVEL, /btw QUESTION, /plan [on|off], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help";
 
@@ -52,21 +57,26 @@ impl Drop for Raw {
 
 enum Update {
     Follow(Signal),
-    Finished(std::result::Result<Option<Box<SessionInfo>>, String>),
+    Finished(Completion),
+    Located(Box<(Client, SessionInfo, String)>),
     Print(String),
     Closed,
+    Voice(Box<ev_client::VoiceSignal>),
+    WatchVoice(Client),
+    VoiceEnded,
 }
 struct Envelope {
     generation: u64,
     update: Update,
 }
 
+#[allow(clippy::struct_excessive_bools)] // independent display, lifecycle, and watcher state.
 struct Ui<'a> {
     app: &'a App,
     client: Client,
     session: SessionInfo,
     args: Args,
-    draft: String,
+    draft: Draft,
     history: Vec<String>,
     recalled: usize,
     saved_draft: String,
@@ -83,8 +93,21 @@ struct Ui<'a> {
     live: bool,
     done: bool,
     generation: u64,
-    following: Arc<AtomicBool>,
-    sender: mpsc::Sender<Envelope>,
+    stream: stream::Stream,
+    sender: mpsc::SyncSender<Envelope>,
+    requests: Requests,
+    current_generation: Arc<AtomicU64>,
+    controller: String,
+    state: ev_protocol::State,
+    retry_input: Option<Input>,
+    transition: bool,
+    retry_decision: Option<(String, String)>,
+    retry_reply: Option<(String, String)>,
+    replay: replay::Replay,
+    activity: String,
+    voice: voice::View,
+    voice_following: bool,
+    voice_stop: Arc<AtomicBool>,
     output: io::Stdout,
 }
 
@@ -97,46 +120,21 @@ pub fn run(
 ) -> Result<()> {
     client.claim(&session.id)?;
     let raw = Raw::enter()?;
-    let (sender, receiver) = mpsc::channel();
-    let mut ui = Ui {
-        app,
-        client,
-        turn: session.turn.clone(),
-        goal: session
-            .goal
-            .as_ref()
-            .map_or(String::new(), |goal| goal.id.clone()),
-        session,
-        args,
-        draft: String::new(),
-        history: Vec::new(),
-        recalled: 0,
-        saved_draft: String::new(),
-        approval: None,
-        question: None,
-        replies: Vec::new(),
-        planning: false,
-        settings: ev_protocol::Settings::default(),
-        streamed: ev_protocol::Streamed::default(),
-        last_message: 0,
-        initial: (!prompt.trim().is_empty()).then_some(prompt),
-        live: false,
-        done: false,
-        generation: 0,
-        following: Arc::new(AtomicBool::new(false)),
-        sender,
-        output: io::stdout(),
-    };
+    let (sender, receiver) = mpsc::sync_channel(64);
+    let mut ui = Ui::new(app, client, session, args, prompt, sender);
     ui.print(&format!(
         "ev session {} | {}\n/help lists commands; Ctrl-D detaches",
         ui.session.id, ui.session.cwd
     ))?;
     ui.follow();
+    if app.local_client(&ui.client) {
+        ui.watch_voice(app.paths.client(&app.id));
+    }
     ui.redraw()?;
     let result = (|| {
         while !ui.done {
             while let Ok(envelope) = receiver.try_recv() {
-                if envelope.generation == ui.generation {
+                if envelope.generation == ui.generation || envelope.generation == u64::MAX {
                     ui.update(envelope.update)?;
                 }
             }
@@ -144,7 +142,7 @@ pub fn run(
                 match event::read()? {
                     TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => ui.key(key)?,
                     TerminalEvent::Paste(text) => {
-                        ui.draft.push_str(&text);
+                        ui.draft.insert(&text);
                         ui.redraw()?;
                     }
                     TerminalEvent::Resize(_, _) => ui.redraw()?,
@@ -154,13 +152,69 @@ pub fn run(
         }
         Ok(())
     })();
-    ui.following.store(true, Ordering::Release);
+
     print!("\r\x1b[2K\r\n");
     drop(raw);
     result
 }
 
-impl Ui<'_> {
+impl<'a> Ui<'a> {
+    fn new(
+        app: &'a App,
+        client: Client,
+        session: SessionInfo,
+        args: Args,
+        prompt: String,
+        sender: mpsc::SyncSender<Envelope>,
+    ) -> Self {
+        let current_generation = Arc::new(AtomicU64::new(0));
+        let requests = Requests::new(sender.clone(), current_generation.clone());
+        let stream = stream::Stream::new(sender.clone());
+        let controller = client.id().to_owned();
+        Self {
+            app,
+            client,
+            turn: session.turn.clone(),
+            goal: session
+                .goal
+                .as_ref()
+                .map_or(String::new(), |goal| goal.id.clone()),
+            session,
+            args,
+            draft: Draft::default(),
+            history: Vec::new(),
+            recalled: 0,
+            saved_draft: String::new(),
+            approval: None,
+            question: None,
+            replies: Vec::new(),
+            planning: false,
+            settings: ev_protocol::Settings::default(),
+            streamed: ev_protocol::Streamed::default(),
+            last_message: 0,
+            initial: (!prompt.trim().is_empty()).then_some(prompt),
+            live: false,
+            done: false,
+            generation: 0,
+            stream,
+            sender,
+            requests,
+            current_generation,
+            controller,
+            state: ev_protocol::State::default(),
+            retry_input: None,
+            transition: false,
+            retry_decision: None,
+            retry_reply: None,
+            replay: replay::Replay::default(),
+            activity: String::new(),
+            voice: voice::View::default(),
+            voice_following: false,
+            voice_stop: Arc::new(AtomicBool::new(false)),
+            output: io::stdout(),
+        }
+    }
+
     fn print(&self, text: &str) -> Result<()> {
         let mut out = self.output.lock();
         write!(
@@ -181,98 +235,195 @@ impl Ui<'_> {
         } else {
             "> "
         };
-        let preview = stream_preview(&self.streamed.text);
-        write!(
-            out,
-            "\r\x1b[2K{preview}{prompt}{}",
-            display_text(&self.draft.replace('\n', "\\n"))
-        )?;
+        let (columns, _) = crossterm::terminal::size().unwrap_or((80, 24));
+        let mut preview = stream_preview(&self.streamed.text);
+        if preview.is_empty() && self.voice.here(&self.session.id) && !self.voice.partial.is_empty()
+        {
+            preview = stream_preview(&self.voice.partial);
+        }
+        if preview.is_empty() {
+            let mut parts = Vec::new();
+            if self.controller != self.client.id() {
+                parts.push("observing".to_owned());
+            }
+            if !self.activity.is_empty() && !self.turn.is_empty() {
+                parts.push(self.activity.clone());
+            }
+            if !self.state.queue().is_empty() {
+                parts.push(format!("{} queued", self.state.queue().len()));
+            }
+            let children = self
+                .state
+                .delegations
+                .iter()
+                .filter(|child| !child.paused && !child.terminal())
+                .count();
+            if children > 0 {
+                parts.push(format!("{children} background children"));
+            }
+            if self.voice.here(&self.session.id) {
+                parts.push(self.voice.status(&self.session.id));
+            }
+            if self.planning {
+                parts.push("planning".into());
+            }
+            if let Some(goal) = &self.state.goal {
+                parts.push(format!("goal {}", goal.status));
+            }
+            if !parts.is_empty() {
+                preview = format!("[{}] ", display_text(&parts.join("; ")));
+            }
+        }
+        let prefix = if preview.width() + prompt.len() + 8 < usize::from(columns) {
+            format!("{preview}{prompt}")
+        } else {
+            prompt.to_owned()
+        };
+        let (visible, after) = self
+            .draft
+            .display(usize::from(columns).saturating_sub(prefix.width()));
+        write!(out, "\r\x1b[2K{prefix}{visible}")?;
+        if after > 0 {
+            execute!(
+                out,
+                cursor::MoveLeft(u16::try_from(after).unwrap_or(u16::MAX))
+            )?;
+        }
         out.flush()?;
         Ok(())
     }
 
     fn follow(&mut self) {
-        let client = self.client.clone();
-        let session = self.session.id.clone();
-        let sender = self.sender.clone();
-        let stop = self.following.clone();
-        let generation = self.generation;
-        std::thread::spawn(move || {
-            let result = client.follow(&session, 0, |signal| {
-                if stop.load(Ordering::Acquire)
-                    || sender
-                        .send(Envelope {
-                            generation,
-                            update: Update::Follow(signal),
-                        })
-                        .is_err()
-                {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                }
-            });
-            if let Err(error) = result {
-                let _ = sender.send(Envelope {
-                    generation,
-                    update: Update::Finished(Err(error.to_string())),
-                });
-            }
-        });
+        self.stream.set(
+            self.client.clone(),
+            self.session.id.clone(),
+            self.generation,
+        );
     }
 
+    fn schedule(
+        &self,
+        urgent: bool,
+        failure: Failure,
+        action: impl FnOnce(Client, String) -> Result<Option<SessionInfo>> + Send + 'static,
+    ) -> std::result::Result<(), Failure> {
+        let client = self.client.clone();
+        let id = self.session.id.clone();
+        self.requests
+            .enqueue(self.generation, urgent, failure, move || {
+                let session = action(client.clone(), id)?;
+                if let Some(session) = &session {
+                    client.claim(&session.id)?;
+                }
+                Ok(session)
+            })
+    }
     fn action(
         &self,
         action: impl FnOnce(Client, String) -> Result<Option<SessionInfo>> + Send + 'static,
     ) {
-        let client = self.client.clone();
-        let id = self.session.id.clone();
-        let sender = self.sender.clone();
-        let generation = self.generation;
-        std::thread::spawn(move || {
-            let result = action(client.clone(), id)
-                .and_then(|session| {
-                    if let Some(session) = &session {
-                        client.claim(&session.id)?;
-                    }
-                    Ok(session)
-                })
-                .map(|session| session.map(Box::new))
-                .map_err(|error| error.to_string());
-            let _ = sender.send(Envelope {
-                generation,
-                update: Update::Finished(result),
-            });
-        });
+        if self.schedule(false, Failure::Report, action).is_err() {
+            let _ = self.print("ev: request queue is full; wait for pending work");
+        }
+    }
+    fn control(
+        &self,
+        action: impl FnOnce(Client, String) -> Result<Option<SessionInfo>> + Send + 'static,
+    ) {
+        if self.schedule(true, Failure::Report, action).is_err() {
+            let _ = self.print("ev: control queue is full; wait for pending work");
+        }
+    }
+    fn failed(&mut self, error: &Error, failure: Failure) -> Result<()> {
+        self.print(&format!("ev: {error}"))?;
+        if matches!(&error,Error::Client(error) if error.code()==Some("not_controller")) {
+            self.controller.clear();
+        }
+        match failure {
+            Failure::Transition => self.transition = false,
+            Failure::Input(input) if !self.state.seen(&input.id) => {
+                if self.draft.is_empty() {
+                    self.draft.set(&input.text);
+                }
+                self.retry_input = Some(*input);
+            }
+            Failure::Decision { approval, draft }
+                if self
+                    .approval
+                    .as_ref()
+                    .is_some_and(|pending| pending.id == approval) =>
+            {
+                if self.draft.is_empty() {
+                    self.draft.set(&draft);
+                }
+                self.retry_decision = Some((approval, draft));
+            }
+            Failure::Reply { question, draft }
+                if self
+                    .question
+                    .as_ref()
+                    .is_some_and(|pending| pending.id == question) =>
+            {
+                self.replies.pop();
+                if self.draft.is_empty() {
+                    self.draft.set(&draft);
+                }
+                self.retry_reply = Some((question, draft));
+                self.print_question()?;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn update(&mut self, update: Update) -> Result<()> {
         match update {
             Update::Print(text) => self.print(&text)?,
             Update::Closed => self.done = true,
-            Update::Finished(Err(error)) => {
-                self.print(&format!("ev: {error}"))?;
-                if self
-                    .question
-                    .as_ref()
-                    .is_some_and(|question| self.replies.len() == question.questions.len())
-                {
-                    self.replies.clear();
-                    self.print_question()?;
+            Update::WatchVoice(client) => self.watch_voice(client),
+            Update::VoiceEnded => self.voice_following = false,
+            Update::Voice(signal) => match *signal {
+                ev_client::VoiceSignal::Frame(frame) => {
+                    if let Some(line) = self.voice.apply(frame, &self.session.id) {
+                        self.print(&format!("ev: {line}"))?;
+                    }
                 }
+                ev_client::VoiceSignal::Lost(error) => {
+                    self.print(&format!("ev: voice reconnecting: {error}"))?;
+                }
+            },
+            Update::Finished(Completion {
+                result: Err(error),
+                failure,
+            }) => self.failed(&error, failure)?,
+            Update::Finished(Completion {
+                result: Ok(Some(session)),
+                ..
+            }) => self.switch(*session)?,
+            Update::Finished(Completion {
+                result: Ok(None), ..
+            }) => {}
+            Update::Located(target) => {
+                self.client = target.0;
+                self.args.set_remote(target.2);
+                self.switch(target.1)?;
             }
-            Update::Finished(Ok(Some(session))) => self.switch(*session)?,
-            Update::Finished(Ok(None)) => {}
             Update::Follow(Signal::Event(event)) => self.event(*event)?,
             Update::Follow(Signal::Lost(error)) => {
                 self.print(&format!("ev: disconnected; reconnecting: {error}"))?;
             }
             Update::Follow(Signal::Unreadable(seq, error)) => {
+                self.state.skip(seq);
                 self.print(&format!("ev: unreadable event {seq}: {error}"))?;
             }
             Update::Follow(Signal::Reset) => {
                 self.live = false;
                 self.last_message = 0;
+                self.replay = replay::Replay::default();
+                self.state = ev_protocol::State::default();
+                self.approval = None;
+                self.question = None;
+                self.replies.clear();
                 self.print("ev: history cursor reset; replaying")?;
             }
             Update::Follow(Signal::Connected | Signal::KeepAlive) => return Ok(()),
@@ -281,9 +432,16 @@ impl Ui<'_> {
     }
 
     fn switch(&mut self, session: SessionInfo) -> Result<()> {
-        self.following.store(true, Ordering::Release);
-        self.following = Arc::new(AtomicBool::new(false));
+        self.transition = false;
+        self.retry_decision = None;
+        self.retry_reply = None;
         self.generation += 1;
+        self.current_generation
+            .store(self.generation, Ordering::Release);
+        self.state = ev_protocol::State::default();
+        self.replay = replay::Replay::default();
+        self.retry_input = None;
+        self.controller = self.client.id().to_owned();
         self.turn.clone_from(&session.turn);
         self.goal = session
             .goal
@@ -305,8 +463,78 @@ impl Ui<'_> {
         Ok(())
     }
 
+    fn apply_history(&mut self, event: &Event) -> Result<()> {
+        if event.persisted() {
+            self.state
+                .apply(event)
+                .map_err(|error| Error::Message(format!("invalid session history: {error}")))?;
+        }
+        if event.kind == "input"
+            && event.input.as_ref().is_some_and(|input| {
+                self.retry_input
+                    .as_ref()
+                    .is_some_and(|retry| retry.id == input.id)
+            })
+        {
+            if self
+                .retry_input
+                .as_ref()
+                .is_some_and(|input| input.text == *self.draft)
+            {
+                self.draft.clear();
+            }
+            self.retry_input = None;
+        }
+        if event.kind == "decision"
+            && event.decision.as_ref().is_some_and(|decision| {
+                self.retry_decision
+                    .as_ref()
+                    .is_some_and(|(approval, _)| *approval == decision.approval)
+            })
+            && let Some((_, draft)) = self.retry_decision.take()
+            && draft == *self.draft
+        {
+            self.draft.clear();
+        }
+        if event.kind == "answer"
+            && event.answer.as_ref().is_some_and(|answer| {
+                self.retry_reply
+                    .as_ref()
+                    .is_some_and(|(question, _)| *question == answer.question)
+            })
+            && let Some((_, draft)) = self.retry_reply.take()
+            && draft == *self.draft
+        {
+            self.draft.clear();
+        }
+        self.streamed.apply(event);
+        Ok(())
+    }
+
+    fn go_live(&mut self, live: Option<&ev_protocol::Live>) -> Result<()> {
+        if let Some(live) = live {
+            self.controller.clone_from(&live.controller);
+            self.activity.clone_from(&live.status.activity);
+        }
+        self.live = true;
+        for line in self.replay.take() {
+            self.print(&line.replace("--live SESSION", &format!("--live {}", self.session.id)))?;
+        }
+        if let Some(approval) = &self.approval {
+            self.print(&format!(
+                "{} requests approval: {}",
+                approval.tool, approval.effect
+            ))?;
+        }
+        self.print_question()?;
+        if let Some(prompt) = self.initial.take() {
+            self.submit(&prompt, "queue")?;
+        }
+        Ok(())
+    }
+
     fn event(&mut self, event: Event) -> Result<()> {
-        self.streamed.apply(&event);
+        self.apply_history(&event)?;
         match event.kind.as_str() {
             TYPE_SESSION => {
                 if let Some(session) = event.session {
@@ -326,13 +554,11 @@ impl Ui<'_> {
                     }
                 }
             }
-            TYPE_LIVE => {
-                self.live = true;
-                if let Some(prompt) = self.initial.take() {
-                    self.submit(prompt, "queue");
-                }
-            }
+            TYPE_LIVE => self.go_live(event.live.as_ref())?,
             TYPE_TURN_START => {
+                if !self.live {
+                    self.replay.turn();
+                }
                 if let Some(start) = event.turn_start {
                     self.turn = start.id;
                 }
@@ -341,34 +567,39 @@ impl Ui<'_> {
             TYPE_MESSAGE => self.message(event.seq, event.message)?,
             TYPE_APPROVAL => {
                 if let Some(approval) = event.approval {
-                    self.print(&format!(
-                        "{} requests approval: {}",
-                        approval.tool, approval.effect
-                    ))?;
+                    if self.live {
+                        self.print(&format!(
+                            "{} requests approval: {}",
+                            approval.tool, approval.effect
+                        ))?;
+                    }
                     self.approval = Some(*approval);
                 }
             }
             "decision" => self.approval = None,
-            TYPE_QUESTION => {
-                if let Some(question) = event.question {
-                    if question.questions.is_empty() {
-                        return self.print("ev: server sent an empty question");
-                    }
-                    self.question = Some(*question);
-                    self.replies.clear();
-                    self.print_question()?;
-                }
-            }
+            TYPE_QUESTION => self.pending_question(event.question.map(|question| *question))?,
             "answer" => {
                 self.question = None;
                 self.replies.clear();
             }
-            TYPE_CONTROL if self.live => {
-                if event
-                    .control
-                    .is_some_and(|control| control.client != self.client.id())
+            TYPE_CONTROL => {
+                if let Some(control) = event.control {
+                    self.controller = control.client;
+                }
+                if self.live && self.controller != self.client.id() {
+                    self.print("ev: another client controls this session; Enter takes control and keeps the draft")?;
+                }
+            }
+            ev_protocol::TYPE_CHILD_ACTIVITY => {
+                if self.live
+                    && let Some(activity) = event.child_activity
                 {
-                    self.print("ev: another client now controls this session")?;
+                    self.print(&replay::child_activity(&activity))?;
+                }
+            }
+            "status" => {
+                if let Some(status) = event.status {
+                    self.activity = status.activity;
                 }
             }
             "planning" => {
@@ -384,10 +615,27 @@ impl Ui<'_> {
                 }
             }
             "close" => {
+                for line in self.replay.take() {
+                    self.print(&line)?;
+                }
                 self.print("ev: session closed")?;
                 self.done = true;
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn pending_question(&mut self, question: Option<Question>) -> Result<()> {
+        if let Some(question) = question {
+            if question.questions.is_empty() {
+                return self.print("ev: server sent an empty question");
+            }
+            self.question = Some(question);
+            self.replies.clear();
+            if self.live {
+                self.print_question()?;
+            }
         }
         Ok(())
     }
@@ -412,23 +660,49 @@ impl Ui<'_> {
         Ok(())
     }
 
+    fn emit(&mut self, text: String) -> Result<()> {
+        if self.live {
+            self.print(&text)
+        } else {
+            self.replay.push(text);
+            Ok(())
+        }
+    }
+
     fn message(&mut self, seq: u64, message: Option<ev_protocol::Message>) -> Result<()> {
         self.last_message = seq;
         if let Some(message) = message {
             if !message.text.trim().is_empty() {
+                let text = replay::clip(
+                    &replay::unmark(&message.text, &message.marks),
+                    if message.role == "tool" {
+                        2048
+                    } else {
+                        16 << 10
+                    },
+                );
                 match message.role.as_str() {
-                    "user" => self.print(&format!("you: {}", message.text))?,
-                    "assistant" => self.print(&message.text)?,
-                    "tool" if message.failed => {
-                        self.print(&format!("tool failed: {}", message.text))?;
-                    }
+                    "user" => self.emit(format!("you: {text}"))?,
+                    "assistant" => self.emit(text)?,
+                    "tool" => self.emit(format!(
+                        "tool {}: {text}",
+                        if message.failed { "failed" } else { "result" }
+                    ))?,
                     _ => {}
                 }
             }
-            if self.live {
-                for call in message.tool_calls {
-                    self.print(&format!("tool: {}", call.name))?;
-                }
+            for call in message.tool_calls {
+                self.emit(format!(
+                    "tool: {} {}",
+                    call.name,
+                    replay::clip(&call.arguments.to_string(), 256)
+                ))?;
+            }
+            if !message.attachments.is_empty() {
+                self.emit(format!(
+                    "[{} recorded attachments]",
+                    message.attachments.len()
+                ))?;
             }
         }
         Ok(())
@@ -467,10 +741,13 @@ impl Ui<'_> {
         match key.code {
             KeyCode::Char('d') if ctrl && self.draft.is_empty() => self.done = true,
             KeyCode::Char('c') if ctrl => {
-                self.draft.clear();
+                if self.draft.is_empty() {
+                    self.done = true;
+                } else {
+                    self.draft.clear();
+                }
                 self.recalled = self.history.len();
             }
-            KeyCode::Char('j') if ctrl => self.draft.push('\n'),
             KeyCode::Char('z') if ctrl => {
                 disable_raw_mode()?;
                 rustix::process::kill_process(
@@ -480,37 +757,34 @@ impl Ui<'_> {
                 .map_err(std::io::Error::from)?;
                 enable_raw_mode()?;
             }
-            KeyCode::Esc if !self.turn.is_empty() => {
-                let turn = self.turn.clone();
-                self.action(move |client, id| {
-                    client.interrupt(&id, &turn)?;
-                    Ok(None)
-                });
-            }
+            KeyCode::Char('l') if ctrl => {}
+            KeyCode::Esc => self.interrupt(),
             KeyCode::Up => {
                 if self.recalled == self.history.len() {
-                    self.saved_draft.clone_from(&self.draft);
+                    self.saved_draft = self.draft.to_string();
                 }
                 if self.recalled > 0 {
                     self.recalled -= 1;
-                    self.draft.clone_from(&self.history[self.recalled]);
+                    self.draft.set(&self.history[self.recalled]);
                 }
             }
             KeyCode::Down => {
                 if self.recalled < self.history.len() {
                     self.recalled += 1;
-                    self.draft = self
-                        .history
-                        .get(self.recalled)
-                        .cloned()
-                        .unwrap_or_else(|| self.saved_draft.clone());
+                    self.draft
+                        .set(self.history.get(self.recalled).unwrap_or(&self.saved_draft));
                 }
             }
+            KeyCode::Enter
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+            {
+                self.draft.edit(key);
+            }
             KeyCode::Enter | KeyCode::Tab => {
-                let text = std::mem::take(&mut self.draft);
-                if !text.trim().is_empty() {
-                    self.history.push(text.clone());
-                    self.recalled = self.history.len();
+                let text = self.draft.to_string();
+                if !text.trim().is_empty() || self.approval.is_some() || self.question.is_some() {
                     self.send_line(
                         text,
                         if key.code == KeyCode::Tab {
@@ -521,94 +795,166 @@ impl Ui<'_> {
                     )?;
                 }
             }
-            KeyCode::Backspace => {
-                self.draft.pop();
+            _ => {
+                self.draft.edit(key);
             }
-            KeyCode::Char(character) if !ctrl => self.draft.push(character),
-            _ => {}
         }
         self.redraw()
     }
 
-    fn submit(&self, text: String, mode: &str) {
-        let input = Input {
-            id: ev_client::new_input_id(),
-            mode: mode.to_owned(),
-            text,
-            ..Input::default()
-        };
-        self.action(move |client, id| {
-            client.submit(&id, &input)?;
-            Ok(None)
-        });
-    }
-
-    fn send_line(&mut self, text: String, mode: &str) -> Result<()> {
+    fn interrupt(&self) {
+        if self.controller != self.client.id() {
+            let _ = self.print("ev: another client controls this session; Enter takes control");
+            return;
+        }
         if let Some(approval) = &self.approval {
-            let approved = matches!(
-                text.trim().to_ascii_lowercase().as_str(),
-                "y" | "yes" | "approve"
-            );
             let decision = Decision {
                 approval: approval.id.clone(),
-                approved,
-                reason: if approved { String::new() } else { text },
+                approved: false,
+                ..Decision::default()
             };
-            self.action(move |client, id| {
+            self.control(move |client, id| {
                 client.decide(&id, &decision)?;
                 Ok(None)
             });
+        } else if !self.turn.is_empty() || self.state.can_stop() {
+            let turn = self.turn.clone();
+            self.control(move |client, id| {
+                client.interrupt(&id, &turn)?;
+                Ok(None)
+            });
+        }
+    }
+
+    fn remember(&mut self, text: &str) {
+        if !text.is_empty() && self.history.last().is_none_or(|last| last != text) {
+            self.history.push(text.to_owned());
+            if self.history.len() > 100 {
+                self.history.remove(0);
+            }
+        }
+        self.recalled = self.history.len();
+    }
+
+    fn submit(&mut self, text: &str, mode: &str) -> Result<()> {
+        let input = match self.retry_input.as_ref().filter(|retry| retry.text == text) {
+            Some(retry) => retry.clone(),
+            None => Input {
+                id: ev_client::new_input_id(),
+                mode: mode.into(),
+                text: text.to_owned(),
+                ..Input::default()
+            },
+        };
+        let request = input.clone();
+        let failure = Failure::Input(Box::new(input));
+        match self.schedule(false, failure, move |client, id| {
+            client.submit(&id, &request)?;
+            Ok(None)
+        }) {
+            Ok(()) => {
+                self.draft.clear();
+                self.remember(text);
+            }
+            Err(failure) => self.failed(
+                &Error::Message("request queue is full; draft kept".into()),
+                failure,
+            )?,
+        }
+        Ok(())
+    }
+
+    fn send_line(&mut self, text: String, mode: &str) -> Result<()> {
+        if self.transition {
+            return self
+                .print("ev: changing sessions; your draft is kept until the target is confirmed");
+        }
+        if !self.live {
+            return self.print("ev: waiting for session replay; draft kept");
+        }
+        if self.controller != self.client.id() {
+            self.control(move |client, id| {
+                client.claim(&id)?;
+                Ok(None)
+            });
+            return self.print("ev: taking control; press Enter again to send the draft");
+        }
+        if text.split_whitespace().next() == Some("/btw") {
+            self.command(&text)?;
+            self.draft.clear();
+            self.remember(&text);
+            return Ok(());
+        }
+        if let Some(approval) = &self.approval {
+            let Some(approved) = replies::approval(&text) else {
+                return self.print("ev: answer approval with y or n; your draft is kept");
+            };
+            let decision = Decision {
+                approval: approval.id.clone(),
+                approved,
+                ..Decision::default()
+            };
+            let failure = Failure::Decision {
+                approval: decision.approval.clone(),
+                draft: text,
+            };
+            match self.schedule(true, failure, move |client, id| {
+                client.decide(&id, &decision)?;
+                Ok(None)
+            }) {
+                Ok(()) => self.draft.clear(),
+                Err(failure) => self.failed(
+                    &Error::Message("control queue is full; decision kept".into()),
+                    failure,
+                )?,
+            }
             return Ok(());
         }
         if let Some(question) = &self.question {
             let Some(query) = question.questions.get(self.replies.len()) else {
-                return self.print("ev: waiting for the answer acknowledgement");
+                return self.print("ev: waiting for the answer acknowledgement; draft kept");
             };
-            let indexes = text
-                .split(',')
-                .map(|word| {
-                    word.trim()
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|index| index.checked_sub(1))
-                })
-                .collect::<Option<Vec<_>>>();
-            let reply = if let Some(indexes) = indexes.filter(|indexes| {
-                !indexes.is_empty()
-                    && indexes.iter().all(|index| *index < query.options.len())
-                    && (query.multiple || indexes.len() == 1)
-            }) {
-                Reply {
-                    options: indexes,
-                    text: String::new(),
-                }
-            } else {
-                Reply {
-                    options: Vec::new(),
-                    text,
-                }
+            let reply = match replies::parse(query, &text) {
+                Ok(reply) => reply,
+                Err(error) => return self.print(&format!("ev: {error}; your draft is kept")),
             };
+            let id = question.id.clone();
+            let count = question.questions.len();
             self.replies.push(reply);
-            if self.replies.len() < question.questions.len() {
-                self.print_question()?;
-            } else {
-                let answer = Answer {
-                    question: question.id.clone(),
-                    answers: self.replies.clone(),
-                    ..Answer::default()
-                };
-                self.action(move |client, id| {
+            self.draft.clear();
+            if self.replies.len() < count {
+                return self.print_question();
+            }
+            let answer = Answer {
+                question: id.clone(),
+                answers: self.replies.clone(),
+                ..Answer::default()
+            };
+            if let Err(failure) = self.schedule(
+                true,
+                Failure::Reply {
+                    question: id,
+                    draft: text,
+                },
+                move |client, id| {
                     client.answer(&id, &answer)?;
                     Ok(None)
-                });
+                },
+            ) {
+                self.failed(
+                    &Error::Message("control queue is full; reply kept".into()),
+                    failure,
+                )?;
             }
             return Ok(());
         }
         if text.starts_with('/') {
-            self.command(&text)
-        } else {
-            self.submit(text, mode);
+            self.command(&text)?;
+            self.draft.clear();
+            self.remember(&text);
             Ok(())
+        } else {
+            self.submit(&text, if self.turn.is_empty() { "queue" } else { mode })
         }
     }
 
@@ -639,7 +985,47 @@ impl Ui<'_> {
         Ok(())
     }
 
+    fn watch_voice(&mut self, client: Client) {
+        if self.voice_following {
+            return;
+        }
+        self.voice_following = true;
+        let sender = self.sender.clone();
+        let stop = self.voice_stop.clone();
+        std::thread::spawn(move || {
+            let _ = client.follow_voice_until(&stop, |signal| {
+                if matches!(
+                    &signal,
+                    ev_client::VoiceSignal::Frame(ev_client::VoiceFrame::Level { .. })
+                ) {
+                    return std::ops::ControlFlow::Continue(());
+                }
+                if sender
+                    .send(Envelope {
+                        generation: u64::MAX,
+                        update: Update::Voice(Box::new(signal)),
+                    })
+                    .is_err()
+                {
+                    std::ops::ControlFlow::Break(())
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            });
+            let _ = sender.send(Envelope {
+                generation: u64::MAX,
+                update: Update::VoiceEnded,
+            });
+        });
+    }
+
     fn voice(&self, action: &str) {
+        if action == "start" && self.voice.here(&self.session.id)
+            || action == "status" && self.voice_following
+        {
+            let _ = self.print(&format!("ev: {}", self.voice.status(&self.session.id)));
+            return;
+        }
         let paths = self.app.paths.clone();
         let client_id = self.app.id.clone();
         let machine = self.args.get("remote").to_owned();
@@ -647,12 +1033,12 @@ impl Ui<'_> {
         let action = action.to_owned();
         let sender = self.sender.clone();
         let generation = self.generation;
-        self.action(move |_, _| {
-            let local = paths.local(&client_id, true)?;
-            let state = if action == "status" { local.request_json("GET", "/v1/voice", None)? }
-                else { local.request_json("POST", "/v1/voice", Some(&serde_json::json!({"action":if action == "off" { "stop" } else { &action }, "machine":machine, "session":session})))? };
-            let _ = sender.send(Envelope { generation, update: Update::Print(state.to_string()) });
-            Ok(None)
+        self.action(move|_,_|{
+            let local=paths.local(&client_id,true)?;
+            let state=if action=="status"{local.request_json("GET","/v1/voice",None)?}else{local.request_json("POST","/v1/voice",Some(&serde_json::json!({"action":if action=="off"||action=="stop"{"stop"}else{&action},"machine":machine,"session":session})))?};
+            let state:ev_client::VoiceState=serde_json::from_value(state)?;
+            let _=sender.send(Envelope{generation,update:Update::Voice(Box::new(ev_client::VoiceSignal::Frame(ev_client::VoiceFrame::State(state))))});
+            let _=sender.send(Envelope{generation,update:Update::WatchVoice(local)});Ok(None)
         });
     }
 
@@ -678,6 +1064,22 @@ impl Ui<'_> {
         });
     }
 
+    fn navigate(
+        &mut self,
+        action: impl FnOnce(Client, String) -> Result<Option<SessionInfo>> + Send + 'static,
+    ) -> Result<()> {
+        match self.schedule(false, Failure::Transition, action) {
+            Ok(()) => {
+                self.transition = true;
+                Ok(())
+            }
+            Err(failure) => self.failed(
+                &Error::Message("request queue is full; session unchanged".into()),
+                failure,
+            ),
+        }
+    }
+
     fn command(&mut self, text: &str) -> Result<()> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
@@ -686,30 +1088,43 @@ impl Ui<'_> {
             ["/close"] => {
                 let sender = self.sender.clone();
                 let generation = self.generation;
-                self.action(move |client, id| {
+                self.navigate(move |client, id| {
                     client.close(&id)?;
                     let _ = sender.send(Envelope {
                         generation,
                         update: Update::Closed,
                     });
                     Ok(None)
-                });
+                })?;
             }
             ["/new"] => {
                 let request = Create {
                     id: ev_client::new_input_id(),
                     cwd: self.session.cwd.clone(),
+                    env: self.app.environment(&self.client),
                     provider: self.settings.provider.clone(),
                     model: self.settings.model.clone(),
                     effort: self.settings.effort.clone(),
                     permissions: self.settings.permissions.clone(),
                     ..Create::default()
                 };
-                self.action(move |client, _| Ok(Some(client.create(&request)?)));
+                self.navigate(move |client, _| Ok(Some(client.create(&request)?)))?;
             }
             ["/resume", prefix] => {
+                let app = self.app.clone();
+                let args = self.args.clone();
                 let prefix = (*prefix).to_owned();
-                self.action(move |client, _| Ok(Some(resolve(&client, &prefix)?)));
+                let sender = self.sender.clone();
+                let generation = self.generation;
+                self.navigate(move |_, _| {
+                    let (client, session, machine) = app.locate(&args, &prefix)?;
+                    client.claim(&session.id)?;
+                    let _ = sender.send(Envelope {
+                        generation,
+                        update: Update::Located(Box::new((client, session, machine))),
+                    });
+                    Ok(None)
+                })?;
             }
             ["/resume"] => {
                 let sender = self.sender.clone();
@@ -760,7 +1175,7 @@ impl Ui<'_> {
                 });
             }
             ["/goal", ..] if words.len() > 1 => self.change_goal(text),
-            ["/voice"] | ["/voice", "status" | "mute" | "unmute" | "off"] => {
+            ["/voice"] | ["/voice", "status" | "mute" | "unmute" | "off" | "stop"] => {
                 self.voice(words.get(1).copied().unwrap_or("start"));
             }
             _ => self.print("ev: invalid command; /help lists commands")?,
@@ -798,9 +1213,263 @@ fn display_text(text: &str) -> String {
     out
 }
 
+impl Drop for Ui<'_> {
+    fn drop(&mut self) {
+        self.voice_stop.store(true, Ordering::Release);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn test_ui(app: &App) -> Ui<'_> {
+        let (sender, _receiver) = mpsc::sync_channel(64);
+        Ui::new(
+            app,
+            Client::new(
+                ev_client::Endpoint::Socket("/no-test-server".into()),
+                "test-client",
+            ),
+            serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"})).unwrap(),
+            Args::default(),
+            String::new(),
+            sender,
+        )
+    }
+    fn test_app() -> App {
+        App {
+            paths: crate::paths::Paths {
+                state: "/unused".into(),
+                config: "/unused".into(),
+                codex: "/unused".into(),
+            },
+            id: "test-client".into(),
+        }
+    }
+    fn accepted_input(ui: &mut Ui<'_>, text: &str) {
+        let first:Event=serde_json::from_value(serde_json::json!({"seq":1,"time":"2026-10-23T00:00:00Z","type":"session","session":{"id":"abc","cwd":"/tmp","settings":{}}})).unwrap();
+        if ui.state.last_seq == 0 {
+            ui.apply_history(&first).unwrap();
+        }
+        let input:Event=serde_json::from_value(serde_json::json!({"seq":2,"time":"2026-10-23T00:00:00Z","type":"input","input":{"id":"stable","mode":"queue","text":text}})).unwrap();
+        ui.apply_history(&input).unwrap();
+    }
+    #[test]
+    fn accepted_input_before_failure_does_not_restore_or_resend_the_input() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        accepted_input(&mut ui, "sent");
+        ui.failed(
+            &Error::Message("response lost".into()),
+            Failure::Input(Box::new(Input {
+                id: "stable".into(),
+                text: "sent".into(),
+                ..Input::default()
+            })),
+        )
+        .unwrap();
+        assert_eq!(&*ui.draft, "");
+        assert!(ui.retry_input.is_none());
+    }
+    #[test]
+    fn accepted_input_after_failure_clears_only_the_unchanged_recovered_draft() {
+        for edited in [false, true] {
+            let app = test_app();
+            let mut ui = test_ui(&app);
+            ui.failed(
+                &Error::Message("response lost".into()),
+                Failure::Input(Box::new(Input {
+                    id: "stable".into(),
+                    text: "sent".into(),
+                    ..Input::default()
+                })),
+            )
+            .unwrap();
+            if edited {
+                ui.draft.set("newer draft");
+            }
+            accepted_input(&mut ui, "sent");
+            assert_eq!(&*ui.draft, if edited { "newer draft" } else { "" });
+            assert!(ui.retry_input.is_none());
+        }
+    }
+    #[test]
+    fn pending_navigation_keeps_the_next_draft_out_of_the_old_session_queue() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.transition = true;
+        ui.draft.set("next session input");
+        ui.send_line("next session input".into(), "queue").unwrap();
+        assert_eq!(&*ui.draft, "next session input");
+        assert_eq!(ui.history, Vec::<String>::new());
+        ui.failed(
+            &Error::Message("create refused".into()),
+            Failure::Transition,
+        )
+        .unwrap();
+        assert!(!ui.transition);
+    }
+    #[test]
+    fn matching_decision_after_failure_clears_only_unchanged_recovered_decision_text() {
+        for edited in [false, true] {
+            let app = test_app();
+            let mut ui = test_ui(&app);
+            ui.approval = Some(Approval {
+                id: "approval".into(),
+                ..Approval::default()
+            });
+            ui.failed(
+                &Error::Message("response lost".into()),
+                Failure::Decision {
+                    approval: "approval".into(),
+                    draft: "y".into(),
+                },
+            )
+            .unwrap();
+            if edited {
+                ui.draft.set("new text");
+            }
+            let event:Event=serde_json::from_value(serde_json::json!({"type":"decision","time":"2026-10-23T00:00:00Z","decision":{"approval":"approval","approved":true}})).unwrap();
+            ui.apply_history(&event).unwrap();
+            assert_eq!(&*ui.draft, if edited { "new text" } else { "" });
+            assert!(ui.retry_decision.is_none());
+        }
+    }
+    #[test]
+    fn matching_answer_after_failure_clears_only_unchanged_recovered_reply_text() {
+        for edited in [false, true] {
+            let app = test_app();
+            let mut ui = test_ui(&app);
+            ui.question = Some(Question {
+                id: "question".into(),
+                ..Question::default()
+            });
+            ui.replies = vec![Reply {
+                text: "last reply".into(),
+                ..Reply::default()
+            }];
+            ui.failed(
+                &Error::Message("response lost".into()),
+                Failure::Reply {
+                    question: "question".into(),
+                    draft: "last reply".into(),
+                },
+            )
+            .unwrap();
+            if edited {
+                ui.draft.set("new text");
+            }
+            let event:Event=serde_json::from_value(serde_json::json!({"type":"answer","time":"2026-10-23T00:00:00Z","answer":{"question":"question","answers":[{"text":"last reply"}]}})).unwrap();
+            ui.apply_history(&event).unwrap();
+            assert_eq!(&*ui.draft, if edited { "new text" } else { "" });
+            assert!(ui.retry_reply.is_none());
+        }
+    }
+    #[test]
+    fn old_decision_failure_cannot_restore_a_draft_into_a_new_approval() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        ui.approval = Some(Approval {
+            id: "new".into(),
+            ..Approval::default()
+        });
+        ui.failed(
+            &Error::Message("response lost".into()),
+            Failure::Decision {
+                approval: "old".into(),
+                draft: "y".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(&*ui.draft, "");
+        assert_eq!(ui.approval.as_ref().unwrap().id, "new");
+        ui.failed(
+            &Error::Message("response lost".into()),
+            Failure::Decision {
+                approval: "new".into(),
+                draft: "n".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(&*ui.draft, "n");
+    }
+    #[test]
+    fn failed_submit_restores_draft_and_keeps_the_same_retry_identity() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        let input = Input {
+            id: "stable".into(),
+            text: "kept".into(),
+            ..Input::default()
+        };
+        ui.failed(
+            &Error::Message("response lost".into()),
+            Failure::Input(Box::new(input.clone())),
+        )
+        .unwrap();
+        assert_eq!(&*ui.draft, "kept");
+        assert_eq!(ui.retry_input.as_ref().unwrap().id, "stable");
+        ui.draft.set("newer user draft");
+        ui.failed(
+            &Error::Message("response lost".into()),
+            Failure::Input(Box::new(input)),
+        )
+        .unwrap();
+        assert_eq!(&*ui.draft, "newer user draft");
+    }
+    #[test]
+    fn failed_last_answer_preserves_earlier_answers_and_restores_only_last_draft() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        ui.question = Some(Question {
+            id: "q".into(),
+            ..Question::default()
+        });
+        ui.replies = vec![
+            Reply {
+                text: "first".into(),
+                ..Reply::default()
+            },
+            Reply {
+                text: "second".into(),
+                ..Reply::default()
+            },
+        ];
+        ui.failed(
+            &Error::Message("response lost".into()),
+            Failure::Reply {
+                question: "q".into(),
+                draft: "second".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(ui.replies.len(), 1);
+        assert_eq!(ui.replies[0].text, "first");
+        assert_eq!(&*ui.draft, "second");
+    }
+    #[test]
+    fn unrelated_approval_draft_stays_local_and_control_updates_do_not_change_it() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.approval = Some(Approval {
+            id: "approval".into(),
+            ..Approval::default()
+        });
+        ui.draft.set("unrelated notes");
+        ui.send_line("unrelated notes".into(), "queue").unwrap();
+        assert_eq!(&*ui.draft, "unrelated notes");
+        ui.event(
+            serde_json::from_value(
+                serde_json::json!({"type":"control","time":"2026-10-23T00:00:00Z","control":{"client":"other"}}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ui.controller, "other");
+        assert_eq!(&*ui.draft, "unrelated notes");
+    }
     #[test]
     fn untrusted_output_cannot_insert_terminal_control_sequences() {
         assert_eq!(

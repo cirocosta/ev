@@ -2221,6 +2221,7 @@ dependencies = [
  "ev-client",
  "ev-mcp",
  "ev-protocol",
+ "ev-provider",
  "ev-server",
  "ev-voice",
  "rustix 1.1.5",
@@ -2228,6 +2229,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-util",
+ "unicode-width",
 ]
 
 [[package]]

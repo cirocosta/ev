@@ -120,6 +120,10 @@ impl Args {
         Ok(parsed)
     }
 
+    pub fn set_remote(&mut self, machine: String) {
+        self.values.insert("remote".into(), machine);
+    }
+
     pub fn get(&self, name: &str) -> &str {
         self.values.get(name).map_or("", String::as_str)
     }

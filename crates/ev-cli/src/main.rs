@@ -1,7 +1,10 @@
 mod app;
 mod args;
+mod dictate;
 mod paths;
+mod selection;
 mod terminal;
+mod view;
 
 use std::fmt;
 

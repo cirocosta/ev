@@ -54,7 +54,11 @@ impl Paths {
                         info.api
                     )));
                 }
-                if upgrade && info.build != BUILD && Self::replaceable(&client)? {
+                if upgrade
+                    && !BUILD.contains("-dirty")
+                    && info.build != BUILD
+                    && Self::replaceable(&client)?
+                {
                     self.stop(&client)?;
                     self.start(&client)?;
                 }
@@ -81,6 +85,24 @@ impl Paths {
                     "running" | "approval" | "question" | "provisioning"
                 )
         }))
+    }
+
+    pub fn restart(&self, client: &Client) -> Result<()> {
+        match client.info() {
+            Ok(_) if !Self::replaceable(client)? => {
+                return Err(Error::Message(
+                    "the local server runs a turn or shells; close them before ev restart".into(),
+                ));
+            }
+            Ok(_) => self.stop(client)?,
+            Err(ev_client::Error::Io(error))
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) => {}
+            Err(error) => return Err(error.into()),
+        }
+        self.start(client)
     }
 
     pub fn start(&self, client: &Client) -> Result<()> {
@@ -154,7 +176,11 @@ impl Paths {
                 Err(ev_client::Error::Io(error))
                     if matches!(
                         error.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                        io::ErrorKind::NotFound
+                            | io::ErrorKind::ConnectionRefused
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::UnexpectedEof
                     ) =>
                 {
                     if self.daemon_released()? {

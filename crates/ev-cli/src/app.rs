@@ -13,6 +13,7 @@ use ev_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::selection::single_line;
 use crate::{BUILD, Error, Result, args::Args, paths::Paths, terminal};
 
 pub fn run(input: &[String]) -> Result<()> {
@@ -51,18 +52,17 @@ pub fn run(input: &[String]) -> Result<()> {
             let args = Args::plain(rest, &[], &[])?;
             no_words(&args)?;
             let client = app.paths.client(&app.id);
-            app.paths.stop(&client)?;
             if command == "restart" {
-                app.paths.start(&client)?;
+                app.paths.restart(&client)?;
+            } else {
+                app.paths.stop(&client)?;
             }
             Ok(())
         }
         "remote" => app.remote(rest),
         "view" => app.view(rest),
         "validate" => app.helper("ev-validate", rest, true),
-        "dictate" => {
-            ev_voice::dictate::run(rest).map_err(|error| Error::Message(error.to_string()))
-        }
+        "dictate" => crate::dictate::run(rest, &app.paths),
         "ask" => app.ask(rest),
         "sessions" => app.sessions(rest),
         "projects" => app.projects(rest),
@@ -74,6 +74,7 @@ pub fn run(input: &[String]) -> Result<()> {
     }
 }
 
+#[derive(Clone)]
 pub struct App {
     pub paths: Paths,
     pub id: String,
@@ -147,27 +148,96 @@ impl App {
         Ok(client)
     }
 
+    pub fn locate(&self, args: &Args, reference: &str) -> Result<(Client, SessionInfo, String)> {
+        let client = self.connect(args.get("remote"))?;
+        let cwd = if reference.is_empty() || reference == "last" {
+            self.cwd(&client, args)?
+        } else {
+            String::new()
+        };
+        let directory = (!cwd.is_empty()).then_some(cwd.as_str());
+        if let Some(session) = crate::selection::select(client.list()?, reference, directory)? {
+            return Ok((client, session, args.get("remote").to_owned()));
+        }
+        if args.get("remote").is_empty() && !reference.is_empty() && reference != "last" {
+            let servers: Vec<_> = ev_client::discover(&client)?
+                .into_iter()
+                .filter(|server| !server.local)
+                .collect();
+            let mut found = Vec::new();
+            for (server, sessions) in crate::selection::lists(&servers) {
+                if let Ok(sessions) = sessions
+                    && let Some(session) = crate::selection::select(sessions, reference, None)?
+                {
+                    found.push((server.client, session, server.machine));
+                }
+            }
+            if found.len() == 1 {
+                return Ok(found.pop().expect("one session"));
+            }
+            if found.len() > 1 {
+                return Err(Error::Usage(format!(
+                    "session prefix {reference:?} is ambiguous across machines"
+                )));
+            }
+        }
+        Err(Error::Message(format!(
+            "no session {reference:?}{}",
+            directory.map_or(String::new(), |cwd| format!(" in {cwd}"))
+        )))
+    }
+
     pub fn create(&self, client: &Client, args: &Args) -> Result<SessionInfo> {
         if args.has("project") || args.has("project-retry") {
             return self.create_project(client, args);
         }
-        let cwd = if args.has("cwd") {
-            args.get("cwd").to_owned()
-        } else if matches!(client.endpoint(), Endpoint::Socket(path) if path == &self.paths.state.join("ev.sock"))
-        {
-            std::env::current_dir()?.to_string_lossy().into_owned()
-        } else {
-            String::new()
-        };
+        let cwd = self.cwd(client, args)?;
         Ok(client.create(&Create {
             id: ev_client::new_input_id(),
             cwd,
+            env: self.environment(client),
             provider: args.get("provider").to_owned(),
             model: args.get("model").to_owned(),
             effort: args.get("effort").to_owned(),
             permissions: args.get("permissions").to_owned(),
             ..Create::default()
         })?)
+    }
+
+    pub fn local_client(&self, client: &Client) -> bool {
+        matches!(client.endpoint(), Endpoint::Socket(path) if path == &self.paths.state.join("ev.sock"))
+    }
+
+    pub fn environment(&self, client: &Client) -> Vec<String> {
+        if !self.local_client(client) {
+            return Vec::new();
+        }
+        std::env::vars_os()
+            .filter_map(|(key, value)| {
+                Some(format!(
+                    "{}={}",
+                    key.into_string().ok()?,
+                    value.into_string().ok()?
+                ))
+            })
+            .collect()
+    }
+
+    fn cwd(&self, client: &Client, args: &Args) -> Result<String> {
+        let path = args.get("cwd");
+        if self.local_client(client) {
+            let cwd = std::env::current_dir()?;
+            Ok(if path.is_empty() { cwd } else { cwd.join(path) }
+                .canonicalize()?
+                .to_string_lossy()
+                .into_owned())
+        } else if path.is_empty() || Path::new(path).is_absolute() {
+            Ok(path.to_owned())
+        } else {
+            Err(Error::Usage(
+                "--cwd of a remote session must be an absolute path on the server".into(),
+            ))
+        }
     }
 
     fn ask(&self, input: &[String]) -> Result<()> {
@@ -194,22 +264,20 @@ impl App {
                 "sessions accepts --project as a filter only".into(),
             ));
         }
-        let statuses = args
-            .get("status")
-            .split(',')
-            .filter(|status| !status.is_empty())
-            .collect::<Vec<_>>();
-        if statuses.iter().any(|status| {
-            ![
-                "idle",
-                "running",
-                "approval",
-                "question",
-                "closed",
-                "provisioning",
-            ]
-            .contains(status)
-        }) {
+        let statuses = args.get("status").split(',').collect::<Vec<_>>();
+        if args.has("status")
+            && statuses.iter().any(|status| {
+                ![
+                    "idle",
+                    "running",
+                    "approval",
+                    "question",
+                    "closed",
+                    "provisioning",
+                ]
+                .contains(status)
+            })
+        {
             return Err(Error::Usage("--status must be a comma-separated list of idle,running,approval,question,closed,provisioning".into()));
         }
         let client = self.connect(args.get("remote"))?;
@@ -225,23 +293,49 @@ impl App {
                     .repository_key,
             )
         };
-        let mut sessions = client.list()?;
-        sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
-        for session in sessions {
-            if !statuses.is_empty() && !statuses.contains(&session.status.as_str())
-                || args.flag("top-level") && session.parent.is_some()
-                || project.as_ref().is_some_and(|repo| repo != &session.repo)
-            {
-                continue;
+        let servers = if args.get("remote").is_empty() {
+            ev_client::discover(&client)?
+        } else {
+            vec![ev_client::Server {
+                machine: args.get("remote").into(),
+                client: client.clone(),
+                local: self.local_client(&client),
+                host: None,
+                build: String::new(),
+            }]
+        };
+        println!("ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE");
+        for (server, sessions) in crate::selection::lists(&servers) {
+            let mut sessions = match sessions {
+                Ok(sessions) => sessions,
+                Err(error) if !server.local => {
+                    eprintln!("ev: {}: {error}", server.machine);
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
+            for session in sessions {
+                if args.has("status") && !statuses.contains(&session.status.as_str())
+                    || args.flag("top-level") && session.parent.is_some()
+                    || project.as_ref().is_some_and(|repo| repo != &session.repo)
+                {
+                    continue;
+                }
+                println!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    session.id,
+                    single_line(&server.machine),
+                    session
+                        .parent
+                        .as_ref()
+                        .map_or("-", |parent| parent.session.as_str()),
+                    single_line(&session.status),
+                    session.updated.format("%m-%d %H:%M"),
+                    single_line(&session.cwd),
+                    single_line(session.display_title())
+                );
             }
-            println!(
-                "{}\t{}\t{}\t{}\t{}",
-                session.id,
-                session.status,
-                session.updated.format("%m-%d %H:%M"),
-                session.cwd,
-                session.display_title()
-            );
         }
         Ok(())
     }
@@ -303,18 +397,13 @@ impl App {
                 "close requires one session ID and one workspace disposition".into(),
             ));
         }
-        let client = self.connect(args.get("remote"))?;
-        let session = resolve(&client, &args.words[0])?;
+        let (client, session, _) = self.locate(&args, &args.words[0])?;
         client.claim(&session.id)?;
-        if session.workspace.is_some()
-            && !args.flag("keep-workspace")
-            && !args.flag("discard-workspace")
-        {
-            return Err(Error::Usage(
-                "managed workspaces require --keep-workspace or --discard-workspace".into(),
-            ));
-        }
-        client.archive(&session.id, args.flag("keep-workspace"), false)?;
+        client.archive(
+            &session.id,
+            args.flag("keep-workspace"),
+            args.flag("discard-workspace"),
+        )?;
         Ok(())
     }
 
@@ -483,7 +572,7 @@ impl App {
     }
 
     fn interactive(&self, command: &str, input: &[String]) -> Result<()> {
-        let args = Args::parse(input, &[], &[])?;
+        let mut args = Args::parse(input, &[], &[])?;
         if command == "resume" {
             reject_project(&args, "resume")?;
         }
@@ -492,23 +581,32 @@ impl App {
                 "project creation requires an interactive terminal".into(),
             ));
         }
-        let client = self.connect(args.get("remote"))?;
-        let (session, prompt) = if command == "resume" {
+        let (client, session, prompt) = if command == "resume" {
+            if !terminal_available() {
+                return Err(Error::Usage("ev resume needs a terminal".into()));
+            }
             if args.words.len() > 1 {
                 return Err(Error::Usage("resume accepts at most one session ID".into()));
             }
-            (
-                resolve(&client, args.words.first().map_or("last", String::as_str))?,
-                String::new(),
-            )
+            let (client, session, machine) =
+                self.locate(&args, args.words.first().map_or("last", String::as_str))?;
+            args.set_remote(machine);
+            (client, session, String::new())
         } else {
             let mut prompt = args.words.join(" ");
-            if !std::io::stdin().is_terminal() && prompt.is_empty() {
+            if !terminal_available() && prompt.is_empty() {
                 prompt = stdin_prompt()?;
             }
-            (self.create(&client, &args)?, prompt)
+            if !terminal_available() && prompt.trim().is_empty() {
+                return Err(Error::Usage(
+                    "ev needs a terminal or a prompt; use ev ask in scripts".into(),
+                ));
+            }
+            let client = self.connect(args.get("remote"))?;
+            let session = self.create(&client, &args)?;
+            (client, session, prompt)
         };
-        if !std::io::stdin().is_terminal() {
+        if !terminal_available() {
             if prompt.trim().is_empty() {
                 return Err(Error::Usage(
                     "interactive sessions require a terminal or a prompt".into(),
@@ -522,36 +620,12 @@ impl App {
     fn view(&self, input: &[String]) -> Result<()> {
         let replace = input.first().is_some_and(|word| word == "--exec");
         let input = if replace { &input[1..] } else { input };
-        let offline = input.first().is_some_and(|word| {
-            word == "perf" || word == "dump" && !input.iter().any(|word| word == "--live")
-        });
+        let launch = crate::view::directory(input)?;
         let mut forwarded = input.to_vec();
-        if !offline {
+        if crate::view::needs_server(input) {
             let client = self.paths.local(&self.id, !replace)?;
-            if let Some(directory) = input.first().filter(|word| {
-                !word.starts_with('-')
-                    && !["open", "sessions", "dump", "perf"].contains(&word.as_str())
-            }) {
-                let args = Args::plain(&input[1..], &["resume"], &[])?;
-                let directory = fs::canonicalize(directory)?;
-                if !directory.is_dir() {
-                    return Err(Error::Usage("view directory must be a directory".into()));
-                }
-                let session = if args.get("resume").is_empty() {
-                    client.create(&Create {
-                        id: ev_client::new_input_id(),
-                        cwd: directory.to_string_lossy().into_owned(),
-                        ..Create::default()
-                    })?
-                } else {
-                    let session = resolve(&client, args.get("resume"))?;
-                    if fs::canonicalize(&session.cwd)? != directory {
-                        return Err(Error::Usage(
-                            "resume session belongs to a different directory".into(),
-                        ));
-                    }
-                    session
-                };
+            if let Some(directory) = launch {
+                let session = crate::view::session(&client, &directory, self.environment(&client))?;
                 println!("ev session {} on local | {}", session.id, session.cwd);
                 forwarded = vec!["open".into(), "--local".into(), session.id];
             }
@@ -741,26 +815,8 @@ fn valid_id(id: &str) -> bool {
 }
 
 pub fn resolve(client: &Client, prefix: &str) -> Result<SessionInfo> {
-    let mut sessions = client.list()?;
-    sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
-    if prefix == "last" {
-        return sessions
-            .into_iter()
-            .find(|session| session.status != "closed" && session.parent.is_none())
-            .ok_or_else(|| Error::Message("no open session".into()));
-    }
-    let mut matches = sessions
-        .into_iter()
-        .filter(|session| session.id.starts_with(prefix));
-    let one = matches
-        .next()
-        .ok_or_else(|| Error::Message(format!("no session {prefix:?}")))?;
-    if matches.next().is_some() {
-        return Err(Error::Usage(format!(
-            "session prefix {prefix:?} is ambiguous"
-        )));
-    }
-    Ok(one)
+    crate::selection::select(client.list()?, prefix, None)?
+        .ok_or_else(|| Error::Message(format!("no session {prefix:?}")))
 }
 
 fn check(client: &Client) -> Result<()> {
@@ -849,13 +905,19 @@ fn run_ask(client: &Client, session: &str, prompt: &str) -> Result<()> {
                     submitted = true;
                     client.submit(session, &input)
                 }
+                ev_protocol::TYPE_CHILD_ACTIVITY => {
+                    if let Some(activity) = event.child_activity {
+                        eprintln!("{}", crate::terminal::child_activity(&activity));
+                    }
+                    Ok(())
+                }
                 TYPE_MESSAGE if submitted => {
                     if let Some(message) = event.message.as_ref().filter(|message| {
                         message.role == "assistant"
                             && message.tool_calls.is_empty()
                             && !message.text.is_empty()
                     }) {
-                        println!("{}", message.text.trim());
+                        println!("{}", terminal::unmark(&message.text, &message.marks).trim());
                     }
                     Ok(())
                 }
@@ -914,4 +976,10 @@ fn stdin_prompt() -> Result<String> {
         return Err(Error::Usage("prompt exceeds 2 MiB".into()));
     }
     Ok(prompt)
+}
+
+fn terminal_available() -> bool {
+    std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && std::env::var("TERM").is_ok_and(|term| term != "dumb")
 }

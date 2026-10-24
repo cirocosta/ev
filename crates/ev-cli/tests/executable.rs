@@ -20,6 +20,7 @@ fn command(root: &Path) -> Command {
     command
 }
 
+#[track_caller]
 fn checked(output: Output) -> Output {
     assert!(
         output.status.success(),
@@ -64,6 +65,13 @@ fn private_json(path: &Path, value: &Value) {
 struct ServerGuard(Client);
 impl Drop for ServerGuard {
     fn drop(&mut self) {
+        if std::thread::panicking()
+            && let Endpoint::Socket(socket) = self.0.endpoint()
+            && let Some(state) = socket.parent()
+            && let Ok(log) = fs::read_to_string(state.join("server.log"))
+        {
+            eprintln!("private server diagnostic: {log}");
+        }
         let _ = self.0.shutdown();
     }
 }
@@ -82,7 +90,8 @@ fn offline_help_version_and_invalid_host_flags_do_not_start_a_server() {
     assert!(!dir.path().join("state").exists());
 }
 
-fn fixture_provider(root: &Path) -> std::thread::JoinHandle<()> {
+fn fixture_provider(root: &Path, answer: &str) -> std::thread::JoinHandle<()> {
+    let answer = answer.to_owned();
     let fixture = TcpListener::bind("127.0.0.1:0").unwrap();
     fixture.set_nonblocking(true).unwrap();
     let url = format!("http://{}/v1", fixture.local_addr().unwrap());
@@ -148,7 +157,10 @@ fn fixture_provider(root: &Path) -> std::thread::JoinHandle<()> {
                 .iter()
                 .any(|message| message["role"] == "user" && message["content"] == "test prompt")
         );
-        let sse = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"fixture answer\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let first = json!({"choices":[{"index":0,"delta":{"role":"assistant","content":answer},"finish_reason":null}]});
+        let sse = format!(
+            "data: {first}\n\ndata: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
+        );
         write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{sse}", sse.len()).unwrap();
     })
 }
@@ -163,7 +175,7 @@ fn scratch_cli_starts_server_runs_streamed_turn_and_stops_without_losing_session
         &root.join("home/settings.json"),
         &json!({"tailscale":false}),
     );
-    let provider = fixture_provider(root);
+    let provider = fixture_provider(root, "fixture answer");
     let client = Client::new(
         Endpoint::Socket(root.join("state/ev.sock")),
         "test-inspector",
@@ -203,4 +215,272 @@ fn scratch_cli_starts_server_runs_streamed_turn_and_stops_without_losing_session
             .is_some()
     );
     assert!(!root.join("state/ev.sock").exists());
+}
+
+#[test]
+fn desktop_sdk_roundtrips_files_memory_catalog_routines_and_session_metadata() {
+    use ev_client::Create;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("home")).unwrap();
+    fs::create_dir(root.join("codex")).unwrap();
+    fs::create_dir(root.join("work")).unwrap();
+    private_json(
+        &root.join("home/settings.json"),
+        &json!({"tailscale":false}),
+    );
+    checked(bounded({
+        let mut c = command(root);
+        c.arg("sessions");
+        c
+    }));
+    let client = Client::new(
+        Endpoint::Socket(root.join("state/ev.sock")),
+        "desktop-inspector",
+    );
+    let _guard = ServerGuard(client.clone());
+    let cwd = root.join("work");
+    fs::write(cwd.join("note.txt"), "before\n").unwrap();
+    let session = client
+        .create(&Create {
+            id: ev_client::new_input_id(),
+            cwd: cwd.to_str().unwrap().into(),
+            ..Create::default()
+        })
+        .unwrap();
+    client.claim(&session.id).unwrap();
+    client
+        .set_meta(
+            &session.id,
+            &ev_protocol::MetaChange {
+                title: Some("SDK title".into()),
+                ..ev_protocol::MetaChange::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        client
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == session.id)
+            .unwrap()
+            .display_title(),
+        "SDK title"
+    );
+    let old = client.file(&session.id, "note.txt").unwrap();
+    assert_eq!(old.content, "before\n");
+    let saved = client
+        .save_file(
+            &session.id,
+            &ev_protocol::FileContent {
+                content: "after\n".into(),
+                ..old.clone()
+            },
+        )
+        .unwrap();
+    assert_ne!(saved.version, old.version);
+    assert!(
+        client.save_file(&session.id, &old).is_err(),
+        "stale file revision must be refused"
+    );
+    assert_eq!(
+        client.file(&session.id, "note.txt").unwrap().content,
+        "after\n"
+    );
+    assert!(
+        client
+            .files(&session.id, "")
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| entry.name == "note.txt")
+    );
+    assert!(
+        client
+            .all_files(&session.id)
+            .unwrap()
+            .files
+            .contains(&"note.txt".to_owned())
+    );
+    assert!(client.file(&session.id, "../home/settings.json").is_err());
+    desktop_memory_catalog_routines(&client, &session.id, &cwd);
+    desktop_watch_and_provider_settings(&client);
+    client.archive(&session.id, false, false).unwrap();
+    assert_eq!(
+        client
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == session.id)
+            .unwrap()
+            .status,
+        "closed"
+    );
+    checked(command(root).arg("stop").output().unwrap());
+}
+
+fn desktop_memory_catalog_routines(client: &Client, session: &str, cwd: &Path) {
+    use ev_client::{FactChange, FactDraft, ProjectDefinition, RoutineSpec, Schedule};
+    let fact = client
+        .add_fact(&FactDraft {
+            level: "machine".into(),
+            text: "a durable SDK fact".into(),
+            ..FactDraft::default()
+        })
+        .unwrap();
+    let changed = client
+        .change_fact(
+            &fact.id,
+            &FactChange {
+                text: Some("changed SDK fact".into()),
+                ..FactChange::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(changed.text, "changed SDK fact");
+    assert!(client.fact_history(&fact.id, "").unwrap().len() >= 2);
+    assert!(
+        client
+            .session_memory(session)
+            .unwrap()
+            .unwrap()
+            .facts
+            .iter()
+            .any(|f| f.id == fact.id)
+    );
+    let definition = ProjectDefinition {
+        repository: "https://example.com/sdk.git".into(),
+        base_branch: "main".into(),
+    };
+    client.put_project("sdk", &definition, None).unwrap();
+    assert!(client.projects().unwrap().iter().any(|p| p.alias == "sdk"));
+    assert!(
+        client.put_project("sdk", &definition, None).is_err(),
+        "catalog create must not overwrite an existing alias"
+    );
+    client.remove_project("sdk", &definition).unwrap();
+    let routine = client
+        .put_routine(&RoutineSpec {
+            id: ev_client::new_input_id(),
+            name: "SDK routine".into(),
+            prompt: "scratch only".into(),
+            cwd: cwd.to_str().unwrap().into(),
+            schedule: Schedule {
+                every: "24h".into(),
+                ..Schedule::default()
+            },
+            enabled: false,
+            ..RoutineSpec::default()
+        })
+        .unwrap();
+    assert!(
+        client
+            .routines()
+            .unwrap()
+            .unwrap()
+            .iter()
+            .any(|r| r.id == routine.id)
+    );
+    client.delete_routine(&routine.id).unwrap();
+    assert_eq!(
+        client.routines().unwrap().unwrap(),
+        Vec::<ev_client::Routine>::new()
+    );
+}
+
+fn desktop_watch_and_provider_settings(client: &Client) {
+    use std::ops::ControlFlow;
+    let mut snapshot = false;
+    client
+        .follow_notifications(|signal| {
+            snapshot = matches!(signal, ev_client::NotifySignal::Snapshot(_));
+            ControlFlow::Break(())
+        })
+        .unwrap();
+    assert!(snapshot);
+    client.read_notifications(&[], true).unwrap();
+    let mut sequence = 0;
+    client
+        .watch_memory(0, |version| {
+            sequence = version.seq;
+            ControlFlow::Break(())
+        })
+        .unwrap();
+    assert!(sequence > 0);
+    let settings = client
+        .provider_settings()
+        .unwrap()
+        .expect("Rust provider settings API");
+    let mut defaults = settings.effective;
+    defaults.dictation.enabled = !defaults.dictation.enabled;
+    let changed = client
+        .put_provider_defaults(&settings.revision, &defaults)
+        .unwrap();
+    assert_eq!(
+        changed.effective.dictation.enabled,
+        defaults.dictation.enabled
+    );
+    assert!(
+        client
+            .put_provider_defaults(&settings.revision, &defaults)
+            .is_err(),
+        "stale settings cannot overwrite a newer revision"
+    );
+}
+
+#[test]
+fn enabled_annotations_are_recorded_by_the_backend_and_plain_in_cli_answers() {
+    use std::ops::ControlFlow;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("home")).unwrap();
+    fs::create_dir(root.join("codex")).unwrap();
+    private_json(
+        &root.join("home/settings.json"),
+        &json!({"tailscale":false,"annotations":true}),
+    );
+    let annotated = "Answer [uncertain](ev:unsure \"fixture\").";
+    let provider = fixture_provider(root, annotated);
+    let client = Client::new(
+        Endpoint::Socket(root.join("state/ev.sock")),
+        "annotation-inspector",
+    );
+    let _guard = ServerGuard(client.clone());
+    let mut ask = command(root);
+    ask.args([
+        "ask",
+        "--provider",
+        "fixture",
+        "--model",
+        "fixture-model",
+        "test prompt",
+    ]);
+    let output = checked(bounded(ask));
+    provider.join().unwrap();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        "Answer uncertain."
+    );
+    let session = client.list().unwrap().remove(0);
+    let mut recorded = None;
+    client
+        .follow(&session.id, 0, |signal| match signal {
+            ev_client::Signal::Event(event) if event.kind == "live" => ControlFlow::Break(()),
+            ev_client::Signal::Event(event) => {
+                if let Some(message) = event.message
+                    && message.role == "assistant"
+                {
+                    recorded = Some(message);
+                }
+                ControlFlow::Continue(())
+            }
+            _ => ControlFlow::Continue(()),
+        })
+        .unwrap();
+    let recorded = recorded.expect("durable annotated assistant message");
+    assert_eq!(recorded.text, annotated);
+    assert_eq!(recorded.marks.len(), 1);
+    assert_eq!(recorded.marks[0].kind, "unsure");
+    checked(command(root).arg("stop").output().unwrap());
 }
