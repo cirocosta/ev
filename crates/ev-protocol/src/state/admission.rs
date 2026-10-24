@@ -118,7 +118,10 @@ impl State {
         if self.turn.as_deref() != Some(prompt.turn.as_str()) || prompt.turn.is_empty() {
             return Err("prompt outside its active turn".into());
         }
-        if !matches!(prompt.scope.as_str(), "system" | "append") {
+        if !matches!(
+            prompt.scope.as_str(),
+            "system" | "append" | "diagram" | "claude-system"
+        ) {
             return Err("invalid prompt scope".into());
         }
         Ok(())

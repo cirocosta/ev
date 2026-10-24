@@ -138,6 +138,8 @@ pub const ROLE_USER: &str = "user";
 pub const MEMORY_HEADER: &str = "[ev memory]";
 pub const ROLE_ASSISTANT: &str = "assistant";
 pub const ROLE_TOOL: &str = "tool";
+/// A live-only bounded child tool completion, never tool output.
+pub const TYPE_CHILD_ACTIVITY: &str = "child.activity";
 
 /// One entry of a session log, or a live frame when `seq` is zero.
 /// Exactly one payload is set, matching `kind`. Large payloads that few
@@ -214,6 +216,22 @@ pub struct Event {
     pub live: Option<Live>,
     #[serde(default)]
     pub control: Option<Control>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_activity: Option<Box<ChildActivity>>,
+}
+
+/// A child tool's bounded completion summary. This frame carries no durable
+/// sequence and may be coalesced or missed without changing session state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ChildActivity {
+    pub child: String,
+    pub machine: String,
+    pub tool: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hint: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
 }
 
 impl Event {

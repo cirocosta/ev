@@ -3,6 +3,7 @@
 //! The viewer projection remains bounded and tolerant of optional evidence.
 //! This projection checks server-only transitions and keeps complete provider
 //! messages. Journals must retain their original JSON records independently.
+mod voice_handoff;
 mod wire;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -442,9 +443,11 @@ impl AuthoritativeState {
                 if !text(a, "error").is_empty()
                     || present(a, "retry_at")
                     || call.as_object().is_some_and(|object| {
-                        object
-                            .iter()
-                            .any(|(key, value)| key != "start" && !zero(value))
+                        object.iter().any(|(key, value)| match key.as_str() {
+                            "start" => false,
+                            "usage" => !zero_usage(value),
+                            _ => !zero(value),
+                        })
                     })
                 {
                     return Err("started compaction attempt cannot have an outcome".into());
@@ -765,6 +768,19 @@ fn zero(v: &Value) -> bool {
         || v.as_f64() == Some(0.0)
         || v.as_str() == Some("")
         || v.as_bool() == Some(false)
+}
+fn zero_usage(value: &Value) -> bool {
+    // Go emits its zero-valued usage struct on started model calls.
+    value.is_null()
+        || value.as_object().is_some_and(|usage| {
+            usage.iter().all(|(key, value)| match key.as_str() {
+                "input_tokens" | "output_tokens" | "cached_input_tokens" | "reasoning_tokens" => {
+                    value.as_i64() == Some(0)
+                }
+                "cost_usd" => value.as_f64() == Some(0.0),
+                _ => false,
+            })
+        })
 }
 
 fn check_session(s: &Value) -> Result<()> {
@@ -1218,6 +1234,11 @@ fn check_finding(f: &Value) -> Result<()> {
     }
     Ok(())
 }
+/// Stable identity shared by bug admission and the authoritative fold.
+pub fn bug_report_id(session: &str, request: &Value) -> String {
+    bug_id(session, request)
+}
+
 fn bug_id(session: &str, request: &Value) -> String {
     // Go marshals a struct in declaration order, including no empty details.
     let mut fields = vec![
@@ -1271,6 +1292,52 @@ mod tests {
     }
     fn start(s: &mut AuthoritativeState) {
         apply(s, "turn.start", "turn_start", json!({"id":"turn"}));
+    }
+
+    #[test]
+    fn go_compaction_started_admits_explicit_zero_usage_without_changing_history() {
+        let mut s = state();
+        start(&mut s);
+        let before = s.messages.clone();
+        let started = json!({"turn":"turn","started":"2026-10-23T12:00:00Z","attempt":1,"phase":"started","timeout_ms":300_000,"call":{"start":"2026-10-23T12:00:00Z","duration_ms":0,"usage":{"input_tokens":0,"output_tokens":0}}});
+        apply(
+            &mut s,
+            "compact.attempt",
+            "compact_attempt",
+            started.clone(),
+        );
+        let mut finished = started;
+        finished["phase"] = json!("finished");
+        finished["call"]["duration_ms"] = json!(100);
+        finished["call"]["usage"] = json!({"input_tokens":200,"output_tokens":10});
+        apply(&mut s, "compact.attempt", "compact_attempt", finished);
+        assert_eq!(s.messages, before);
+        assert_eq!(s.turn.as_deref(), Some("turn"));
+        assert_eq!(s.view.usage, crate::Usage::default());
+    }
+
+    #[test]
+    fn compaction_started_rejects_nonzero_or_malformed_usage_without_advancing() {
+        let mut s = state();
+        start(&mut s);
+        for usage in [
+            json!({"input_tokens":1}),
+            json!({"output_tokens":-1}),
+            json!({"cost_usd":0.1}),
+            json!({"input_tokens":"0"}),
+            json!({"unknown":0}),
+            json!([]),
+        ] {
+            let raw = event(
+                &s,
+                "compact.attempt",
+                "compact_attempt",
+                json!({"turn":"turn","started":"2026-10-23T12:00:00Z","attempt":1,"phase":"started","timeout_ms":300_000,"call":{"start":"2026-10-23T12:00:00Z","duration_ms":0,"usage":usage}}),
+            );
+            let before = s.clone();
+            assert!(s.apply(&raw).is_err());
+            assert_eq!(s, before);
+        }
     }
 
     #[test]
