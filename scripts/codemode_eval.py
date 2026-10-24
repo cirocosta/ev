@@ -235,6 +235,9 @@ def main():
                     except json.JSONDecodeError:
                         pass
                     break
+            if task == "small" and isinstance(answer, dict) and isinstance(answer.get("ids"), list):
+                # "ascending" is ambiguous for ids like r12 and r6; compare the set.
+                answer = {"ids": sorted(map(str, answer["ids"]))}
             row = {
                 "arm": name, "task": task, "model": model, "rep": rep, "session": session,
                 "exit": done.returncode, "correct": same(answer, expected),
