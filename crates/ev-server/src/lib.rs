@@ -11,6 +11,7 @@ mod machine;
 mod machine_tests;
 mod mcp;
 mod notifications;
+mod peers;
 mod procs;
 mod repositories;
 mod routines;

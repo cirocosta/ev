@@ -387,6 +387,7 @@ fn dispatch(
                 "projects",
                 "project-management",
                 "provider-settings",
+                ev_client::PEERS_CAPABILITY,
             ];
             if app
                 .providers
@@ -480,6 +481,10 @@ fn dispatch(
         (_, ["v1", "notifications", ..]) => {
             require_client(client)?;
             crate::notifications::dispatch(app, method, &fields, client, body)
+        }
+        (_, ["v1", "peers", ..]) => {
+            require_client(client)?;
+            crate::peers::dispatch(app, method, &fields, query, body)
         }
         (_, ["v1", "routines", ..]) => {
             require_client(client)?;
@@ -1258,6 +1263,88 @@ mod tests {
         assert_eq!(frames[1]["type"], "live");
         assert_eq!(frames[1]["live"]["controller"], "test");
         assert!(frames[1].get("seq").is_none());
+    }
+    #[tokio::test]
+    async fn peer_routes_read_and_mail_without_loading_the_session() {
+        let root = tempfile::tempdir().unwrap();
+        let config = || {
+            crate::Config::new(
+                root.path().join("state"),
+                root.path().join("home"),
+                root.path().into(),
+            )
+        };
+        let id = "0123456789abcdef0123456789abcdef";
+        let sender = "fedcba9876543210fedcba9876543210";
+        {
+            let (shutdown, _) = tokio::sync::watch::channel(false);
+            let mut app = crate::make_app(config(), "secret".into(), shutdown).unwrap();
+            app.trusted = true;
+            let body = json!({"id":id,"cwd":root.path(),"permissions":"ask"}).to_string();
+            let response = request(app.clone(), "POST", "/v1/sessions", &body).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            app.sessions.shutdown().unwrap();
+        }
+        let (shutdown, _) = tokio::sync::watch::channel(false);
+        let mut app = crate::make_app(config(), "secret".into(), shutdown).unwrap();
+        app.trusted = true;
+        let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;
+        assert!(
+            info["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(ev_client::PEERS_CAPABILITY))
+        );
+        let mail = ev_protocol::peer::Mail {
+            id: ev_protocol::peer::mail_id(sender, "k", id),
+            key: "k".into(),
+            from: ev_protocol::peer::PeerAddress {
+                machine: "laptop".into(),
+                session: sender.into(),
+            },
+            to: ev_protocol::peer::PeerAddress {
+                machine: String::new(),
+                session: id.into(),
+            },
+            text: "status".into(),
+            evidence: Vec::new(),
+        };
+        let path = format!("/v1/peers/{id}/mail");
+        let body = json!(mail).to_string();
+        let receipt = value(request(app.clone(), "POST", &path, &body).await).await;
+        assert_eq!(receipt["id"], mail.id.as_str());
+        assert!(receipt.get("duplicate").is_none());
+        let again = value(request(app.clone(), "POST", &path, &body).await).await;
+        assert_eq!(again["duplicate"], true);
+        let mut changed = json!(mail);
+        changed["text"] = json!("other");
+        let response = request(app.clone(), "POST", &path, &changed.to_string()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let mut extra = json!(mail);
+        extra["wake"] = json!(true);
+        let response = request(app.clone(), "POST", &path, &extra.to_string()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let other = format!("/v1/peers/{sender}/mail");
+        let response = request(app.clone(), "POST", &other, &body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let page: ev_protocol::peer::PeerPage = serde_json::from_value(
+            value(request(app.clone(), "GET", &format!("/v1/peers/{id}?limit=0"), "").await).await,
+        )
+        .unwrap();
+        assert_eq!(page.session.session, id);
+        assert_eq!(page.session.status, "idle");
+        let list: ev_protocol::peer::PeerList = serde_json::from_value(
+            value(request(app.clone(), "GET", "/v1/peers?limit=5", "").await).await,
+        )
+        .unwrap();
+        assert_eq!(list.sessions.len(), 1);
+        let response = request(app.clone(), "GET", "/v1/peers?limit=0", "").await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = request(app.clone(), "GET", &format!("/v1/peers/{sender}"), "").await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        // none of these routes loaded, recovered, or woke the session.
+        assert_eq!(app.sessions.loaded_infos().len(), 0);
+        app.sessions.shutdown().unwrap();
     }
     #[tokio::test]
     async fn rejects_unknown_fields_and_tags_unchanged_listings() {
