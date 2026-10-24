@@ -1074,3 +1074,274 @@ fn failed_scheduler_join_still_joins_sync_worker_and_closes_companions() {
     drop(Journal::open(&path).unwrap());
     cleanup(root, manager, background);
 }
+
+fn native_source_session(manager: &Manager, root: &Path) -> Arc<Session> {
+    let session = source_session(manager, root);
+    let sentinel = "opaque-native-sentinel".repeat(600);
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"t"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        for index in 0..7 {
+            session.append(&mut owner, "message", "message", json!({
+                "role":"assistant", "phase":"commentary", "text":"visible assistant evidence",
+                "future":{"encrypted_content":"unrelated metadata"},
+                "tool_calls":[{"id":format!("c{index}"),"name":"shell","arguments":{"command":"check","encrypted_content":"readable argument"}}],
+                "replay":{"provider":"codex-output","model":"native","future":"retained replay metadata","items":[
+                    {"type":"reasoning","encrypted_content":sentinel,"summary":[{"type":"summary_text","text":"visible reasoning summary"}],"content":[{"text":"visible reasoning content"}],"future":{"encrypted_content":"nested evidence"}},
+                    {"type":"message","phase":"commentary","content":[{"type":"output_text","text":"visible native text"}]},
+                    {"type":"function_call","call_id":format!("c{index}"),"name":"shell"}
+                ]}
+            }), AppendClass::Normal).unwrap();
+        }
+        session.append(&mut owner, "message", "message", json!({"role":"tool","tool_call_id":"c6","text":"validation failed; release blocked","failed":true,"facts":{"shell":{"exit_code":7,"background":false}},"edit":{"path":"result.txt","status":"retained"}}), AppendClass::Normal).unwrap();
+    }
+    session
+}
+
+#[test]
+fn companion_request_omits_native_ciphertext_and_cites_later_outcome() {
+    let script = Script::new();
+    let (root, manager, background) = fixture(script.clone(), 10);
+    let session = native_source_session(&manager, &root);
+    let id = text(&session.info(), "id").to_owned();
+    let before = session.events();
+    let messages = lock(&session.inner).state.messages.clone();
+    let path = manager.config.directory.join(format!("{id}.jsonl"));
+    let durable = fs::read(&path).unwrap();
+    let outcome = before.last().unwrap();
+    let seq = outcome["seq"].as_u64().unwrap();
+    let reply = |citation| {
+        json!({"label":{"title":"Validation blocked","state":"working","summary":"Release blocked by validation"},"milestones":[{"seq":citation,"title":"Validation failed","detail":"Release remains blocked"}]}).to_string()
+    };
+    script.reply(&reply(1));
+    assert!(background.observe(&id, &AtomicBool::new(false)).is_err());
+    assert!(lock(&session.inner).state.view.label.is_none());
+    let request = lock(&script.requests)[0].clone();
+    let input = &request.messages.last().unwrap().text;
+    assert!(!input.contains("opaque-native-sentinel"));
+    let batch: Value = serde_json::from_str(input).unwrap();
+    assert!(input.len() <= BATCH_BYTES);
+    let sources = batch["sources"].as_array().unwrap();
+    assert!(sources.len() <= 32);
+    assert_eq!(batch["base"], 0);
+    assert_eq!(batch["through"], seq);
+    assert_eq!(
+        sources.iter().map(|s| s["seq"].clone()).collect::<Vec<_>>(),
+        before
+            .iter()
+            .filter(|e| source_kind(text(e, "type")))
+            .map(|e| e["seq"].clone())
+            .collect::<Vec<_>>()
+    );
+    for (source, original) in sources
+        .iter()
+        .zip(before.iter().filter(|e| source_kind(text(e, "type"))))
+    {
+        assert_eq!(source["truncated"], false);
+        let mut expected = original.clone();
+        if expected["message"]["replay"]["provider"] == "codex-output" {
+            expected["message"]["replay"]["items"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("encrypted_content");
+        }
+        assert_eq!(
+            serde_json::from_str::<Value>(source["content"].as_str().unwrap()).unwrap(),
+            expected
+        );
+        if original["message"]["role"] == "assistant" {
+            assert_eq!(
+                serde_json::from_str::<Value>(source["calls"].as_str().unwrap()).unwrap(),
+                original["message"]["tool_calls"]
+            );
+        }
+    }
+    assert_legacy_batch_excludes_outcome(&batch, &before);
+    let last = sources.last().unwrap();
+    assert_eq!(last["outcome"], "recorded tool failure");
+    assert_eq!(last["exit_code"], 7);
+    assert_eq!(last["running"], false);
+    assert_eq!(fs::read(&path).unwrap(), durable);
+    script.reply(&reply(seq));
+    let label = background.observe(&id, &AtomicBool::new(false)).unwrap();
+    assert_eq!(label["through"], seq);
+    assert_eq!(label["timeline"][0]["seq"], seq);
+    assert_eq!(
+        serde_json::from_value::<Time>(label["timeline"][0]["time"].clone()).unwrap(),
+        serde_json::from_value::<Time>(outcome["time"].clone()).unwrap()
+    );
+    let events = session.events();
+    assert_eq!(&events[..before.len()], before);
+    assert!(fs::read(&path).unwrap().starts_with(&durable));
+    assert_eq!(lock(&session.inner).state.messages, messages);
+    assert_eq!(&Journal::snapshot(&path).unwrap()[..before.len()], before);
+    assert_eq!(
+        background.observe(&id, &AtomicBool::new(false)).unwrap(),
+        label
+    );
+    assert_eq!(lock(&script.requests).len(), 2);
+    cleanup(root, manager, background);
+}
+
+fn assert_legacy_batch_excludes_outcome(batch: &Value, originals: &[Value]) {
+    // compare identical source clips, then replay the former packing limit
+    let mut unprojected = batch.clone();
+    for (source, original) in unprojected["sources"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(originals.iter().filter(|e| source_kind(text(e, "type"))))
+    {
+        let raw = serde_json::to_string(original).unwrap();
+        source["truncated"] = json!(raw.len() > 4096);
+        source["content"] = json!(if raw.len() > 4096 {
+            format!("{}\n[explicitly truncated source event]", clip(&raw, 4096))
+        } else {
+            raw
+        });
+    }
+    let unprojected_bytes = serde_json::to_vec(&unprojected).unwrap().len();
+    assert!(unprojected_bytes > BATCH_BYTES);
+    let mut legacy = json!({"base":0,"through":0,"sources":[],"milestones":[]});
+    for source in unprojected["sources"].as_array().unwrap() {
+        legacy["sources"]
+            .as_array_mut()
+            .unwrap()
+            .push(source.clone());
+        if serde_json::to_vec(&legacy).unwrap().len() > BATCH_BYTES {
+            legacy["sources"].as_array_mut().unwrap().pop();
+            break;
+        }
+        legacy["through"] = source["seq"].clone();
+    }
+    assert!(legacy["through"].as_u64().unwrap() < batch["through"].as_u64().unwrap());
+    eprintln!(
+        "same-source serialized batch bytes: {unprojected_bytes} -> {}; packed source counts: {} -> {}",
+        serde_json::to_vec(batch).unwrap().len(),
+        legacy["sources"].as_array().unwrap().len(),
+        batch["sources"].as_array().unwrap().len()
+    );
+}
+
+#[test]
+fn companion_source_projection_preserves_unknown_and_malformed_data() {
+    let native = json!({"provider":"codex-output","model":"native","items":[{"type":"reasoning","encrypted_content":"opaque","summary":[{"text":"readable"}]}]});
+    for replay in [
+        Value::Null,
+        json!("malformed"),
+        json!({}),
+        json!({"provider":"codex-output"}),
+        json!({"provider":"codex-output","items":{}}),
+        json!({"provider":"codex-output","items":null}),
+        json!({"items":native["items"]}),
+        json!({"provider":42,"items":native["items"]}),
+        json!({"provider":"chat","items":native["items"]}),
+        json!({"provider":"future-native","items":native["items"]}),
+    ] {
+        let event = json!({"type":"message","message":{"role":"assistant","replay":replay}});
+        assert_eq!(
+            companion_source_text(&event).unwrap(),
+            serde_json::to_string(&event).unwrap()
+        );
+    }
+    for event in [
+        Value::Null,
+        json!(7),
+        json!({"type":"message"}),
+        json!({"type":"message","message":false}),
+        json!({"type":"input","input":{"replay":native}}),
+        json!({"type":"input","message":{"role":"assistant","replay":native}}),
+        json!({"type":"message","message":{"role":"tool","replay":native}}),
+        json!({"type":"message","message":{"role":"user","replay":native}}),
+    ] {
+        assert_eq!(
+            companion_source_text(&event).unwrap(),
+            serde_json::to_string(&event).unwrap()
+        );
+    }
+    for provider in ["", "codex", "codex-output"] {
+        let items = json!([
+            null, 42, "unknown", [],
+            {"encrypted_content":"missing item type"},
+            {"type":"future","encrypted_content":"unknown item"},
+            {"type":"message","encrypted_content":"unrelated item field"},
+            {"type":"reasoning","encrypted_content":{"text":"malformed but readable"}},
+            {"type":"reasoning","encrypted_content":null},
+            {"type":"function_call","arguments":{"encrypted_content":"nested arguments"}},
+            {"type":"reasoning","encrypted_content":"opaque","summary":[{"text":"readable"}],"future":{"encrypted_content":"nested metadata"}},
+            {"type":"compaction","encrypted_content":"opaque","future":42},
+            {"type":"compaction_summary","encrypted_content":"opaque","summary":"visible checkpoint"}
+        ]);
+        let original = json!({"type":"message","encrypted_content":"event metadata","message":{"role":"assistant","text":"{\"encrypted_content\":\"visible JSON\"}","replay":{"provider":provider,"model":"native","encrypted_content":"replay metadata","items":items}}});
+        let mut expected = original.clone();
+        for index in 10..13 {
+            expected["message"]["replay"]["items"][index]
+                .as_object_mut()
+                .unwrap()
+                .remove("encrypted_content");
+        }
+        let before = serde_json::to_string(&original).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&companion_source_text(&original).unwrap()).unwrap(),
+            expected
+        );
+        assert_eq!(serde_json::to_string(&original).unwrap(), before);
+    }
+}
+
+#[test]
+fn companion_request_keeps_utf8_clipping_after_native_projection() {
+    let script = Script::new();
+    script.reply(&label_reply());
+    let (root, manager, background) = fixture(script.clone(), 10);
+    let session = source_session(&manager, &root);
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"t"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        session.append(&mut owner,"message","message",json!({"role":"assistant","replay":{"provider":"codex-output","model":"native","items":[{"type":"reasoning","encrypted_content":"opaque-native-sentinel".repeat(600),"summary":[{"text":"é界𐐀".repeat(1000)}]}]},"text":"readable but beyond clip"}),AppendClass::Normal).unwrap();
+    }
+    let original = session.events().last().unwrap().clone();
+    let mut expected = original;
+    expected["message"]["replay"]["items"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("encrypted_content");
+    let bytes = serde_json::to_string(&expected).unwrap();
+    assert!(bytes.len() > 4096);
+    let id = text(&session.info(), "id").to_owned();
+    background.observe(&id, &AtomicBool::new(false)).unwrap();
+    let requests = lock(&script.requests);
+    let input = &requests[0].messages.last().unwrap().text;
+    assert!(!input.contains("opaque-native-sentinel"));
+    assert!(input.len() <= BATCH_BYTES);
+    let batch: Value = serde_json::from_str(input).unwrap();
+    let source = batch["sources"].as_array().unwrap().last().unwrap();
+    assert_eq!(source["truncated"], true);
+    let clipped = source["content"]
+        .as_str()
+        .unwrap()
+        .strip_suffix("\n[explicitly truncated source event]")
+        .unwrap();
+    assert!(bytes.starts_with(clipped));
+    assert!(clipped.len() <= 4096);
+    assert!(clipped.len() > 4092);
+    assert!(!bytes.is_char_boundary(clipped.len() + 1));
+    drop(requests);
+    cleanup(root, manager, background);
+}
