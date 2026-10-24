@@ -447,6 +447,20 @@ fn let_binds_several_names_in_order() {
 }
 
 #[test]
+fn sum_totals_without_reduce() {
+    assert_eq!(ok("(sum x [1 2 3.5] (* x 2))"), "13");
+    assert_eq!(ok("(sum x [] x)"), "0");
+    assert!(err(r#"(sum x ["a"] x)"#).contains("sum needs numbers, not string"));
+    assert_eq!(
+        ok(
+            r#"(let g (group-by r [{"k":"a","n":1} {"k":"b","n":2} {"k":"a","n":3}] (get r "k"))
+               (map k (keys g) [k (sum r (get g k) (get r "n")) (len (get g k))]))"#
+        ),
+        r#"[["a",4,2],["b",2,1]]"#
+    );
+}
+
+#[test]
 fn grouping_and_object_updates() {
     let rows = r#"(list (object "c" "x" "n" 1) (object "c" "y" "n" 2) (object "c" "x" "n" 3))"#;
     assert_eq!(

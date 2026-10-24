@@ -18,6 +18,7 @@ struct Frame {
     next: usize,
     out: Vec<Value>,
     keys: Vec<Value>,
+    total: f64,
 }
 
 /// Run-local state; rare ops live in [`Vm::cold`], away from the hot loop.
@@ -216,6 +217,10 @@ impl Vm<'_> {
                 frame.out.push(frame.items.items[frame.next - 1].clone());
                 frame.keys.push(v);
             }
+            Iter::Sum => match v {
+                Value::Num(n) => frame.total += n,
+                other => return Err(format!("sum needs numbers, not {}", other.kind())),
+            },
             Iter::Reduce => unreachable!("reduce stores its accumulator"),
         }
         Ok(())
@@ -457,7 +462,7 @@ impl Vm<'_> {
                     }
                     other => return Err(format!("iteration needs an array, not {}", other.kind())),
                 };
-                let capacity = if kind == Iter::Reduce {
+                let capacity = if matches!(kind, Iter::Reduce | Iter::Sum) {
                     0
                 } else {
                     items.items.len()
@@ -472,6 +477,7 @@ impl Vm<'_> {
                     } else {
                         0
                     }),
+                    total: 0.0,
                 });
             }
             Op::End => {
@@ -486,6 +492,13 @@ impl Vm<'_> {
                         None
                     }
                     Iter::Map | Iter::Filter => Some(frame.out),
+                    Iter::Sum => {
+                        if !frame.total.is_finite() {
+                            return Err("arithmetic result is not finite".into());
+                        }
+                        stack.push(Value::Num(frame.total));
+                        None
+                    }
                 };
                 if let Some(out) = out {
                     budget.values(out.len() + 1)?;

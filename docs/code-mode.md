@@ -23,7 +23,7 @@ For example, this program sums paid rows of a JSON file:
 (let rows (json (get (call "read_file" (object "path" "ledger.json"))
                      "data" "content"))
      paid (filter r rows (= (get r "status") "paid"))
-  (round (reduce total 0 row paid (+ total (get row "amount"))) 2))
+  (round (sum row paid (get row "amount")) 2))
 ```
 
 ## Language
@@ -42,6 +42,7 @@ use `do` to sequence several.
 | `(map item array expr)` | One result per item, in order. |
 | `(filter item array predicate)` | Keep items whose predicate is `true`, in order. |
 | `(reduce acc initial item array expr)` | Fold `array`; `expr` sees `acc` and `item` and returns the next `acc`. |
+| `(sum item array expr)` | Add the numbers `expr` gives for each item. |
 | `(sort-by item array key)` | Stable sort by keys that are all numbers or all strings. |
 | `(group-by item array key)` | An object from each string key to its items, in order. |
 
