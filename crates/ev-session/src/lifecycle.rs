@@ -1133,7 +1133,7 @@ impl Session {
                 owner,
                 "archive",
                 "archive",
-                json!({"complete":true}),
+                json!({"keep_workspace":false,"complete":true}),
                 AppendClass::Finalization,
             )?;
         }
@@ -1866,8 +1866,8 @@ mod tests {
         }
         assert!(lock(&session.inner).state.closed);
         assert_eq!(
-            lock(&session.inner).state.archive.as_ref().unwrap()["complete"],
-            true
+            lock(&session.inner).state.archive,
+            Some(json!({"keep_workspace":false,"complete":true}))
         );
     }
     #[test]
