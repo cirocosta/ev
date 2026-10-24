@@ -2,5 +2,5 @@
 # pin the multi-architecture index so registry tag changes cannot alter workers.
 FROM ghcr.io/rust-cross/cargo-zigbuild@sha256:d8313491ec5798de0633fdc1c5753761bff79967bea69076020dc78121b2cca8
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends cmake file \
+    && apt-get install -y --no-install-recommends cmake file util-linux \
     && rm -rf /var/lib/apt/lists/*
