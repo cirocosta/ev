@@ -13,16 +13,23 @@ pub(crate) enum Source {
     Notifications(ev_store::notify::Subscription),
 }
 impl Source {
-    async fn next(&mut self) -> Result<Value, ()> {
+    async fn next_line(&mut self) -> Result<Vec<u8>, ()> {
         match self {
-            Self::Session(subscription) => subscription.receiver.recv_async().await.map_err(|_| ()),
+            Self::Session(subscription) => {
+                let event = subscription.receiver.recv_async().await.map_err(|_| ())?;
+                line(event.as_ref()).map_err(|_| ())
+            }
             Self::Memory(watcher) => {
-                serde_json::to_value(watcher.receiver.recv_async().await.map_err(|_| ())?)
-                    .map_err(|_| ())
+                let event =
+                    serde_json::to_value(watcher.receiver.recv_async().await.map_err(|_| ())?)
+                        .map_err(|_| ())?;
+                line(&event).map_err(|_| ())
             }
             Self::Notifications(subscription) => {
-                serde_json::to_value(subscription.receiver.recv_async().await.map_err(|_| ())?)
-                    .map_err(|_| ())
+                let event =
+                    serde_json::to_value(subscription.receiver.recv_async().await.map_err(|_| ())?)
+                        .map_err(|_| ())?;
+                line(&event).map_err(|_| ())
             }
         }
     }
@@ -97,14 +104,11 @@ pub(crate) fn values(app: App, replay: Vec<Value>, mut source: Source, ping: Val
             Duration::from_secs(15),
         );
         loop {
-            let frame = tokio::select! {
+            let bytes = tokio::select! {
                 ()=sender.closed()=>return,
                 _=shutdown.changed()=>return,
-                _=heartbeat.tick()=>ping.clone(),
-                frame=source.next()=>match frame {Ok(frame)=>frame,Err(())=>return},
-            };
-            let Ok(bytes) = line(&frame) else {
-                return;
+                _=heartbeat.tick()=>match line(&ping) {Ok(bytes)=>bytes,Err(_)=>return},
+                frame=source.next_line()=>match frame {Ok(bytes)=>bytes,Err(())=>return},
             };
             if !send(&sender, bytes).await {
                 return;

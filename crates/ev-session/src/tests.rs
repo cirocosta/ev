@@ -334,6 +334,117 @@ fn invalid_cursor_is_rejected_and_raw_future_payload_replays() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn live_subscribers_share_frames_and_disconnect_without_changing_replay() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let first = session.subscribe(0, "").unwrap();
+    let second = session.subscribe(0, "").unwrap();
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "future.contract",
+                "future",
+                json!({"payload":"x".repeat(64<<10)}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    let a = first.receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+    let b = second
+        .receiver
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap();
+    assert!(Arc::ptr_eq(&a, &b));
+    let recorded = session.events();
+    assert_eq!(a.as_ref(), &recorded[1]);
+    assert_eq!(
+        serde_json::to_vec(a.as_ref()).unwrap(),
+        serde_json::to_vec(&recorded[1]).unwrap()
+    );
+    drop(first);
+    {
+        let mut owner = lock(&session.inner);
+        assert_eq!(owner.subscribers.len(), 1);
+        session
+            .append(
+                &mut owner,
+                "future.contract",
+                "future",
+                json!({"continued":true}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    let next = second
+        .receiver
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(next["seq"], 3);
+    assert_eq!(next["future"]["continued"], true);
+    assert_eq!(a["seq"], 2);
+    let resumed = session.subscribe(1, "").unwrap();
+    assert_eq!(resumed.replay, session.events()[1..]);
+    drop(resumed);
+    drop(second);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn full_live_queue_drops_transients_and_disconnects_before_a_durable_gap() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let slow = session.subscribe(0, "").unwrap();
+    {
+        let mut owner = lock(&session.inner);
+        for offset in 0..1024 {
+            session.broadcast(
+                &mut owner,
+                frame(
+                    "text",
+                    "text",
+                    json!({"turn":"fixture","offset":offset,"delta":"x"}),
+                ),
+            );
+        }
+        session.broadcast(
+            &mut owner,
+            frame(
+                "text",
+                "text",
+                json!({"turn":"fixture","offset":1024,"delta":"dropped"}),
+            ),
+        );
+        assert!(owner.subscribers.contains_key(&slow.id));
+        assert_eq!(slow.receiver.len(), 1024);
+        session
+            .append(
+                &mut owner,
+                "future.contract",
+                "future",
+                json!({"durable":true}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        assert!(!owner.subscribers.contains_key(&slow.id));
+    }
+    assert!(slow.receiver.is_disconnected());
+    let buffered: Vec<_> = slow.receiver.try_iter().collect();
+    assert_eq!(buffered.len(), 1024);
+    assert!(
+        buffered
+            .iter()
+            .all(|event| event["seq"].as_u64().unwrap_or_default() == 0)
+    );
+    let resumed = session.subscribe(1, "").unwrap();
+    assert_eq!(resumed.replay.len(), 1);
+    assert_eq!(resumed.replay[0]["seq"], 2);
+    assert_eq!(resumed.replay[0]["future"]["durable"], true);
+    drop(resumed);
+    drop(slow);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
 fn human_save_rejects_stale_version_and_records_context() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);

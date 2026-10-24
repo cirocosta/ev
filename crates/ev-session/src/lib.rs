@@ -472,7 +472,7 @@ struct Inner {
     state: AuthoritativeState,
     journal: Journal,
     controller: String,
-    subscribers: HashMap<u64, SyncSender<Value>>,
+    subscribers: HashMap<u64, SyncSender<Arc<Value>>>,
     next_subscriber: u64,
     cancel: Option<Arc<AtomicBool>>,
     side_cancel: Option<Arc<AtomicBool>>,
@@ -505,7 +505,8 @@ pub struct Session {
 pub struct Subscription {
     pub replay: Vec<Value>,
     pub live: Value,
-    pub receiver: Receiver<Value>,
+    /// Live frames cross independent queues without copying their JSON payloads.
+    pub receiver: Receiver<Arc<Value>>,
     id: u64,
     session: std::sync::Weak<Session>,
 }
@@ -1014,14 +1015,17 @@ impl Session {
     }
     #[expect(
         clippy::unused_self,
-        clippy::needless_pass_by_value,
-        reason = "broadcast consumes the completed event after journal ownership transfers"
+        reason = "publication remains on the session owning subscriber lifetimes"
     )]
     fn broadcast(&self, owner: &mut Inner, event: Value) {
+        if owner.subscribers.is_empty() {
+            return;
+        }
         let persisted = event["seq"].as_u64().unwrap_or(0) > 0;
+        let event = Arc::new(event);
         owner
             .subscribers
-            .retain(|_, sender| match sender.try_send(event.clone()) {
+            .retain(|_, sender| match sender.try_send(Arc::clone(&event)) {
                 Ok(()) => true,
                 Err(flume::TrySendError::Full(_)) => !persisted,
                 Err(flume::TrySendError::Disconnected(_)) => false,

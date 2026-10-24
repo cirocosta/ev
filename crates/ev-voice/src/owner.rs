@@ -55,7 +55,8 @@ pub struct Control {
 /// Guard keeps the underlying session subscription alive until voice detaches.
 pub struct TargetEvents {
     pub replay: Vec<Value>,
-    pub receiver: Receiver<Value>,
+    /// Live frames retain the session's immutable shared payload.
+    pub receiver: Receiver<Arc<Value>>,
     pub guard: Box<dyn Send>,
 }
 pub trait VoiceHost: Send + Sync {
@@ -233,7 +234,7 @@ struct Callbacks {
     lines: mpsc::Receiver<Value>,
 }
 struct Admissions {
-    events: mpsc::Receiver<Value>,
+    events: mpsc::Receiver<Arc<Value>>,
     requests: mpsc::Receiver<Request>,
     lines: mpsc::Receiver<Value>,
     said: String,
@@ -647,8 +648,8 @@ mod lifecycle_tests {
     }
     struct Host {
         dropped: Arc<AtomicUsize>,
-        source: std::sync::Mutex<Option<std::sync::mpsc::Receiver<Value>>>,
-        _sender: std::sync::mpsc::Sender<Value>,
+        source: std::sync::Mutex<Option<std::sync::mpsc::Receiver<Arc<Value>>>>,
+        _sender: std::sync::mpsc::Sender<Arc<Value>>,
         fail_record: bool,
         log: StdMutex<Vec<Value>>,
     }

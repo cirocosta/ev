@@ -368,16 +368,16 @@ fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error
                     subscription = match session.subscribe(after, "") {
                         Ok(subscription) => subscription,
                         Err(error) => {
-                            let _ = sender.try_send(
+                            let _ = sender.try_send(Arc::new(
                                 json!({"type":"voice.target.error","error":error.to_string()}),
-                            );
+                            ));
                             return;
                         }
                     };
                     for event in std::mem::take(&mut subscription.replay) {
                         let sequence = event["seq"].as_u64().unwrap_or_default();
                         let closed = sequence > 0 && event["type"] == "close";
-                        if !send_local(&sender, event, &stopped) {
+                        if !send_local(&sender, Arc::new(event), &stopped) {
                             return;
                         }
                         after = after.max(sequence);
@@ -399,7 +399,11 @@ fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error
         }),
     })
 }
-fn send_local(sender: &mpsc::SyncSender<Value>, mut event: Value, cancel: &AtomicBool) -> bool {
+fn send_local(
+    sender: &mpsc::SyncSender<Arc<Value>>,
+    mut event: Arc<Value>,
+    cancel: &AtomicBool,
+) -> bool {
     while !cancel.load(Ordering::Acquire) {
         match sender.try_send(event) {
             Ok(()) => return true,
@@ -450,15 +454,16 @@ fn remote_events(
         {
             Ok(runtime) => runtime,
             Err(error) => {
-                let _ =
-                    sender.try_send(json!({"type":"voice.target.error","error":error.to_string()}));
+                let _ = sender.try_send(Arc::new(
+                    json!({"type":"voice.target.error","error":error.to_string()}),
+                ));
                 return;
             }
         };
         let result = runtime.block_on(client.follow_raw(&session, 0, stopped.clone(), |event| {
             let sender = sender.clone();
             async move {
-                let mut event = event;
+                let mut event = Arc::new(event);
                 loop {
                     match sender.try_send(event) {
                         Ok(()) => return Ok(std::ops::ControlFlow::Continue(())),
@@ -472,7 +477,9 @@ fn remote_events(
             }
         }));
         if let Err(error) = result {
-            let _ = sender.try_send(json!({"type":"voice.target.error","error":error.to_string()}));
+            let _ = sender.try_send(Arc::new(
+                json!({"type":"voice.target.error","error":error.to_string()}),
+            ));
         }
     });
     let guard = RemoteGuard {
@@ -501,6 +508,9 @@ fn remote_events(
                     .into());
             }
             Ok(event) => {
+                // this private replay queue has one owner; move its JSON without cloning.
+                let event = Arc::try_unwrap(event)
+                    .map_err(|_| "remote voice replay could not be retained")?;
                 bytes += serde_json::to_vec(&event)?.len();
                 if bytes > 66 << 20 {
                     return Err("remote voice replay exceeds journal bounds".into());
