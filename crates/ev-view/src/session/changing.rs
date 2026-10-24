@@ -7,9 +7,10 @@ use std::rc::Rc;
 
 use ev_protocol::{Entry, Item, Transcript};
 use gpui::{
-    AnyElement, Context, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, ListAlignment, ListState, ParentElement, ScrollStrategy, Styled,
-    UniformListScrollHandle, Window, div, list, prelude::*, px, uniform_list,
+    AnyElement, Context, DragMoveEvent, ElementId, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton, ParentElement,
+    ScrollStrategy, Styled, UniformListScrollHandle, Window, div, list, prelude::*, px,
+    uniform_list,
 };
 
 use super::{Key, SessionView};
@@ -36,6 +37,8 @@ type TotalsStamp = (u64, u64, usize);
 /// What the Changes view keeps.
 pub struct Changing {
     pub open: bool,
+    /// The file-list width, retained while this session is open.
+    file_width: f32,
     /// The changeset, built for the pane and dropped when a transcript changes.
     model: RefCell<Option<Rc<Changes>>>,
     /// Lines added and removed, with the [`SessionView::totals_stamp`]
@@ -61,6 +64,7 @@ impl Changing {
     pub fn new(cx: &mut Context<SessionView>) -> Self {
         Self {
             open: false,
+            file_width: FILE_WIDTH,
             focus_pending: false,
             model: RefCell::new(None),
             totals: RefCell::new(None),
@@ -90,6 +94,16 @@ impl Changing {
 
 /// The height of a row of the file list.
 const FILE_ROW: f32 = 26.;
+const FILE_WIDTH: f32 = 300.;
+
+#[derive(Clone)]
+struct FileListResizing(Entity<SessionView>);
+
+impl gpui::Render for FileListResizing {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
 
 impl SessionView {
     /// Shows or hides Changes without a window, as a command does; the pane
@@ -468,6 +482,7 @@ impl SessionView {
     pub(super) fn render_changes(&self, view: &Entity<Self>) -> AnyElement {
         let model = self.changes_model();
         let key_view = view.clone();
+        let resizing = view.clone();
         let panel = div()
             .id("changes")
             .debug_selector(|| "session-changes".into())
@@ -475,8 +490,20 @@ impl SessionView {
             .on_key_down(move |e, window, cx| {
                 key_view.update(cx, |v, cx| v.changes_key(e, window, cx));
             })
+            .on_drag_move(move |event: &DragMoveEvent<FileListResizing>, _, cx| {
+                if event.drag(cx).0 == resizing {
+                    let room = f32::from(event.bounds.size.width) * 0.7;
+                    let width = f32::from(event.event.position.x - event.bounds.left());
+                    resizing.update(cx, |view, cx| {
+                        view.changing.file_width = width.clamp(180_f32.min(room), room);
+                        cx.notify();
+                    });
+                }
+            })
+            .on_drop(|_: &FileListResizing, _, _| {})
             .flex()
             .flex_1()
+            .min_w_0()
             .min_h_0();
         if model.files.is_empty() {
             return panel.child(
@@ -511,21 +538,51 @@ impl SessionView {
 
     fn file_list(&self, model: &Rc<Changes>, view: &Entity<Self>) -> AnyElement {
         let rows_model = Rc::clone(model);
-        let view = view.clone();
+        let rows_view = view.clone();
+        let reset = view.clone();
         let selected = self.changing.selected;
-        uniform_list("changed-files", model.rows.len(), move |range, _, _| {
+        let rows = uniform_list("changed-files", model.rows.len(), move |range, _, _| {
             range
-                .map(|ix| file_row(&rows_model, ix, selected, &view))
+                .map(|ix| file_row(&rows_model, ix, selected, &rows_view))
                 .collect::<Vec<_>>()
         })
-        .debug_selector(|| "changed-files".into())
         .track_scroll(self.changing.scroll.clone())
-        .w(px(300.))
-        .flex_none()
-        .h_full()
-        .border_r_1()
-        .border_color(theme::border())
-        .into_any_element()
+        .size_full();
+        div()
+            .debug_selector(|| "changed-files".into())
+            .relative()
+            .w(px(self.changing.file_width))
+            .max_w(gpui::relative(0.7))
+            .flex_none()
+            .h_full()
+            .border_r_1()
+            .border_color(theme::border())
+            .child(rows)
+            .child(
+                div()
+                    .id("changed-files-resize")
+                    .debug_selector(|| "changed-files-resize".into())
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(-3.))
+                    .w(px(6.))
+                    .cursor_col_resize()
+                    .hover(|s| s.bg(theme::border()))
+                    .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                        cx.stop_propagation();
+                        if event.click_count == 2 {
+                            reset.update(cx, |view, cx| {
+                                view.changing.file_width = FILE_WIDTH;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .on_drag(FileListResizing(view.clone()), |drag, _, _, cx| {
+                        cx.new(|_| drag.clone())
+                    }),
+            )
+            .into_any_element()
     }
 
     fn pane(&self, model: &Rc<Changes>, view: &Entity<Self>) -> AnyElement {
@@ -547,6 +604,7 @@ impl SessionView {
         })
         .flex_1();
         div()
+            .debug_selector(|| "changes-diff".into())
             .flex()
             .flex_col()
             .flex_1()
@@ -944,6 +1002,85 @@ mod empty_tests {
         let files = cx
             .debug_bounds("changed-files")
             .expect("recorded edits replace the empty state");
-        assert_eq!(files.size.width, px(300.));
+        let panel = cx.debug_bounds("session-changes").unwrap();
+        assert_eq!(files.size.width, px(FILE_WIDTH).min(panel.size.width * 0.7));
+        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("session-changes").unwrap();
+        let grip = cx.debug_bounds("changed-files-resize").unwrap().center();
+        let target = gpui::point(panel.left() + px(480.), grip.y);
+        cx.simulate_mouse_down(grip, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(
+            grip + gpui::point(px(10.), px(0.)),
+            MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        cx.simulate_mouse_move(target, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("changed-files").unwrap().size.width,
+            px(480.)
+        );
+        assert_eq!(
+            cx.debug_bounds("changes-diff").unwrap().size.width,
+            panel.size.width - px(480.),
+        );
+
+        // the preferred width survives hiding Changes and a narrow window.
+        view.update(cx, |view, cx| {
+            view.changing.open = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.changing.open = true;
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(500.), px(800.)));
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("session-changes").unwrap();
+        let files = cx.debug_bounds("changed-files").unwrap();
+        assert!(files.size.width <= panel.size.width * 0.7 + px(1.));
+        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("changed-files").unwrap().size.width,
+            px(480.)
+        );
+        let panel = cx.debug_bounds("session-changes").unwrap();
+        for (offset, expected) in [(-100., px(180.)), (1200., panel.size.width * 0.7)] {
+            let grip = cx.debug_bounds("changed-files-resize").unwrap().center();
+            let target = gpui::point(panel.left() + px(offset), grip.y);
+            cx.simulate_mouse_down(grip, MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_move(
+                grip + gpui::point(px(10.), px(0.)),
+                MouseButton::Left,
+                gpui::Modifiers::default(),
+            );
+            cx.run_until_parked();
+            cx.simulate_mouse_move(target, MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
+            cx.run_until_parked();
+            let width = cx.debug_bounds("changed-files").unwrap().size.width;
+            assert!((width - expected).abs() <= px(1.));
+            cx.simulate_mouse_move(grip, MouseButton::Left, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("changed-files").unwrap().size.width, width);
+        }
+        let grip = cx.debug_bounds("changed-files-resize").unwrap().center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: grip,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.simulate_mouse_up(grip, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("changed-files").unwrap().size.width,
+            px(FILE_WIDTH)
+        );
     }
 }
