@@ -1,15 +1,18 @@
 //! What draws each row of the sidebar: section and project headers,
-//! machines, sessions with their subagents, and the rows that start a
-//! session or show what was archived.
+//! machines, sessions with the conversations they started, and the rows
+//! that start a session or show what was archived.
 
 use gpui::{
     AnyElement, Context, Div, MouseButton, MouseDownEvent, ParentElement, Styled, div, prelude::*,
     px,
 };
 
+use super::ancestry::STEP;
 use super::card::{self, Hover};
 use super::listing::{Entry, activity, archived, project_name};
-use super::sidebar::{Archive, At, Group, MINOR_ROW_HEIGHT, ROW_HEIGHT, SIDE_PAD, Side, toggle};
+use super::sidebar::{
+    Archive, At, Group, MINOR_ROW_HEIGHT, ROW_HEIGHT, SIDE_PAD, Side, SideRow, toggle,
+};
 use super::starting::State;
 use super::{Key, Page, Root};
 use crate::attention::{self, Mark};
@@ -373,13 +376,16 @@ impl Root {
             Side::New { group, at, auto } => Self::new_row(group, entry(*at), auto.as_ref(), cx),
             Side::Session {
                 at,
-                kids,
+                descendants,
                 unfolded,
+                hidden,
                 parent_gone,
+                ..
             } => match entry(*at) {
                 Some(entry) => {
                     let now = chrono::Utc::now().fixed_offset();
-                    self.session_row(entry, (*kids, *unfolded), *parent_gone, now, cx)
+                    let fold = (*descendants, *unfolded);
+                    self.session_row(entry, fold, *hidden, *parent_gone, now, cx)
                 }
                 None => div().into_any_element(),
             },
@@ -420,27 +426,18 @@ impl Root {
                 )
                 .into_any_element(),
         };
-        // the list lays rows out apart from the tree: they inherit no
-        // text style.
-        div()
-            .w_full()
-            .pl(px(SIDE_PAD + row.indent))
-            .pr(px(SIDE_PAD))
-            .font_family(theme::SANS)
-            .text_color(theme::text())
-            .text_base()
-            .child(body)
-            .into_any_element()
+        frame(row, body)
     }
 
-    /// A toggle for a session's subagents, after its title; the
-    /// inspector says where the session runs.
-    pub(super) fn subagents(
+    /// A toggle that folds the conversations a session started, after
+    /// its title, with how many there are; it leaves the selection as
+    /// it is. The inspector says where the session runs.
+    pub(super) fn branch(
         (machine, s): Entry,
-        (children, unfolded): (usize, bool),
+        (descendants, unfolded): (usize, bool),
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if children == 0 {
+        if descendants == 0 {
             return None;
         }
         let key = (machine.to_string(), s.id.clone());
@@ -452,6 +449,7 @@ impl Root {
         let kids = clickable(gpui::ElementId::Name(
             format!("kids/{machine}/{}", s.id).into(),
         ))
+        .debug_selector(|| format!("kids/{machine}/{}", s.id))
         .ml_2()
         .flex()
         .flex_none()
@@ -467,7 +465,7 @@ impl Root {
             cx.notify();
         }))
         .child(icons::icon(icon, 11., theme::faint()))
-        .child(div().ml_0p5().child(children.to_string()))
+        .child(div().ml_0p5().child(descendants.to_string()))
         .into_any_element();
         Some(kids)
     }
@@ -476,6 +474,7 @@ impl Root {
         &self,
         entry: Entry,
         fold: (usize, bool),
+        hidden: Mark,
         parent_gone: bool,
         now: ev_protocol::Time,
         cx: &mut Context<Self>,
@@ -497,7 +496,7 @@ impl Root {
         } else {
             s.display_title().to_string()
         };
-        let kids = Self::subagents(entry, fold, cx);
+        let kids = Self::branch(entry, fold, cx);
         let mark = attention::mark(machine.as_str(), s, Some(&self.seen));
         let key: Key = (machine.clone(), s.id.clone());
         let card = self.shows_card(&key).then(|| self.card(&key, cx)).flatten();
@@ -551,7 +550,7 @@ impl Root {
                     root.focus_composer(cx);
                 }
             }))
-            .child(attention::dot(mark, Some(&self.spots)))
+            .child(attention::dot(mark.min(hidden), Some(&self.spots)))
             .child(
                 div()
                     .flex_shrink()
@@ -653,6 +652,41 @@ impl Root {
             b.child(icons::icon(Icon::Archive, 12., theme::muted()))
         })
     }
+}
+
+/// A row of the list around its `body`: in from the edge by its indent,
+/// and a conversation further by its depth, beside one faint guide per
+/// level of its branch.
+fn frame(row: &SideRow, body: AnyElement) -> AnyElement {
+    let depth = match row.side {
+        Side::Session { depth, .. } => depth,
+        _ => 0,
+    };
+    let inset = SIDE_PAD + row.indent;
+    // the list lays rows out apart from the tree: they inherit no
+    // text style.
+    div()
+        .w_full()
+        .relative()
+        .pl(px(inset + f32::from(depth) * STEP))
+        .pr(px(SIDE_PAD))
+        .font_family(theme::SANS)
+        .text_color(theme::text())
+        .text_base()
+        .children((0..depth).map(|level| guide(inset + (f32::from(level) + 0.5) * STEP)))
+        .child(body)
+        .into_any_element()
+}
+
+/// A faint line down a row at `left`, beside a branch's rows.
+fn guide(left: f32) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(left))
+        .w(px(1.))
+        .bg(theme::fade(theme::faint(), 0.35))
 }
 
 /// Why the sidebar lists nothing, in red when it went wrong.

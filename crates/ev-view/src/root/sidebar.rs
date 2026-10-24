@@ -10,8 +10,9 @@ use ev_client::SessionInfo;
 use gpui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, prelude::*, px};
 
 use super::Root;
+use super::ancestry::Forest;
 use super::empty::Facts;
-use super::listing::{Entry, Keys, Slot, archived, entries, is_child, live_count, nest, newest};
+use super::listing::{Entry, Keys, Slot, archived, entries, live_count, newest};
 use crate::attention::{self, Mark};
 use crate::cards::drag_region;
 use crate::crumbs::Reveal;
@@ -69,8 +70,8 @@ impl Root {
         cx.notify();
     }
 
-    /// Opens the project and parent that hold a session, in both sections,
-    /// so the sidebar shows it.
+    /// Opens the project and the branches that hold a session, in both
+    /// sections, so the sidebar shows it.
     pub(super) fn reveal(&mut self, machine: &str, id: &str) {
         let Ok(machines) = &self.machines else {
             return;
@@ -80,30 +81,42 @@ impl Root {
             return;
         };
         let keys = Keys::new(&all);
-        // a nested subagent shows under its parent, in the parent's project.
-        let parent = all.iter().copied().find(|&p| is_child(entry, p));
-        let project = keys.of(parent.unwrap_or(entry).1);
-        // a machine's own list nests only under a parent on that machine.
-        let local = parent.filter(|(m, _)| *m == machine).unwrap_or(entry);
-        let local = Group {
-            machine: Some(machine.to_string()),
-            key: keys.of(local.1),
-        };
-        let project = Group::project(project);
-        let closed = archived(parent.map_or(entry.1, |p| p.1));
-        let parent = parent.map(|(m, s)| (m.to_string(), s.id.clone()));
-        self.unfolded.extend(parent);
-        if closed {
-            self.archives.extend([
-                Archive::Projects(None),
-                Archive::Projects(Some(machine.to_string())),
-                Archive::Sessions(project.clone()),
-                Archive::Sessions(local.clone()),
-            ]);
+        let projects: Vec<Entry> = all
+            .iter()
+            .copied()
+            .filter(|(_, s)| s.routine.is_none())
+            .collect();
+        // a machine's own list nests only under origins on that machine.
+        let local: Vec<Entry> = all.iter().copied().filter(|(m, _)| *m == machine).collect();
+        for (scope, owner) in [(projects, None), (local, Some(machine.to_string()))] {
+            // a routine's run shows under its routine, not among the projects.
+            if owner.is_none() && entry.1.routine.is_some() {
+                continue;
+            }
+            // a nested conversation shows under its root, in the root's project.
+            let (top, closed) = match Forest::new(&scope, &self.seen)
+                .and_then(|forest| Some((forest.find(entry)?, forest)))
+            {
+                Some((i, forest)) => {
+                    for p in forest.ancestors(i) {
+                        let (m, s) = scope[p];
+                        self.unfolded.insert((m.to_string(), s.id.clone()));
+                    }
+                    forest.top(i)
+                }
+                None => (entry, archived(entry.1)),
+            };
+            let group = Group {
+                machine: owner.clone(),
+                key: keys.of(top.1),
+            };
+            if closed {
+                self.archives.insert(Archive::Projects(owner));
+                self.archives.insert(Archive::Sessions(group.clone()));
+            }
+            self.opened.insert(group);
         }
         self.projects_folded = false;
-        self.opened.insert(project);
-        self.opened.insert(local);
     }
 
     pub(super) fn sidebar(
@@ -321,7 +334,11 @@ impl Root {
         let indent = INDENT * if machine.is_some() { 2. } else { 1. };
         let list = Archive::Projects(machine.map(str::to_string));
         let shown = self.archives.contains(&list);
-        let (top, children) = nest(all);
+        let forest = Forest::new(all, &self.seen);
+        let top: Vec<Entry> = match &forest {
+            Some(forest) => forest.roots().collect(),
+            None => all.to_vec(),
+        };
         let mut found = None;
         let (groups, registered) = super::listing::configured_groups(
             &top,
@@ -354,7 +371,11 @@ impl Root {
                 key,
             };
             let open = self.opened.contains(&group);
-            let (needing, running) = self.tally(&members);
+            // a folded branch still counts what waits in it.
+            let (needing, running) = match &forest {
+                Some(forest) => forest.tally(&members),
+                None => self.tally(&members),
+            };
             out.push(SideRow::new(
                 indent,
                 Side::Project {
@@ -385,7 +406,7 @@ impl Root {
             };
             out.push(SideRow::new(indent + INDENT, new));
             let archive = Archive::Sessions(group);
-            self.session_rows(&members, &children, archive, indent + INDENT, at, out);
+            self.session_rows(&members, forest.as_ref(), archive, indent + INDENT, at, out);
         }
         found
     }
@@ -418,7 +439,7 @@ impl Root {
     pub(super) fn session_rows(
         &self,
         members: &[Entry],
-        children: &[Entry],
+        forest: Option<&Forest>,
         archive: Archive,
         indent: f32,
         at: &Located,
@@ -428,7 +449,7 @@ impl Root {
         let mut live_count = 0;
         for entry in live() {
             live_count += 1;
-            self.session_tree(entry, children, indent, at, out);
+            self.session_tree(entry, forest, indent, at, out);
         }
         let gone = members.len() - live_count;
         if gone == 0 {
@@ -449,58 +470,57 @@ impl Root {
         }
         if live_count == 0 || shown {
             for entry in members.iter().copied().filter(|e| archived(e.1)) {
-                self.session_tree(entry, children, indent, at, out);
+                self.session_tree(entry, forest, indent, at, out);
             }
         }
     }
 
-    /// A session's row, followed by its subagents' rows when unfolded.
+    /// A session's row, followed by the rows of the conversations it
+    /// started while its branch is unfolded.
     pub(super) fn session_tree(
         &self,
         entry: Entry,
-        children: &[Entry],
+        forest: Option<&Forest>,
         indent: f32,
         at: &Located,
         out: &mut Vec<SideRow>,
     ) {
-        let mine: Vec<Entry> = children
-            .iter()
-            .copied()
-            .filter(|&c| is_child(c, entry))
-            .collect();
-        // only a session with subagents shows whether it is unfolded;
+        let Some((forest, root)) = forest.and_then(|f| Some((f, f.find(entry)?))) else {
+            self.drawn(attention::mark(entry.0, entry.1, Some(&self.seen)));
+            out.push(SideRow::new(
+                indent,
+                Side::Session {
+                    at: at.of(entry),
+                    depth: 0,
+                    descendants: 0,
+                    unfolded: false,
+                    hidden: Mark::Quiet,
+                    parent_gone: false,
+                },
+            ));
+            return;
+        };
         // the set is small, and a lookup by key would copy both strings.
-        let unfolded = !mine.is_empty()
-            && self
-                .unfolded
+        let unfolded = |(machine, s): Entry| {
+            self.unfolded
                 .iter()
-                .any(|(m, id)| m == entry.0 && *id == entry.1.id);
-        self.drawn(attention::mark(entry.0, entry.1, Some(&self.seen)));
-        out.push(SideRow::new(
-            indent,
-            Side::Session {
-                at: at.of(entry),
-                kids: mine.len(),
-                unfolded,
-                parent_gone: false,
-            },
-        ));
-        if unfolded {
-            let gone = archived(entry.1);
-            // subagents line up with the parent's title, past its status dot.
-            for child in mine {
-                self.drawn(attention::mark(child.0, child.1, Some(&self.seen)));
-                out.push(SideRow::new(
-                    indent + ROW_INSET + 14.,
-                    Side::Session {
-                        at: at.of(child),
-                        kids: 0,
-                        unfolded: false,
-                        parent_gone: gone,
-                    },
-                ));
-            }
-        }
+                .any(|(m, id)| m == machine && *id == s.id)
+        };
+        forest.walk(root, unfolded, |node| {
+            let (machine, s) = node.entry;
+            self.drawn(attention::mark(machine, s, Some(&self.seen)).min(node.hidden));
+            out.push(SideRow::new(
+                indent,
+                Side::Session {
+                    at: at.of(node.entry),
+                    depth: node.depth,
+                    descendants: node.descendants,
+                    unfolded: node.open,
+                    hidden: node.hidden,
+                    parent_gone: node.origin_gone,
+                },
+            ));
+        });
     }
 
     /// Draws the sidebar for its own view: the moving dots it draws
@@ -526,9 +546,6 @@ pub(super) const ROW_HEIGHT: f32 = 32.;
 /// The height of its quieter rows: section headers and the rows that
 /// show archived or new things.
 pub(super) const MINOR_ROW_HEIGHT: f32 = 28.;
-
-/// Where a row's text starts, past its padding.
-const ROW_INSET: f32 = 8.;
 
 /// How far a group's rows sit in from their header's text.
 pub(super) const INDENT: f32 = 16.;
@@ -613,10 +630,15 @@ pub(super) enum Side {
         at: At,
         auto: Option<(String, String)>,
     },
+    /// A conversation, `depth` levels into its branch. `hidden` is the
+    /// most pressing mark its folded branch hides; `parent_gone` says a
+    /// subagent of an archived session is archived with it.
     Session {
         at: At,
-        kids: usize,
+        depth: u8,
+        descendants: usize,
         unfolded: bool,
+        hidden: Mark,
         parent_gone: bool,
     },
     Machine(usize),
