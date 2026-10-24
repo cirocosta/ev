@@ -317,12 +317,12 @@ impl Session {
                 "attachment identity, branch, or destination is invalid or oversized",
             ));
         }
-        if self
+        let server = self
             .config
             .machine
             .as_ref()
-            .is_some_and(|machine| machine() != request.server)
-        {
+            .map_or_else(|| "local".into(), |machine| machine());
+        if server != request.server {
             return Err(SessionError::invalid(
                 "request executing server differs from this owner",
             ));

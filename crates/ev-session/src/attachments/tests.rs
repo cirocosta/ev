@@ -804,3 +804,28 @@ fn four_workers_bound_server_wide_admission_without_a_queue() {
     }
     assert_eq!(ACTIVE.load(Ordering::Acquire), 0);
 }
+
+#[test]
+fn default_execution_context_rejects_a_forged_server_identity() {
+    let f = Fixture::new();
+    let id = f.session.info()["id"].as_str().unwrap().to_owned();
+    f.manager.shutdown().unwrap();
+    let mut config = (*f.manager.config).clone();
+    config.bugs = None;
+    config.machine = None;
+    let manager = Manager::open(config).unwrap();
+    let session = manager.get(&id).unwrap();
+    assert_eq!(
+        session
+            .attachment_admit("client", Fixture::request())
+            .unwrap_err()
+            .code,
+        ErrorCode::Invalid
+    );
+    assert!(session.attachment_inspect().unwrap().operation.is_none());
+    let mut local = Fixture::request();
+    local.server = "local".into();
+    session.attachment_admit("client", local).unwrap();
+    session.close("client").unwrap();
+    manager.shutdown().unwrap();
+}
