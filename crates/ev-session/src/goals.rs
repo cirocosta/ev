@@ -186,6 +186,15 @@ impl Session {
                 goal_revision(&owner),
             )
         };
+        let _slot = match self.config.audit_budget.acquire(cancel) {
+            Ok(slot) => slot,
+            Err(error) => {
+                let mut owner = lock(&self.inner);
+                owner.auditing = false;
+                let _ = self.pause_goal(&mut owner, &error.to_string());
+                return;
+            }
+        };
         let factory = &self.config.provider;
         if self.config.auditor.is_none() {
             let policy = ev_provider::config::Store::new(

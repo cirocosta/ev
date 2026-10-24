@@ -1,8 +1,8 @@
 //! Journal-driven creation, independent history branches and resource retirement.
 use crate::{
-    Arc, AuthoritativeState, Duration, HashMap, Inner, Input, Journal, Manager, Ordering, Path,
-    PathBuf, Result, Session, SessionError, Settings, Value, fs, json, lock, new_id, now, text,
-    valid_id, validate_id,
+    Arc, AuthoritativeState, Duration, HashMap, Inner, Input, Journal, Manager, MutexGuard,
+    Ordering, Path, PathBuf, Result, Session, SessionError, Settings, Value, fs, json, lock,
+    new_id, now, text, valid_id, validate_id,
 };
 use ev_store::project::{Catalog, Provisioner, WorkspaceIntent};
 use serde::Serialize;
@@ -14,6 +14,41 @@ use tokio_util::sync::CancellationToken;
 const ASIDE_POLICY: &str = "You are answering a side question while the main conversation may still be working.\nInherited conversation history is reference context only, not your current task.\nDo not continue tasks, plans, tool calls, or instructions from that history.\nAnswer only the latest side question, directly and concisely, from recorded context.\nNo tools are available. Do not claim to inspect files, execute work, or know the\noutcome of calls whose results are not recorded. The main conversation continues\nindependently and will not see this question or answer.";
 
 impl Manager {
+    pub(crate) fn recover_lifecycle(&self) -> Result<()> {
+        for entry in fs::read_dir(&self.config.directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if let Some(id) = name.strip_prefix(".fork-").filter(|id| valid_id(id)) {
+                let _ = id;
+                if entry.file_type()?.is_dir() {
+                    fs::remove_dir_all(entry.path())?;
+                } else {
+                    fs::remove_file(entry.path())?;
+                }
+                continue;
+            }
+            let Some(id) = name.strip_suffix(".jsonl").filter(|id| valid_id(id)) else {
+                continue;
+            };
+            if let Some(header) = lifecycle_header(&entry.path())?
+                && !header["session"]["aside"].is_object()
+            {
+                continue;
+            }
+            let state = validate_history(&Journal::snapshot(&entry.path())?)?;
+            if state.view.aside_closing
+                && state
+                    .archive
+                    .as_ref()
+                    .is_none_or(|archive| archive["complete"].as_bool() != Some(true))
+            {
+                self.get(id)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn create_general(
         &self,
         id: &str,
@@ -339,6 +374,10 @@ impl Manager {
         self.archive_inner(id, client, Some(normalize_review(review)?), false, force)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "archive keeps dependency checks and removal intent within one operation fence"
+    )]
     fn archive_inner(
         &self,
         id: &str,
@@ -348,14 +387,49 @@ impl Manager {
         force: bool,
     ) -> Result<()> {
         validate_id(id)?;
-        let _operation = lock(&self.operations);
-        let session = self
-            .existing_lifecycle(id)?
-            .ok_or_else(SessionError::not_found)?;
+        let session = self.get(id)?;
+        let _lifecycle = lock(&session.lifecycle);
+        let operation = lock(&self.operations);
+        if !lock(&self.sessions)
+            .get(id)
+            .is_some_and(|current| Arc::ptr_eq(current, &session))
+        {
+            return Err(SessionError::not_found());
+        }
         if lock(&session.inner).state.session["aside"].is_object() {
             return session.close_aside(client);
         }
         session.approve_archive_review(client, review, keep)?;
+        let owns_workspace = lock(&session.inner).state.session["workspace"].is_object();
+        if keep || !owns_workspace {
+            if owns_workspace {
+                let (intent, recipe) = {
+                    let owner = lock(&session.inner);
+                    (
+                        serde_json::from_value::<WorkspaceIntent>(
+                            owner.state.session["workspace"].clone(),
+                        )?,
+                        owner
+                            .state
+                            .workspace
+                            .as_ref()
+                            .map_or("", |workspace| text(workspace, "recipe_key"))
+                            .to_owned(),
+                    )
+                };
+                if run_project(self.provisioner()?.removal_started(
+                    &intent,
+                    &recipe,
+                    &CancellationToken::new(),
+                ))? {
+                    return Err(SessionError::invalid(
+                        "workspace removal already started; retry archive without keep workspace to finish cleanup",
+                    ));
+                }
+            }
+            drop(operation);
+            return session.close_with_archive(client, Some(keep));
+        }
         session.close(client)?;
         let (description, workspace, complete) = {
             let owner = lock(&session.inner);
@@ -419,8 +493,18 @@ impl Manager {
         if !valid_id(id) {
             return Err(SessionError::not_found());
         }
+        let loaded = match self.get(id) {
+            Ok(session) => Some(session),
+            Err(error) if error.code == "not_found" => return Ok(()),
+            Err(error) if error.code == "closed" => None,
+            Err(error) => return Err(error),
+        };
+        let _lifecycle = loaded.as_ref().map(|session| lock(&session.lifecycle));
         let _operation = lock(&self.operations);
-        let loaded = lock(&self.sessions).get(id).cloned();
+        if loaded.is_some() && !self.path(id).exists() {
+            return Ok(());
+        }
+        let loaded = loaded.clone();
         let session = if let Some(session) = loaded {
             session
         } else {
@@ -466,7 +550,11 @@ impl Manager {
             owner.stopping = true;
             owner.subscribers.clear();
         }
+        if let Some(service) = &self.config.bugs {
+            service.cancel_session(id)?;
+        }
         session.shutdown()?;
+        session.remove_bug_receipts()?;
         let blobs = self.config.directory.join(format!("{id}.blobs"));
         if fs::symlink_metadata(&blobs).is_ok() {
             fs::remove_dir_all(&blobs)?;
@@ -793,6 +881,111 @@ impl Manager {
 }
 
 impl Session {
+    pub(crate) fn close_with_archive(&self, client: &str, keep: Option<bool>) -> Result<()> {
+        let owner = lock(&self.inner);
+        let mut owner = self.settle_close(owner, client)?;
+        if let Some(keep) = keep {
+            match owner.state.archive.as_ref() {
+                Some(archive) if archive["complete"].as_bool() == Some(true) => {
+                    if archive["keep_workspace"].as_bool().unwrap_or(false) != keep {
+                        return Err(SessionError::invalid(
+                            "archive cleanup already completed with a different workspace choice",
+                        ));
+                    }
+                }
+                _ => self.append(
+                    &mut owner,
+                    "archive",
+                    "archive",
+                    json!({"keep_workspace":keep,"complete":true}),
+                    true,
+                )?,
+            }
+        }
+        owner.subscribers.clear();
+        self.close_resources(owner)
+    }
+
+    fn settle_close<'a>(
+        &'a self,
+        mut owner: MutexGuard<'a, Inner>,
+        client: &str,
+    ) -> Result<MutexGuard<'a, Inner>> {
+        if owner.state.closed {
+            return Ok(owner);
+        }
+        if owner.closing {
+            if client.is_empty() {
+                return Err(SessionError::invalid("a client identity is required"));
+            }
+            if !owner.controller.is_empty() && owner.controller != client {
+                return Err(SessionError::new(
+                    "not_controller",
+                    "another client controls this session",
+                ));
+            }
+        } else {
+            self.action(&owner, client)?;
+        }
+        owner.closing = true;
+        owner.stopping = true;
+        self.observer_cancel.store(true, Ordering::Release);
+        if let Some(cancel) = &owner.cancel {
+            cancel.store(true, Ordering::Release);
+        }
+        if let Some(cancel) = &owner.side_cancel {
+            cancel.store(true, Ordering::Release);
+        }
+        self.changed.notify_all();
+        while owner.cancel.is_some()
+            || owner.side_cancel.is_some()
+            || owner.saving
+            || owner.forwarding
+        {
+            owner = self
+                .changed
+                .wait(owner)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        if owner.broken.is_some() {
+            self.repair_storage(&mut owner)?;
+        }
+        self.discard_pending(&mut owner, "the session closed")?;
+        if !owner.state.closed {
+            self.append(&mut owner, "close", "", Value::Null, true)?;
+        }
+        Ok(owner)
+    }
+
+    pub(crate) fn close_resources(&self, mut owner: MutexGuard<'_, Inner>) -> Result<()> {
+        while owner.resources_closing {
+            owner = self
+                .changed
+                .wait(owner)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        if owner.resources_closed {
+            return Ok(());
+        }
+        owner.resources_closing = true;
+        drop(owner);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(tools) = self.tools.get() {
+                tools.close();
+            }
+        }));
+        let mut owner = lock(&self.inner);
+        owner.resources_closing = false;
+        owner.resources_closed = result.is_ok();
+        self.changed.notify_all();
+        result.map_err(|_| {
+            SessionError::new(
+                "unavailable",
+                "session resource cleanup failed; retry closing",
+            )
+        })
+    }
+
     fn approve_archive_review(
         &self,
         client: &str,
@@ -841,6 +1034,15 @@ impl Session {
         Ok(())
     }
 
+    pub fn executable_workspace(&self) -> Result<()> {
+        if lock(&self.inner).state.session["aside"].is_object() {
+            return Err(SessionError::invalid(
+                "asides have no executable workspace; open the source or a normal session",
+            ));
+        }
+        self.verify_workspace()
+    }
+
     pub(crate) fn verify_workspace(&self) -> Result<()> {
         let (description, workspace) = {
             let owner = lock(&self.inner);
@@ -871,20 +1073,7 @@ impl Session {
             ));
         }
         if owner.broken.is_some() {
-            if owner.cancel.is_some() || owner.saving {
-                return Err(SessionError::conflict(
-                    "the session is settling after a storage failure; retry closing once it settles",
-                ));
-            }
-            if let Some(event) = owner.journal.retry()? {
-                owner
-                    .state
-                    .apply(&event)
-                    .map_err(|error| SessionError::invalid(error.to_string()))?;
-                self.broadcast(&mut owner, event);
-            }
-            owner.broken = None;
-            self.recover(&mut owner)?;
+            self.repair_storage(&mut owner)?;
         }
         if !owner.state.view.aside_closing {
             self.action(&owner, client)?;
@@ -1143,6 +1332,31 @@ fn branch_event(
     events.push(event);
     Ok(())
 }
+fn lifecycle_header(path: &Path) -> Result<Option<Value>> {
+    use std::io::BufRead as _;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.len() > crate::journal::MAX_LOG_BYTES + crate::journal::ENDING_HEADROOM
+    {
+        return Err(SessionError::invalid(
+            "session journal must be a bounded regular file",
+        ));
+    }
+    let mut reader = std::io::BufReader::new(file.take((1 << 20) + 1));
+    let mut line = Vec::new();
+    reader.read_until(b'\n', &mut line)?;
+    if line.len() > 1 << 20 {
+        return Ok(None);
+    }
+    Ok(serde_json::from_slice::<Value>(&line)
+        .ok()
+        .filter(|header| text(header, "type") == "session"))
+}
+
 fn private_directory(parent: &Path, name: &str) -> Result<PathBuf> {
     use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
     let root = open(
@@ -1622,6 +1836,127 @@ mod tests {
             true
         );
     }
+    #[test]
+    fn startup_finishes_accepted_aside_close_and_cleans_only_owned_fork_stages() {
+        let fixture = Fixture::new();
+        let source = fixture.session();
+        let target = new_id();
+        let boundary = transcript(&source);
+        let mut events = fork_events(&source.events(), &target, boundary).unwrap();
+        events[0]["session"]["aside"] = json!({"policy_version":1,"policy":ASIDE_POLICY,"request_hash":"b".repeat(64),"display_cwd":fixture.root});
+        events[0]["session"]["cwd"] = json!("");
+        // Recovery must inspect beyond the bounded fast header path.
+        events[0]["session"]["instructions"] = json!("x".repeat((1 << 20) + 1));
+        events.push(json!({"seq":events.len()+1,"time":now(),"type":"aside.close"}));
+        validate_history(&events).unwrap();
+        let mut journal = Journal::create(&fixture.manager.path(&target)).unwrap();
+        for event in events {
+            journal.append(event, false).unwrap();
+        }
+        drop(journal);
+        let stale = fixture
+            .manager
+            .config
+            .directory
+            .join(format!(".fork-{}", new_id()));
+        fs::create_dir(&stale).unwrap();
+        fs::write(stale.join("copied-blob"), b"orphan").unwrap();
+        let unrelated = fixture.manager.config.directory.join(".fork-unrelated");
+        fs::create_dir(&unrelated).unwrap();
+        let recovered = Manager::open((*fixture.manager.config).clone()).unwrap();
+        assert!(!stale.exists());
+        assert!(unrelated.exists());
+        assert_eq!(
+            lock(&recovered.sessions).len(),
+            1,
+            "ordinary sessions must stay lazy"
+        );
+        let aside = recovered.get(&target).unwrap();
+        let owner = lock(&aside.inner);
+        assert!(owner.state.closed);
+        assert_eq!(owner.state.archive.as_ref().unwrap()["complete"], true);
+        drop(owner);
+        recovered.shutdown().unwrap();
+    }
+
+    struct BlockingClose {
+        closed: AtomicBool,
+        entered: std::sync::Barrier,
+        release: std::sync::Barrier,
+    }
+    impl ev_tools::ToolExtension for BlockingClose {
+        fn specs(&self) -> Vec<ev_protocol::model::ToolSpec> {
+            Vec::new()
+        }
+        fn effect(
+            &self,
+            _: &ev_protocol::model::ToolCall,
+        ) -> Option<ev_tools::Result<Option<String>>> {
+            None
+        }
+        fn execute(
+            &self,
+            _: &ev_protocol::model::ToolCall,
+            _: &AtomicBool,
+        ) -> Option<ev_tools::ToolResult> {
+            None
+        }
+        fn close(&self) {
+            if self.closed.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            self.entered.wait();
+            self.release.wait();
+        }
+    }
+
+    #[test]
+    fn retained_archive_waits_for_cleanup_without_blocking_an_unrelated_fork() {
+        let fixture = Fixture::new();
+        let archived = fixture.session();
+        let source = fixture.session();
+        let boundary = transcript(&source);
+        let blocker = Arc::new(BlockingClose {
+            closed: AtomicBool::new(false),
+            entered: std::sync::Barrier::new(2),
+            release: std::sync::Barrier::new(2),
+        });
+        let tools = ev_tools::ToolSet::new(fixture.root.clone(), BTreeMap::new())
+            .with_extension(blocker.clone());
+        assert!(archived.tools.set(Arc::new(tools)).is_ok());
+        let manager = fixture.manager.clone();
+        let id = text(&archived.info(), "id").to_owned();
+        let archive_task = std::thread::spawn(move || manager.archive(&id, "owner", true, false));
+        blocker.entered.wait();
+        let closing = archived.clone();
+        let (closed_tx, closed_rx) = std::sync::mpsc::channel();
+        let closer = std::thread::spawn(move || closed_tx.send(closing.close("owner")).unwrap());
+        assert!(closed_rx.recv_timeout(Duration::from_millis(50)).is_err());
+        let manager = fixture.manager.clone();
+        let source_id = text(&source.info(), "id").to_owned();
+        let (fork_tx, fork_rx) = std::sync::mpsc::channel();
+        let forker = std::thread::spawn(move || {
+            fork_tx
+                .send(manager.fork(&source_id, &new_id(), boundary))
+                .unwrap();
+        });
+        let fork = fork_rx.recv_timeout(Duration::from_secs(2));
+        blocker.release.wait();
+        archive_task.join().unwrap().unwrap();
+        closed_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        closer.join().unwrap();
+        forker.join().unwrap();
+        fork.expect("retained archive must release the manager operation fence")
+            .unwrap();
+        assert_eq!(
+            lock(&archived.inner).state.archive.as_ref().unwrap()["keep_workspace"],
+            true
+        );
+    }
+
     fn git(directory: &Path, args: &[&str]) -> String {
         let output = std::process::Command::new("git")
             .current_dir(directory)

@@ -1,7 +1,10 @@
 //! Durable session ownership, execution, recovery, and cursor subscriptions.
 mod background;
 mod blobs;
+pub mod bugs;
+mod context;
 mod delegation;
+mod diagrams;
 mod remote_children;
 pub use remote_children::{RemoteChildren, RemoteHandle, RemotePool};
 mod error;
@@ -9,12 +12,16 @@ mod files;
 mod goals;
 mod journal;
 mod lifecycle;
+mod marks;
 mod memory;
 mod prompts;
+mod questions;
 mod runtime;
 mod side;
 mod voice;
-pub use background::{AuditBudget, Background, BackgroundConfig, WorkflowSources};
+pub use background::{
+    AuditBudget, Background, BackgroundConfig, MemoryPeer, MemoryPeers, WorkflowSources,
+};
 pub use goals::GoalAuditor;
 
 use delegation::ManagerLink;
@@ -62,12 +69,16 @@ pub struct Config {
     pub config_directory: PathBuf,
     pub user_home: PathBuf,
     pub build: String,
+    pub annotations: bool,
+    pub claude_executable: Option<PathBuf>,
+    pub bugs: Option<Arc<bugs::BugService>>,
     pub memory: Option<Arc<ev_store::memory::Store>>,
     pub auditor: Option<Arc<dyn GoalAuditor>>,
     pub changed: Option<Changed>,
     pub audit_budget: Arc<AuditBudget>,
     pub tool_extensions: Option<ToolExtensions>,
     pub remote_children: Option<Arc<dyn RemoteChildren>>,
+    pub machine: Option<Arc<dyn Fn() -> String + Send + Sync>>,
 }
 impl Config {
     pub fn new(directory: PathBuf) -> Self {
@@ -91,9 +102,13 @@ impl Config {
             audit_budget: Arc::new(AuditBudget::default()),
             tool_extensions: None,
             remote_children: None,
+            machine: None,
             config_directory,
             user_home,
             build: env!("CARGO_PKG_VERSION").into(),
+            annotations: false,
+            claude_executable: None,
+            bugs: None,
         }
     }
 }
@@ -107,20 +122,25 @@ pub struct Manager {
     peeks: Arc<Mutex<HashMap<String, (String, Value)>>>,
 }
 impl Manager {
-    pub fn open(config: Config) -> Result<Self> {
+    pub fn open(mut config: Config) -> Result<Self> {
+        if config.bugs.is_none() {
+            config.bugs = Some(bugs::default_service(&config));
+        }
         fs::create_dir_all(&config.directory)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&config.directory, fs::Permissions::from_mode(0o700))?;
         }
-        Ok(Self {
+        let manager = Self {
             config: Arc::new(config),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             operations: Arc::new(Mutex::new(())),
             stopped: Arc::new(AtomicBool::new(false)),
             peeks: Arc::default(),
-        })
+        };
+        manager.recover_lifecycle()?;
+        Ok(manager)
     }
     pub fn create(
         &self,
@@ -174,7 +194,11 @@ impl Manager {
         }
         let path = self.path(&id);
         if path.exists() {
-            return self.load_locked(&id);
+            match self.load_locked(&id) {
+                Ok(session) => return Ok(session),
+                Err(error) if error.code == "not_found" && !path.exists() => {}
+                Err(error) => return Err(error),
+            }
         }
         if description["parent"].is_object() && text(&description["parent"], "machine").is_empty() {
             let parent_id = text(&description["parent"], "session");
@@ -290,6 +314,9 @@ impl Manager {
         }
         lock(&self.sessions).insert(id.to_owned(), session.clone());
         session.resume_delegations();
+        if let Some(service) = &self.config.bugs {
+            service.resume(&session)?;
+        }
         Ok(session)
     }
     pub fn describe(&self, id: &str) -> Result<Value> {
@@ -376,6 +403,10 @@ impl Manager {
         list.sort_by(|a, b| text(b, "updated").cmp(text(a, "updated")));
         Ok(list)
     }
+    pub fn loaded_infos(&self) -> Vec<Value> {
+        let loaded: Vec<_> = lock(&self.sessions).values().cloned().collect();
+        loaded.into_iter().map(|session| session.info()).collect()
+    }
     pub fn loaded_shells(&self) -> BTreeMap<String, Vec<ev_tools::shell::Info>> {
         let loaded: Vec<_> = lock(&self.sessions)
             .iter()
@@ -395,6 +426,11 @@ impl Manager {
         let sessions: Vec<_> = lock(&self.sessions).values().cloned().collect();
         drop(operation);
         let mut failure = None;
+        if let Some(service) = &self.config.bugs
+            && let Err(error) = service.shutdown()
+        {
+            failure = Some(error);
+        }
         for session in sessions {
             if let Err(error) = session.shutdown() {
                 failure = Some(error);
@@ -426,9 +462,14 @@ struct Inner {
     auditing: bool,
     forwarding: bool,
     stopping: bool,
+    closing: bool,
+    resources_closing: bool,
+    resources_closed: bool,
     saving: bool,
     broken: Option<SessionError>,
     partial: String,
+    recovery_usage: ev_protocol::model::Usage,
+    compaction_failed: bool,
     activity: String,
     decision: Option<bool>,
     answer: Option<Value>,
@@ -440,6 +481,8 @@ pub struct Session {
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
     blob_lock: Mutex<()>,
+    memory_edits: Mutex<()>,
+    lifecycle: Mutex<()>,
     manager: Mutex<Option<ManagerLink>>,
     observer_cancel: Arc<AtomicBool>,
 }
@@ -475,9 +518,14 @@ impl Session {
                 auditing: false,
                 forwarding: false,
                 stopping: false,
+                closing: false,
+                resources_closing: false,
+                resources_closed: false,
                 saving: false,
                 broken: None,
                 partial: String::new(),
+                recovery_usage: ev_protocol::model::Usage::default(),
+                compaction_failed: false,
                 activity: String::new(),
                 decision: None,
                 answer: None,
@@ -487,6 +535,8 @@ impl Session {
             config,
             tools: OnceLock::new(),
             blob_lock: Mutex::new(()),
+            memory_edits: Mutex::new(()),
+            lifecycle: Mutex::new(()),
             manager: Mutex::new(None),
             observer_cancel: Arc::new(AtomicBool::new(false)),
         })
@@ -551,7 +601,7 @@ impl Session {
         let live = frame(
             "live",
             "live",
-            json!({"controller":owner.controller,"activity":owner.activity,"text":owner.partial}),
+            json!({"controller":owner.controller,"status":{"activity":owner.activity},"text":owner.partial}),
         );
         Ok(Subscription {
             replay: owner.journal.records
@@ -584,20 +634,12 @@ impl Session {
         }
         self.action(&owner, client)?;
         if owner.broken.is_some() {
-            if owner.cancel.is_some() {
-                return Err(SessionError::conflict(
-                    "the session is stopping after a storage failure; retry sending once it settles",
-                ));
-            }
-            if let Some(event) = owner.journal.retry()? {
-                owner
-                    .state
-                    .apply(&event)
-                    .map_err(|e| SessionError::invalid(e.to_string()))?;
-                self.broadcast(&mut owner, event);
-            }
-            owner.broken = None;
-            self.recover(&mut owner)?;
+            self.repair_storage(&mut owner)?;
+        }
+        if owner.state.seen(&input.id) {
+            drop(owner);
+            self.start_turn();
+            return Ok(());
         }
         if let Some(paused) = owner.state.view.compaction_paused.as_deref()
             && input.resume.as_deref() != Some(paused)
@@ -689,15 +731,8 @@ impl Session {
     pub fn decide(&self, client: &str, decision: Decision) -> Result<()> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
-        if owner.broken.is_some() && owner.journal.pending() {
-            if let Some(event) = owner.journal.retry()? {
-                owner
-                    .state
-                    .apply(&event)
-                    .map_err(|e| SessionError::invalid(e.to_string()))?;
-                self.broadcast(&mut owner, event);
-            }
-            owner.broken = None;
+        if owner.broken.is_some() {
+            self.repair_storage(&mut owner)?;
         }
         if owner.state.approval.as_ref().map(|a| text(a, "id")) != Some(decision.approval.as_str())
         {
@@ -784,18 +819,58 @@ impl Session {
                 "answer for a question that does not wait",
             ));
         }
+        let queries: Vec<ev_protocol::Query> = serde_json::from_value(
+            owner
+                .state
+                .question
+                .as_ref()
+                .expect("checked pending question")["questions"]
+                .clone(),
+        )?;
+        let typed: ev_protocol::Answer = serde_json::from_value(answer.clone())?;
+        questions::validate_answer(&queries, &typed)?;
         self.append(&mut owner, "answer", "answer", answer.clone(), false)?;
         owner.answer = Some(answer);
         self.changed.notify_all();
         Ok(())
     }
     pub fn planning(&self, client: &str, enabled: bool) -> Result<()> {
+        self.verify_workspace()?;
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
-        if owner.state.turn.is_some() || !owner.state.queue.is_empty() || owner.saving {
+        if owner.state.turn.is_some()
+            || !owner.state.queue.is_empty()
+            || owner.saving
+            || owner
+                .state
+                .view
+                .delegations
+                .iter()
+                .any(|delegation| !delegation.terminal() || !delegation.delivered)
+        {
             return Err(SessionError::conflict(
-                "planning mode can change only between turns",
+                "planning mode can change only between turns with no pending child results",
             ));
+        }
+        if owner
+            .state
+            .view
+            .goal
+            .as_ref()
+            .is_some_and(|goal| goal.status == "working")
+        {
+            return Err(SessionError::conflict(
+                "pause the working goal before changing planning mode",
+            ));
+        }
+        if owner
+            .state
+            .view
+            .planning
+            .as_ref()
+            .is_some_and(|mode| mode.enabled == enabled)
+        {
+            return Ok(());
         }
         self.append(
             &mut owner,
@@ -806,46 +881,7 @@ impl Session {
         )
     }
     pub fn close(&self, client: &str) -> Result<()> {
-        let mut owner = lock(&self.inner);
-        if owner.state.closed {
-            return Ok(());
-        }
-        self.action(&owner, client)?;
-        owner.stopping = true;
-        self.observer_cancel.store(true, Ordering::Release);
-        if let Some(cancel) = &owner.cancel {
-            cancel.store(true, Ordering::Release);
-        }
-        if let Some(cancel) = &owner.side_cancel {
-            cancel.store(true, Ordering::Release);
-        }
-        self.changed.notify_all();
-        while owner.cancel.is_some()
-            || owner.side_cancel.is_some()
-            || owner.saving
-            || owner.forwarding
-        {
-            owner = self
-                .changed
-                .wait(owner)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-        if let Some(event) = owner.journal.retry()? {
-            owner
-                .state
-                .apply(&event)
-                .map_err(|e| SessionError::invalid(e.to_string()))?;
-            self.broadcast(&mut owner, event);
-            owner.broken = None;
-        }
-        self.discard_pending(&mut owner, "the session closed")?;
-        self.append(&mut owner, "close", "", Value::Null, true)?;
-        owner.subscribers.clear();
-        drop(owner);
-        if let Some(tools) = self.tools.get() {
-            tools.close();
-        }
-        Ok(())
+        self.close_with_archive(client, None)
     }
     fn shutdown(&self) -> Result<()> {
         let mut owner = lock(&self.inner);
@@ -869,12 +905,9 @@ impl Session {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         owner.subscribers.clear();
-        owner.journal.close()?;
-        drop(owner);
-        if let Some(tools) = self.tools.get() {
-            tools.close();
-        }
-        Ok(())
+        let journal = owner.journal.close();
+        let cleanup = self.close_resources(owner);
+        journal.and(cleanup)
     }
     #[expect(
         clippy::unused_self,
@@ -967,6 +1000,43 @@ impl Session {
                 Err(flume::TrySendError::Disconnected(_)) => false,
             });
     }
+    pub(crate) fn repair_storage(&self, owner: &mut Inner) -> Result<()> {
+        if owner.cancel.is_some() || owner.side_cancel.is_some() || owner.auditing || owner.saving {
+            return Err(SessionError::conflict(
+                "the session is stopping after a storage failure; retry once it settles",
+            ));
+        }
+        let cause = owner.broken.clone();
+        let interrupted_turn = owner.state.turn.is_some();
+        if let Some(event) = owner.journal.retry()? {
+            owner
+                .state
+                .apply(&event)
+                .map_err(|e| SessionError::invalid(e.to_string()))?;
+            if text(&event, "type") == "message" && text(&event["message"], "role") == "assistant" {
+                owner.partial.clear();
+            }
+            self.broadcast(owner, event);
+        }
+        owner.broken = None;
+        let usage = std::mem::take(&mut owner.recovery_usage);
+        if owner.state.turn.is_some() {
+            self.end_turn(
+                owner,
+                usage,
+                Some(
+                    cause
+                        .as_ref()
+                        .map_or("session storage failed", |error| error.message.as_str()),
+                ),
+                false,
+            )?;
+        }
+        if interrupted_turn {
+            self.discard_pending(owner, "the session stopped after a storage failure")?;
+        }
+        Ok(())
+    }
     fn recover(&self, owner: &mut Inner) -> Result<()> {
         if owner.state.turn.is_some() {
             self.end_turn(
@@ -976,6 +1046,7 @@ impl Session {
                 true,
             )?;
         }
+        self.recover_voice(owner)?;
         if !owner.state.closed {
             self.discard_pending(owner, "the server restarted before this input ran")?;
         }

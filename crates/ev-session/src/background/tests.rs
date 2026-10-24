@@ -636,6 +636,7 @@ fn ordinary_audit_uses_latest_turn_request_instead_of_first_session_input() {
         requests[0]
             .1
             .iter()
+            .filter(|event| event["seq"].as_u64().unwrap_or_default() >= requests[0].0.since)
             .all(|event| text(&event["input"], "text") != "Say hello")
     );
     drop(requests);
@@ -668,4 +669,407 @@ fn shutdown_cancels_inflight_audit_and_joins_worker() {
     assert!(start.elapsed() < Duration::from_secs(1));
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn uncertain_companion_exchange_retries_exact_bytes_without_a_second_model_call() {
+    let script = Script::new();
+    script.reply(&label_reply());
+    let (root, manager, background) = fixture(script.clone(), 1);
+    let session = source_session(&manager, &root);
+    let id = text(&session.info(), "id").to_owned();
+    let companion = background.companion(&id).unwrap();
+    lock(&companion).journal.fail_next_sync();
+    assert!(background.observe(&id, &AtomicBool::new(false)).is_err());
+    assert!(lock(&session.inner).state.view.label.is_none());
+    assert!(lock(&companion).journal.pending());
+    let label = background.observe(&id, &AtomicBool::new(false)).unwrap();
+    assert_eq!(label["through"], 2);
+    assert_eq!(lock(&script.requests).len(), 1);
+    assert_eq!(lock(&companion).state.companion_exchanges.len(), 1);
+    assert_eq!(
+        session
+            .events()
+            .iter()
+            .filter(|event| text(event, "type") == "observation")
+            .count(),
+        1
+    );
+    drop(companion);
+    cleanup(root, manager, background);
+}
+
+#[test]
+fn waiting_for_the_shared_audit_slot_cancels_without_spending_quota() {
+    let budget = AuditBudget::default();
+    let held = budget.acquire(&AtomicBool::new(false)).unwrap();
+    let cancel = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(Duration::from_millis(20));
+            cancel.store(true, Ordering::Release);
+        });
+        assert!(budget.acquire(&cancel).is_err());
+    });
+    drop(held);
+    assert!(budget.claim(1));
+}
+
+#[test]
+fn github_reversions_remain_distinct_and_pending_across_scheduler_restart() {
+    let (root, manager, background) = fixture(Script::new(), 10);
+    let now = background.now();
+    let mut job = job(&root, &new_id());
+    job.activated = Some(now);
+    job.trigger = Some(ev_store::routine::Trigger {
+        kind: "github".into(),
+        repository: "o/r".into(),
+        ..Default::default()
+    });
+    let source = |version: &str| json!({"kind":"github","id":"o/r#1","version":version,"time":now-ChronoDuration::days(1)});
+    assert_eq!(
+        background
+            .github_observations(&job, vec![source("A")])
+            .unwrap(),
+        [] as [Value; 0]
+    );
+    let first = background
+        .github_observations(&job, vec![source("B")])
+        .unwrap();
+    background
+        .github_observations(&job, vec![source("A")])
+        .unwrap();
+    let restarted = Background::with_config(
+        manager.clone(),
+        background.jobs.clone(),
+        Arc::new(Store::new(root.join("results"))),
+        BackgroundConfig::default(),
+    );
+    assert_eq!(
+        restarted
+            .github_observations(&job, vec![source("A")])
+            .unwrap(),
+        first
+    );
+    let marker = |entry: &Value| format!("github:{}:{}", text(entry, "id"), text(entry, "version"));
+    let record = |entry: &Value| {
+        manager
+            .create(
+                &execution_id(&job.id, &marker(entry)),
+                root.to_str().unwrap(),
+                vec![],
+                Settings {
+                    permissions: "ask".into(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+    };
+    record(&first[0]);
+    let second = restarted
+        .github_observations(&job, vec![source("A")])
+        .unwrap();
+    assert_eq!(second.len(), 1);
+    assert_ne!(first[0]["version"], second[0]["version"]);
+    record(&second[0]);
+    let third = restarted
+        .github_observations(&job, vec![source("B")])
+        .unwrap();
+    assert_eq!(third.len(), 1);
+    assert_ne!(first[0]["version"], third[0]["version"]);
+    restarted.shutdown().unwrap();
+    cleanup(root, manager, background);
+}
+#[test]
+fn corrupt_source_queue_is_reported_and_never_reset_as_an_empty_history() {
+    let (root, manager, background) = fixture(Script::new(), 10);
+    let job = job(&root, &new_id());
+    background
+        .results
+        .put(RunResult {
+            routine: "workflow-sources".into(),
+            target: job.id.clone(),
+            time: background.now(),
+            data: json!({"activation":job.activated,"entities":"corrupt"}),
+            ..Default::default()
+        })
+        .unwrap();
+    let version = background.results.version().unwrap();
+    assert!(background.github_observations(&job, vec![]).is_err());
+    assert_eq!(background.results.version().unwrap(), version);
+    cleanup(root, manager, background);
+}
+#[test]
+fn blocked_committed_workflow_does_not_rewrite_the_same_error_every_tick() {
+    let (root, manager, background) = fixture(Script::new(), 10);
+    let cwd = root.join("missing-run");
+    fs::create_dir(&cwd).unwrap();
+    let workflow = new_id();
+    let input = Input {
+        id: new_id(),
+        text: "recover".into(),
+        mode: "queue".into(),
+        ..Default::default()
+    };
+    let _session=manager.create_raw(json!({"id":new_id(),"cwd":cwd,"settings":{"permissions":"ask"},"routine":{"id":workflow,"name":"missing","input":input}}),vec![]).unwrap();
+    fs::remove_dir(cwd).unwrap();
+    background
+        .recover_workflows(&AtomicBool::new(false))
+        .unwrap();
+    let version = background.results.version().unwrap();
+    assert!(
+        background
+            .results
+            .get("jobs", &workflow)
+            .unwrap()
+            .unwrap()
+            .error
+            .contains("directory")
+    );
+    background
+        .recover_workflows(&AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(background.results.version().unwrap(), version);
+    cleanup(root, manager, background);
+}
+
+#[test]
+fn decisions_disabled_while_waiting_for_shared_slot_does_not_dispatch_or_spend() {
+    let (root, manager, original, auditor) = audit_fixture(false);
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            Settings {
+                permissions: "ask".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    record_turn(&session, "last", "Implement the requested fix");
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let enabled = Arc::new(AtomicBool::new(true));
+    let policy_calls = calls.clone();
+    let policy_enabled = enabled.clone();
+    let background = Background::with_config(
+        manager.clone(),
+        original.jobs.clone(),
+        original.results.clone(),
+        BackgroundConfig {
+            wait: Duration::ZERO,
+            policy: Some(Arc::new(move |_| {
+                policy_calls.fetch_add(1, Ordering::AcqRel);
+                Ok((policy_enabled.load(Ordering::Acquire), 1))
+            })),
+            ..Default::default()
+        },
+    );
+    drop(original);
+    let held = manager
+        .config
+        .audit_budget
+        .acquire(&AtomicBool::new(false))
+        .unwrap();
+    thread::scope(|scope| {
+        let pending =
+            scope.spawn(|| background.tick_audits(&[session.info()], &AtomicBool::new(false)));
+        let until = Instant::now() + Duration::from_secs(1);
+        while calls.load(Ordering::Acquire) < 2 {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(2));
+        }
+        enabled.store(false, Ordering::Release);
+        drop(held);
+        pending.join().unwrap().unwrap();
+    });
+    assert_eq!(lock(&auditor.requests).len(), 0);
+    assert!(manager.config.audit_budget.claim(1));
+    cleanup(root, manager, background);
+}
+
+#[test]
+fn panicking_background_provider_returns_without_waiting_for_timeout() {
+    struct PanicProvider;
+    impl Provider for PanicProvider {
+        fn model(&self) -> &'static str {
+            "panic"
+        }
+        fn complete(
+            &self,
+            _request: &Request,
+            _cancel: &AtomicBool,
+            _progress: &mut dyn FnMut(Progress),
+        ) -> std::result::Result<Response, Error> {
+            panic!("injected provider panic")
+        }
+    }
+    let (root, manager, background) = fixture(Script::new(), 10);
+    let start = Instant::now();
+    let error = background
+        .complete_bounded(&PanicProvider, &Request::default(), &AtomicBool::new(false))
+        .unwrap_err();
+    assert!(error.message.contains("panicked"));
+    assert!(start.elapsed() < Duration::from_secs(1));
+    background.tick(&AtomicBool::new(false)).unwrap();
+    cleanup(root, manager, background);
+}
+
+#[test]
+fn already_audited_cold_session_is_not_loaded_by_periodic_tick() {
+    let (root, manager, background, auditor) = audit_fixture(false);
+    let id = new_id();
+    let session = manager
+        .create(
+            &id,
+            root.to_str().unwrap(),
+            vec![],
+            Settings {
+                permissions: "ask".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    record_turn(&session, "last", "Implement the requested fix");
+    background.tick(&AtomicBool::new(false)).unwrap();
+    session.shutdown().unwrap();
+    lock(&manager.sessions).remove(&id);
+    drop(session);
+    background.tick(&AtomicBool::new(false)).unwrap();
+    assert!(!lock(&manager.sessions).contains_key(&id));
+    assert_eq!(lock(&auditor.requests).len(), 1);
+    cleanup(root, manager, background);
+}
+
+#[test]
+fn corrupt_workflow_source_queue_does_not_block_other_workflows() {
+    struct EmptySources;
+    impl WorkflowSources for EmptySources {
+        fn poll(&self, _job: &Job, _cancel: &AtomicBool) -> Result<Vec<Value>> {
+            Ok(Vec::new())
+        }
+    }
+    let (root, manager, initial) = fixture(Script::new(), 10);
+    let background = Background::with_config(
+        manager.clone(),
+        initial.jobs.clone(),
+        initial.results.clone(),
+        BackgroundConfig {
+            sources: Some(Arc::new(EmptySources)),
+            ..initial.config.clone()
+        },
+    );
+    drop(initial);
+    let mut broken = job(&root, &new_id());
+    broken.name = "A broken".into();
+    broken.schedule = ev_store::routine::Schedule::default();
+    broken.trigger = Some(ev_store::routine::Trigger {
+        kind: "github".into(),
+        repository: "o/r".into(),
+        ..Default::default()
+    });
+    let broken = background.jobs.put(broken, background.now()).unwrap();
+    let mut healthy = job(&root, &new_id());
+    healthy.name = "B healthy".into();
+    let healthy = background.jobs.put(healthy, background.now()).unwrap();
+    lock(&background.state)
+        .asked
+        .insert(healthy.id.clone(), background.now());
+    let corrupt = json!({"activation":broken.activated,"entities":"corrupt"});
+    background
+        .results
+        .put(RunResult {
+            routine: "workflow-sources".into(),
+            target: broken.id.clone(),
+            time: background.now(),
+            data: corrupt.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+    background.tick_workflows(&AtomicBool::new(false)).unwrap();
+    assert_eq!(
+        background
+            .results
+            .get("workflow-sources", &broken.id)
+            .unwrap()
+            .unwrap()
+            .data,
+        corrupt
+    );
+    assert_ne!(
+        background
+            .results
+            .get("jobs", &broken.id)
+            .unwrap()
+            .unwrap()
+            .error,
+        ""
+    );
+    assert!(
+        background
+            .results
+            .get("jobs", &healthy.id)
+            .unwrap()
+            .unwrap()
+            .data["session"]
+            .is_string()
+    );
+    cleanup(root, manager, background);
+}
+
+#[test]
+fn shutdown_cancels_provider_preparation_even_for_a_manual_call() {
+    let (root, manager, background) = fixture(Script::new(), 10);
+    let started = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let pending = scope.spawn(|| {
+            background.call_bounded(&AtomicBool::new(false), |cancel| {
+                started.store(true, Ordering::Release);
+                while !cancel.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                Err::<(), _>(SessionError::new("unavailable", "cancelled preparation"))
+            })
+        });
+        let until = Instant::now() + Duration::from_secs(1);
+        while !started.load(Ordering::Acquire) {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(2));
+        }
+        let stop = Instant::now();
+        background.shutdown().unwrap();
+        assert!(pending.join().unwrap().is_err());
+        assert!(stop.elapsed() < Duration::from_secs(1));
+    });
+    cleanup(root, manager, background);
+}
+
+#[test]
+fn failed_scheduler_join_still_joins_sync_worker_and_closes_companions() {
+    let (root, manager, background) = fixture(Script::new(), 10);
+    let id = new_id();
+    drop(background.companion(&id).unwrap());
+    let joined = Arc::new(AtomicBool::new(false));
+    let completed = joined.clone();
+    let stopped = background.clone();
+    *lock(&background.worker) = Some(thread::spawn(|| panic!("injected scheduler failure")));
+    *lock(&background.memory_worker) = Some(thread::spawn(move || {
+        while !stopped.stopped.load(Ordering::Acquire) {
+            thread::sleep(Duration::from_millis(2));
+        }
+        completed.store(true, Ordering::Release);
+    }));
+    assert!(background.shutdown().is_err());
+    assert!(joined.load(Ordering::Acquire));
+    assert_eq!(lock(&background.companions).len(), 0);
+    let path = manager
+        .config
+        .directory
+        .join("companions")
+        .join(format!("{}.jsonl", ev_protocol::companion_id(&id)));
+    drop(Journal::open(&path).unwrap());
+    cleanup(root, manager, background);
 }

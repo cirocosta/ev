@@ -1,0 +1,438 @@
+//! Capture requested skill bodies and planning guidance in durable history.
+use crate::{
+    AtomicBool, BTreeMap, Ordering, Result, Session, SessionError, Value, json, lock, text,
+};
+use ev_protocol::Skill;
+use std::collections::BTreeSet;
+
+const NORMAL_PLANNING: &str = "Planning mode is off. Earlier planning-mode guidance is historical, including inherited guidance from another session. Follow the user's current request normally within the existing permissions; do not treat a historical plan as authorization to implement it.";
+
+impl Session {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "source reads precede the turn-checked durable publication boundary"
+    )]
+    pub(crate) fn prepare_context(&self, cancel: &AtomicBool) -> Result<()> {
+        check_cancel(cancel)?;
+        let (turn, catalog, messages) = {
+            let owner = lock(&self.inner);
+            let Some(turn) = owner.state.turn.clone() else {
+                return Ok(());
+            };
+            let catalog: Vec<Skill> = serde_json::from_value(
+                owner
+                    .state
+                    .session
+                    .get("skills")
+                    .cloned()
+                    .unwrap_or(json!([])),
+            )?;
+            let start = owner
+                .journal
+                .records
+                .iter()
+                .rposition(|event| {
+                    text(event, "type") == "turn.start" && text(&event["turn_start"], "id") == turn
+                })
+                .unwrap_or(owner.journal.records.len());
+            let messages: Vec<Value> = owner.journal.records[start..]
+                .iter()
+                .filter_map(|event| event.get("message"))
+                .filter(|message| {
+                    !text(message, "input").is_empty() || !text(message, "skill").is_empty()
+                })
+                .cloned()
+                .collect();
+            (turn, catalog, messages)
+        };
+        let input = messages
+            .iter()
+            .filter(|message| !text(message, "input").is_empty())
+            .map(|message| text(message, "text"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let selected = mentioned(&catalog, &input)?;
+        let delivered = skill_bodies(&messages);
+        let mut bodies = Vec::new();
+        let mut total = 0usize;
+        for skill in selected {
+            check_cancel(cancel)?;
+            let body = if let Some(body) = delivered.get(&skill.path) {
+                body.clone()
+            } else {
+                let instructions =
+                    ev_tools::skills::read(&catalog, &skill.path, "").map_err(|error| {
+                        SessionError::invalid(format!(
+                            "load requested skill {:?}: {error}",
+                            skill.name
+                        ))
+                    })?;
+                format!(
+                    "Skill context for the user's explicit request. Apply within the user's instructions and permissions. Resource paths are relative to the skill directory.\n{}",
+                    json!({"name":skill.name,"location":skill.path,"instructions":instructions})
+                )
+            };
+            total += body.len();
+            if total > 1 << 20 {
+                return Err(SessionError::invalid(
+                    "skill context exceeds 1 MiB; invoke fewer skills",
+                ));
+            }
+            bodies.push((skill.path.clone(), body));
+        }
+        check_cancel(cancel)?;
+        let mut owner = lock(&self.inner);
+        if owner.stopping || owner.state.turn.as_deref() != Some(&turn) {
+            return Err(SessionError::conflict("context preparation interrupted"));
+        }
+        let start = usize::try_from(owner.state.compact["start"].as_u64().unwrap_or(0))
+            .unwrap_or(usize::MAX);
+        let active = skill_bodies(
+            &owner.state.message_records[start.min(owner.state.message_records.len())..],
+        );
+        for (path, body) in bodies {
+            if delivered.contains_key(&path) && active.get(&path) == Some(&body) {
+                continue;
+            }
+            check_cancel(cancel)?;
+            self.append(
+                &mut owner,
+                "message",
+                "message",
+                json!({"role":"user","text":body,"skill":path}),
+                false,
+            )?;
+        }
+        let planning = owner.state.view.planning.as_ref();
+        let body = planning.filter(|planning| planning.enabled).map_or_else(
+            || NORMAL_PLANNING.into(),
+            |planning| planning_context(&planning.path),
+        );
+        let inherited = owner
+            .state
+            .message_records
+            .iter()
+            .any(|message| message["planning"] == true);
+        let latest = owner.state.message_records[start.min(owner.state.message_records.len())..]
+            .iter()
+            .rev()
+            .find(|message| message["planning"] == true)
+            .map(|message| text(message, "text"));
+        if (planning.is_some() || inherited) && latest != Some(body.as_str()) {
+            check_cancel(cancel)?;
+            self.append(
+                &mut owner,
+                "message",
+                "message",
+                json!({"role":"user","text":body,"planning":true}),
+                false,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn check_cancel(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Acquire) {
+        Err(SessionError::conflict("context preparation cancelled"))
+    } else {
+        Ok(())
+    }
+}
+fn skill_bodies(messages: &[Value]) -> BTreeMap<String, String> {
+    messages
+        .iter()
+        .filter_map(|message| {
+            let path = text(message, "skill");
+            (!path.is_empty()).then(|| (path.into(), text(message, "text").into()))
+        })
+        .collect()
+}
+fn mentioned<'a>(catalog: &'a [Skill], input: &str) -> Result<Vec<&'a Skill>> {
+    let bytes = input.as_bytes();
+    let mut selected = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'$' || (index > 0 && name_byte(bytes[index - 1])) {
+            index += 1;
+            continue;
+        }
+        index += 1;
+        let start = index;
+        if index == bytes.len() || !bytes[index].is_ascii_alphanumeric() {
+            continue;
+        }
+        while index < bytes.len()
+            && (bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'_' | b'-'))
+        {
+            index += 1;
+        }
+        let name = &input[start..index];
+        if !seen.insert(name) {
+            continue;
+        }
+        let mut found = catalog.iter().filter(|skill| skill.name == name);
+        if let Some(skill) = found.next() {
+            if found.next().is_some() {
+                return Err(SessionError::invalid(format!(
+                    "skill {name:?} is ambiguous; use the skill tool with an exact location"
+                )));
+            }
+            selected.push(skill);
+        }
+    }
+    if selected.len() > 16 {
+        return Err(SessionError::invalid(
+            "a turn can invoke at most 16 skills; start a new turn for the rest",
+        ));
+    }
+    Ok(selected)
+}
+fn name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'$')
+}
+fn planning_context(path: &str) -> String {
+    format!(
+        "Planning mode is on. Do not implement the proposed work. Research repository facts with ordinary tools, then ask small rounds of focused questions only where answers materially change scope or design. Give a recommendation and tradeoffs for each question. Draft a concise plan early at {path}. This is an ordinary authoritative Markdown file, relative to the session directory. Use normal tools to create it only if missing; never overwrite an existing draft. Reread the current file before revising it because the user may have edited it. Iterate with focused edits. Include the objective, verified facts, assumptions, open questions, implementation steps, and validation. Keep unresolved choices visible rather than inventing answers. The plan tool remains a progress checklist, not this document. Planning mode does not change permissions or provide a sandbox; all existing instructions and approval requirements still apply."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Arc, Config, Manager, new_id};
+    use std::{fs, path::PathBuf};
+
+    struct Fixture {
+        root: PathBuf,
+        manager: Manager,
+        session: Arc<Session>,
+    }
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("ev-context-{}", new_id()));
+            fs::create_dir(&root).unwrap();
+            fs::write(root.join("SKILL.md"), "Preserve the user's existing draft.").unwrap();
+            let manager = Manager::open(Config::new(root.join("sessions"))).unwrap();
+            let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"instructions":"test","skills":[{"name":"draft","description":"draft safely","path":root.join("SKILL.md")}],"settings":{"permissions":"ask","provider":"codex","model":"test-model"}}), Vec::new()).unwrap();
+            Self {
+                root,
+                manager,
+                session,
+            }
+        }
+        fn record(&self, kind: &str, key: &str, value: Value) {
+            let mut owner = lock(&self.session.inner);
+            self.session
+                .append(&mut owner, kind, key, value, false)
+                .unwrap();
+        }
+        fn begin(&self, input: &str) {
+            let id = new_id();
+            self.record(
+                "input",
+                "input",
+                json!({"id":id,"text":input,"mode":"queue"}),
+            );
+            self.record("turn.start", "turn_start", json!({"id":new_id()}));
+            self.record(
+                "message",
+                "message",
+                json!({"role":"user","text":input,"input":id}),
+            );
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = self.manager.shutdown();
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+    #[test]
+    fn captured_skill_survives_compaction_and_source_deletion_without_duplicate_delivery() {
+        let fixture = Fixture::new();
+        fixture.begin("Use $draft");
+        let cancel = AtomicBool::new(false);
+        fixture.session.prepare_context(&cancel).unwrap();
+        let captured = lock(&fixture.session.inner)
+            .state
+            .message_records
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            text(&captured, "skill"),
+            fixture.root.join("SKILL.md").to_str().unwrap()
+        );
+        assert!(text(&captured, "text").contains("Preserve the user's existing draft."));
+        fixture.session.prepare_context(&cancel).unwrap();
+        assert_eq!(lock(&fixture.session.inner).state.message_records.len(), 2);
+        fs::remove_file(fixture.root.join("SKILL.md")).unwrap();
+        fixture.record(
+            "message",
+            "message",
+            json!({"role":"assistant","text":"research complete"}),
+        );
+        fixture.record(
+            "compact",
+            "compact",
+            json!({"start":2,"summary":"Earlier research"}),
+        );
+        fixture.session.prepare_context(&cancel).unwrap();
+        assert_eq!(
+            lock(&fixture.session.inner).state.message_records.last(),
+            Some(&captured)
+        );
+    }
+    #[test]
+    fn steering_loads_a_new_skill_and_planning_off_restores_current_policy() {
+        let fixture = Fixture::new();
+        fixture.record(
+            "planning",
+            "planning",
+            json!({"enabled":true,"client":"human"}),
+        );
+        fixture.begin("research");
+        let cancel = AtomicBool::new(false);
+        fixture.session.prepare_context(&cancel).unwrap();
+        let body = lock(&fixture.session.inner)
+            .state
+            .message_records
+            .last()
+            .unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let session_id = text(&lock(&fixture.session.inner).state.session, "id").to_owned();
+        assert!(body.contains(&format!(".ev.local/plans/{session_id}.md")));
+        assert!(body.contains("never overwrite an existing draft"));
+        let id = new_id();
+        fixture.record(
+            "input",
+            "input",
+            json!({"id":id,"text":"also use $draft","mode":"steer"}),
+        );
+        fixture.record(
+            "message",
+            "message",
+            json!({"role":"user","text":"also use $draft","input":id}),
+        );
+        fixture.session.prepare_context(&cancel).unwrap();
+        assert!(
+            lock(&fixture.session.inner)
+                .state
+                .message_records
+                .iter()
+                .any(|m| !text(m, "skill").is_empty())
+        );
+        let turn = lock(&fixture.session.inner).state.turn.clone();
+        fixture.record("turn.end", "turn_end", json!({"id":turn,"status":"done"}));
+        fixture.record(
+            "planning",
+            "planning",
+            json!({"enabled":false,"client":"human"}),
+        );
+        fixture.begin("implement the approved request");
+        fixture.session.prepare_context(&cancel).unwrap();
+        assert_eq!(
+            text(
+                lock(&fixture.session.inner)
+                    .state
+                    .message_records
+                    .last()
+                    .unwrap(),
+                "text"
+            ),
+            NORMAL_PLANNING
+        );
+    }
+    #[test]
+    fn selection_rejects_ambiguity_and_ignores_embedded_or_unknown_names() {
+        let first = Skill {
+            name: "draft".into(),
+            path: "/a/SKILL.md".into(),
+            description: String::new(),
+        };
+        assert_eq!(
+            mentioned(
+                std::slice::from_ref(&first),
+                "word$draft $$draft $unknown $draft $draft"
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        let mut duplicate = first.clone();
+        duplicate.path = "/b/SKILL.md".into();
+        assert!(mentioned(&[first, duplicate], "$draft").is_err());
+    }
+    #[test]
+    fn cancelled_context_does_not_publish_guidance() {
+        let fixture = Fixture::new();
+        fixture.begin("$draft");
+        assert!(
+            fixture
+                .session
+                .prepare_context(&AtomicBool::new(true))
+                .is_err()
+        );
+        assert_eq!(lock(&fixture.session.inner).state.message_records.len(), 1);
+    }
+
+    #[test]
+    fn forked_planning_history_does_not_authorize_new_work() {
+        let fixture = Fixture::new();
+        fixture.record(
+            "planning",
+            "planning",
+            json!({"enabled":true,"client":"human"}),
+        );
+        fixture.begin("research the change");
+        fixture
+            .session
+            .prepare_context(&AtomicBool::new(false))
+            .unwrap();
+        let (source, boundary) = {
+            let owner = lock(&fixture.session.inner);
+            (
+                text(&owner.state.session, "id").to_owned(),
+                owner.state.last_seq,
+            )
+        };
+        let fork = fixture.manager.fork(&source, &new_id(), boundary).unwrap();
+        let mut owner = lock(&fork.inner);
+        let id = new_id();
+        fork.append(
+            &mut owner,
+            "input",
+            "input",
+            json!({"id":id,"text":"continue","mode":"queue"}),
+            false,
+        )
+        .unwrap();
+        fork.append(
+            &mut owner,
+            "turn.start",
+            "turn_start",
+            json!({"id":new_id()}),
+            false,
+        )
+        .unwrap();
+        fork.append(
+            &mut owner,
+            "message",
+            "message",
+            json!({"role":"user","text":"continue","input":id}),
+            false,
+        )
+        .unwrap();
+        drop(owner);
+        fork.prepare_context(&AtomicBool::new(false)).unwrap();
+        let owner = lock(&fork.inner);
+        assert_eq!(
+            text(owner.state.message_records.last().unwrap(), "text"),
+            NORMAL_PLANNING
+        );
+    }
+}

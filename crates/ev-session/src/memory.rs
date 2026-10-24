@@ -1,16 +1,11 @@
-use crate::{BTreeMap, Inner, Result, Session, SessionError, Value, json, lock, text};
+use crate::{Arc, BTreeMap, Inner, Result, Session, SessionError, Value, json, lock, text};
 use ev_protocol::{Fact, FactSource, Version};
 use ev_store::memory::{self, Draft, Edit, Pool};
 
 impl Session {
     pub fn project(&self) -> String {
         let owner = lock(&self.inner);
-        let repository = text(&owner.state.session["discovery"], "repository");
-        if repository.is_empty() {
-            text(&owner.state.session, "repository").to_owned()
-        } else {
-            repository.to_owned()
-        }
+        project_key(&owner.state.session)
     }
     pub fn memory_facts(&self, all: bool) -> Vec<Fact> {
         let owner = lock(&self.inner);
@@ -31,6 +26,7 @@ impl Session {
             .collect()
     }
     pub fn memory_add(&self, client: &str, mut request: Value) -> Result<Value> {
+        let _edit = lock(&self.memory_edits);
         let force = request["force"].as_bool().unwrap_or(false);
         let draft = if let Some(draft) = request.get_mut("draft") {
             draft.take()
@@ -43,6 +39,9 @@ impl Session {
         let draft: Draft = serde_json::from_value(draft)?;
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
+        if owner.broken.is_some() {
+            self.repair_storage(&mut owner)?;
+        }
         self.add_fact(
             &mut owner,
             draft,
@@ -84,15 +83,36 @@ impl Session {
         self.append(owner, "memory", "memory", json!(version), false)?;
         Ok(version.fact)
     }
-    pub fn memory_change(&self, client: &str, id: &str, request: Value) -> Result<Value> {
+    pub fn memory_change(
+        self: &Arc<Self>,
+        client: &str,
+        id: &str,
+        request: Value,
+    ) -> Result<Value> {
+        let edit = lock(&self.memory_edits);
+        let result = self.memory_change_inner(client, id, request);
+        drop(edit);
+        self.start_turn();
+        result
+    }
+    fn memory_change_inner(&self, client: &str, id: &str, request: Value) -> Result<Value> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
+        if owner.broken.is_some() {
+            self.repair_storage(&mut owner)?;
+        }
         let old: Fact = owner
             .state
             .memory
             .get(id)
             .ok_or_else(|| SessionError::new("not_found", "no such session fact"))
             .and_then(|v| serde_json::from_value(v.clone()).map_err(Into::into))?;
+        if old.level != "session" {
+            return Err(SessionError::new(
+                "not_found",
+                "the fact moved out of this session; edit it in its current scope",
+            ));
+        }
         let source = FactSource {
             client: client.into(),
             ..Default::default()
@@ -136,10 +156,16 @@ impl Session {
                 edit.scope = text(&owner.state.session, "id").into();
             }
             if edit.level == "project" && edit.scope.is_empty() {
-                edit.scope = text(&owner.state.session["discovery"], "repository").into();
+                edit.scope = project_key(&owner.state.session);
+            }
+            if edit.level == "machine" {
+                edit.scope.clear();
             }
             memory::apply(&old, edit, source, now).map_err(store_error)?
         };
+        if version.fact.level == "session" {
+            validate_session_fact(&owner, &version.fact)?;
+        }
         if version.fact.level != "session" {
             let store = self
                 .config
@@ -154,7 +180,7 @@ impl Session {
             owner.saving = true;
             drop(owner);
             let stored = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                store.put(version.clone())
+                store.receive_move(version.clone())
             }))
             .map_err(|_| SessionError::new("unavailable", "memory store failed internally"))
             .and_then(|result| result.map_err(store_error));
@@ -167,11 +193,15 @@ impl Session {
         Ok(json!(version.fact))
     }
     pub fn take_fact(&self, client: &str, mut version: Version) -> Result<Fact> {
+        let _edit = lock(&self.memory_edits);
         let mut owner = lock(&self.inner);
         if owner.state.closed || owner.stopping {
             return Err(SessionError::closed());
         }
         self.action(&owner, client)?;
+        if owner.broken.is_some() {
+            self.repair_storage(&mut owner)?;
+        }
         if owner.state.session_facts().len() >= memory::MAX_SESSION
             && !owner.state.memory.contains_key(&version.fact.id)
         {
@@ -183,6 +213,7 @@ impl Session {
         version.fact.scope = text(&owner.state.session, "id").into();
         version.change = "move".into();
         version.fact.forgotten = false;
+        validate_session_fact(&owner, &version.fact)?;
         self.append(&mut owner, "memory", "memory", json!(version), false)?;
         Ok(version.fact)
     }
@@ -190,7 +221,7 @@ impl Session {
         let Some(store) = &self.config.memory else {
             return Ok(());
         };
-        let (mut pool, seen, turn) = {
+        let (mut pool, seen, turn, budget) = {
             let owner = lock(&self.inner);
             let mut seen = BTreeMap::new();
             let start = usize::try_from(owner.state.compact["start"].as_u64().unwrap_or(0))
@@ -237,6 +268,11 @@ impl Session {
                 },
                 seen,
                 owner.state.turn.clone(),
+                if owner.state.session["parent"].is_object() {
+                    memory::CHILD_BUDGET
+                } else {
+                    memory::FIRST_BUDGET
+                },
             )
         };
         if !pool.project.is_empty() {
@@ -248,7 +284,7 @@ impl Session {
         }
         pool.facts
             .extend(store.facts("machine", "", false).map_err(store_error)?);
-        let recall = memory::recall(&pool, &seen, query, memory::FIRST_BUDGET, fresh);
+        let recall = memory::recall(&pool, &seen, query, budget, fresh);
         if recall.facts.is_empty() && recall.forgotten.is_empty() {
             return Ok(());
         }
@@ -266,6 +302,7 @@ impl Session {
         )
     }
     pub(crate) fn memory_tool(&self, call: &ev_protocol::model::ToolCall) -> ev_tools::ToolResult {
+        let _edit = lock(&self.memory_edits);
         let outcome = {
             let action = text(&call.arguments, "action");
             let level = match text(&call.arguments, "level") {
@@ -355,6 +392,7 @@ impl Session {
                 };
                 let version = memory::apply(&old, edit, source, chrono::Utc::now().fixed_offset())
                     .map_err(store_error)?;
+                validate_session_fact(&owner, &version.fact)?;
                 self.append(&mut owner, "memory", "memory", json!(version), false)?;
                 Ok(json!(vec![version.fact]))
             }
@@ -441,4 +479,34 @@ pub(crate) fn store_error(error: ev_store::Error) -> SessionError {
         }
         ev_store::Error::Cancelled => SessionError::new("invalid", "operation cancelled"),
     }
+}
+
+fn project_key(session: &Value) -> String {
+    let managed = text(&session["discovery"], "repository");
+    if managed.is_empty() {
+        text(session, "repository").to_owned()
+    } else {
+        managed.to_owned()
+    }
+}
+fn validate_session_fact(owner: &Inner, fact: &Fact) -> Result<()> {
+    if fact.forgotten {
+        return Ok(());
+    }
+    let others = owner.state.session_facts();
+    if !others.iter().any(|value| text(value, "id") == fact.id)
+        && others.len() >= memory::MAX_SESSION
+    {
+        return Err(SessionError::conflict(
+            "this session holds 100 facts; forget some first",
+        ));
+    }
+    if others.iter().any(|value| {
+        text(value, "id") != fact.id && memory::similar(text(value, "text"), &fact.text)
+    }) {
+        return Err(SessionError::conflict(
+            "a similar session fact exists; update it instead",
+        ));
+    }
+    Ok(())
 }

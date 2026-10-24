@@ -101,31 +101,23 @@ impl NativeSources {
             .enable_all()
             .build()?;
         runtime.block_on(async {
-            let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()
-                .map_err(|_|SessionError::new("unavailable", "could not initialize Jira HTTPS client"))?;
-            let credentials = JiraCredentials { host: &host, email, token };
-            let until = Instant::now() + Duration::from_secs(30);
-            let mut next = String::new(); let mut tokens = BTreeSet::new(); let mut seen = BTreeSet::new();
-            let mut total = 0; let mut sources = Vec::new();
-            for _ in 0..SOURCE_PAGES {
-                let mut payload = json!({"jql":jql,"maxResults":100,"fields":["summary","description","updated"]});
-                if !next.is_empty() { payload["nextPageToken"] = json!(next); }
-                let (page, size) = jira_page(&client, &credentials, payload, until, cancel).await?;
-                total += size;
-                if total > SOURCE_BYTES { return Err(SessionError::invalid("jira poll exceeds 8 MiB; narrow the JQL")); }
-                for issue in page.issues {
-                    if issue.id.is_empty() || !seen.insert(issue.id.clone()) {
-                        return Err(SessionError::invalid("jira returned missing or duplicate issue IDs; poll incomplete"));
-                    }
-                    sources.push(issue.source(&host)?);
-                }
-                if page.last { return Ok(sources); }
-                if page.next.is_empty() || !tokens.insert(page.next.clone()) {
-                    return Err(SessionError::invalid("jira pagination has missing or repeated nextPageToken; poll incomplete"));
-                }
-                next = page.next;
-            }
-            Err(SessionError::invalid("jira pagination exceeds 100 pages; narrow the JQL"))
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|_| {
+                    SessionError::new("unavailable", "could not initialize Jira HTTPS client")
+                })?;
+            poll_jira(
+                &client,
+                &JiraCredentials {
+                    host: &host,
+                    email,
+                    token,
+                },
+                jql,
+                cancel,
+            )
+            .await
         })
     }
 }
@@ -133,6 +125,53 @@ struct JiraCredentials<'a> {
     host: &'a str,
     email: &'a str,
     token: &'a str,
+}
+async fn poll_jira(
+    client: &reqwest::Client,
+    credentials: &JiraCredentials<'_>,
+    jql: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<Value>> {
+    let until = Instant::now() + Duration::from_secs(30);
+    let mut next = String::new();
+    let mut tokens = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut total = 0;
+    let mut sources = Vec::new();
+    for _ in 0..SOURCE_PAGES {
+        let mut payload =
+            json!({"jql":jql,"maxResults":100,"fields":["summary","description","updated"]});
+        if !next.is_empty() {
+            payload["nextPageToken"] = json!(next);
+        }
+        let (page, size) = jira_page(client, credentials, payload, until, cancel).await?;
+        total += size;
+        if total > SOURCE_BYTES {
+            return Err(SessionError::invalid(
+                "jira poll exceeds8 MiB; narrow the JQL",
+            ));
+        }
+        for issue in page.issues {
+            if issue.id.is_empty() || !seen.insert(issue.id.clone()) {
+                return Err(SessionError::invalid(
+                    "jira returned missing or duplicate issue IDs; poll incomplete",
+                ));
+            }
+            sources.push(issue.source(credentials.host)?);
+        }
+        if page.last {
+            return Ok(sources);
+        }
+        if page.next.is_empty() || !tokens.insert(page.next.clone()) {
+            return Err(SessionError::invalid(
+                "jira pagination has missing or repeated nextPageToken; poll incomplete",
+            ));
+        }
+        next = page.next;
+    }
+    Err(SessionError::invalid(
+        "jira pagination exceeds100 pages; narrow the JQL",
+    ))
 }
 async fn jira_page(
     client: &reqwest::Client,
@@ -460,3 +499,6 @@ mod process_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(test)]
+mod pagination_tests;

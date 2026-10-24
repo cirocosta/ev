@@ -1,5 +1,8 @@
 //! Explicitly started background observation and durable workflow dispatch.
 mod audits;
+mod consolidate;
+mod memory_sync;
+pub use memory_sync::{MemoryPeer, MemoryPeers};
 mod sources;
 mod workflows;
 use crate::{
@@ -43,6 +46,10 @@ pub struct BackgroundConfig {
     pub policy: Option<Policy>,
     pub clock: Option<Clock>,
     pub sources: Option<Arc<dyn WorkflowSources>>,
+    pub memory_peers: Option<Arc<dyn MemoryPeers>>,
+    pub memory_sync_start: Duration,
+    pub memory_sync_every: Duration,
+    pub memory_sync_timeout: Duration,
 }
 impl Default for BackgroundConfig {
     fn default() -> Self {
@@ -54,6 +61,10 @@ impl Default for BackgroundConfig {
             policy: None,
             clock: None,
             sources: None,
+            memory_peers: None,
+            memory_sync_start: Duration::from_secs(10),
+            memory_sync_every: Duration::from_secs(60),
+            memory_sync_timeout: Duration::from_secs(10),
         }
     }
 }
@@ -79,6 +90,9 @@ pub struct Background {
     wake_lock: Mutex<()>,
     wake_changed: Condvar,
     worker: Mutex<Option<JoinHandle<()>>>,
+    memory_worker: Mutex<Option<JoinHandle<()>>>,
+    memory_sync: Mutex<memory_sync::State>,
+    memory_sync_slot: Mutex<()>,
 }
 impl Background {
     pub fn new(manager: Arc<Manager>, jobs: Arc<Jobs>, results: Arc<Store>) -> Arc<Self> {
@@ -90,6 +104,12 @@ impl Background {
         results: Arc<Store>,
         config: BackgroundConfig,
     ) -> Arc<Self> {
+        let now = config
+            .clock
+            .as_ref()
+            .map_or_else(|| Utc::now().fixed_offset(), |clock| clock());
+        let sync_due =
+            now + ChronoDuration::from_std(config.memory_sync_start).unwrap_or(ChronoDuration::MAX);
         Arc::new(Self {
             manager,
             jobs,
@@ -106,6 +126,9 @@ impl Background {
             wake_lock: Mutex::new(()),
             wake_changed: Condvar::new(),
             worker: Mutex::new(None),
+            memory_worker: Mutex::new(None),
+            memory_sync: Mutex::new(memory_sync::State::new(sync_due)),
+            memory_sync_slot: Mutex::new(()),
         })
     }
     /// Starts one scheduler worker. Constructing a manager or this object starts
@@ -125,7 +148,7 @@ impl Background {
                 .spawn(move || {
                     while !background.stopped.load(Ordering::Acquire) {
                         let version = background.wake_version.load(Ordering::Acquire);
-                        if let Err(error) = background.tick(&background.stopped) {
+                        if let Err(error) = background.tick_scheduled(&background.stopped) {
                             eprintln!("ev background: {error}");
                         }
                         let guard = lock(&background.wake_lock);
@@ -140,6 +163,44 @@ impl Background {
                     }
                 })?,
         );
+        if self.config.memory_peers.is_some() && self.manager.config.memory.is_some() {
+            let background = self.clone();
+            let spawned = thread::Builder::new()
+                .name("ev-memory-sync".into())
+                .spawn(move || {
+                    while !background.stopped.load(Ordering::Acquire) {
+                        if let Err(error) = background.tick_memory_sync(&background.stopped)
+                            && !background.stopped.load(Ordering::Acquire)
+                        {
+                            eprintln!("ev memory sync: {error}");
+                        }
+                        let due = lock(&background.memory_sync).due;
+                        let wait = due
+                            .signed_duration_since(background.now())
+                            .to_std()
+                            .unwrap_or_default()
+                            .max(Duration::from_millis(10));
+                        let guard = lock(&background.wake_lock);
+                        if !background.stopped.load(Ordering::Acquire) {
+                            let _ = background
+                                .wake_changed
+                                .wait_timeout(guard, wait)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        }
+                    }
+                });
+            match spawned {
+                Ok(handle) => *lock(&self.memory_worker) = Some(handle),
+                Err(error) => {
+                    self.stopped.store(true, Ordering::Release);
+                    self.wake();
+                    if let Some(handle) = worker.take() {
+                        let _ = handle.join();
+                    }
+                    return Err(error.into());
+                }
+            }
+        }
         Ok(())
     }
     pub fn wake(&self) {
@@ -150,16 +211,26 @@ impl Background {
     pub fn shutdown(&self) -> Result<()> {
         self.stopped.store(true, Ordering::Release);
         self.wake();
-        if let Some(worker) = lock(&self.worker).take() {
-            worker
-                .join()
-                .map_err(|_| SessionError::new("unavailable", "background worker failed"))?;
+        let mut failure = None;
+        let workers = [
+            (lock(&self.worker).take(), "background worker failed"),
+            (
+                lock(&self.memory_worker).take(),
+                "memory sync worker failed",
+            ),
+        ];
+        for (worker, message) in workers {
+            if worker.is_some_and(|worker| worker.join().is_err()) {
+                failure.get_or_insert_with(|| SessionError::new("unavailable", message));
+            }
         }
         let companions = std::mem::take(&mut *lock(&self.companions));
         for companion in companions.into_values() {
-            lock(&companion).journal.close()?;
+            if let Err(error) = lock(&companion).journal.close() {
+                failure.get_or_insert(error);
+            }
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
     /// Removes the private observer journal after its root is deleted. The
     /// scheduler slot excludes an in-flight observer while resources close.
@@ -271,7 +342,12 @@ impl Background {
     /// One bounded pass, with policy checked before each target. Failures are
     /// retained per target so unrelated sessions and workflows continue.
     pub fn tick(&self, cancel: &AtomicBool) -> Result<()> {
+        self.tick_scheduled(cancel)?;
+        self.tick_memory_sync(cancel)
+    }
+    fn tick_scheduled(&self, cancel: &AtomicBool) -> Result<()> {
         self.check_cancel(cancel)?;
+        self.manager.resume_bug_reports()?;
         let _slot = self.acquire(&self.slot, cancel)?;
         self.recover_workflows(cancel)?;
         let sessions = self.manager.list()?;
@@ -324,6 +400,7 @@ impl Background {
                 self.save_result("label", id, &marker, previous.as_ref(), result)?;
             }
         }
+        self.tick_consolidation(cancel)?;
         self.tick_audits(&sessions, cancel)?;
         self.tick_workflows(cancel)
     }
@@ -351,7 +428,13 @@ impl Background {
                 data,
                 error,
             })
-            .map_err(store_error)
+            .map_err(store_error)?;
+        if routine == "jev"
+            && let Some(changed) = &self.manager.config.changed
+        {
+            changed(id, "audit");
+        }
+        Ok(())
     }
     pub fn refresh_label(&self, id: &str, cancel: &AtomicBool) -> Result<Value> {
         let _slot = self.acquire(&self.slot, cancel)?;
@@ -408,10 +491,17 @@ impl Background {
         let companion = self.companion(id)?;
         let mut companion = self.acquire(&companion, cancel)?;
         if companion.broken {
-            return Err(SessionError::new(
-                "unavailable",
-                "companion storage failed; restart before retrying",
-            ));
+            let recovered = companion.journal.retry()?.ok_or_else(|| {
+                SessionError::new(
+                    "unavailable",
+                    "companion storage failed; restart before retrying",
+                )
+            })?;
+            companion
+                .state
+                .apply(&recovered)
+                .map_err(|error| SessionError::invalid(error.to_string()))?;
+            companion.broken = false;
         }
         if let Some(exchange) = companion
             .state
@@ -430,7 +520,7 @@ impl Background {
         if !self.policy("background")?.0 {
             return Err(SessionError::new("unavailable", "background is disabled"));
         }
-        let provider = self.background_provider()?;
+        let provider = self.background_provider(cancel)?;
         self.spend("background")?;
         let input = serde_json::to_string(&batch)?;
         let label = { lock(&root.inner).state.view.label.clone() };
@@ -466,21 +556,23 @@ impl Background {
         companion.append("companion.exchange","companion_exchange",json!({"model":provider.model(),"input":input,"reply":response.message,"usage":response.usage,"observation":observation}))?;
         publish_observation(&root, observation)
     }
-    fn background_provider(&self) -> Result<Box<dyn Provider>> {
-        if let Some(runtime) = &self.manager.config.runtime {
-            return runtime
-                .provider(&Settings::default())
-                .map_err(provider_error);
-        }
-        let (connection, assignment) = self
-            .provider_store()
-            .resolve("background")
-            .map_err(provider_error)?;
-        self.manager
-            .config
-            .provider
-            .provider(&connection.id, &assignment.model, &assignment.effort)
-            .map_err(provider_error)
+    fn background_provider(&self, cancel: &AtomicBool) -> Result<Box<dyn Provider>> {
+        self.call_bounded(cancel, |local| {
+            if let Some(runtime) = &self.manager.config.runtime {
+                return runtime
+                    .provider(&Settings::default())
+                    .map_err(provider_error);
+            }
+            let (connection, assignment) = self
+                .provider_store()
+                .resolve("background")
+                .map_err(provider_error)?;
+            self.manager
+                .config
+                .provider
+                .provider_with_cancel(&connection.id, &assignment.model, &assignment.effort, local)
+                .map_err(provider_error)
+        })
     }
     fn complete_bounded(
         &self,
@@ -488,6 +580,24 @@ impl Background {
         request: &Request,
         cancel: &AtomicBool,
     ) -> Result<Response> {
+        self.call_bounded(cancel, |local| {
+            provider
+                .complete(request, local, &mut |_| {})
+                .map_err(provider_error)
+        })
+    }
+    fn call_bounded<T>(
+        &self,
+        cancel: &AtomicBool,
+        operation: impl FnOnce(&AtomicBool) -> Result<T>,
+    ) -> Result<T> {
+        struct Completion<'a>(&'a AtomicBool);
+        impl Drop for Completion<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        self.check_cancel(cancel)?;
         let local = AtomicBool::new(false);
         let done = AtomicBool::new(false);
         let result = thread::scope(|scope| {
@@ -501,11 +611,12 @@ impl Background {
                     thread::sleep(Duration::from_millis(10));
                 }
             });
-            let result = provider.complete(request, &local, &mut |_| {});
-            done.store(true, Ordering::Release);
-            result
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _completion = Completion(&done);
+                operation(&local)
+            }))
         })
-        .map_err(provider_error)?;
+        .map_err(|_| SessionError::new("unavailable", "background provider panicked"))??;
         if local.load(Ordering::Acquire) {
             return Err(SessionError::new(
                 "unavailable",
@@ -856,8 +967,34 @@ fn store_error(error: ev_store::Error) -> SessionError {
 #[derive(Default)]
 pub struct AuditBudget {
     runs: Mutex<Vec<Time>>,
+    slot: Mutex<()>,
 }
 impl AuditBudget {
+    pub fn acquire(&self, cancel: &AtomicBool) -> Result<MutexGuard<'_, ()>> {
+        self.acquire_when(|| cancel.load(Ordering::Acquire))
+    }
+    fn acquire_with_stop(
+        &self,
+        cancel: &AtomicBool,
+        stopped: &AtomicBool,
+    ) -> Result<MutexGuard<'_, ()>> {
+        self.acquire_when(|| cancel.load(Ordering::Acquire) || stopped.load(Ordering::Acquire))
+    }
+    fn acquire_when(&self, cancelled: impl Fn() -> bool) -> Result<MutexGuard<'_, ()>> {
+        loop {
+            if cancelled() {
+                return Err(SessionError::new(
+                    "unavailable",
+                    "completion audit cancelled",
+                ));
+            }
+            match self.slot.try_lock() {
+                Ok(permit) => return Ok(permit),
+                Err(TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
+                Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    }
     pub fn claim(&self, limit: i64) -> bool {
         self.claim_at(limit, Utc::now().fixed_offset())
     }

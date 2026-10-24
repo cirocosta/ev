@@ -1,4 +1,6 @@
 //! Durable local child intent and observations; detaching never cancels a child.
+mod task;
+
 use crate::{
     Arc, AtomicBool, Config, Decision, Duration, HashMap, Inner, Input, Manager, Mutex, Ordering,
     Parent, RemoteHandle, Result, Session, SessionError, Value, json, lock, text,
@@ -133,6 +135,21 @@ impl Session {
                         "new subagent task needs 1 to 32768 bytes and no action",
                     ));
                 }
+                let source_machine = if text(request, "machine").is_empty() {
+                    String::new()
+                } else {
+                    self.config
+                        .machine
+                        .as_ref()
+                        .map(|machine| machine())
+                        .unwrap_or_default()
+                };
+                if !text(request, "machine").is_empty() && source_machine.trim().is_empty() {
+                    return Err(SessionError::new(
+                        "unavailable",
+                        "this machine has no identity for remote delegation",
+                    ));
+                }
                 let mut owner = lock(&self.inner);
                 if owner.state.session["parent"].is_object() {
                     return Err(SessionError::invalid("subagents cannot start subagents"));
@@ -151,7 +168,7 @@ impl Session {
                     ));
                 }
                 let child = derive(&format!("{}/{}", text(&owner.state.session, "id"), call.id));
-                let intent = json!({"action":"start","machine":text(request,"machine"),"child":child,"call":call.id,"task":task,"cwd":text(request,"cwd"),"provider":text(request,"provider"),"model":text(request,"model"),"effort":text(request,"effort"),"permissions":owner.state.session["settings"]["permissions"],"status":"starting"});
+                let intent = json!({"action":"start","machine":text(request,"machine"),"source_machine":source_machine,"child":child,"call":call.id,"task":task,"cwd":text(request,"cwd"),"provider":text(request,"provider"),"model":text(request,"model"),"effort":text(request,"effort"),"permissions":owner.state.session["settings"]["permissions"],"status":"starting"});
                 self.append(
                     &mut owner,
                     "delegation",
@@ -325,27 +342,40 @@ impl Session {
                 } else {
                     text(&intent, "cwd")
                 };
-                let child = manager.create(
-                    &id,
-                    cwd,
-                    environment,
-                    settings,
-                    Some(Parent {
-                        session: parent_id.clone(),
-                        call: text(&intent, "call").into(),
-                        machine: String::new(),
-                    }),
-                )?;
-                child.claim("parent")?;
-                child.submit(
-                    "parent",
-                    Input {
-                        id: derive(&format!("{id}/task")),
-                        text: text(&intent, "task").into(),
-                        mode: "queue".into(),
-                        ..Default::default()
-                    },
-                )?;
+                let parent = Parent {
+                    session: parent_id.clone(),
+                    call: text(&intent, "call").into(),
+                    machine: String::new(),
+                };
+                let child = match manager.get(&id) {
+                    Ok(child) => child,
+                    Err(error) if error.code == "not_found" => {
+                        manager.create(&id, cwd, environment, settings, Some(parent.clone()))?
+                    }
+                    Err(error) => return Err(error),
+                };
+                let accepted = {
+                    let owner = lock(&child.inner);
+                    let binding: Option<Parent> =
+                        serde_json::from_value(owner.state.session["parent"].clone())?;
+                    if binding.as_ref() != Some(&parent) {
+                        return Err(SessionError::conflict(
+                            "child session belongs to another parent or tool call",
+                        ));
+                    }
+                    owner.state.seen(&derive(&format!("{id}/task")))
+                };
+                if !accepted {
+                    child.submit(
+                        "parent",
+                        Input {
+                            id: derive(&format!("{id}/task")),
+                            text: text(&intent, "task").into(),
+                            mode: "queue".into(),
+                            ..Default::default()
+                        },
+                    )?;
+                }
                 Ok(child)
             })();
             let child = match launch {
@@ -357,6 +387,7 @@ impl Session {
             };
             session.update_delegation(&id, "running", "");
             drop(session);
+            let mut task = task::Task::new(derive(&format!("{id}/task")));
             loop {
                 let Some(session) = parent.upgrade() else {
                     return;
@@ -370,30 +401,27 @@ impl Session {
                 if manager.stopped.load(Ordering::Acquire) {
                     return;
                 }
-                session.reconcile_child_approval(&child, &id);
-                let info = child.info();
-                if matches!(text(&info, "status"), "idle" | "closed") && info["ended"].is_object() {
-                    let events = child.events();
-                    let result = events
-                        .iter()
-                        .rev()
-                        .find_map(|e| {
-                            let message = &e["message"];
-                            (text(message, "role") == "assistant"
-                                && message["tool_calls"].as_array().is_none_or(Vec::is_empty))
-                            .then(|| text(message, "text").to_owned())
-                        })
-                        .unwrap_or_default();
-                    let status = text(&info["ended"], "status");
-                    session.update_delegation(
-                        &id,
-                        if status.is_empty() { "done" } else { status },
-                        &result,
-                    );
+                {
+                    let source = lock(&child.inner);
+                    task.observe(&source.journal.records);
+                }
+                for activity in task.activities() {
+                    session.child_activity(&id, "", activity);
+                }
+                if let Some(outcome) = task.outcome.clone() {
+                    session.update_delegation(&id, &outcome.status, &outcome.text);
+                    session.finish_delegated_approval(&id);
                     return;
                 }
+                session.reconcile_child_approval(&child, &id, task.turn.as_deref());
                 drop(session);
-                thread::sleep(Duration::from_millis(50));
+                let source = lock(&child.inner);
+                drop(
+                    child
+                        .changed
+                        .wait_timeout(source, Duration::from_secs(1))
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
             }
         });
     }
@@ -415,13 +443,17 @@ impl Session {
         drop(owner);
         self.start_turn();
     }
-    fn reconcile_child_approval(&self, child: &Session, id: &str) {
+    fn reconcile_child_approval(&self, child: &Session, id: &str, task_turn: Option<&str>) {
         let mut owner = lock(&self.inner);
         if owner.forwarding {
             return;
         }
         let source = lock(&child.inner);
-        let approval = source.state.approval.clone();
+        let approval = source
+            .state
+            .approval
+            .clone()
+            .filter(|_| source.state.turn.as_deref() == task_turn);
         if let Some(current) = owner
             .state
             .approval
@@ -484,7 +516,16 @@ impl Session {
                 return;
             };
             let parent_id = text(&lock(&session.inner).state.session, "id").to_owned();
-            let description = json!({"id":id,"cwd":text(&intent,"cwd"),"provider":text(&intent,"provider"),"model":text(&intent,"model"),"effort":text(&intent,"effort"),"permissions":intent["permissions"],"parent":{"session":parent_id,"call":intent["call"],"machine":"remote"}});
+            let machine = text(&intent, "source_machine");
+            if machine.trim().is_empty() {
+                session.update_delegation(
+                    &id,
+                    "error",
+                    "this machine has no reachable identity for remote delegation",
+                );
+                return;
+            }
+            let description = json!({"id":id,"cwd":text(&intent,"cwd"),"provider":text(&intent,"provider"),"model":text(&intent,"model"),"effort":text(&intent,"effort"),"permissions":intent["permissions"],"parent":{"session":parent_id,"call":intent["call"],"machine":machine}});
             let input = Input {
                 id: derive(&format!("{id}/task")),
                 text: text(&intent, "task").into(),
@@ -538,6 +579,9 @@ impl Session {
                         let Some(session) = weak.upgrade() else {
                             return;
                         };
+                        for activity in info["activities"].as_array().into_iter().flatten() {
+                            session.child_activity(&id, &handle.machine, activity.clone());
+                        }
                         session.reconcile_remote_approval(
                             &id,
                             info["approval"]
@@ -548,10 +592,20 @@ impl Session {
                             && info["turn"].as_str().is_none_or(str::is_empty)
                         {
                             let status = text(&info["ended"], "status");
+                            let error = text(&info["ended"], "error");
+                            let answer = text(&info, "text");
+                            let result = if error.is_empty() {
+                                answer.to_owned()
+                            } else if answer.is_empty() {
+                                error.to_owned()
+                            } else {
+                                format!("{answer}\n\n{error}")
+                            };
+                            session.finish_delegated_approval(&id);
                             session.update_delegation(
                                 &id,
                                 if status.is_empty() { "done" } else { status },
-                                text(&info, "text"),
+                                &result,
                             );
                             return;
                         }
@@ -584,6 +638,29 @@ impl Session {
                 }
             }
         });
+    }
+    fn child_activity(&self, child: &str, machine: &str, mut activity: Value) {
+        let mut owner = lock(&self.inner);
+        if owner.stopping {
+            return;
+        }
+        activity["child"] = json!(child);
+        activity["machine"] = json!(machine);
+        self.broadcast(
+            &mut owner,
+            crate::frame("child.activity", "child_activity", activity),
+        );
+    }
+    fn finish_delegated_approval(&self, id: &str) {
+        let mut owner = lock(&self.inner);
+        while owner.forwarding && !owner.stopping {
+            owner = self
+                .changed
+                .wait(owner)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        drop(owner);
+        self.reconcile_remote_approval(id, None);
     }
     fn reconcile_remote_approval(&self, id: &str, approval: Option<Value>) {
         let mut owner = lock(&self.inner);

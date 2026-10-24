@@ -38,7 +38,11 @@ impl Background {
                 let result = Self::recover_input(&session, input);
                 if let Err(error) = result {
                     let previous = self.results.get("jobs", &workflow).map_err(store_error)?;
-                    self.save_result("jobs", &workflow, "poll", previous.as_ref(), Err(error))?;
+                    if previous.as_ref().is_none_or(|previous| {
+                        previous.marker != "poll" || previous.error != error.to_string()
+                    }) {
+                        self.save_result("jobs", &workflow, "poll", previous.as_ref(), Err(error))?;
+                    }
                 }
             }
         }
@@ -193,17 +197,19 @@ impl Background {
                         let previous = self.results.get("jobs", &job.id).map_err(store_error)?;
                         self.save_result("jobs", &job.id, "poll", previous.as_ref(), Err(error))?;
                         if trigger.kind == "github" {
-                            self.github_observations(&job, Vec::new())?
-                                .into_iter()
-                                .find_map(|source| {
-                                    let marker = format!(
-                                        "{}:{}:{}",
-                                        text(&source, "kind"),
-                                        text(&source, "id"),
-                                        text(&source, "version")
-                                    );
-                                    (!self.workflow_seen(&execution_id(&job.id, &marker)))
-                                        .then_some((marker, Some(source)))
+                            self.github_observations(&job, Vec::new())
+                                .ok()
+                                .and_then(|sources| {
+                                    sources.into_iter().find_map(|source| {
+                                        let marker = format!(
+                                            "{}:{}:{}",
+                                            text(&source, "kind"),
+                                            text(&source, "id"),
+                                            text(&source, "version")
+                                        );
+                                        (!self.workflow_seen(&execution_id(&job.id, &marker)))
+                                            .then_some((marker, Some(source)))
+                                    })
                                 })
                         } else {
                             None
@@ -481,7 +487,10 @@ impl Background {
                 continue;
             }
             entity.hash.clone_from(&version);
-            entity.sequence += 1;
+            entity.sequence = entity
+                .sequence
+                .checked_add(1)
+                .ok_or_else(|| SessionError::conflict("workflow observation sequence exhausted"))?;
             let after = activation.is_none_or(|cutoff| {
                 source["time"]
                     .as_str()

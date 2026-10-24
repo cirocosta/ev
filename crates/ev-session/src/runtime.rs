@@ -1,3 +1,5 @@
+mod hosted;
+
 use crate::{
     Arc, AtomicBool, Duration, Inner, Input, Ordering, PathBuf, Result, Session, SessionError,
     Settings, Value, frame, json, lock, new_id, text,
@@ -101,7 +103,7 @@ impl Session {
                 cancel: cancel.clone(),
             };
             let outcome = catch_unwind(AssertUnwindSafe(|| session.run_loop(&settings, &cancel)));
-            let (usage, error) = match outcome {
+            let (mut usage, error) = match outcome {
                 Ok(result) => result,
                 Err(_) => (
                     Usage::default(),
@@ -109,9 +111,16 @@ impl Session {
                 ),
             };
             let mut owner = lock(&session.inner);
+            usage.add(std::mem::take(&mut owner.recovery_usage));
+            if owner.broken.is_some() {
+                owner.recovery_usage = usage;
+            }
             if owner.state.turn.as_deref() == Some(id.as_str()) && owner.broken.is_none() {
                 let interrupted = cancel.load(Ordering::Acquire);
                 let _ = session.end_turn(&mut owner, usage, error.as_deref(), interrupted);
+                if owner.broken.is_some() {
+                    owner.recovery_usage = usage;
+                }
             }
             drop(owner);
             if catch_unwind(AssertUnwindSafe(|| session.after_turn(&cancel))).is_err() {
@@ -144,7 +153,7 @@ impl Session {
         let delivered = self.deliver_delegations(&mut owner)?;
         Ok(!inputs.is_empty() || delivered)
     }
-    fn pending_steer(&self) -> bool {
+    pub(crate) fn pending_steer(&self) -> bool {
         lock(&self.inner)
             .state
             .queue
@@ -204,6 +213,9 @@ impl Session {
                     let (_, assignment) = store
                         .resolve("decisions")
                         .map_err(|e| ev_tools::ToolError(e.to_string()))?;
+                    let _slot = budget
+                        .acquire(cancel)
+                        .map_err(|error| ev_tools::ToolError(error.to_string()))?;
                     if !budget.claim(assignment.budget) {
                         return Err(ev_tools::ToolError(
                             "the hourly Decisions budget is exhausted".into(),
@@ -236,40 +248,45 @@ impl Session {
             })
             .clone()
     }
-    fn request(self: &Arc<Self>, settings: &Settings, tools: &ev_tools::ToolSet) -> Request {
-        let (session, messages, planning) = {
+    pub(crate) fn request(
+        self: &Arc<Self>,
+        settings: &Settings,
+        tools: &ev_tools::ToolSet,
+    ) -> Request {
+        self.request_for(settings, Some(tools))
+    }
+    fn request_for(
+        self: &Arc<Self>,
+        settings: &Settings,
+        tools: Option<&ev_tools::ToolSet>,
+    ) -> Request {
+        let (session, messages) = {
             let owner = lock(&self.inner);
             (
                 owner.state.session.clone(),
                 owner
                     .state
                     .conversation(&settings.provider, &settings.model),
-                owner
-                    .state
-                    .view
-                    .planning
-                    .as_ref()
-                    .is_some_and(|p| p.enabled),
             )
         };
-        let mut instructions = crate::prompts::compose(&session);
+        let mut instructions = crate::prompts::compose(&session, self.config.annotations);
         if session["aside"].is_object() {
             instructions.push_str("\n\n");
             instructions.push_str(text(&session["aside"], "policy"));
         }
-        if planning {
-            instructions.push_str("\nPlanning mode is on. Research the request and ask focused questions. Do not implement the proposed work. Maintain the plan file using ordinary tools. Existing permissions still apply.");
-        }
         let mut specs = if session["aside"].is_object() {
             Vec::new()
         } else {
-            tools.specs()
+            tools.map_or_else(Vec::new, ev_tools::ToolSet::specs)
         };
-        if !session["aside"].is_object() && !session["parent"].is_object() {
+        if tools.is_some() && !session["aside"].is_object() && !session["parent"].is_object() {
             specs.push(question_spec());
             specs.push(crate::delegation::subagent_spec());
         }
-        if !session["aside"].is_object() && self.config.memory.is_some() {
+        if tools.is_some() && !session["aside"].is_object() && self.config.bugs.is_some() {
+            specs.push(crate::bugs::spec());
+        }
+        if tools.is_some() && !session["aside"].is_object() && self.config.memory.is_some() {
             specs.push(memory_spec());
         }
         let weak = Arc::downgrade(self);
@@ -297,7 +314,7 @@ impl Session {
         clippy::too_many_lines,
         reason = "the provider loop keeps cancellation, accounting and persistence in one ordered flow"
     )]
-    fn run_loop(
+    pub(crate) fn run_loop(
         self: &Arc<Self>,
         settings: &Settings,
         cancel: &AtomicBool,
@@ -326,9 +343,12 @@ impl Session {
         }
         let provider = match self.config.runtime.as_ref().map_or_else(
             || {
-                self.config
-                    .provider
-                    .provider(&settings.provider, &settings.model, &settings.effort)
+                self.config.provider.provider_with_cancel(
+                    &settings.provider,
+                    &settings.model,
+                    &settings.effort,
+                    cancel,
+                )
             },
             |factory| factory.provider(settings),
         ) {
@@ -350,12 +370,14 @@ impl Session {
             &settings.provider
         })
         .map_or_else(|_| settings.provider.clone(), |c| c.adapter);
-        let (window, requested_threshold) = ev_provider::catalog::budget(
-            &factory.home,
-            &settings.provider,
-            &adapter,
-            provider.model(),
-        );
+        let (window, requested_threshold) = provider.context_budget().unwrap_or_else(|| {
+            ev_provider::catalog::budget(
+                &factory.home,
+                &settings.provider,
+                &adapter,
+                provider.model(),
+            )
+        });
         let threshold = if requested_threshold > 0 {
             requested_threshold
         } else {
@@ -372,7 +394,21 @@ impl Session {
             if let Err(error) = self.steer() {
                 return (usage, Some(error.to_string()));
             }
-            if let Err(error) = self.recall("", false) {
+            if let Err(error) = self.prepare_context(cancel) {
+                return (usage, Some(error.to_string()));
+            }
+            let query = {
+                let owner = lock(&self.inner);
+                owner
+                    .state
+                    .message_records
+                    .iter()
+                    .rev()
+                    .find(|message| !text(message, "input").is_empty())
+                    .map(|message| text(message, "text").to_owned())
+                    .unwrap_or_default()
+            };
+            if let Err(error) = self.recall(&query, false) {
                 return (usage, Some(error.to_string()));
             }
             let mut request = self.request(settings, &tools);
@@ -383,24 +419,18 @@ impl Session {
                 if let Err(error) = self.compact(provider.as_ref(), &request, &mut usage, cancel) {
                     return (usage, Some(format!("compaction failed: {error}")));
                 }
-                if let Err(error) = self.recall("", true) {
+                if let Err(error) = self.prepare_context(cancel) {
+                    return (usage, Some(error.to_string()));
+                }
+                if let Err(error) = self.recall(&query, true) {
                     return (usage, Some(error.to_string()));
                 }
                 request = self.request(settings, &tools);
             }
-            {
-                let mut owner = lock(&self.inner);
-                if owner.state.view.prompt.is_none() {
-                    let turn = owner.state.turn.clone().unwrap_or_default();
-                    let _ = self.append(
-                        &mut owner,
-                        "prompt",
-                        "prompt",
-                        json!({"instructions":request.instructions,"scope":"system","turn":turn}),
-                        false,
-                    );
-                }
+            if let Err(error) = self.capture_prompt(&request, "system") {
+                return (usage, Some(error.to_string()));
             }
+            let annotation_sources = self.annotation_sources(settings);
             self.activity(&format!("waiting for {}", provider.model()));
             let start = Instant::now();
             let response =
@@ -446,13 +476,23 @@ impl Session {
             }
             empty = 0;
             let mut recorded = serde_json::to_value(&message).expect("model message serializes");
-            recorded["call"] = json!({"start":chrono::Utc::now().checked_sub_signed(chrono::Duration::from_std(start.elapsed()).unwrap_or_default()),"duration_ms":start.elapsed().as_millis(),"usage":response.usage,"model":provider.model()});
-            if let Err(error) = self.record(recorded) {
-                return (usage, Some(error.to_string()));
+            if self.config.annotations && message.tool_calls.is_empty() {
+                recorded["marks"] = json!(crate::marks::find(&message.text, &annotation_sources));
             }
+            recorded["call"] = json!({"start":chrono::Utc::now().checked_sub_signed(chrono::Duration::from_std(start.elapsed()).unwrap_or_default()),"duration_ms":start.elapsed().as_millis(),"usage":response.usage,"model":provider.model()});
+            let message_seq = match self.record_with_sequence(recorded) {
+                Ok(seq) => seq,
+                Err(error) => return (usage, Some(error.to_string())),
+            };
             if !message.tool_calls.is_empty() {
                 commentary = 0;
-                if let Err(error) = self.calls(&tools, &message.tool_calls, settings, cancel) {
+                if let Err(error) = self.calls(
+                    &tools,
+                    &message.tool_calls,
+                    &request.tools,
+                    settings,
+                    cancel,
+                ) {
                     return (usage, Some(error.to_string()));
                 }
                 continue;
@@ -461,13 +501,134 @@ impl Session {
                 commentary += 1;
                 continue;
             }
+            match self.repair_diagrams(
+                provider.as_ref(),
+                settings,
+                &tools,
+                message_seq,
+                &message.text,
+                cancel,
+            ) {
+                Ok(spent) => usage.add(spent),
+                Err(error) => return (usage, Some(error.to_string())),
+            }
             if self.steer().unwrap_or(false) {
                 continue;
             }
             return (usage, None);
         }
     }
+    pub(crate) fn capture_prompt(&self, request: &Request, scope: &str) -> Result<()> {
+        let mut owner = lock(&self.inner);
+        let turn = owner
+            .state
+            .turn
+            .clone()
+            .ok_or_else(|| SessionError::conflict("prompt requires an active turn"))?;
+        let prompt = json!({"turn":turn,"instructions":request.instructions,"scope":scope,"tools":request.tools});
+        if owner.state.view.prompt.as_ref().is_some_and(|previous| {
+            previous.turn == turn
+                && previous.instructions == request.instructions
+                && previous.scope == scope
+                && serde_json::to_value(&previous.tools).ok() == Some(prompt["tools"].clone())
+        }) {
+            return Ok(());
+        }
+        self.append(&mut owner, "prompt", "prompt", prompt, false)
+    }
+    fn annotation_sources(&self, settings: &Settings) -> Vec<Value> {
+        if !self.config.annotations {
+            return Vec::new();
+        }
+        let owner = lock(&self.inner);
+        let compact = &owner.state.compact;
+        let provider = if settings.provider.is_empty() {
+            "codex"
+        } else {
+            settings.provider.as_str()
+        };
+        let compatible = !compact["replay"].is_object()
+            || (text(&compact["replay"], "provider") == provider
+                && text(&compact["replay"], "model") == settings.model);
+        let start = if compatible {
+            usize::try_from(compact["start"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX)
+        } else {
+            0
+        };
+        owner
+            .state
+            .message_records
+            .iter()
+            .skip(start)
+            .filter(|message| {
+                message["facts"]["shell"].is_object()
+                    || message["tool_calls"]
+                        .as_array()
+                        .is_some_and(|calls| calls.iter().any(|call| text(call, "name") == "shell"))
+            })
+            .cloned()
+            .collect()
+    }
     fn compact(
+        &self,
+        provider: &dyn Provider,
+        request: &Request,
+        usage: &mut Usage,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let started = crate::now();
+        let (turn, attempt) = {
+            let mut owner = lock(&self.inner);
+            let turn = owner
+                .state
+                .turn
+                .clone()
+                .ok_or_else(|| SessionError::conflict("compaction needs an active turn"))?;
+            let attempt = owner
+                .journal
+                .records
+                .iter()
+                .rev()
+                .take_while(|event| text(event, "type") != "turn.start")
+                .filter(|event| {
+                    text(event, "type") == "compact.attempt"
+                        && text(&event["compact_attempt"], "phase") == "started"
+                })
+                .count()
+                + 1;
+            self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"implementation":"rust","turn":turn,"started":started,"attempt":attempt,"phase":"started","timeout_ms":120_000,"call":{"start":started}}), false)?;
+            (turn, attempt)
+        };
+        let clock = Instant::now();
+        let operation_cancel = AtomicBool::new(cancel.load(Ordering::Acquire));
+        let result = thread::scope(|scope| {
+            let (finished, receiver) = std::sync::mpsc::channel::<()>();
+            let operation = &operation_cancel;
+            scope.spawn(move || {
+                loop {
+                    match receiver.recv_timeout(Duration::from_millis(25)) {
+                        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            if cancel.load(Ordering::Acquire)
+                                || clock.elapsed() >= Duration::from_secs(120)
+                            {
+                                operation.store(true, Ordering::Release);
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+            let result = self.compact_inner(provider, request, usage, &operation_cancel);
+            drop(finished);
+            result
+        });
+        let mut owner = lock(&self.inner);
+        owner.compaction_failed = result.is_err() && !cancel.load(Ordering::Acquire);
+        self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"implementation":"rust","turn":turn,"started":started,"attempt":attempt,"phase":"finished","timeout_ms":120_000,"call":{"start":started,"duration_ms":clock.elapsed().as_millis()},"error":result.as_ref().err().map(ToString::to_string).unwrap_or_default()}), false)?;
+        result
+    }
+    fn compact_inner(
         &self,
         provider: &dyn Provider,
         request: &Request,
@@ -528,6 +689,7 @@ impl Session {
         self: &Arc<Self>,
         tools: &Arc<ev_tools::ToolSet>,
         calls: &[ToolCall],
+        offered: &[ev_protocol::model::ToolSpec],
         settings: &Settings,
         cancel: &AtomicBool,
     ) -> Result<()> {
@@ -537,6 +699,16 @@ impl Session {
                 return Ok(());
             }
             self.verify_workspace()?;
+            if !offered.iter().any(|tool| tool.name == calls[first].name) {
+                self.record_tool(
+                    &calls[first],
+                    ev_tools::ToolResult::failure(
+                        "this tool was not offered for this model request",
+                    ),
+                )?;
+                first += 1;
+                continue;
+            }
             if self.pending_steer() {
                 for call in &calls[first..] {
                     self.record(json!({"role":"tool","tool_call_id":call.id,"text":"skipped because new steering input arrived before this call ran","skipped":true,"failed":true}))?;
@@ -546,6 +718,9 @@ impl Session {
             let mut end = first;
             let mut resources = BTreeSet::new();
             while end < calls.len() && end - first < 4 {
+                if !offered.iter().any(|tool| tool.name == calls[end].name) {
+                    break;
+                }
                 match tools.read_policy(&calls[end]) {
                     ev_tools::ReadPolicy::Independent => end += 1,
                     ev_tools::ReadPolicy::Resource(resource)
@@ -582,6 +757,20 @@ impl Session {
             self.verify_workspace()?;
             let result = if call.name == "ask" {
                 self.ask(call, cancel)?
+            } else if call.name == "report_bug" {
+                match ev_tools::bug::effect(&call.arguments) {
+                    Err(error) => ev_tools::ToolResult::failure(error),
+                    Ok(effect) => {
+                        let allowed = effect.is_none()
+                            || settings.permissions == "full-access"
+                            || self.approve(call, effect.as_deref().unwrap_or_default(), cancel)?;
+                        if allowed {
+                            self.bug_tool(call, cancel)
+                        } else {
+                            ev_tools::ToolResult::failure("the user declined this report")
+                        }
+                    }
+                }
             } else if call.name == "memory" {
                 self.memory_tool(call)
             } else if call.name == "subagent" {
@@ -616,13 +805,16 @@ impl Session {
         self.record(json!({"role":"tool","tool_call_id":call.id,"text":Value::String(text),"failed":failed,"facts":facts,"attachments":attachments}))
     }
     pub fn record(&self, message: Value) -> Result<()> {
+        self.record_with_sequence(message).map(|_| ())
+    }
+    pub(crate) fn record_with_sequence(&self, message: Value) -> Result<u64> {
         let mut owner = lock(&self.inner);
         let assistant = text(&message, "role") == "assistant";
         self.append(&mut owner, "message", "message", message, false)?;
         if assistant {
             owner.partial.clear();
         }
-        Ok(())
+        Ok(owner.state.last_seq)
     }
     fn approve(&self, call: &ToolCall, effect: &str, cancel: &AtomicBool) -> Result<bool> {
         let mut owner = lock(&self.inner);
@@ -645,27 +837,13 @@ impl Session {
         Ok(owner.decision.take().unwrap_or(false))
     }
     fn ask(&self, call: &ToolCall, cancel: &AtomicBool) -> Result<ev_tools::ToolResult> {
-        let questions = call.arguments["questions"]
-            .as_array()
-            .ok_or_else(|| SessionError::invalid("ask needs questions"))?;
-        if questions.is_empty() || questions.len() > 3 {
-            return Ok(ev_tools::ToolResult::failure(
-                "ask needs one to three questions",
-            ));
-        }
-        let typed: Vec<ev_protocol::Query> = serde_json::from_value(json!(questions))?;
-        if typed.iter().any(|query| {
-            query.question.trim().is_empty()
-                || query.question.len() > 4000
-                || query.options.len() > 10
-                || query
-                    .options
-                    .iter()
-                    .any(|option| option.title.trim().is_empty())
-        }) {
-            return Ok(ev_tools::ToolResult::failure(
-                "each question needs nonempty text, at most 4000 bytes and at most10 named options",
-            ));
+        let typed: Vec<ev_protocol::Query> =
+            match serde_json::from_value(call.arguments["questions"].clone()) {
+                Ok(queries) => queries,
+                Err(error) => return Ok(ev_tools::ToolResult::failure(error.to_string())),
+            };
+        if let Err(error) = crate::questions::validate_queries(&typed) {
+            return Ok(ev_tools::ToolResult::failure(error.to_string()));
         }
         let mut owner = lock(&self.inner);
         owner.answer = None;
@@ -673,7 +851,7 @@ impl Session {
             &mut owner,
             "question",
             "question",
-            json!({"id":new_id(),"call_id":call.id,"questions":questions}),
+            json!({"id":new_id(),"call_id":call.id,"questions":typed}),
             false,
         )?;
         while owner.answer.is_none() && !cancel.load(Ordering::Acquire) && owner.broken.is_none() {
@@ -684,7 +862,12 @@ impl Session {
                 .0;
         }
         match owner.answer.take() {
-            Some(answer) => Ok(ev_tools::ToolResult::text(serde_json::to_string(&answer)?)),
+            Some(answer) => {
+                let answer: ev_protocol::Answer = serde_json::from_value(answer)?;
+                Ok(ev_tools::ToolResult::text(crate::questions::describe(
+                    &typed, &answer,
+                )))
+            }
             None => Ok(ev_tools::ToolResult::failure(
                 "question interrupted before an answer arrived",
             )),
@@ -709,13 +892,14 @@ impl Session {
             }
         }
     }
-    fn activity(&self, activity: &str) {
+    pub(crate) fn activity(&self, activity: &str) {
         let mut owner = lock(&self.inner);
         owner.activity = activity.into();
         self.broadcast(
             &mut owner,
             frame("status", "status", json!({"activity":activity})),
         );
+        self.changed.notify_all();
     }
     pub(crate) fn end_turn(
         &self,
@@ -785,18 +969,23 @@ impl Session {
                 true,
             )?;
         }
+        let reason = if std::mem::take(&mut owner.compaction_failed) {
+            "compaction"
+        } else {
+            ""
+        };
         self.append(
             owner,
             "turn.end",
             "turn_end",
-            json!({"id":id,"status":status,"error":error.unwrap_or(""),"usage":usage}),
+            json!({"id":id,"status":status,"error":error.unwrap_or(""),"usage":usage,"reason":reason}),
             true,
         )?;
         self.finish_aside(owner)
     }
 }
 fn question_spec() -> ToolSpec {
-    ToolSpec {name:"ask".into(),description:"Ask the user one to three focused questions and wait. Options are suggestions; the user can always enter free text.".into(),parameters:json!({"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"object","properties":{"question":{"type":"string"},"hint":{"type":"string"},"multiple":{"type":"boolean"},"options":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"},"recommended":{"type":"boolean"}},"required":["title"]}}},"required":["question"]}}},"required":["questions"]})}
+    ToolSpec {name:"ask".into(),description:"Ask the user one to four focused questions and wait. Options are suggestions; the user can always enter free text.".into(),parameters:json!({"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","properties":{"question":{"type":"string","maxLength":500},"hint":{"type":"string","maxLength":4000},"multiple":{"type":"boolean"},"options":{"type":"array","minItems":2,"maxItems":5,"items":{"type":"object","properties":{"title":{"type":"string","maxLength":100},"description":{"type":"string","maxLength":1000},"recommended":{"type":"boolean"}},"required":["title"]}}},"required":["question","options"]}}},"required":["questions"]})}
 }
 
 fn memory_spec() -> ToolSpec {
@@ -831,72 +1020,6 @@ fn estimate(provider: &dyn Provider, request: &Request) -> usize {
                     + 4
             })
             .sum::<usize>()
-}
-struct ClaudeHost<'a> {
-    session: &'a Session,
-    settings: &'a Settings,
-}
-impl ev_provider::claude::Host for ClaudeHost<'_> {
-    fn progress(&mut self, progress: Progress) {
-        self.session.progress(progress);
-    }
-    fn activity(&mut self, text: &str) {
-        self.session.activity(text);
-    }
-    fn record(
-        &mut self,
-        message: Message,
-        failed: bool,
-    ) -> std::result::Result<(), ev_provider::Error> {
-        let mut value = serde_json::to_value(message)?;
-        value["failed"] = json!(failed);
-        self.session
-            .record(value)
-            .map_err(|e| ev_provider::Error::Protocol(e.to_string()))
-    }
-    fn approve(
-        &mut self,
-        call: &ToolCall,
-        cancel: &AtomicBool,
-    ) -> std::result::Result<bool, ev_provider::Error> {
-        if self.settings.permissions == "full-access" {
-            return Ok(true);
-        }
-        self.session
-            .approve(call, &format!("run Claude tool {}", call.name), cancel)
-            .map_err(|e| ev_provider::Error::Protocol(e.to_string()))
-    }
-}
-impl Session {
-    fn run_claude(
-        self: &Arc<Self>,
-        settings: &Settings,
-        cancel: &AtomicBool,
-    ) -> (Usage, Option<String>) {
-        let tools = self.toolset();
-        let mut request = self.request(settings, &tools);
-        request.tools.clear();
-        let (cwd, environment) = {
-            let owner = lock(&self.inner);
-            (
-                PathBuf::from(text(&owner.state.session, "cwd")),
-                owner.environment.clone(),
-            )
-        };
-        let mut host = ClaudeHost {
-            session: self,
-            settings,
-        };
-        let runtime = ev_provider::claude::Claude {
-            model: settings.model.clone(),
-            ..Default::default()
-        };
-        match runtime.run(&request, &cwd, &environment, cancel, &mut host) {
-            Ok(usage) => (usage, None),
-            Err(ev_provider::Error::Cancelled) => (Usage::default(), None),
-            Err(error) => (Usage::default(), Some(error.to_string())),
-        }
-    }
 }
 
 struct WorkerCompletion {
@@ -964,6 +1087,100 @@ impl ev_tools::ToolExtension for DecisionGate {
 #[cfg(test)]
 mod compaction_tests {
     use super::*;
+    struct Unavailable;
+    impl Provider for Unavailable {
+        fn model(&self) -> &'static str {
+            "unavailable"
+        }
+        fn complete(
+            &self,
+            _: &Request,
+            _: &AtomicBool,
+            _: &mut dyn FnMut(Progress),
+        ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
+            Err(ev_provider::Error::Protocol("fixture unavailable".into()))
+        }
+    }
+    #[test]
+    fn failed_compaction_persists_attempt_and_pause_identity_across_restart() {
+        let root = std::env::temp_dir().join(format!("ev-compaction-{}", new_id()));
+        std::fs::create_dir(&root).unwrap();
+        let mut config = crate::Config::new(root.join("sessions"));
+        config.config_directory = root.join("home");
+        config.user_home = root.clone();
+        let manager = crate::Manager::open(config.clone()).unwrap();
+        let id = new_id();
+        let session = manager
+            .create(
+                &id,
+                root.to_str().unwrap(),
+                vec![],
+                Settings {
+                    permissions: "full-access".into(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        {
+            let mut owner = lock(&session.inner);
+            session
+                .append(
+                    &mut owner,
+                    "turn.start",
+                    "turn_start",
+                    json!({"id":"compact-turn"}),
+                    false,
+                )
+                .unwrap();
+        }
+        let messages: Vec<_> = (0..6)
+            .map(|index| Message {
+                role: if index % 2 == 0 { "user" } else { "assistant" }.into(),
+                text: format!("message{index}"),
+                ..Default::default()
+            })
+            .collect();
+        for message in &messages {
+            session.record(json!(message)).unwrap();
+        }
+        let request = Request {
+            messages,
+            ..Default::default()
+        };
+        let mut usage = Usage::default();
+        let error = session
+            .compact(&Unavailable, &request, &mut usage, &AtomicBool::new(false))
+            .unwrap_err();
+        {
+            let mut owner = lock(&session.inner);
+            session
+                .end_turn(&mut owner, usage, Some(&error.to_string()), false)
+                .unwrap();
+            assert_eq!(
+                owner.state.view.compaction_paused.as_deref(),
+                Some("compact-turn")
+            );
+        }
+        let events = session.events();
+        let attempts: Vec<_> = events
+            .iter()
+            .filter(|event| event["type"] == "compact.attempt")
+            .collect();
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0]["compact_attempt"]["phase"], "started");
+        assert_eq!(attempts[1]["compact_attempt"]["phase"], "finished");
+        assert!(text(&attempts[1]["compact_attempt"], "error").contains("fixture unavailable"));
+        manager.shutdown().unwrap();
+        let reopened = crate::Manager::open(config).unwrap();
+        let loaded = reopened.get(&id).unwrap();
+        assert_eq!(
+            lock(&loaded.inner).state.view.compaction_paused.as_deref(),
+            Some("compact-turn")
+        );
+        reopened.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn suffix_keeps_the_assistant_that_issued_each_tool_call() {
         let messages = vec![

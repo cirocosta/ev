@@ -59,11 +59,28 @@ impl RuntimeFactory for Script {
         Ok(Box::new(self.clone()))
     }
 }
+fn private_config(directory: PathBuf) -> Config {
+    let root = directory.parent().unwrap().to_path_buf();
+    let mut config = Config::new(directory);
+    config.config_directory = root.join("home");
+    config.user_home = root.clone();
+    config.provider = Arc::new(ev_provider::Factory {
+        home: config.config_directory.clone(),
+        codex_home: root.join("codex"),
+        environment: BTreeMap::new(),
+        version: "test".into(),
+    });
+    config
+}
 fn fixture(script: &Script) -> (PathBuf, Manager, Arc<Session>) {
+    fixture_annotations(script, false)
+}
+fn fixture_annotations(script: &Script, annotations: bool) -> (PathBuf, Manager, Arc<Session>) {
     let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
     fs::create_dir(&root).unwrap();
-    let mut config = Config::new(root.join("sessions"));
+    let mut config = private_config(root.join("sessions"));
     config.runtime = Some(Arc::new(script.clone()));
+    config.annotations = annotations;
     config.user_home = root.clone();
     config.config_directory = root.join("home");
     let manager = Manager::open(config).unwrap();
@@ -138,6 +155,26 @@ fn accepted_input_is_idempotent_and_observer_disconnect_does_not_cancel() {
     );
     script.release.store(true, Ordering::Release);
     done(&session);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reconnect_live_frame_restores_typed_activity_and_partial_text() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    {
+        let mut owner = lock(&session.inner);
+        owner.activity = "waiting for fixture".into();
+        owner.partial = "partial answer".into();
+    }
+    let subscription = session.subscribe(0, "client").unwrap();
+    let live: ev_protocol::Live =
+        serde_json::from_value(subscription.live["live"].clone()).unwrap();
+    assert_eq!(live.status.activity, "waiting for fixture");
+    assert_eq!(live.text, "partial answer");
+    assert_eq!(live.controller, "client");
+    drop(subscription);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -238,7 +275,7 @@ fn restart_closes_unknown_tool_outcomes_and_discards_queued_input() {
     manager.shutdown().unwrap();
     drop(session);
     drop(manager);
-    let manager = Manager::open(Config::new(root.join("sessions"))).unwrap();
+    let manager = Manager::open(private_config(root.join("sessions"))).unwrap();
     let session = manager.get(&id).unwrap();
     let events = session.events();
     assert!(
@@ -341,7 +378,7 @@ fn working_goal_continues_only_after_independent_audit() {
     let script = Script::new(vec![]);
     let root = std::env::temp_dir().join(format!("ev-goal-test-{}", new_id()));
     fs::create_dir(&root).unwrap();
-    let mut config = Config::new(root.join("sessions"));
+    let mut config = private_config(root.join("sessions"));
     config.runtime = Some(Arc::new(script.clone()));
     config.auditor = Some(Arc::new(Auditor(Mutex::new(0))));
     config.config_directory = root.join("home");
@@ -434,7 +471,7 @@ fn unloaded_listing_does_not_recover_or_acquire_writer_lock() {
             .unwrap();
     }
     let before = fs::read(manager.path(&id)).unwrap();
-    let observer = Manager::open(Config::new(root.join("sessions"))).unwrap();
+    let observer = Manager::open(private_config(root.join("sessions"))).unwrap();
     let summary = observer.describe(&id).unwrap();
     assert_eq!(summary["turn"], "unfinished");
     assert!(!summary.as_object().unwrap().contains_key("instructions"));
@@ -483,7 +520,7 @@ fn child_intent_is_durable_results_are_delivered_and_children_cannot_nest() {
     }]);
     let root = std::env::temp_dir().join(format!("ev-delegation-test-{}", new_id()));
     fs::create_dir(&root).unwrap();
-    let mut config = Config::new(root.join("sessions"));
+    let mut config = private_config(root.join("sessions"));
     config.runtime = Some(Arc::new(BranchFactory {
         parent: parent.clone(),
         child: child.clone(),
@@ -580,7 +617,7 @@ fn editing_goal_while_auditing_cannot_verify_the_new_objective() {
     fs::create_dir(&root).unwrap();
     let started = Arc::new(AtomicBool::new(false));
     let release = Arc::new(AtomicBool::new(false));
-    let mut config = Config::new(root.join("sessions"));
+    let mut config = private_config(root.join("sessions"));
     config.runtime = Some(Arc::new(script));
     config.config_directory = root.join("home");
     config.user_home = root.clone();
@@ -648,7 +685,7 @@ fn restart_pauses_goal_even_when_crash_precedes_first_input() {
     manager.shutdown().unwrap();
     drop(session);
     drop(manager);
-    let manager = Manager::open(Config::new(root.join("sessions"))).unwrap();
+    let manager = Manager::open(private_config(root.join("sessions"))).unwrap();
     assert_eq!(manager.get(&id).unwrap().info()["goal"]["status"], "paused");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
@@ -661,7 +698,7 @@ fn native_question_schema_accepts_model_output_and_records_answer() {
             tool_calls: vec![ToolCall {
                 id: "question-call".into(),
                 name: "ask".into(),
-                arguments: json!({"questions":[{"question":"Which scope?","options":[{"title":"small","description":"bounded change","recommended":true}]}]}),
+                arguments: json!({"questions":[{"question":"Which scope?","options":[{"title":"small","description":"bounded change","recommended":true},{"title":"large"}]}]}),
             }],
             ..Default::default()
         },
@@ -693,6 +730,530 @@ fn native_question_schema_accepts_model_output_and_records_answer() {
         advertised["properties"]["questions"]["items"]["required"][0],
         "question"
     );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[derive(Clone)]
+struct FailingRecordProvider {
+    session: Arc<Mutex<std::sync::Weak<Session>>>,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+impl RuntimeFactory for FailingRecordProvider {
+    fn provider(&self, _: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+        Ok(Box::new(self.clone()))
+    }
+}
+impl Provider for FailingRecordProvider {
+    fn model(&self) -> &'static str {
+        "test"
+    }
+    fn complete(
+        &self,
+        _: &Request,
+        _: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
+        let first = self.calls.fetch_add(1, Ordering::AcqRel) == 0;
+        let text = if first {
+            "previous answer"
+        } else {
+            "next answer"
+        };
+        progress(Progress::Text(text.into()));
+        if first {
+            lock(&self.session)
+                .upgrade()
+                .unwrap()
+                .inner
+                .lock()
+                .unwrap()
+                .journal
+                .fail_next_sync();
+        }
+        Ok(Response {
+            message: Message {
+                role: "assistant".into(),
+                text: text.into(),
+                ..Default::default()
+            },
+            usage: Usage {
+                input_tokens: 7,
+                output_tokens: 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    }
+}
+#[test]
+fn failed_assistant_record_recovery_is_exact_and_retains_provider_usage() {
+    let root = std::env::temp_dir().join(format!("ev-record-recovery-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let provider = FailingRecordProvider {
+        session: Arc::default(),
+        calls: Arc::default(),
+    };
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(provider.clone()));
+    config.config_directory = root.join("home");
+    let manager = Manager::open(config).unwrap();
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "test".into(),
+                permissions: "full-access".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    *lock(&provider.session) = Arc::downgrade(&session);
+    session.submit("client", input("first")).unwrap();
+    wait(|| {
+        let owner = lock(&session.inner);
+        owner.broken.is_some() && owner.cancel.is_none()
+    });
+    session.submit("client", input("continue")).unwrap();
+    done(&session);
+    let events = session.events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["message"]["text"] == "previous answer")
+            .count(),
+        1
+    );
+    let ended: Vec<_> = events
+        .iter()
+        .filter_map(|event| event.get("turn_end"))
+        .collect();
+    assert_eq!(ended.len(), 2);
+    assert_eq!(ended[0]["usage"]["input_tokens"], 7);
+    assert_eq!(ended[0]["usage"]["output_tokens"], 3);
+    assert_eq!(ended[0]["status"], "error");
+    assert_eq!(lock(&session.inner).state.last_seq, events.len() as u64);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn close_retry_finishes_the_same_durable_close_after_sync_failure() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    lock(&session.inner).journal.fail_next_sync();
+    assert!(session.close("client").is_err());
+    assert_ne!(session.info()["status"], "closed");
+    session.close("client").unwrap();
+    assert_eq!(session.info()["status"], "closed");
+    assert_eq!(
+        session
+            .events()
+            .iter()
+            .filter(|event| event["type"] == "close")
+            .count(),
+        1
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn retrying_uncertain_input_runs_it_once_without_discarding_it() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let request = input("run this once");
+    lock(&session.inner).journal.fail_next_sync();
+    assert!(session.submit("client", request.clone()).is_err());
+    assert!(lock(&script.requests).is_empty());
+    session.submit("client", request.clone()).unwrap();
+    done(&session);
+    let events = session.events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["input"]["id"] == request.id)
+            .count(),
+        1
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["discard"]["input"] == request.id)
+    );
+    assert_eq!(lock(&script.requests).len(), 1);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn native_turn_repairs_invalid_visual_and_accounts_for_both_model_calls() {
+    let invalid = "```svg\n<svg><unclosed>\n```";
+    let valid = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\"/></svg>\n```";
+    let script = Script::new(
+        vec![invalid, valid]
+            .into_iter()
+            .map(|text| Message {
+                role: "assistant".into(),
+                text: text.into(),
+                ..Default::default()
+            })
+            .collect(),
+    );
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("draw a diagram")).unwrap();
+    done(&session);
+    let events = session.events();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["diagram_repair"]["status"] == "requested")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["diagram_repair"]["status"] == "corrected")
+    );
+    let end = events
+        .iter()
+        .find_map(|event| event.get("turn_end"))
+        .unwrap();
+    assert_eq!(end["usage"]["input_tokens"], 6);
+    assert_eq!(end["usage"]["output_tokens"], 4);
+    assert_eq!(lock(&script.requests).len(), 2);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn model_cannot_execute_host_tool_that_was_not_offered() {
+    let script = Script::new(vec![Message {
+        role: "assistant".into(),
+        tool_calls: vec![ToolCall {
+            id: "hidden-memory".into(),
+            name: "memory".into(),
+            arguments: json!({"action":"write","text":"unoffered mutation"}),
+        }],
+        ..Default::default()
+    }]);
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("hello")).unwrap();
+    done(&session);
+    let events = session.events();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["message"]["tool_call_id"] == "hidden-memory"
+                && event["message"]["failed"] == true
+                && text(&event["message"], "text").contains("not offered"))
+    );
+    assert!(!events.iter().any(|event| event["type"] == "memory"));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn annotations_bind_final_answer_to_shell_facts_only_when_enabled() {
+    for enabled in [false, true] {
+        let script = Script::new(vec![
+            Message {
+                role: "assistant".into(),
+                tool_calls: vec![ToolCall {
+                    id: "printed".into(),
+                    name: "shell".into(),
+                    arguments: json!({"action":"run","command":"printf hi","yield_ms":1000}),
+                }],
+                ..Default::default()
+            },
+            Message {
+                role: "assistant".into(),
+                text: "[printed hi](ev:ref/sh1)".into(),
+                ..Default::default()
+            },
+        ]);
+        let (root, manager, session) = fixture_annotations(&script, enabled);
+        session.submit("client", input("print hi")).unwrap();
+        done(&session);
+        let events = session.events();
+        let message = events
+            .iter()
+            .find(|event| event["message"]["text"] == "[printed hi](ev:ref/sh1)")
+            .unwrap();
+        if enabled {
+            assert_eq!(message["message"]["marks"][0]["calls"], json!(["printed"]));
+        } else {
+            assert!(message["message"]["marks"].is_null());
+        }
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+struct PanickingProvider;
+impl Provider for PanickingProvider {
+    fn model(&self) -> &'static str {
+        "panic"
+    }
+    fn complete(
+        &self,
+        _: &Request,
+        _: &AtomicBool,
+        _: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
+        panic!("fixture side panic")
+    }
+}
+impl RuntimeFactory for PanickingProvider {
+    fn provider(&self, _: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+        Ok(Box::new(Self))
+    }
+}
+struct OversizedSide;
+impl Provider for OversizedSide {
+    fn model(&self) -> &'static str {
+        "oversized"
+    }
+    fn complete(
+        &self,
+        _: &Request,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
+        progress(Progress::Text("x".repeat((64 << 10) + 1)));
+        assert!(cancel.load(Ordering::Acquire));
+        Err(Error::Cancelled)
+    }
+}
+impl RuntimeFactory for OversizedSide {
+    fn provider(&self, _: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+        Ok(Box::new(Self))
+    }
+}
+#[test]
+fn oversized_side_stream_is_cancelled_and_does_not_mutate_main_history() {
+    let root = std::env::temp_dir().join(format!("ev-side-bound-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(OversizedSide));
+    let manager = Manager::open(config).unwrap();
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            Settings {
+                permissions: "full-access".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let before = session.events();
+    let error = session.side_question("what is recorded?").unwrap_err();
+    assert!(error.message.contains("64 KiB"));
+    assert_eq!(session.events(), before);
+    assert!(lock(&session.inner).side_cancel.is_none());
+    session.close("client").unwrap();
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn side_provider_panic_releases_watchdog_and_session_ownership() {
+    let root = std::env::temp_dir().join(format!("ev-side-panic-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(PanickingProvider));
+    let manager = Manager::open(config).unwrap();
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            Settings {
+                permissions: "full-access".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let start = Instant::now();
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || session.side_question("why?")
+        ))
+        .is_err()
+    );
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(lock(&session.inner).side_cancel.is_none());
+    session.close("client").unwrap();
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn prompt_sync_failure_prevents_provider_dispatch_and_prompt_dedup_is_per_turn() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"manual"}),
+                false,
+            )
+            .unwrap();
+        owner.journal.fail_next_sync();
+    }
+    let (_, error) = session.run_loop(
+        &Settings {
+            provider: "test".into(),
+            permissions: "full-access".into(),
+            ..Default::default()
+        },
+        &AtomicBool::new(false),
+    );
+    assert!(error.unwrap().contains("injected sync failure"));
+    assert_eq!(lock(&script.requests).len(), 0);
+    session.submit("client", input("retry")).unwrap();
+    done(&session);
+    let prompts: Vec<_> = session
+        .events()
+        .into_iter()
+        .filter(|event| event["type"] == "prompt")
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    assert_ne!(prompts[0]["prompt"]["turn"], prompts[1]["prompt"]["turn"]);
+    assert_eq!(
+        prompts[1]["prompt"]["tools"],
+        json!(lock(&script.requests)[0].tools)
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_claude_consumes_steering_in_one_turn_with_captured_native_policy() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("ev-hosted-steering-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let executable = root.join("claude-fixture");
+    fs::write(&executable,r#"#!/bin/sh
+IFS= read -r initialize
+printf '%s\n' '{"type":"control_response","response":{"request_id":"ev-initialize","subtype":"success"}}'
+IFS= read -r request
+printf '%s\n' "$request" >> "$EV_FIXTURE_LOG"
+if test ! -f "$EV_FIXTURE_STARTED"; then
+  : > "$EV_FIXTURE_STARTED"
+  printf '%s\n' '{"type":"assistant","uuid":"first-envelope","message":{"id":"first-message","role":"assistant","content":[{"type":"text","text":"first round"}]}}'
+  while test ! -f "$EV_FIXTURE_RELEASE"; do sleep 0.01; done
+else
+  printf '%s\n' '{"type":"assistant","uuid":"second-envelope","message":{"id":"second-message","role":"assistant","content":[{"type":"text","text":"second round"}]}}'
+fi
+printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":3,"output_tokens":2}}'
+"#).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    config.claude_executable = Some(executable);
+    let manager = Manager::open(config).unwrap();
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![
+                "PATH=/usr/bin:/bin".into(),
+                format!("EV_FIXTURE_LOG={}", root.join("requests").display()),
+                format!("EV_FIXTURE_STARTED={}", root.join("started").display()),
+                format!("EV_FIXTURE_RELEASE={}", root.join("release").display()),
+            ],
+            Settings {
+                provider: "claude".into(),
+                model: "default".into(),
+                permissions: "full-access".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    session.planning("client", true).unwrap();
+    session.submit("client", input("first task")).unwrap();
+    wait(|| root.join("started").exists());
+    session.submit("client", input("steering task")).unwrap();
+    fs::write(root.join("release"), "").unwrap();
+    done(&session);
+    let events = session.events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["type"] == "turn.start")
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["type"] == "turn.end")
+            .count(),
+        1
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["message"]["text"] == "second round")
+    );
+    let end = events
+        .iter()
+        .find_map(|event| event.get("turn_end"))
+        .unwrap();
+    assert_eq!(end["usage"]["input_tokens"], 6);
+    assert_eq!(end["usage"]["output_tokens"], 4);
+    let prompt = events.iter().find_map(|event| event.get("prompt")).unwrap();
+    assert_eq!(prompt["scope"], "claude-system");
+    assert!(
+        prompt["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("native Read")
+    );
+    assert!(
+        !prompt["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("the skill tool")
+    );
+    let requests = fs::read_to_string(root.join("requests")).unwrap();
+    assert_eq!(requests.lines().count(), 2);
+    let second: Value = serde_json::from_str(requests.lines().nth(1).unwrap()).unwrap();
+    assert!(second.to_string().contains("steering task"));
+    assert!(second.to_string().contains(".ev.local/plans/"));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn creating_after_a_torn_empty_header_reuses_the_requested_identity() {
+    let script = Script::new(vec![]);
+    let (root, manager, _) = fixture(&script);
+    let id = new_id();
+    fs::write(manager.path(&id), b"{\"seq\":1,").unwrap();
+    let session = manager
+        .create(
+            &id,
+            root.to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "test".into(),
+                permissions: "full-access".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(session.info()["id"], id);
+    assert_eq!(session.events().len(), 1);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

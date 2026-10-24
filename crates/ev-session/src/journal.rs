@@ -36,6 +36,8 @@ pub(crate) struct Journal {
     pub size: u64,
     pub records: Vec<Value>,
     pending: Option<Vec<u8>>,
+    #[cfg(test)]
+    fail_sync: bool,
 }
 impl Drop for Journal {
     fn drop(&mut self) {
@@ -64,6 +66,8 @@ impl Journal {
             size: 0,
             records: Vec::new(),
             pending: None,
+            #[cfg(test)]
+            fail_sync: false,
         })
     }
     pub fn snapshot(path: &Path) -> Result<Vec<Value>> {
@@ -104,6 +108,8 @@ impl Journal {
             size,
             records,
             pending: None,
+            #[cfg(test)]
+            fail_sync: false,
         })
     }
     pub fn fits(&self, event: &Value, ending: bool) -> Result<()> {
@@ -141,10 +147,18 @@ impl Journal {
         let bytes = self.pending.as_ref().expect("pending record");
         self.storage.write_all(bytes)?;
         // every admitted command is durable before execution or publication.
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_sync) {
+            return Err(std::io::Error::other("injected sync failure").into());
+        }
         self.storage.sync()?;
         self.size += bytes.len() as u64;
         self.pending = None;
         Ok(())
+    }
+    #[cfg(test)]
+    pub fn fail_next_sync(&mut self) {
+        self.fail_sync = true;
     }
     pub fn pending(&self) -> bool {
         self.pending.is_some()
@@ -256,6 +270,8 @@ mod tests {
             size: 0,
             records: vec![],
             pending: None,
+            #[cfg(test)]
+            fail_sync: false,
         };
         let event = serde_json::json!({"seq":1,"type":"session","future":{"secret":"preserved"}});
         assert!(journal.append(event.clone(), false).is_err());
@@ -335,6 +351,8 @@ mod ownership_tests {
             size: 0,
             records: Vec::new(),
             pending: None,
+            #[cfg(test)]
+            fail_sync: false,
         };
         assert!(Journal::open(&path).is_err());
         drop(journal);

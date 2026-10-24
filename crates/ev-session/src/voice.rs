@@ -1,4 +1,4 @@
-use crate::{Arc, Input, Result, Session, SessionError, Value, json, lock, new_id, text};
+use crate::{Arc, Inner, Input, Result, Session, SessionError, Value, json, lock, new_id};
 
 pub(crate) fn prepare_voice_input(input: &mut Input) -> Result<()> {
     let Some(voice) = input.voice.as_ref() else {
@@ -39,6 +39,20 @@ pub(crate) fn prepare_voice_input(input: &mut Input) -> Result<()> {
     Ok(())
 }
 impl Session {
+    pub(crate) fn recover_voice(&self, owner: &mut Inner) -> Result<()> {
+        if !owner.state.closed
+            && let Some(live) = owner.state.voice_live.clone()
+        {
+            self.append(
+                owner,
+                "voice",
+                "voice",
+                json!({"action":"end","by":live["by"]}),
+                true,
+            )?;
+        }
+        Ok(())
+    }
     pub fn voice_request(self: &Arc<Self>, client: &str, mut value: Value) -> Result<Value> {
         let request = take_text(&mut value, "id")
             .filter(|s| !s.is_empty())
@@ -103,32 +117,7 @@ impl Session {
         Ok(())
     }
     pub fn voice_context(&self) -> String {
-        let owner = lock(&self.inner);
-        let mut lines = Vec::new();
-        lines.push(format!(
-            "Session {} in {}. Status: {}.",
-            text(&owner.state.session, "id"),
-            text(&owner.state.session, "cwd"),
-            if owner.state.turn.is_some() {
-                "working"
-            } else {
-                "idle"
-            }
-        ));
-        for message in owner.state.messages.iter().rev().take(16).rev() {
-            if !message.text.trim().is_empty() {
-                lines.push(format!("{}: {}", message.role, message.text));
-            }
-        }
-        let text = lines.join("\n");
-        if text.len() <= 16 << 10 {
-            return text;
-        }
-        let mut begin = text.len() - (16 << 10);
-        while !text.is_char_boundary(begin) {
-            begin += 1;
-        }
-        text[begin..].to_owned()
+        lock(&self.inner).state.voice_handoff("")
     }
 }
 fn take_text(value: &mut Value, key: &str) -> Option<String> {
@@ -168,5 +157,74 @@ mod tests {
         input.voice.as_mut().unwrap().request = "r".into();
         input.voice.as_mut().unwrap().human = "x".repeat(8193);
         assert!(prepare_voice_input(&mut input).is_err());
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    #[test]
+    fn restart_ends_the_lost_attachment_and_preserves_its_discussion_once() {
+        let root = std::env::temp_dir().join(format!("ev-voice-recovery-{}", new_id()));
+        ev_store::fs::private_dir(&root).unwrap();
+        let mut config = crate::Config::new(root.join("sessions"));
+        config.config_directory = root.join("config");
+        config.user_home = root.join("home");
+        let manager = crate::Manager::open(config.clone()).unwrap();
+        let id = new_id();
+        let session = manager
+            .create(
+                &id,
+                root.to_str().unwrap(),
+                Vec::new(),
+                ev_protocol::Settings {
+                    permissions: "ask".into(),
+                    ..ev_protocol::Settings::default()
+                },
+                None,
+            )
+            .unwrap();
+        session
+            .record_voice("client", json!({"action":"start"}))
+            .unwrap();
+        session
+            .record_voice(
+                "client",
+                json!({"action":"utterance","role":"user","text":"keep this discussion"}),
+            )
+            .unwrap();
+        manager.shutdown().unwrap();
+        drop(session);
+        drop(manager);
+        let manager = crate::Manager::open(config.clone()).unwrap();
+        let session = manager.get(&id).unwrap();
+        {
+            let owner = lock(&session.inner);
+            assert!(owner.state.voice_live.is_none());
+            assert!(owner.state.voice_context().contains("keep this discussion"));
+        }
+        assert_eq!(
+            session
+                .events()
+                .iter()
+                .filter(|event| event["type"] == "voice" && event["voice"]["action"] == "end")
+                .count(),
+            1
+        );
+        manager.shutdown().unwrap();
+        drop(session);
+        drop(manager);
+        let manager = crate::Manager::open(config).unwrap();
+        let session = manager.get(&id).unwrap();
+        assert_eq!(
+            session
+                .events()
+                .iter()
+                .filter(|event| event["type"] == "voice" && event["voice"]["action"] == "end")
+                .count(),
+            1
+        );
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

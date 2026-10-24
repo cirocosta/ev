@@ -12,11 +12,13 @@ ev-tools = { path = "../ev-tools" }
 ev-browser = { path = "../ev-browser" }
 ev-mcp = { path = "../ev-mcp" }
 ev-store = { path = "../ev-store" }
+ev-validate = { path = "../ev-validate" }
 flume = "0.11"
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 sha2.workspace = true
+pulldown-cmark.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking"] }
 libc = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }

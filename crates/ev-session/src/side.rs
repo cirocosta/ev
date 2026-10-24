@@ -69,45 +69,99 @@ impl Session {
             .as_ref()
             .map_or_else(
                 || {
-                    self.config.provider.provider(
+                    self.config.provider.provider_with_cancel(
                         &settings.provider,
                         &settings.model,
                         &settings.effort,
+                        &cancel,
                     )
                 },
                 |factory| factory.provider(&settings),
             )
             .map_err(|e| SessionError::new("unavailable", e.to_string()))?;
-        let finished = AtomicBool::new(false);
-        let outcome = thread::scope(|scope| {
-            scope.spawn(|| {
-                let start = Instant::now();
-                while !finished.load(Ordering::Acquire) {
-                    if start.elapsed() > Duration::from_secs(90) {
-                        cancel.store(true, Ordering::Release);
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
-            });
-            let result = provider.complete(&request, &cancel, &mut |_| {});
-            finished.store(true, Ordering::Release);
-            result
-        })
-        .map_err(|e| SessionError::new("unavailable", format!("side question failed: {e}")))?;
-        if !outcome.message.tool_calls.is_empty() {
-            return Err(SessionError::new(
-                "unavailable",
-                "side question returned tool calls; ask a narrower question",
-            ));
-        }
+        let outcome = complete_side(provider.as_ref(), &request, &cancel)?;
         Ok(json!({"text":outcome.message.text,"usage":outcome.usage}))
     }
 }
+fn complete_side(
+    provider: &dyn ev_provider::Provider,
+    request: &Request,
+    cancel: &AtomicBool,
+) -> Result<ev_provider::Response> {
+    let finished = AtomicBool::new(false);
+    let mut streamed = 0_usize;
+    let outcome = thread::scope(|scope| {
+        scope.spawn(|| {
+            let start = Instant::now();
+            while !finished.load(Ordering::Acquire) {
+                if start.elapsed() > Duration::from_secs(90) {
+                    cancel.store(true, Ordering::Release);
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let _completion = Finish(&finished);
+        let result = provider.complete(request, cancel, &mut |progress| {
+            if let ev_provider::Progress::Text(delta) = progress {
+                streamed = streamed.saturating_add(delta.len());
+                if streamed > 64 << 10 {
+                    cancel.store(true, Ordering::Release);
+                }
+            }
+        });
+        finished.store(true, Ordering::Release);
+        result
+    });
+    if streamed > 64 << 10
+        || outcome
+            .as_ref()
+            .is_ok_and(|response| response.message.text.len() > 64 << 10)
+    {
+        return Err(SessionError::new(
+            "unavailable",
+            "side answer exceeds 64 KiB; ask a narrower question",
+        ));
+    }
+    let outcome = outcome
+        .map_err(|e| SessionError::new("unavailable", format!("side question failed: {e}")))?;
+    if cancel.load(Ordering::Acquire) {
+        return Err(SessionError::new(
+            "unavailable",
+            "side question was cancelled",
+        ));
+    }
+    if !outcome.message.tool_calls.is_empty() {
+        return Err(SessionError::new(
+            "unavailable",
+            "side question returned tool calls; ask a narrower question",
+        ));
+    }
+    if outcome.message.text.trim().is_empty()
+        || matches!(
+            outcome.message.phase.as_str(),
+            "commentary" | "partial_answer"
+        )
+    {
+        return Err(SessionError::new(
+            "unavailable",
+            "the side question returned no final answer; ask a narrower question",
+        ));
+    }
+    Ok(outcome)
+}
+
 struct SideGuard(Arc<Session>);
 impl Drop for SideGuard {
     fn drop(&mut self) {
         lock(&self.0.inner).side_cancel = None;
         self.0.changed.notify_all();
+    }
+}
+
+struct Finish<'a>(&'a AtomicBool);
+impl Drop for Finish<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
     }
 }
