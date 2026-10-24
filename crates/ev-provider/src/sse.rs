@@ -51,3 +51,6 @@ pub(crate) async fn read(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

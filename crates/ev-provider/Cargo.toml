@@ -20,3 +20,6 @@ nix = { version = "0.31", features = ["signal", "process", "user"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+http = "1"

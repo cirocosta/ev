@@ -2319,6 +2319,7 @@ dependencies = [
  "ev-protocol",
  "fs2",
  "futures-util",
+ "http",
  "nix 0.31.3",
  "reqwest",
  "serde",
