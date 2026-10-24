@@ -9,6 +9,7 @@ mod wire;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -150,8 +151,8 @@ impl AuthoritativeState {
     ) -> std::result::Result<PreparedEvent<'a>, AuthorityError> {
         let seq = raw["seq"].as_u64().unwrap_or_default();
         let fail = |message| AuthorityError { seq, message };
-        let event: Event = serde_json::from_value(raw.clone())
-            .map_err(|error| fail(format!("invalid event: {error}")))?;
+        let event: Event =
+            Event::deserialize(raw).map_err(|error| fail(format!("invalid event: {error}")))?;
         self.validate(raw, &event).map_err(fail)?;
         self.view
             .validate_event(&event)

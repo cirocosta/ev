@@ -205,4 +205,85 @@ fn prepared_transition_borrows_record_and_rejects_stale_commit() {
     let prepared = state.prepare(&future).unwrap();
     state.apply_prepared(prepared).unwrap();
     assert_eq!(future["opaque"]["version"], 2);
+    state
+        .apply(&raw(
+            &state,
+            "turn.start",
+            "turn_start",
+            json!({"id":"numeric"}),
+        ))
+        .unwrap();
+    let schema: Value = serde_json::from_str(
+        r#"{"zero":-0,"float_zero":-0.0,"big":1234567890123456789012345678901234567890123456789,"huge":1e400,"tiny":1e-1000}"#,
+    )
+    .unwrap();
+    let prompt = raw(
+        &state,
+        "prompt",
+        "prompt",
+        json!({"turn":"numeric","scope":"system","instructions":"policy","tools":[{"parameters":schema}],"future":{"retained":true}}),
+    );
+    let original = prompt.clone();
+    let before = state.clone();
+    let prepared = state.prepare(&prompt).unwrap();
+    assert_eq!(state, before);
+    assert_eq!(prompt, original);
+    state.apply_prepared(prepared).unwrap();
+    assert_eq!(state.last_seq, before.last_seq + 1);
+    assert_eq!(prompt, original);
+    assert_eq!(prompt["prompt"]["tools"][0]["parameters"], schema);
+    let retained = &state.view.prompt.as_ref().unwrap().tools[0]["parameters"];
+    assert_eq!(retained["zero"], json!(0));
+    for key in ["float_zero", "big", "huge", "tiny"] {
+        assert_eq!(retained[key], schema[key]);
+    }
+}
+
+#[test]
+fn prepare_preserves_wrapped_decode_errors_and_strict_validation_precedence() {
+    let mut state = AuthoritativeState::default();
+    state
+        .apply(&raw(
+            &state,
+            "session",
+            "session",
+            json!({"id":"a".repeat(32),"cwd":"/tmp"}),
+        ))
+        .unwrap();
+    let malformed = raw(
+        &state,
+        "message",
+        "message",
+        json!({"role":"assistant","text":"outside","marks":true}),
+    );
+    let mut bad_seq = malformed.clone();
+    bad_seq["seq"] = json!("bad");
+    let mut bad_kind = malformed.clone();
+    bad_kind["type"] = json!(true);
+    for (record, seq, message) in [
+        (
+            bad_seq,
+            0,
+            "invalid event: invalid type: string \"bad\", expected u64",
+        ),
+        (
+            bad_kind,
+            2,
+            "invalid event: invalid type: boolean `true`, expected a string",
+        ),
+        (
+            malformed,
+            2,
+            "invalid message marks: invalid type: boolean `true`, expected a sequence",
+        ),
+    ] {
+        let before = state.clone();
+        let original = record.clone();
+        let error = state.prepare(&record).unwrap_err();
+        assert_eq!(error.seq, seq);
+        assert_eq!(error.message, message);
+        assert_eq!(error.to_string(), format!("event {seq}: {message}"));
+        assert_eq!(state, before);
+        assert_eq!(record, original);
+    }
 }
