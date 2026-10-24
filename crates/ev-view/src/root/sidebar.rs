@@ -10,7 +10,7 @@ use ev_client::SessionInfo;
 use gpui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, prelude::*, px};
 
 use super::Root;
-use super::ancestry::Forest;
+use super::ancestry::{Forest, top_level};
 use super::empty::Facts;
 use super::listing::{Entry, Keys, Slot, archived, entries, live_count, newest};
 use crate::attention::{self, Mark};
@@ -169,6 +169,29 @@ impl Root {
             self.side_anchor = self.top_conversation();
         }
         self.machines = update;
+        self.prune_unfolded();
+    }
+
+    /// Forgets the unfolded branches of conversations a machine stopped
+    /// listing; an unreachable machine's stay for when it is back.
+    fn prune_unfolded(&mut self) {
+        let Ok(machines) = &self.machines else {
+            return;
+        };
+        if self.unfolded.is_empty() {
+            return;
+        }
+        let listed: rustc_hash::FxHashSet<(&str, &str)> = entries(machines)
+            .into_iter()
+            .map(|(m, s)| (m, s.id.as_str()))
+            .collect();
+        let known = |machine: &str| {
+            machines
+                .iter()
+                .any(|m| m.server.machine == machine && m.sessions.is_ok())
+        };
+        self.unfolded
+            .retain(|(m, id)| !known(m) || listed.contains(&(m.as_str(), id.as_str())));
     }
 
     fn top_conversation(&self) -> Option<SideAnchor> {
@@ -334,11 +357,11 @@ impl Root {
         let indent = INDENT * if machine.is_some() { 2. } else { 1. };
         let list = Archive::Projects(machine.map(str::to_string));
         let shown = self.archives.contains(&list);
-        let forest = Forest::new(all, &self.seen);
-        let top: Vec<Entry> = match &forest {
-            Some(forest) => forest.roots().collect(),
-            None => all.to_vec(),
-        };
+        let forest = Forest::new(all, &self.seen).map(|mut forest| {
+            forest.unfold(&self.unfolded);
+            forest
+        });
+        let top = top_level(forest.as_ref(), all);
         let mut found = None;
         let (groups, registered) = super::listing::configured_groups(
             &top,
@@ -371,16 +394,16 @@ impl Root {
                 key,
             };
             let open = self.opened.contains(&group);
-            // a folded branch still counts what waits in it.
-            let (needing, running) = match &forest {
-                Some(forest) => forest.tally(&members),
-                None => self.tally(&members),
+            // a project counts the conversations its branches hold.
+            let (live, (needing, running)) = match &forest {
+                Some(forest) => (forest.live_count(&members), forest.tally(&members)),
+                None => (live_count(&members), self.tally(&members)),
             };
             out.push(SideRow::new(
                 indent,
                 Side::Project {
                     group: group.clone(),
-                    count: (live_count(&members), needing),
+                    count: (live, needing),
                     // the rows' dots say it while the project is open.
                     running: running && !open,
                     open,
@@ -500,15 +523,8 @@ impl Root {
             ));
             return;
         };
-        // the set is small, and a lookup by key would copy both strings.
-        let unfolded = |(machine, s): Entry| {
-            self.unfolded
-                .iter()
-                .any(|(m, id)| m == machine && *id == s.id)
-        };
-        forest.walk(root, unfolded, |node| {
-            let (machine, s) = node.entry;
-            self.drawn(attention::mark(machine, s, Some(&self.seen)).min(node.hidden));
+        forest.walk(root, |node| {
+            self.drawn(node.mark.min(node.hidden));
             out.push(SideRow::new(
                 indent,
                 Side::Session {
