@@ -8,7 +8,14 @@ through the model. Claude Code sessions use their own tools and do not offer
 `codemode`. Asides have no tools.
 
 Prefer ordinary tools for one simple call or for independent reads that can run
-in parallel; nested calls are serial.
+in parallel; nested calls are serial. The native system prompt tells models to
+prefer a program when large output reduces to a small answer or calls depend on
+each other. In `ask` mode, a program's read-only calls need no approval, while
+each shell command does.
+
+The terminal shows a program's source after `λ` and indents its nested calls.
+The viewer shows the source and returned value, and `ev view dump` indents nested
+calls under their program.
 
 For example, this program sums paid rows of a JSON file:
 
