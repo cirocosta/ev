@@ -524,7 +524,7 @@ impl Session {
         let turn = owner
             .state
             .turn
-            .clone()
+            .as_deref()
             .ok_or_else(|| SessionError::conflict("prompt requires an active turn"))?;
         let previous = owner.state.view.prompt.as_ref().filter(|previous| {
             previous.turn == turn
