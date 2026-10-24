@@ -87,6 +87,11 @@ fn offline_help_version_and_invalid_host_flags_do_not_start_a_server() {
         .output()
         .unwrap();
     assert_eq!(invalid.status.code(), Some(2));
+    let forced = command(dir.path())
+        .args(["stop", "--force"])
+        .output()
+        .unwrap();
+    assert_eq!(forced.status.code(), Some(2));
     assert!(!dir.path().join("state").exists());
 }
 

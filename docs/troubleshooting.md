@@ -53,7 +53,8 @@ ev sessions --remote local
 
 `ev restart` refuses when turns, shells, approvals, questions, or provisioning are
 active. Resume the relevant session and let work finish or interrupt it. Detaching
-a client does not finish its work.
+a client does not finish its work. `ev restart --force` replaces the backend
+anyway and interrupts active work.
 
 Install updated executables before restarting the backend. An already running
 process keeps its old executable until it exits. A clean CLI build can replace a
