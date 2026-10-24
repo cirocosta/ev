@@ -401,6 +401,7 @@ fn full_hint(call: &ToolCall, home: bool, cwd: &str) -> String {
             None => path(),
         },
         "write_file" | "edit_file" => path(),
+        "codemode" => argument(call, "source").trim().to_string(),
         "skill" => skill_hint(call, home),
         "memory" => [
             argument(call, "text"),
@@ -757,6 +758,11 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
                 output,
             }
         }
+        // a program reads as its source and the value it returned.
+        "codemode" => Body::Command {
+            command: argument(call, "source").to_string(),
+            output: text,
+        },
         _ if has_diff(call, result) => match result.and_then(facts).and_then(|f| f.diff.as_ref()) {
             Some(facts) => Body::Diff(Rc::new(diff::from_facts(facts))),
             None => Body::Diff(Rc::new(diff::from_texts(
@@ -1142,6 +1148,7 @@ pub fn verb(name: &str) -> &str {
         "glob_files" => "Listed",
         "grep_files" => "Searched",
         "subagent" => "Delegated",
+        "codemode" => "Ran program",
         "machines" => "Listed machines",
         "mcp_search" => "Searched tools",
         "mcp_select_tool" => "Selected",
@@ -1155,6 +1162,32 @@ mod tests {
     use super::activity_view::activity_tally;
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn programs_show_their_source_and_returned_value() {
+        let program = call(
+            "codemode",
+            json!({"source":"(let rows (json x)\n  (len rows))"}),
+        );
+        assert_eq!(verb("codemode"), "Ran program");
+        assert_eq!(hint(&program), "(let rows (json x) ...");
+        let result = ToolResult {
+            time: chrono::Utc::now().fixed_offset(),
+            text: "3".into(),
+            failed: false,
+            interrupted: false,
+            skipped: false,
+            facts: None,
+            run: None,
+            attachments: None,
+        };
+        let Body::Command { command, output } = body(&program, Some(&result)) else {
+            panic!("programs read as commands");
+        };
+        assert_eq!(command, "(let rows (json x)\n  (len rows))");
+        assert_eq!(output, "3");
+        assert_eq!(activity_tally(["codemode", "codemode"]), "2 programs");
+    }
 
     #[test]
     fn ask_preview_uses_question_and_safe_fallback() {

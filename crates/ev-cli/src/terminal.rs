@@ -603,6 +603,9 @@ impl<'a> Ui<'a> {
             }
             TYPE_TURN_END => self.turn_ended(event.turn_end)?,
             TYPE_MESSAGE => self.message(event.seq, event.message)?,
+            ev_protocol::TYPE_CODEMODE_CALL | ev_protocol::TYPE_CODEMODE_RESULT => {
+                self.nested(event)?;
+            }
             TYPE_APPROVAL => {
                 if let Some(approval) = event.approval {
                     if self.live {
@@ -712,6 +715,22 @@ impl<'a> Ui<'a> {
             self.replay.push(text);
             Ok(())
         }
+    }
+
+    /// Prints a code-mode program's nested call or result under its program.
+    fn nested(&mut self, event: Event) -> Result<()> {
+        let width =
+            usize::from(crossterm::terminal::size().unwrap_or((80, 24)).0).saturating_sub(2);
+        let text = if let Some(nested) = event.codemode_call {
+            self.shell_output.record(&nested.call);
+            feed::action_at(&nested.call, width)
+        } else if let Some(result) = event.codemode_result {
+            self.shell_output
+                .render(&result.call, &result.text, result.failed, width)
+        } else {
+            return Ok(());
+        };
+        self.emit(feed::nested(&text))
     }
 
     fn message(&mut self, seq: u64, message: Option<ev_protocol::Message>) -> Result<()> {
