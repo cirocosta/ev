@@ -81,10 +81,13 @@ pub(crate) fn read_window(
         original
     })?;
     let start = a.start_line.max(1);
-    let count = if a.line_count == 0 {
-        200
-    } else {
-        a.line_count.min(2000)
+    // a program's data never reaches the model: it reads to the end by
+    // default and past the page size, bounded by the data limit.
+    let count = match (a.line_count, data) {
+        (0, true) => u64::MAX,
+        (n, true) => n,
+        (0, false) => 200,
+        (n, false) => n.min(2000),
     };
     let total = text.split_terminator('\n').count() as u64;
     let mut facts = ReadFacts {
@@ -105,16 +108,20 @@ pub(crate) fn read_window(
         if data {
             window = line_window(&text, skip, count);
         }
+        // presentation keeps the ordinary page size even when data does not.
+        let shown = count.min(2000);
         for (offset, line) in text
             .split_terminator('\n')
             .skip(skip)
-            .take(count)
+            .take(shown)
             .enumerate()
         {
             let index = start + offset as u64;
             let _ = writeln!(output, "{index}: {line}");
         }
-        if end < total {
+        if shown < count {
+            let _ = writeln!(output, "[the program read lines {start}-{end}]");
+        } else if end < total {
             let _ = writeln!(
                 output,
                 "[more lines available; next start_line={}]",

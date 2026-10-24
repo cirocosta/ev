@@ -1,6 +1,7 @@
 use ev_protocol::model::ToolCall;
 use ev_tools::{Result, ToolExtension, ToolResult, ToolSet};
 use serde_json::{Value, json};
+use std::fmt::Write as _;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -223,4 +224,37 @@ fn searches_give_programs_paths_as_their_text_shows_them() {
         data["matches"],
         serde_json::json!([{"path":"orders/a.json","line":2,"text":"needle here"}])
     );
+}
+
+#[test]
+fn programs_read_whole_files_while_text_keeps_its_page() {
+    let directory = tempfile::tempdir().unwrap();
+    let lines = (1..=3000).fold(String::new(), |mut out, i| {
+        let _ = writeln!(out, "line {i}");
+        out
+    });
+    std::fs::write(directory.path().join("big"), &lines).unwrap();
+    let tools = tools(directory.path());
+    let call = ev_protocol::model::ToolCall {
+        id: "c".into(),
+        name: "read_file".into(),
+        arguments: serde_json::json!({"path":"big"}),
+    };
+    let (result, data) = tools.execute_structured(&call, &AtomicBool::new(false));
+    let ev_tools::codemode::Data::Value(data) = data else {
+        panic!("read data")
+    };
+    assert_eq!(data["content"], lines.as_str());
+    assert_eq!(
+        (data["end_line"].as_u64(), data["truncated"].as_bool()),
+        (Some(3000), Some(false))
+    );
+    assert_eq!(
+        result.text.lines().filter(|l| l.contains(": line")).count(),
+        2000
+    );
+    assert!(result.text.ends_with("[the program read lines 1-3000]\n"));
+    // ordinary calls keep the default page.
+    let plain = tools.execute(&call, &AtomicBool::new(false));
+    assert!(plain.text.contains("next start_line=201"));
 }
