@@ -151,7 +151,7 @@ fn refresh_prompt_describes_session_for_archive_retrieval() {
     ] {
         assert!(instructions.contains(guidance), "missing: {guidance}");
     }
-    assert!(requests.last().unwrap().tools.is_empty());
+    assert_eq!(requests.last().unwrap().tools.len(), 0);
     drop(requests);
     cleanup(root, manager, background);
 }
