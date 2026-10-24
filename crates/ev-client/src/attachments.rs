@@ -70,6 +70,7 @@ impl Client {
         session: &str,
         request: &AttachRequest,
     ) -> Result<AttachmentSubmission, Error> {
+        request.validate().map_err(Error::Invalid)?;
         self.require_git_attachments()?;
         self.send(
             &format!("/v1/sessions/{}/workspace/attachments", escape(session)),
@@ -169,6 +170,13 @@ mod tests {
             branch: "main".into(),
             destination: "api".into(),
         };
+        let mut nested = request.clone();
+        nested.destination = "services/api".into();
+        let offline = Client::new(crate::Endpoint::Socket("/nonexistent".into()), "test");
+        assert!(matches!(
+            offline.workspace_attach("session", &nested),
+            Err(Error::Invalid(_))
+        ));
         let operation = AttachmentOperation {
             request: request.clone(),
             binding: None,

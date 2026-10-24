@@ -211,6 +211,18 @@ mod tests {
         assert!(parse(&["--blank", "--cwd", "/tmp"]).is_err());
         assert!(parse(&["--blank", "--project", "ev"]).is_err());
         assert!(parse(&["--blank", "--project-retry", "id"]).is_err());
+        assert!(parse(&["--blank-retry", "id"]).is_ok());
+        for flag in [
+            "model",
+            "provider",
+            "effort",
+            "permissions",
+            "cwd",
+            "project",
+        ] {
+            assert!(parse(&["--blank-retry", "id", &format!("--{flag}"), "ask"]).is_err());
+        }
+        assert!(parse(&["--blank-retry", "id", "--blank"]).is_err());
     }
 
     #[test]

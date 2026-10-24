@@ -112,6 +112,10 @@ fn blank_creation_lost_response_reuses_synced_intent_and_one_backend_root() {
         let saved_path = app.paths.state.join(format!("blank-requests/{id}.json"));
         let before = fs::read(&saved_path).unwrap();
         let retry = Args::parse(&["--blank-retry".into(), id.clone()], &[], &["blank"]).unwrap();
+        assert!(
+            app.create(&backend, &retry).is_err(),
+            "a saved request cannot change endpoint"
+        );
         let resumed = app.create(&client, &retry).unwrap();
         assert_eq!(resumed.id, *id);
         assert_eq!(resumed.cwd, sessions[0].cwd);

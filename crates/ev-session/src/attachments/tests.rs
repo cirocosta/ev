@@ -18,7 +18,8 @@ fn nested_destination_is_rejected_before_reservation_even_if_parent_moves() {
     fs::rename(root.join("services"), f.root.join("moved-services")).unwrap();
     assert!(f.session.attachment_admit("client", request).is_err());
     assert!(f.session.attachment_inspect().unwrap().operation.is_none());
-    assert!(!f.root.join("moved-services/api").exists());
+    assert!(fs::symlink_metadata(f.root.join("moved-services/api")).is_err());
+    assert!(f.session.attachment_inspect().unwrap().allocation.is_none());
     assert_eq!(
         fs::read_to_string(root.join("scratch")).unwrap(),
         "unchanged"
