@@ -2477,7 +2477,6 @@ mod tests {
 
     fn remote(id: &str) -> ToolCallItem {
         ToolCallItem {
-            parent: None,
             time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
             call: ToolCall {
                 id: id.into(),
@@ -2580,7 +2579,6 @@ mod tests {
         let shell = |code: i32| {
             let time = chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap();
             ToolCallItem {
-                parent: None,
                 time,
                 call: ToolCall {
                     id: format!("c{code}"),
