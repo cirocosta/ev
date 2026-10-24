@@ -24,6 +24,7 @@ pub struct Config {
     pub input: Option<PathBuf>,
     pub codex_home: PathBuf,
     pub endpoint: Option<String>,
+    pub auth: Option<Arc<dyn crate::realtime::TokenSource>>,
 }
 
 impl Config {
@@ -40,12 +41,23 @@ impl Config {
             input: None,
             codex_home,
             endpoint: None,
+            auth: None,
         })
     }
 }
 
 pub fn run(args: &[String]) -> Result<(), Error> {
+    run_config(args, Config::from_environment()?)
+}
+pub fn run_with_auth(
+    args: &[String],
+    auth: Arc<dyn crate::realtime::TokenSource>,
+) -> Result<(), Error> {
     let mut config = Config::from_environment()?;
+    config.auth = Some(auth);
+    run_config(args, config)
+}
+fn run_config(args: &[String], mut config: Config) -> Result<(), Error> {
     let mut cursor = args.iter();
     while let Some(arg) = cursor.next() {
         match arg.as_str() {
@@ -243,14 +255,22 @@ async fn attempt(
         "microphone"
     });
     emit(out, &ready)?;
-    let credentials = Credentials::from_codex_home(&config.codex_home)?;
-    let client = Client {
-        credentials,
-        endpoint: config.endpoint,
-    };
     let cancel = AtomicBool::new(false);
     let audio = capture.audio.take().expect("capture receiver owned once");
-    let transcription = client.stream(audio, &cancel, |text| updates.preview(text));
+    let transcription = async {
+        let credentials = if let Some(auth) = config.auth {
+            crate::realtime::credentials(auth, false).await?
+        } else {
+            Credentials::from_codex_home(&config.codex_home)?
+        };
+        let client = Client {
+            credentials,
+            endpoint: config.endpoint,
+        };
+        client
+            .stream(audio, &cancel, |text| updates.preview(text))
+            .await
+    };
     tokio::pin!(transcription);
     let mut finishing = false;
     let mut deadline = Instant::now() + MAX_RECORDING_DURATION;
@@ -258,6 +278,7 @@ async fn attempt(
     let result = loop {
         tokio::select! {
             result = &mut transcription => {
+                let text=match result {Ok(text)=>text,Err(error)=>break Err(error)};
                 if !finishing { break Err("dictation ended before release; try again".into()); }
                 // a cancel queued with completion must still suppress the final.
                 match controls.try_recv() {
@@ -265,7 +286,8 @@ async fn attempt(
                     Ok(Command::Error(error)) => break Err(error.into()),
                     _ => {}
                 }
-                break result.map(Some);
+                if let Ok(error)=capture.failure.try_recv(){break Err(error.into());}
+                break Ok(Some(text));
             }
             () = updates.changed.notified() => updates.flush(out)?,
             _ = ticker.tick() => {
@@ -285,11 +307,15 @@ async fn attempt(
         }
     };
     cancel.store(true, Ordering::Release);
-    capture.stop()?;
-    if !matches!(result, Ok(None)) {
-        updates.flush(out)?;
+    let stopped = capture.stop();
+    if matches!(result, Ok(None)) {
+        return Ok(None);
     }
-    result
+    updates.flush(out)?;
+    if let Ok(error) = capture.failure.try_recv() {
+        return Err(error.into());
+    }
+    result.and_then(|text| stopped.map(|()| text))
 }
 
 struct Capture {
@@ -298,8 +324,11 @@ struct Capture {
     audio: Option<async_mpsc::Receiver<Audio>>,
     failure: mpsc::Receiver<String>,
     worker: Option<thread::JoinHandle<()>>,
+    error: Option<String>,
     #[cfg(target_os = "macos")]
     process: Option<std::process::Child>,
+    #[cfg(target_os = "macos")]
+    control: Option<std::process::ChildStdin>,
     #[cfg(target_os = "macos")]
     directory: Option<tempfile::TempDir>,
 }
@@ -315,8 +344,11 @@ impl Capture {
             audio: Some(audio),
             failure,
             worker: None,
+            error: None,
             #[cfg(target_os = "macos")]
             process: None,
+            #[cfg(target_os = "macos")]
+            control: None,
             #[cfg(target_os = "macos")]
             directory: None,
         };
@@ -357,40 +389,26 @@ impl Capture {
         }
         #[cfg(target_os = "macos")]
         {
-            use std::process::{Command, Stdio};
+            use std::{
+                os::unix::process::CommandExt,
+                process::{Command, Stdio},
+            };
             let directory = crate::private_tempdir()?;
             let script = directory.path().join("capture.swift");
             std::fs::write(&script, include_str!("../assets/capture.swift"))?;
             let mut process = Command::new("/usr/bin/swift")
                 .arg(&script)
-                .stdin(Stdio::null())
+                .process_group(0)
+                .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()?;
-            let mut stdout = process.stdout.take().ok_or("microphone pipe unavailable")?;
+            let stdout = process.stdout.take().ok_or("microphone pipe unavailable")?;
+            capture.control = process.stdin.take();
             capture.process = Some(process);
             capture.directory = Some(directory);
             capture.worker = Some(thread::spawn(move || {
-                let mut frames = 0;
-                let mut loudest = 0_f64;
-                loop {
-                    let mut frame = vec![0; FRAME_BYTES];
-                    match stdout.read_exact(&mut frame) {
-                        Ok(()) => {
-                            started.store(true, Ordering::Release);
-                            if !send_frame(&tx, frame, &updates, &mut frames, &mut loudest) {
-                                let _ = failed
-                                    .send("dictation audio buffer overflow; try again".into());
-                                return;
-                            }
-                        }
-                        Err(_) if stop.load(Ordering::Acquire) => return,
-                        Err(_) => {
-                            let _=failed.send("microphone capture failed; check permission in System Settings and try again".into());
-                            return;
-                        }
-                    }
-                }
+                feed_reader(stdout, &tx, &updates, &stop, &started, &failed)
             }));
             Ok(capture)
         }
@@ -399,20 +417,111 @@ impl Capture {
         self.stop.store(true, Ordering::Release);
         #[cfg(target_os = "macos")]
         if let Some(mut process) = self.process.take() {
-            let _ = process.kill();
-            let _ = process.wait();
+            if let Some(mut control) = self.control.take() {
+                let _ = control.write_all(b"finish\n");
+                let _ = control.flush();
+            }
+            let until = Instant::now() + Duration::from_secs(2);
+            let mut exited = false;
+            while Instant::now() < until {
+                match process.try_wait() {
+                    Ok(Some(status)) => {
+                        exited = true;
+                        if !status.success() {
+                            self.error =
+                                Some("microphone capture failed while stopping; try again".into());
+                        }
+                        break;
+                    }
+                    Ok(None) => thread::sleep(Duration::from_millis(5)),
+                    Err(error) => {
+                        self.error = Some(format!("wait for microphone capture: {error}"));
+                        break;
+                    }
+                }
+            }
+            if !exited {
+                if let Ok(pid) = i32::try_from(process.id()) {
+                    let _ = nix::sys::signal::killpg(
+                        nix::unistd::Pid::from_raw(pid),
+                        nix::sys::signal::Signal::SIGKILL,
+                    );
+                }
+                let _ = process.kill();
+                let _ = process.wait();
+                if self.error.is_none() {
+                    self.error = Some("microphone did not stop in time; try again".into());
+                }
+            }
         }
-        if let Some(worker) = self.worker.take() {
-            worker
-                .join()
-                .map_err(|_| "microphone capture worker failed")?;
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            self.error = Some("microphone capture worker failed".into());
         }
-        Ok(())
+        match &self.error {
+            Some(error) => Err(error.clone().into()),
+            None => Ok(()),
+        }
     }
 }
 impl Drop for Capture {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+#[cfg(any(target_os = "macos", test))]
+fn feed_reader(
+    mut reader: impl Read,
+    tx: &async_mpsc::Sender<Audio>,
+    updates: &Updates,
+    stop: &AtomicBool,
+    started: &AtomicBool,
+    failed: &mpsc::Sender<String>,
+) {
+    let mut frame = Vec::with_capacity(FRAME_BYTES);
+    let mut bytes = [0; 4096];
+    let mut frames = 0;
+    let mut loudest = 0_f64;
+    loop {
+        let count = match reader.read(&mut bytes) {
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                if !stop.load(Ordering::Acquire) {
+                    let _=failed.send("microphone capture failed; check permission in System Settings and try again".into());
+                }
+                0
+            }
+        };
+        if count == 0 {
+            if !frame.len().is_multiple_of(2) {
+                let _ =
+                    failed.send("microphone returned incomplete PCM16 samples; try again".into());
+                return;
+            }
+            if !frame.is_empty() && !send_frame(tx, frame, updates, &mut frames, &mut loudest) {
+                let _ = failed.send("dictation audio buffer overflow; try again".into());
+            }
+            if !stop.load(Ordering::Acquire) {
+                let _ = failed.send("microphone capture ended before release; try again".into());
+            }
+            return;
+        }
+        started.store(true, Ordering::Release);
+        let mut data = &bytes[..count];
+        while !data.is_empty() {
+            let take = (FRAME_BYTES - frame.len()).min(data.len());
+            frame.extend_from_slice(&data[..take]);
+            data = &data[take..];
+            if frame.len() == FRAME_BYTES {
+                let ready = std::mem::replace(&mut frame, Vec::with_capacity(FRAME_BYTES));
+                if !send_frame(tx, ready, updates, &mut frames, &mut loudest) {
+                    let _ = failed.send("dictation audio buffer overflow; try again".into());
+                    return;
+                }
+            }
+        }
     }
 }
 fn send_frame(
@@ -475,5 +584,174 @@ mod tests {
         let lines = String::from_utf8(bytes).unwrap();
         assert_eq!(lines.lines().count(), 2);
         assert!(lines.starts_with("{\"type\":\"preview\",\"text\":\"new\"}"));
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    struct Fragments(std::io::Cursor<Vec<u8>>);
+    impl Read for Fragments {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let count = out.len().min(7);
+            self.0.read(&mut out[..count])
+        }
+    }
+    #[test]
+    fn stop_drains_fragmented_pcm_including_final_partial_frame() {
+        let bytes = (0..FRAME_BYTES + 22)
+            .map(|index| u8::try_from(index % 251).unwrap())
+            .collect::<Vec<_>>();
+        let (tx, mut rx) = async_mpsc::channel(3);
+        let (failed, errors) = mpsc::channel();
+        let started = AtomicBool::new(false);
+        feed_reader(
+            Fragments(std::io::Cursor::new(bytes.clone())),
+            &tx,
+            &Updates::default(),
+            &AtomicBool::new(true),
+            &started,
+            &failed,
+        );
+        let first = rx.try_recv().unwrap();
+        let partial = rx.try_recv().unwrap();
+        assert_eq!(first.pcm.len(), FRAME_BYTES);
+        assert_eq!(partial.pcm.len(), 22);
+        assert_eq!([first.pcm, partial.pcm].concat(), bytes);
+        assert!(started.load(Ordering::Acquire));
+        assert!(matches!(errors.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+    #[test]
+    fn odd_pcm_and_capture_overflow_are_errors_not_successful_finalization() {
+        let (tx, _rx) = async_mpsc::channel(1);
+        let (failed, errors) = mpsc::channel();
+        feed_reader(
+            std::io::Cursor::new(vec![0; 3]),
+            &tx,
+            &Updates::default(),
+            &AtomicBool::new(true),
+            &AtomicBool::new(false),
+            &failed,
+        );
+        assert!(errors.try_recv().unwrap().contains("incomplete PCM16"));
+        feed_reader(
+            std::io::Cursor::new(vec![0; FRAME_BYTES * 3]),
+            &tx,
+            &Updates::default(),
+            &AtomicBool::new(true),
+            &AtomicBool::new(false),
+            &failed,
+        );
+        assert!(errors.try_recv().unwrap().contains("buffer overflow"));
+    }
+}
+
+#[cfg(test)]
+mod authentication_tests {
+    use super::*;
+    struct Auth {
+        started: Arc<AtomicBool>,
+        release: Arc<AtomicBool>,
+    }
+    impl crate::realtime::TokenSource for Auth {
+        fn credentials(&self, force: bool) -> Result<Credentials, Error> {
+            self.credentials_cancellable(force, &AtomicBool::new(false))
+        }
+        fn credentials_cancellable(
+            &self,
+            _force: bool,
+            cancel: &AtomicBool,
+        ) -> Result<Credentials, Error> {
+            self.started.store(true, Ordering::Release);
+            while !self.release.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err("fixture credentials unavailable".into())
+        }
+    }
+    fn config(root: &std::path::Path, auth: Arc<Auth>) -> Config {
+        let input = root.join("input.wav");
+        let mut wav = audio::wav_header(960).to_vec();
+        wav.extend_from_slice(&vec![0; 960]);
+        std::fs::write(&input, wav).unwrap();
+        Config {
+            input: Some(input),
+            codex_home: root.join("nonexistent-codex"),
+            endpoint: None,
+            auth: Some(auth),
+        }
+    }
+    #[tokio::test]
+    async fn cancellation_remains_responsive_while_credentials_are_blocked() {
+        let root = crate::private_tempdir().unwrap();
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let auth = Arc::new(Auth {
+            started: started.clone(),
+            release: release.clone(),
+        });
+        let (tx, rx) = mpsc::channel();
+        let trigger = tokio::spawn(async move {
+            while !started.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            tx.send(Command::Cancel).unwrap();
+        });
+        let mut output = Vec::new();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(1),
+            attempt(config(root.path(), auth), rx, &mut output),
+        )
+        .await;
+        release.store(true, Ordering::Release);
+        assert_eq!(outcome.unwrap().unwrap(), None);
+        trigger.await.unwrap();
+        assert!(!String::from_utf8(output).unwrap().contains("\"final\""));
+    }
+    #[test]
+    fn stdio_cancellation_joins_the_runtime_with_a_blocked_refresh() {
+        struct Input(Arc<AtomicBool>, bool);
+        impl Read for Input {
+            fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+                if self.1 {
+                    return Ok(0);
+                }
+                while !self.0.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                bytes[..7].copy_from_slice(b"cancel\n");
+                self.1 = true;
+                Ok(7)
+            }
+        }
+        let root = crate::private_tempdir().unwrap();
+        let started = Arc::new(AtomicBool::new(false));
+        let auth = Arc::new(Auth {
+            started: started.clone(),
+            release: Arc::new(AtomicBool::new(false)),
+        });
+        let began = Instant::now();
+        let mut output = Vec::new();
+        run_with_io(
+            config(root.path(), auth),
+            Input(started, false),
+            &mut output,
+        )
+        .unwrap();
+        assert!(began.elapsed() < Duration::from_secs(1));
+        assert!(!String::from_utf8(output).unwrap().contains("\"final\""));
+    }
+    #[tokio::test]
+    async fn credential_failure_keeps_its_diagnostic_instead_of_claiming_early_release() {
+        let root = crate::private_tempdir().unwrap();
+        let auth = Arc::new(Auth {
+            started: Arc::new(AtomicBool::new(false)),
+            release: Arc::new(AtomicBool::new(true)),
+        });
+        let (_tx, rx) = mpsc::channel();
+        let error = attempt(config(root.path(), auth), rx, &mut Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "fixture credentials unavailable");
     }
 }

@@ -53,7 +53,7 @@ impl Transcript {
                 self.entries.len() - 1
             });
         let entry = &mut self.entries[index];
-        if entry.final_ && !event.final_ {
+        if entry.final_ && (!event.final_ || entry.text == event.text) {
             return 0;
         }
         if entry.id.is_empty() {
@@ -78,6 +78,12 @@ impl Transcript {
             self.entries.remove(0);
         }
         seq
+    }
+    pub fn snapshot(&self, sequence: u64) -> Option<(String, String, bool)> {
+        self.entries
+            .iter()
+            .find(|entry| entry.seq == sequence)
+            .map(|entry| (format!("t{}", entry.seq), entry.text.clone(), entry.final_))
     }
     pub fn human(&self) -> (u64, String) {
         self.entries

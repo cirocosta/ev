@@ -5,6 +5,18 @@ pub const DEFAULT_MODEL: &str = "gpt-live-1-codex";
 pub const DEFAULT_BASE: &str = "https://chatgpt.com/backend-api/codex";
 pub trait TokenSource: Send + Sync {
     fn credentials(&self, force: bool) -> Result<Credentials, Error>;
+    /// returns promptly when cancellation is requested, including lock admission and refresh.
+    /// stateful credential sources should override this method.
+    fn credentials_cancellable(
+        &self,
+        force: bool,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Credentials, Error> {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("voice credentials cancelled".into());
+        }
+        self.credentials(force)
+    }
 }
 impl TokenSource for Credentials {
     fn credentials(&self, _force: bool) -> Result<Credentials, Error> {

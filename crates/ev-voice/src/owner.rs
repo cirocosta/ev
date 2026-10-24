@@ -71,6 +71,28 @@ pub trait VoiceHost: Send + Sync {
     fn record(&self, machine: &str, session: &str, client: &str, event: Value)
     -> Result<(), Error>;
     fn events(&self, machine: &str, session: &str) -> Result<TargetEvents, Error>;
+    fn record_with_timeout(
+        &self,
+        machine: &str,
+        session: &str,
+        client: &str,
+        event: Value,
+        _timeout: Duration,
+    ) -> Result<(), Error> {
+        self.record(machine, session, client, event)
+    }
+
+    fn attach(
+        &self,
+        machine: &str,
+        session: &str,
+        _cancel: CancellationToken,
+    ) -> Result<(String, TargetEvents), Error> {
+        Ok((
+            self.context(machine, session)?,
+            self.events(machine, session)?,
+        ))
+    }
 }
 pub struct OwnerConfig {
     pub auth: Arc<dyn TokenSource>,
@@ -121,7 +143,10 @@ impl VoiceOwner {
                     session: control.session.clone(),
                     since: Some(chrono::Utc::now()),
                     voice: self.config.realtime.voice.clone(),
-                    source: if self.config.audio.input.is_some() {
+                    source: if self.config.audio.input.is_some()
+                        || self.config.audio.output.is_some()
+                        || self.config.audio.discard_output
+                    {
                         "file"
                     } else {
                         "microphone"
@@ -200,10 +225,18 @@ impl Drop for VoiceOwner {
         }
     }
 }
+struct Callbacks {
+    submit: Arc<dyn Fn(Request) -> Result<(), Error> + Send + Sync>,
+    transcript: Arc<dyn Fn(realtime::Event) -> Result<(), Error> + Send + Sync>,
+    level: Arc<dyn Fn(f64, f64) + Send + Sync>,
+    requests: mpsc::Receiver<Request>,
+    lines: mpsc::Receiver<Value>,
+}
 struct Admissions {
     events: mpsc::Receiver<Value>,
     requests: mpsc::Receiver<Request>,
     lines: mpsc::Receiver<Value>,
+    said: String,
 }
 struct AttachmentContext {
     config: Arc<OwnerConfig>,
@@ -245,13 +278,7 @@ impl AttachmentContext {
     async fn attach(&self) -> Result<(), Error> {
         let (context, events) = self.target().await?;
         let tracker = Arc::new(StdMutex::new(Tracker::default()));
-        for event in &events.replay {
-            tracker.lock().expect("voice tracker mutex").apply(event)?;
-        }
-        tracker
-            .lock()
-            .expect("voice tracker mutex")
-            .apply(&json!({"type":"live"}))?;
+        prime_tracker(&tracker, &events.replay)?;
         let (event_tx, event_rx) = mpsc::channel(256);
         let follow_cancel = self.cancel.child_token();
         let cancel = follow_cancel.clone();
@@ -272,6 +299,80 @@ impl AttachmentContext {
             let _ = ended_tx.send(());
         });
         let host_submit = self.submit_callback(tracker.clone());
+        let Callbacks {
+            submit,
+            transcript,
+            level,
+            requests,
+            lines,
+        } = self.callbacks();
+        let started = Controller::start_cancellable(
+            controller::Config {
+                auth: self.config.auth.clone(),
+                realtime: self.config.realtime.clone(),
+                context,
+                audio: self.config.audio.clone(),
+                submit,
+                transcript,
+                level,
+            },
+            &self.cancel,
+        )
+        .await;
+        let controller = match started {
+            Ok(controller) => controller,
+            Err(error) => {
+                follow_cancel.cancel();
+                drop(event_rx);
+                let _ = ended_rx.await;
+                let _ = follow.await;
+                return Err(error);
+            }
+        };
+        *self.controller.lock().expect("voice controller mutex") = Some(controller.clone());
+        let mut streams = Admissions {
+            events: event_rx,
+            requests,
+            lines,
+            said: String::new(),
+        };
+        let outcome: Result<(), Error> = async {
+            self.config.host.record(
+                &self.machine,
+                &self.session,
+                &self.client,
+                json!({"action":"start"}),
+            )?;
+            {
+                let mut state = self.state.lock().expect("voice state mutex");
+                state.status = "live".into();
+                let _ = self.frames.send(json!({"type":"state","state":*state}));
+            }
+            self.talk(&controller, &tracker, &mut streams, host_submit)
+                .await
+        }
+        .await;
+        let close = controller.close().await;
+        let drained = self
+            .drain_lines(
+                &mut streams,
+                std::time::Instant::now() + Duration::from_secs(5),
+            )
+            .await;
+        follow_cancel.cancel();
+        drop(streams);
+        let _ = ended_rx.await;
+        let _ = follow.await;
+        *self.controller.lock().expect("voice controller mutex") = None;
+        let record = self.config.host.record(
+            &self.machine,
+            &self.session,
+            &self.client,
+            json!({"action":"end"}),
+        );
+        outcome.and(close).and(drained).and(record)
+    }
+    fn callbacks(&self) -> Callbacks {
         let (request_tx, requests) = mpsc::channel(64);
         let submit = Arc::new(move |request: Request| {
             request_tx
@@ -283,8 +384,7 @@ impl AttachmentContext {
         let transcript = Arc::new(move |event: realtime::Event| {
             let _=frames.send(json!({"type":"transcript","id":if event.transcript_id.is_empty(){event.item_id.clone()}else{event.transcript_id.clone()},"role":event.role,"text":event.text,"final":event.final_}));
             if event.final_ {
-                let record =
-                    json!({"action":"utterance","role":event.role,"text":head(&event.text,4096)});
+                let record = json!({"action":"utterance","role":event.role,"text":head(&event.text,4096),"utterance_id":event.transcript_id});
                 line_tx
                     .try_send(record)
                     .map_err(|_| "voice transcript queue full")?;
@@ -295,62 +395,22 @@ impl AttachmentContext {
         let level = Arc::new(move |mic, out| {
             let _ = frames.send(json!({"type":"level","mic":mic,"out":out}));
         });
-        let starting = Controller::start(controller::Config {
-            auth: self.config.auth.clone(),
-            realtime: self.config.realtime.clone(),
-            context,
-            audio: self.config.audio.clone(),
+        Callbacks {
             submit,
             transcript,
             level,
-        });
-        let controller = tokio::select! {()=self.cancel.cancelled()=>{drop(event_rx);let _=follow.await;return Ok(());},result=starting=>result?};
-        *self.controller.lock().expect("voice controller mutex") = Some(controller.clone());
-        self.config.host.record(
-            &self.machine,
-            &self.session,
-            &self.client,
-            json!({"action":"start"}),
-        )?;
-        {
-            let mut state = self.state.lock().expect("voice state mutex");
-            state.status = "live".into();
-            let _ = self.frames.send(json!({"type":"state","state":*state}));
-        }
-        let mut streams = Admissions {
-            events: event_rx,
             requests,
             lines,
-        };
-        let outcome = self
-            .talk(&controller, &tracker, &mut streams, host_submit)
-            .await;
-        follow_cancel.cancel();
-        drop(streams);
-        let _ = ended_rx.await;
-        let _ = follow.await;
-        let close = controller.close().await;
-        *self.controller.lock().expect("voice controller mutex") = None;
-        let record = self.config.host.record(
-            &self.machine,
-            &self.session,
-            &self.client,
-            json!({"action":"end"}),
-        );
-        outcome.and(close).and(record)
+        }
     }
     async fn target(&self) -> Result<(String, TargetEvents), Error> {
         let host = self.config.host.clone();
         let machine = self.machine.clone();
         let session = self.session.clone();
-        tokio::task::spawn_blocking(move || {
-            Ok::<_, Error>((
-                host.context(&machine, &session)?,
-                host.events(&machine, &session)?,
-            ))
-        })
-        .await
-        .map_err(|_| "voice target startup worker failed")?
+        let cancel = self.cancel.clone();
+        tokio::task::spawn_blocking(move || host.attach(&machine, &session, cancel))
+            .await
+            .map_err(|_| "voice target startup worker failed")?
     }
     async fn talk(
         &self,
@@ -366,6 +426,9 @@ impl AttachmentContext {
                 () = ended.cancelled() => return Err(controller.error().unwrap_or_else(|| "voice attachment ended".into()).into()),
                 request = streams.requests.recv() => {
                     let request = request.ok_or("voice request admission closed")?;
+                    let deadline=std::time::Instant::now()+Duration::from_secs(5);
+                    self.drain_lines(streams,deadline).await?;
+                    if !request.human_text.trim().is_empty(){self.record_line(json!({"action":"utterance","role":"user","text":head(&request.human_text,4096),"utterance_id":request.human_id}),&mut streams.said,deadline).await?;}
                     let submit = host_submit.clone();
                     let id = request.id.clone(); let revision = request.revision;
                     if let Err(error) = tokio::task::spawn_blocking(move || submit(request)).await.map_err(|_| "voice request worker failed")? {
@@ -374,11 +437,11 @@ impl AttachmentContext {
                 },
                 line = streams.lines.recv() => {
                     let line = line.ok_or("voice transcript admission closed")?;
-                    let host = self.config.host.clone(); let machine = self.machine.clone(); let session = self.session.clone(); let client = self.client.clone();
-                    tokio::task::spawn_blocking(move || host.record(&machine,&session,&client,line)).await.map_err(|_| "voice transcript worker failed")??;
+                    self.record_line(line,&mut streams.said,std::time::Instant::now()+Duration::from_secs(5)).await?;
                 },
                 event = streams.events.recv() => {
                     let event = event.ok_or("lost the session's events")?;
+                    if event["type"]=="voice.target.error" {return Err(event["error"].as_str().unwrap_or("lost the session's events").to_owned().into());}
                     for update in tracker.lock().expect("voice tracker mutex").apply(&event)? {
                         if !update.status.is_empty() { let _=self.frames.send(json!({"type":"request","id":update.update.id,"input":update.input,"text":update.update.text,"status":update.status,"revision":update.update.revision})); }
                         controller.update(update.update)?;
@@ -387,6 +450,52 @@ impl AttachmentContext {
             } }
         }.await;
         outcome
+    }
+    async fn drain_lines(
+        &self,
+        streams: &mut Admissions,
+        deadline: std::time::Instant,
+    ) -> Result<(), Error> {
+        while let Ok(line) = streams.lines.try_recv() {
+            self.record_line(line, &mut streams.said, deadline).await?;
+        }
+        Ok(())
+    }
+    async fn record_line(
+        &self,
+        mut line: Value,
+        said: &mut String,
+        deadline: std::time::Instant,
+    ) -> Result<(), Error> {
+        let human = line["role"] == "user";
+        let text = line["text"].as_str().unwrap_or_default().trim().to_owned();
+        let key = format!(
+            "{}\0{text}",
+            line["utterance_id"].as_str().unwrap_or_default()
+        );
+        if text.is_empty() || human && key == *said {
+            return Ok(());
+        }
+        if let Some(object) = line.as_object_mut() {
+            object.remove("utterance_id");
+        }
+        let timeout = deadline.saturating_duration_since(std::time::Instant::now());
+        if timeout.is_zero() {
+            return Err("voice transcript drain timed out; its outcome may be incomplete".into());
+        }
+        let host = self.config.host.clone();
+        let machine = self.machine.clone();
+        let session = self.session.clone();
+        let client = self.client.clone();
+        tokio::task::spawn_blocking(move || {
+            host.record_with_timeout(&machine, &session, &client, line, timeout)
+        })
+        .await
+        .map_err(|_| "voice transcript worker failed")??;
+        if human {
+            *said = key;
+        }
+        Ok(())
     }
     fn submit_callback(
         &self,
@@ -416,6 +525,15 @@ impl AttachmentContext {
             Ok(())
         })
     }
+}
+
+fn prime_tracker(tracker: &StdMutex<Tracker>, replay: &[Value]) -> Result<(), Error> {
+    let mut tracker = tracker.lock().expect("voice tracker mutex");
+    for event in replay {
+        tracker.apply(event)?;
+    }
+    tracker.apply(&json!({"type":"live"}))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -514,5 +632,273 @@ mod tests {
             );
         }
         assert_eq!(calls.load(Ordering::Acquire), 0);
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Guard(Arc<AtomicUsize>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+    struct Host {
+        dropped: Arc<AtomicUsize>,
+        source: std::sync::Mutex<Option<std::sync::mpsc::Receiver<Value>>>,
+        _sender: std::sync::mpsc::Sender<Value>,
+        fail_record: bool,
+        log: StdMutex<Vec<Value>>,
+    }
+    impl VoiceHost for Host {
+        fn context(&self, _: &str, _: &str) -> Result<String, Error> {
+            Ok("fixture history".into())
+        }
+        fn submit(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            request: Request,
+        ) -> Result<(), Error> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(json!({"action":"submitted","text":request.human_text}));
+            Ok(())
+        }
+        fn record(&self, _: &str, _: &str, _: &str, event: Value) -> Result<(), Error> {
+            if self.fail_record {
+                Err("fixture transcript storage failed".into())
+            } else {
+                self.log.lock().unwrap().push(event);
+                Ok(())
+            }
+        }
+        fn events(&self, _: &str, _: &str) -> Result<TargetEvents, Error> {
+            Ok(TargetEvents {
+                replay: Vec::new(),
+                receiver: self.source.lock().unwrap().take().unwrap(),
+                guard: Box::new(Guard(self.dropped.clone())),
+            })
+        }
+    }
+    fn host(fail_record: bool) -> Arc<Host> {
+        let (sender, source) = std::sync::mpsc::channel();
+        Arc::new(Host {
+            dropped: Arc::new(AtomicUsize::new(0)),
+            source: std::sync::Mutex::new(Some(source)),
+            _sender: sender,
+            fail_record,
+            log: StdMutex::new(Vec::new()),
+        })
+    }
+    async fn wait_error(owner: &VoiceOwner, frames: &mut broadcast::Receiver<Value>) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if frames.recv().await.unwrap()["state"]["status"] == "error" {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(owner.state().status, "error");
+    }
+    #[tokio::test]
+    async fn controller_start_failure_joins_the_observer_before_owner_completion() {
+        let host = host(false);
+        let owner = VoiceOwner::new(OwnerConfig {
+            host: host.clone(),
+            auth: Arc::new(realtime::Credentials {
+                token: "fixture".into(),
+                account_id: "fixture".into(),
+            }),
+            realtime: realtime::Config {
+                model: "unsupported".into(),
+                ..realtime::Config::default()
+            },
+            audio: AudioConfig {
+                discard_output: true,
+                ..AudioConfig::default()
+            },
+        });
+        let mut frames = owner.subscribe();
+        owner
+            .control(
+                "client",
+                Control {
+                    action: "start".into(),
+                    machine: String::new(),
+                    session: "s".into(),
+                },
+            )
+            .await
+            .unwrap();
+        wait_error(&owner, &mut frames).await;
+        assert_eq!(host.dropped.load(Ordering::Acquire), 1);
+        owner.close().await;
+    }
+    #[tokio::test]
+    async fn transcript_start_failure_closes_transport_and_joins_observer() {
+        let fixture = crate::test_support::Transport::start().await;
+        let host = host(true);
+        let owner = VoiceOwner::new(OwnerConfig {
+            host: host.clone(),
+            auth: fixture.auth.clone(),
+            realtime: fixture.config.clone(),
+            audio: AudioConfig {
+                discard_output: true,
+                ..AudioConfig::default()
+            },
+        });
+        let mut frames = owner.subscribe();
+        owner
+            .control(
+                "client",
+                Control {
+                    action: "start".into(),
+                    machine: String::new(),
+                    session: "s".into(),
+                },
+            )
+            .await
+            .unwrap();
+        wait_error(&owner, &mut frames).await;
+        assert_eq!(host.dropped.load(Ordering::Acquire), 1);
+        assert!(
+            owner
+                .state()
+                .error
+                .contains("fixture transcript storage failed")
+        );
+        owner.close().await;
+        fixture.close().await;
+    }
+    #[tokio::test]
+    async fn human_line_precedes_submission_is_not_duplicated_and_final_lines_drain_on_stop() {
+        let fixture = crate::test_support::Transport::with_final_events(vec![json!({"type":"response.output_text.done","item_id":"close-final","text":"only emitted during close"})]).await;
+        let host = host(false);
+        let owner = VoiceOwner::new(OwnerConfig {
+            host: host.clone(),
+            auth: fixture.auth.clone(),
+            realtime: fixture.config.clone(),
+            audio: AudioConfig {
+                discard_output: true,
+                ..AudioConfig::default()
+            },
+        });
+        let mut frames = owner.subscribe();
+        owner
+            .control(
+                "client",
+                Control {
+                    action: "start".into(),
+                    machine: String::new(),
+                    session: "s".into(),
+                },
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while frames.recv().await.unwrap()["state"]["status"] != "live" {}
+        })
+        .await
+        .unwrap();
+        fixture.events.send(json!({"type":"conversation.input_transcript.delta","item_id":"u","delta":"actual human intent"})).await.unwrap();
+        fixture.events.send(json!({"type":"delegation.created","delegation":{"id":"d","target":"client","input":"generated delegation context"}})).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if host
+                    .log
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["action"] == "submitted")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        fixture.events.send(json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"u","transcript":"actual human intent"})).await.unwrap();
+        fixture.events.send(json!({"type":"response.output_text.done","item_id":"a","text":"final spoken result"})).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let frame = frames.recv().await.unwrap();
+                if frame["type"] == "transcript"
+                    && frame["role"] == "assistant"
+                    && frame["final"] == true
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        fixture.events.send(json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"u2","transcript":"actual human intent"})).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let frame = frames.recv().await.unwrap();
+                if frame["type"] == "transcript"
+                    && frame["role"] == "user"
+                    && frame["final"] == true
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        owner
+            .control(
+                "client",
+                Control {
+                    action: "stop".into(),
+                    machine: String::new(),
+                    session: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_transcript_order(&host.log.lock().unwrap());
+        fixture.close().await;
+    }
+    fn assert_transcript_order(log: &[Value]) {
+        let human = log
+            .iter()
+            .position(|event| event["action"] == "utterance" && event["role"] == "user")
+            .unwrap();
+        let submitted = log
+            .iter()
+            .position(|event| event["action"] == "submitted")
+            .unwrap();
+        assert!(human < submitted);
+        assert_eq!(
+            log.iter()
+                .filter(|event| event["action"] == "utterance" && event["role"] == "user")
+                .count(),
+            2
+        );
+        let spoken = log
+            .iter()
+            .position(|event| event["text"] == "final spoken result")
+            .unwrap();
+        let ended = log
+            .iter()
+            .position(|event| event["action"] == "end")
+            .unwrap();
+        assert!(spoken < ended);
+        assert!(
+            log.iter()
+                .position(|event| event["text"] == "only emitted during close")
+                .unwrap()
+                < ended
+        );
     }
 }

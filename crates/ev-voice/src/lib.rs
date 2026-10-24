@@ -37,3 +37,6 @@ mod scratch_permissions_test {
         );
     }
 }
+
+#[cfg(test)]
+mod test_support;

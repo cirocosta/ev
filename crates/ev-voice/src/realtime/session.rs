@@ -48,8 +48,8 @@ pub struct Session {
     track: Arc<TrackLocalStaticSample>,
     encoder: Mutex<opus::Encoder>,
     writer: Mutex<Option<Writer>>,
-    events: mpsc::Sender<Event>,
-    audio: mpsc::Sender<Event>,
+    events: StdMutex<Option<mpsc::Sender<Event>>>,
+    audio: StdMutex<Option<mpsc::Sender<Event>>>,
     pub(crate) epoch: AtomicU64,
     cancel: CancellationToken,
     workers: StdMutex<Vec<JoinHandle<()>>>,
@@ -57,6 +57,7 @@ pub struct Session {
     joined: AtomicBool,
     joined_notify: Notify,
     finalized: Notify,
+    finalized_seen: AtomicBool,
     ready: watch::Sender<(bool, bool, Option<String>)>,
 }
 impl Session {
@@ -64,10 +65,19 @@ impl Session {
         auth: Arc<dyn TokenSource>,
         config: Config,
     ) -> Result<(Arc<Self>, mpsc::Receiver<Event>, mpsc::Receiver<Event>), Error> {
+        Self::connect_cancellable(auth, config, &CancellationToken::new()).await
+    }
+    pub(crate) async fn connect_cancellable(
+        auth: Arc<dyn TokenSource>,
+        config: Config,
+        cancel: &CancellationToken,
+    ) -> Result<(Arc<Self>, mpsc::Receiver<Event>, mpsc::Receiver<Event>), Error> {
         config.validate()?;
         let (session, events, audio) = Self::create().await?;
-        let result =
-            tokio::time::timeout(Duration::from_secs(30), session.negotiate(auth, config)).await;
+        let result = tokio::select! {
+            () = cancel.cancelled() => Ok(Err("realtime startup cancelled".into())),
+            result = tokio::time::timeout(Duration::from_secs(30), session.negotiate(auth, config)) => result,
+        };
         match result {
             Ok(Ok(())) => Ok((session, events, audio)),
             other => {
@@ -113,8 +123,8 @@ impl Session {
             track,
             encoder: Mutex::new(encoder),
             writer: Mutex::new(None),
-            events,
-            audio,
+            events: StdMutex::new(Some(events)),
+            audio: StdMutex::new(Some(audio)),
             epoch: AtomicU64::new(0),
             cancel: CancellationToken::new(),
             workers: StdMutex::new(Vec::new()),
@@ -122,10 +132,11 @@ impl Session {
             joined: AtomicBool::new(false),
             joined_notify: Notify::new(),
             finalized: Notify::new(),
+            finalized_seen: AtomicBool::new(false),
             ready,
         });
         let cancel = session.cancel.clone();
-        session.worker(tokio::spawn(async move{let mut buffer=[0;1500];loop{tokio::select!{()=cancel.cancelled()=>break,result=sender.read(&mut buffer)=>if result.is_err(){break;}}}}));
+        session.worker(async move{let mut buffer=[0;1500];loop{tokio::select!{()=cancel.cancelled()=>break,result=sender.read(&mut buffer)=>if result.is_err(){break;}}}});
         let weak = Arc::downgrade(&session);
         session
             .peer
@@ -153,17 +164,20 @@ impl Session {
                     && let Some(session) = weak.upgrade()
                 {
                     let weak = Arc::downgrade(&session);
-                    session.worker(tokio::spawn(async move {
+                    session.worker(async move {
                         super::media::decode_track(weak, track).await;
-                    }));
+                    });
                 }
             })
         }));
         session.peer.create_data_channel("oai-events", None).await?;
         Ok((session, event_rx, audio_rx))
     }
-    fn worker(&self, task: JoinHandle<()>) {
-        self.workers.lock().expect("voice workers mutex").push(task);
+    fn worker(&self, future: impl std::future::Future<Output = ()> + Send + 'static) {
+        let mut workers = self.workers.lock().expect("voice workers mutex");
+        if !self.closing.load(Ordering::Acquire) && !self.cancel.is_cancelled() {
+            workers.push(tokio::spawn(future));
+        }
     }
     async fn negotiate(
         self: &Arc<Self>,
@@ -199,15 +213,13 @@ impl Session {
         let ws_config = WebSocketConfig::default()
             .max_message_size(Some(1 << 20))
             .max_frame_size(Some(1 << 20));
-        let (socket, _) = connect_async_with_config(request, Some(ws_config), false)
-            .await
-            .map_err(|_| "realtime sideband could not connect; check the network and try again")?;
+        let socket = dial_sideband(request, ws_config).await?;
         let (writer, reader) = socket.split();
         *self.writer.lock().await = Some(writer);
         let weak = Arc::downgrade(self);
-        self.worker(tokio::spawn(async move {
+        self.worker(async move {
             read_sideband(weak, reader).await;
-        }));
+        });
         let mut ready = self.ready.subscribe();
         loop {
             let state = ready.borrow().clone();
@@ -230,10 +242,17 @@ impl Session {
         self.cancel.clone()
     }
     pub(crate) async fn emit_audio(&self, audio: Vec<u8>, epoch: u64) {
-        if epoch != self.audio_epoch() {
+        if epoch != self.audio_epoch() || self.cancel.is_cancelled() {
             return;
         }
-        tokio::select! {()=self.cancel.cancelled()=>{},_=self.audio.send(Event{kind:"output_audio".into(),audio,audio_epoch:epoch,..Event::default()})=>{}}
+        let sender = self
+            .audio
+            .lock()
+            .expect("voice audio channel mutex")
+            .clone();
+        if let Some(sender) = sender {
+            tokio::select! {()=self.cancel.cancelled()=>{},_=sender.send(Event{kind:"output_audio".into(),audio,audio_epoch:epoch,..Event::default()})=>{}}
+        }
     }
     pub(crate) async fn fail(&self, message: &str) {
         self.ready
@@ -246,7 +265,17 @@ impl Session {
         .await;
     }
     async fn emit(&self, event: Event) {
-        tokio::select! {()=self.cancel.cancelled()=>{},_=self.events.send(event)=>{}}
+        if self.cancel.is_cancelled() {
+            return;
+        }
+        let sender = self
+            .events
+            .lock()
+            .expect("voice event channel mutex")
+            .clone();
+        if let Some(sender) = sender {
+            tokio::select! {()=self.cancel.cancelled()=>{},_=sender.send(event)=>{}}
+        }
     }
     pub async fn send_audio(&self, pcm: &[u8]) -> Result<(), Error> {
         if pcm.len() != 960 {
@@ -355,7 +384,9 @@ impl Session {
                         json!({"type":"session.close"}).to_string().into(),
                     ))
                     .await?;
-                self.finalized.notified().await;
+                if !self.finalized_seen.load(Ordering::Acquire) {
+                    self.finalized.notified().await;
+                }
                 Ok::<(), tokio_tungstenite::tungstenite::Error>(())
             })
             .await;
@@ -373,6 +404,11 @@ impl Session {
                 let _ = worker.await;
             }
         }
+        self.events
+            .lock()
+            .expect("voice event channel mutex")
+            .take();
+        self.audio.lock().expect("voice audio channel mutex").take();
         self.joined.store(true, Ordering::Release);
         self.joined_notify.notify_waiters();
     }
@@ -400,8 +436,19 @@ fn chunks(mut text: &str, size: usize) -> Vec<&str> {
     }
     values
 }
-async fn credentials(auth: Arc<dyn TokenSource>, force: bool) -> Result<super::Credentials, Error> {
-    tokio::task::spawn_blocking(move || auth.credentials(force))
+pub(crate) async fn credentials(
+    auth: Arc<dyn TokenSource>,
+    force: bool,
+) -> Result<super::Credentials, Error> {
+    struct Cancel(std::sync::Arc<AtomicBool>);
+    impl Drop for Cancel {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let _guard = Cancel(cancel.clone());
+    tokio::task::spawn_blocking(move || auth.credentials_cancellable(force, &cancel))
         .await
         .map_err(|_| "realtime credential worker failed")?
 }
@@ -466,6 +513,34 @@ async fn create_call(
     }
     Err("realtime unauthorized after credential refresh".into())
 }
+async fn dial_sideband(
+    request: tokio_tungstenite::tungstenite::http::Request<()>,
+    config: WebSocketConfig,
+) -> Result<Socket, Error> {
+    for attempt in 0..4 {
+        match connect_async_with_config(request.clone(), Some(config), false).await {
+            Ok((socket, _)) => return Ok(socket),
+            Err(tokio_tungstenite::tungstenite::Error::Http(response))
+                if (300..500).contains(&response.status().as_u16()) =>
+            {
+                return Err(format!(
+                    "realtime sideband rejected: HTTP {}",
+                    response.status().as_u16()
+                )
+                .into());
+            }
+            Err(_) if attempt < 3 => {
+                tokio::time::sleep(Duration::from_millis(100 << attempt)).await;
+            }
+            Err(_) => {
+                return Err(
+                    "realtime sideband could not connect; check the network and try again".into(),
+                );
+            }
+        }
+    }
+    unreachable!("bounded sideband attempts return or fail")
+}
 async fn read_sideband(weak: Weak<Session>, mut reader: futures_util::stream::SplitStream<Socket>) {
     let Some(session) = weak.upgrade() else {
         return;
@@ -493,6 +568,7 @@ async fn read_sideband(weak: Weak<Session>, mut reader: futures_util::stream::Sp
                 session.ready.send_modify(|state| state.1 = true);
             }
             "session.closed" => {
+                session.finalized_seen.store(true, Ordering::Release);
                 session.finalized.notify_waiters();
                 session.fail(&event.text).await;
                 return;
@@ -638,7 +714,7 @@ mod tests {
             sideband_url: Some(sideband_url),
             ..Config::default()
         };
-        let (session, _events, mut audio) =
+        let (session, mut events, mut audio) =
             tokio::time::timeout(Duration::from_secs(10), Session::connect(auth, config))
                 .await
                 .expect("loopback connection timeout")
@@ -677,6 +753,12 @@ mod tests {
         assert_eq!(first["type"], "delegation.context.append");
         assert_eq!(second["delegation_item_id"], "d");
         session.close().await.unwrap();
+        tokio::time::timeout(Duration::from_millis(100), async {
+            while audio.recv().await.is_some() {}
+            while events.recv().await.is_some() {}
+        })
+        .await
+        .expect("owned receivers must close after workers join");
         assert!(session.joined.load(Ordering::Acquire));
         control.await.unwrap();
         peer.close().await.unwrap();
@@ -689,5 +771,123 @@ mod tests {
         let chunks = chunks(&text, 500);
         assert!(chunks.iter().all(|chunk| chunk.len() <= 500));
         assert_eq!(chunks.concat(), text);
+    }
+}
+
+#[cfg(test)]
+mod startup_fault_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    struct Auth(StdMutex<Vec<bool>>);
+    impl TokenSource for Auth {
+        fn credentials(&self, force: bool) -> Result<super::super::Credentials, Error> {
+            self.0.lock().unwrap().push(force);
+            Ok(super::super::Credentials {
+                token: "fixture-token".into(),
+                account_id: "fixture-account".into(),
+            })
+        }
+    }
+    #[tokio::test]
+    async fn call_refreshes_exactly_once_on_unauthorized_and_never_follows_redirects() {
+        use axum::{
+            Router,
+            http::{StatusCode, header},
+            response::IntoResponse,
+            routing::post,
+        };
+        for statuses in [vec![401, 200], vec![401, 401], vec![302]] {
+            let count = Arc::new(AtomicUsize::new(0));
+            let calls = count.clone();
+            let expected = statuses.clone();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let router = Router::new().route(
+                "/realtime/calls",
+                post(move || {
+                    let status = statuses[calls.fetch_add(1, Ordering::AcqRel)];
+                    async move {
+                        (
+                            StatusCode::from_u16(status).unwrap(),
+                            [(header::LOCATION, "/v1/live/rtc_test")],
+                            "fixture answer",
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+            let auth = Arc::new(Auth(StdMutex::new(Vec::new())));
+            let result = create_call(
+                auth.clone(),
+                "offer",
+                &Config {
+                    base_url,
+                    ..Config::default()
+                },
+            )
+            .await;
+            assert_eq!(count.load(Ordering::Acquire), expected.len());
+            assert_eq!(
+                *auth.0.lock().unwrap(),
+                if expected[0] == 401 {
+                    vec![false, true]
+                } else {
+                    vec![false]
+                }
+            );
+            if expected.last() == Some(&200) {
+                assert_eq!(
+                    result.unwrap(),
+                    ("fixture answer".into(), "rtc_test".into())
+                );
+            } else {
+                assert!(
+                    result
+                        .err()
+                        .unwrap()
+                        .to_string()
+                        .contains(&format!("HTTP {}", expected.last().unwrap()))
+                );
+            }
+            server.abort();
+            let _ = server.await;
+        }
+    }
+    #[tokio::test]
+    async fn sideband_retries_temporary_startup_failure_but_not_auth_rejection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for first in [503, 401] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("ws://{}/rtc_test", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).await.unwrap();
+                    head.push(byte[0]);
+                }
+                stream.write_all(format!("HTTP/1.1 {first} Rejected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                drop(stream);
+                if first == 503 {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let _socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                }
+            });
+            let result = dial_sideband(
+                endpoint.into_client_request().unwrap(),
+                WebSocketConfig::default(),
+            )
+            .await;
+            if first == 503 {
+                assert!(result.is_ok());
+            } else {
+                assert!(result.err().unwrap().to_string().contains("HTTP 401"));
+            }
+            server.await.unwrap();
+        }
     }
 }

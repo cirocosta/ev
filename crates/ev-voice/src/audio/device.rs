@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 #[derive(Clone, Debug, Default)]
 pub struct Config {
     pub input: Option<PathBuf>,
@@ -30,6 +31,7 @@ enum Command {
 }
 struct Shared {
     closed: AtomicBool,
+    ready: AtomicBool,
     muted: AtomicBool,
     generation: AtomicU64,
     playback_epoch: AtomicU64,
@@ -38,6 +40,26 @@ struct Shared {
     error: Mutex<Option<String>>,
 }
 impl Shared {
+    #[cfg(any(target_os = "macos", test))]
+    fn wait_ready(&self, cancel: &CancellationToken, timeout: Duration) -> Result<(), Error> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if cancel.is_cancelled() {
+                return Err("voice audio startup cancelled".into());
+            }
+            if let Some(error) = self.error.lock().expect("audio failure mutex").clone() {
+                return Err(error.into());
+            }
+            if self.ready.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("voice audio devices did not start; check permission in System Settings and try again".into());
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn fail(&self, error: impl Into<String>) {
         let mut owner = self.error.lock().expect("audio failure mutex");
         if owner.is_none() {
@@ -58,8 +80,12 @@ pub struct Device {
 }
 impl Device {
     pub fn open(config: Config) -> Result<Self, Error> {
+        Self::open_cancellable(config, &CancellationToken::new())
+    }
+    pub fn open_cancellable(config: Config, cancel: &CancellationToken) -> Result<Self, Error> {
         let shared = Arc::new(Shared {
             closed: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
             muted: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             playback_epoch: AtomicU64::new(0),
@@ -78,12 +104,13 @@ impl Device {
             #[cfg(target_os = "macos")]
             directory: None,
         };
-        if let Some(input) = config.input.clone() {
-            return device.open_file(input, config, capture_tx);
+        if config.input.is_some() || config.output.is_some() || config.discard_output {
+            return device.open_file(config, capture_tx);
         }
         #[cfg(not(target_os = "macos"))]
         {
             drop(capture_tx);
+            let _ = cancel;
             Err("voice audio devices are supported only on macOS; use a WAV input and --voice-output=none on this machine".into())
         }
         #[cfg(target_os = "macos")]
@@ -108,7 +135,7 @@ impl Device {
                 .take()
                 .ok_or("voice capture pipe unavailable")?;
             let owner = shared.clone();
-            device.workers.push(thread::spawn(move||{loop{let mut bytes=[0;FRAME_BYTES+8];if output.read_exact(&mut bytes).is_err(){if !owner.closed.load(Ordering::Acquire){owner.fail("voice microphone failed; check permission in System Settings and try again");}return;}let generation=u64::from_le_bytes(bytes[..8].try_into().expect("generation width"));if generation==owner.generation.load(Ordering::Acquire)&&!owner.muted.load(Ordering::Acquire){let _=capture_tx.try_send(Captured{pcm:bytes[8..].to_vec(),generation});}}}));
+            device.workers.push(thread::spawn(move||{loop{let mut bytes=[0;FRAME_BYTES+8];if output.read_exact(&mut bytes).is_err(){if !owner.closed.load(Ordering::Acquire){owner.fail("voice microphone failed; check permission in System Settings and try again");}return;}owner.ready.store(true,Ordering::Release);let generation=u64::from_le_bytes(bytes[..8].try_into().expect("generation width"));if generation==owner.generation.load(Ordering::Acquire)&&!owner.muted.load(Ordering::Acquire){let _=capture_tx.try_send(Captured{pcm:bytes[8..].to_vec(),generation});}}}));
             let owner = shared.clone();
             device.workers.push(thread::spawn(move || {
                 loop {
@@ -146,21 +173,31 @@ impl Device {
             }));
             device.process = Some(process);
             device.directory = Some(directory);
+            device.shared.wait_ready(&cancel, Duration::from_secs(10))?;
             Ok(device)
         }
     }
     fn open_file(
         mut self,
-        input: PathBuf,
         config: Config,
         capture_tx: mpsc::Sender<Captured>,
     ) -> Result<Self, Error> {
         let shared = self.shared.clone();
-        let file = std::fs::File::open(input)?;
-        let mut bytes = Vec::new();
-        file.take((super::MAX_INPUT_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        let pcm = parse_wav(&bytes)?;
+        let pcm = if let Some(input) = &config.input {
+            let file = std::fs::File::open(input)?;
+            let mut bytes = Vec::new();
+            file.take((super::MAX_INPUT_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)?;
+            parse_wav(&bytes)?
+        } else {
+            Vec::new()
+        };
+        let output = open_output(if config.discard_output {
+            None
+        } else {
+            config.output
+        })?;
+        shared.ready.store(true, Ordering::Release);
         let owner = shared.clone();
         self.workers.push(thread::spawn(move || {
             let mut offset = 0;
@@ -182,11 +219,7 @@ impl Device {
                 });
             }
         }));
-        let output = if config.discard_output {
-            None
-        } else {
-            config.output
-        };
+
         self.workers.push(thread::spawn(move || {
             if let Err(error) = file_output(&shared, output) {
                 shared.fail(format!("voice output failed: {error}"));
@@ -294,21 +327,22 @@ fn next(shared: &Shared) -> Option<Command> {
         queue = shared.changed.wait(queue).expect("audio queue mutex");
     }
 }
-fn file_output(shared: &Shared, path: Option<PathBuf>) -> Result<(), Error> {
-    let mut file = if let Some(path) = path {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(path)?;
-        file.write_all(&wav_header(0))?;
-        Some(file)
-    } else {
-        None
+fn open_output(path: Option<PathBuf>) -> Result<Option<std::fs::File>, Error> {
+    let Some(path) = path else {
+        return Ok(None);
     };
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(&wav_header(0))?;
+    Ok(Some(file))
+}
+fn file_output(shared: &Shared, mut file: Option<std::fs::File>) -> Result<(), Error> {
     let mut written = 0_u32;
     while let Some(command) = next(shared) {
         match command {
@@ -376,6 +410,7 @@ mod tests {
     fn mute_advances_generation_and_invalid_audio_is_rejected() {
         let shared = Arc::new(Shared {
             closed: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
             muted: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             playback_epoch: AtomicU64::new(0),
@@ -400,5 +435,86 @@ mod tests {
         device.set_muted(false);
         assert_eq!(device.generation(), 2);
         device.close().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+    #[test]
+    fn output_only_test_mode_never_opens_a_microphone_and_records_playback() {
+        let directory = crate::private_tempdir().unwrap();
+        let output = directory.path().join("out.wav");
+        let mut device = Device::open(Config {
+            output: Some(output.clone()),
+            ..Config::default()
+        })
+        .unwrap();
+        let mut capture = device.take_capture().unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(1);
+        let frame = loop {
+            if let Ok(frame) = capture.try_recv() {
+                break frame;
+            }
+            assert!(std::time::Instant::now() < until);
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(frame.pcm, vec![0; FRAME_BYTES]);
+        device.play(vec![1; FRAME_BYTES]).unwrap();
+        device.close().unwrap();
+        assert_eq!(
+            parse_wav(&std::fs::read(output).unwrap()).unwrap(),
+            vec![1; FRAME_BYTES]
+        );
+    }
+    #[test]
+    fn readiness_never_hides_failure_cancellation_or_startup_timeout() {
+        let mut device = Device::open(Config {
+            discard_output: true,
+            ..Config::default()
+        })
+        .unwrap();
+        device
+            .shared
+            .wait_ready(&CancellationToken::new(), Duration::from_secs(1))
+            .unwrap();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        assert!(
+            device
+                .shared
+                .wait_ready(&cancel, Duration::from_secs(1))
+                .is_err()
+        );
+        device.shared.ready.store(false, Ordering::Release);
+        assert!(
+            device
+                .shared
+                .wait_ready(&CancellationToken::new(), Duration::ZERO)
+                .unwrap_err()
+                .to_string()
+                .contains("did not start")
+        );
+        device.shared.fail("fixture native startup failed");
+        assert_eq!(
+            device
+                .shared
+                .wait_ready(&CancellationToken::new(), Duration::from_secs(1))
+                .unwrap_err()
+                .to_string(),
+            "fixture native startup failed"
+        );
+        assert!(device.close().is_err());
+    }
+    #[test]
+    fn invalid_output_is_refused_during_open() {
+        let directory = crate::private_tempdir().unwrap();
+        assert!(
+            Device::open(Config {
+                output: Some(directory.path().join("missing/out.wav")),
+                ..Config::default()
+            })
+            .is_err()
+        );
     }
 }
