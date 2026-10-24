@@ -173,7 +173,7 @@ impl Device {
             }));
             device.process = Some(process);
             device.directory = Some(directory);
-            device.shared.wait_ready(&cancel, Duration::from_secs(10))?;
+            device.shared.wait_ready(cancel, Duration::from_secs(10))?;
             Ok(device)
         }
     }

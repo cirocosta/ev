@@ -408,7 +408,7 @@ impl Capture {
             capture.process = Some(process);
             capture.directory = Some(directory);
             capture.worker = Some(thread::spawn(move || {
-                feed_reader(stdout, &tx, &updates, &stop, &started, &failed)
+                feed_reader(stdout, &tx, &updates, &stop, &started, &failed);
             }));
             Ok(capture)
         }
