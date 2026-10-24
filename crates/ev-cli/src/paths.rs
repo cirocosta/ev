@@ -91,8 +91,7 @@ impl Paths {
         match client.info() {
             Ok(_) if !force && !Self::replaceable(client)? => {
                 return Err(Error::Message(
-                    "the local server runs a turn or shells; close them or use ev restart --force"
-                        .into(),
+                    "the local server has active work; finish it or use ev restart --force".into(),
                 ));
             }
             Ok(_) => self.stop(client)?,
