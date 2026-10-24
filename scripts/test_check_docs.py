@@ -1,0 +1,79 @@
+"""Regression checks for the documentation gate's supported Markdown syntax."""
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from check_docs import check
+
+
+class DocumentationChecks(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        (self.root / "docs").mkdir()
+        for name in ["README.md", "CONTRIBUTING.md", "docs/README.md"]:
+            self.write(name, "# Guide\n")
+
+    def write(self, path, text):
+        (self.root / path).write_text(text, encoding="utf-8")
+
+    def test_local_links_and_duplicate_heading_fragments(self):
+        self.write("docs/a b.md", "# A `heading`\n## A heading\n")
+        self.write(
+            "docs/README.md",
+            "[first](a%20b.md#a-heading)\n[again](/docs/a%20b.md#a-heading-1)\n",
+        )
+        self.assertEqual(check(self.root), [])
+        self.write("docs/README.md", "[bad](a%20b.md#missing)\n")
+        self.assertIn("missing heading", check(self.root)[0])
+
+    def test_images_and_reference_links_check_the_target(self):
+        self.write(
+            "docs/README.md",
+            "![image](absent.png)\n[reference][page]\n\n[page]: absent.md\n",
+        )
+        errors = check(self.root)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("absent.png", errors[0])
+        self.assertIn("absent.md", errors[1])
+
+    def test_fenced_and_inline_code_and_external_links_are_ignored(self):
+        self.write(
+            "docs/README.md",
+            "```md\n[missing](absent.md)\n```\n`[code](absent.md)`\n[web](https://example.com/missing)\n",
+        )
+        self.assertEqual(check(self.root), [])
+
+    def test_line_limit_is_inclusive_and_covers_root_entry_points(self):
+        self.write("README.md", "line\n" * 300)
+        self.assertEqual(check(self.root), [])
+        self.write("README.md", "line\n" * 301)
+        self.assertIn("README.md:301", check(self.root)[0])
+
+    def test_reference_labels_normalize_internal_whitespace(self):
+        self.write(
+            "docs/README.md", "[broken][page   name]\n\n[page name]: absent.md\n"
+        )
+        self.assertIn("absent.md", check(self.root)[0])
+
+    def test_linked_heading_uses_visible_text(self):
+        self.write("docs/other.md", "# Other\n")
+        self.write("docs/README.md", "# [Intro](other.md)\n[section](#intro)\n")
+        self.assertEqual(check(self.root), [])
+
+    def test_balanced_parentheses_in_link_destination(self):
+        self.write("docs/a(b).md", "# File\n")
+        self.write("docs/README.md", "[file](a(b).md)\n")
+        self.assertEqual(check(self.root), [])
+
+    def test_missing_files_and_paths_outside_checkout_fail(self):
+        self.write(
+            "docs/README.md", "[missing](absent.md)\n[outside](../../absent.md)\n"
+        )
+        self.assertEqual(len(check(self.root)), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

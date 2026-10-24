@@ -1,4 +1,4 @@
-.PHONY: workers build install test test-short test-install check check-modules fmt validate validate-install view view-run view-install view-check view-test view-perf view-perf-baseline mermaid mermaid-install macos-app macos-icon macos-test
+.PHONY: workers build install test test-short test-install check check-modules docs-check fmt validate validate-install view view-run view-install view-check view-test view-perf view-perf-baseline mermaid mermaid-install macos-app macos-icon macos-test
 
 INSTALL_WORKERS ?=
 BINDIR ?= $(HOME)/.cargo/bin
@@ -35,6 +35,10 @@ check: check-modules
 
 check-modules:
 	scripts/check-crates.sh
+
+docs-check:
+	uv run --with markdown-it-py==4.0.0 python -B -m unittest discover -s scripts -p test_check_docs.py
+	uv run --with markdown-it-py==4.0.0 python -B scripts/check_docs.py
 
 # deterministic tests use fake providers and scratch paths. Live integrations opt in.
 test: test-install
