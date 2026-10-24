@@ -8,8 +8,8 @@ pub fn select(
     reference: &str,
     cwd: Option<&str>,
 ) -> Result<Option<SessionInfo>> {
-    sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
     if reference.is_empty() || reference == "last" {
+        sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
         return Ok(sessions.into_iter().find(|session| {
             session.status != "closed"
                 && session.parent.is_none()
@@ -113,8 +113,8 @@ mod tests {
     #[test]
     fn prefixes_are_unique_and_missing_sessions_are_distinct_from_errors() {
         let rows = vec![
-            session("abc1", "/a", "idle", "2026-10-23T12:00:00Z", &Value::Null),
             session("abc2", "/b", "closed", "2026-10-23T11:00:00Z", &Value::Null),
+            session("abc1", "/a", "idle", "2026-10-23T12:00:00Z", &Value::Null),
         ];
         assert!(select(rows.clone(), "abc", None).is_err());
         assert!(select(rows.clone(), "missing", None).unwrap().is_none());
@@ -122,6 +122,23 @@ mod tests {
             select(rows, "abc2", None).unwrap().unwrap().status,
             "closed"
         );
+    }
+    #[test]
+    fn last_keeps_input_order_when_timestamps_tie() {
+        let rows = vec![
+            session("older", "/a", "idle", "2026-10-23T11:00:00Z", &Value::Null),
+            session("first", "/a", "idle", "2026-10-23T12:00:00Z", &Value::Null),
+            session("second", "/a", "idle", "2026-10-23T12:00:00Z", &Value::Null),
+        ];
+        for reference in ["", "last"] {
+            assert_eq!(
+                select(rows.clone(), reference, Some("/a"))
+                    .unwrap()
+                    .unwrap()
+                    .id,
+                "first"
+            );
+        }
     }
     #[test]
     fn listing_cells_cannot_insert_rows_or_terminal_controls() {
