@@ -163,3 +163,24 @@ fn native_file_reads_reject_fifo_without_blocking_and_reject_oversized_descripto
         .unwrap();
     assert!(ev_tools::files::read_text(&oversized).is_err());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn exited_shell_leader_remains_an_owned_group_anchor_until_cleanup() {
+    let root = tempfile::tempdir().unwrap();
+    let tools = tools(root.path());
+    let result = tools.execute(
+        &call(
+            "shell",
+            json!({"action":"run","command":"exit 7","yield_ms":1000}),
+        ),
+        &AtomicBool::new(false),
+    );
+    assert!(!result.failed, "{}", result.text);
+    let info = tools.shells().list();
+    let pid = info[0].pid;
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    assert!(stat.split_once(") ").unwrap().1.starts_with('Z'));
+    tools.close();
+    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+}

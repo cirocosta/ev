@@ -10,7 +10,7 @@ use std::io::Read;
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -229,6 +229,40 @@ impl Drop for Manager {
         self.close();
     }
 }
+struct SpawnGuard {
+    pid: Pid,
+    child: Arc<Mutex<Option<Child>>>,
+    state: Arc<(Mutex<State>, Condvar)>,
+    reader: Option<JoinHandle<()>>,
+    armed: bool,
+}
+impl Drop for SpawnGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        // keep the unreaped child until the final group signal, including
+        // failure to create the waiter that normally owns that responsibility.
+        let _ = killpg(self.pid, Signal::SIGKILL);
+        self.state
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stop_reader = Some(Instant::now());
+        self.state.1.notify_all();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        if let Some(mut child) = self
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            let _ = child.wait();
+        }
+    }
+}
 impl Process {
     fn spawn(
         id: String,
@@ -236,8 +270,21 @@ impl Process {
         directory: &Path,
         environment: &BTreeMap<String, String>,
     ) -> Result<Self> {
+        Self::spawn_with(id, command, directory, environment, |job| {
+            thread::Builder::new()
+                .name("ev-shell-wait".into())
+                .spawn(job)
+        })
+    }
+    fn spawn_with(
+        id: String,
+        command: &str,
+        directory: &Path,
+        environment: &BTreeMap<String, String>,
+        start_waiter: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
+    ) -> Result<Self> {
         let (reader, writer) = std::io::pipe()?;
-        let mut child = Command::new("bash")
+        let child = Command::new("bash")
             .args(["-c", command])
             .current_dir(directory)
             .env_clear()
@@ -259,19 +306,25 @@ impl Process {
             }),
             Condvar::new(),
         ));
+        let child = Arc::new(Mutex::new(Some(child)));
+        let mut provisional = SpawnGuard {
+            pid,
+            child: child.clone(),
+            state: state.clone(),
+            reader: None,
+            armed: true,
+        };
         let output_state = state.clone();
-        let output_reader = thread::spawn(move || read_output(reader, &output_state));
+        provisional.reader = Some(
+            thread::Builder::new()
+                .name("ev-shell-output".into())
+                .spawn(move || read_output(reader, &output_state))?,
+        );
         let exit_state = state.clone();
-        let waiter = thread::spawn(move || {
-            use std::os::unix::process::ExitStatusExt;
-            let exit = match child.wait() {
-                Ok(status) => i64::from(
-                    status
-                        .code()
-                        .unwrap_or_else(|| -status.signal().unwrap_or(1)),
-                ),
-                Err(_) => -1,
-            };
+        let waiter = start_waiter(Box::new(move || {
+            // observe exit without reaping: the leader anchors ownership of the
+            // process-group id until cleanup sends its final group signal.
+            let exit = wait_exit(pid);
             let mut state = exit_state
                 .0
                 .lock()
@@ -279,7 +332,23 @@ impl Process {
             state.exit_code = Some(exit);
             state.ended = Some(Instant::now());
             exit_state.1.notify_all();
-        });
+            while state.stop_reader.is_none() {
+                state = exit_state
+                    .1
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            drop(state);
+            if let Some(mut child) = child
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                let _ = child.wait();
+            }
+        }))?;
+        let output_reader = provisional.reader.take().expect("spawned output reader");
+        provisional.armed = false;
         Ok(Self {
             id,
             command: command.into(),
@@ -385,6 +454,7 @@ impl Process {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stop_reader = Some(Instant::now());
+        self.state.1.notify_all();
         for thread in self
             .threads
             .lock()
@@ -448,4 +518,61 @@ fn read_output(mut reader: std::io::PipeReader, output_state: &(Mutex<State>, Co
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .drained = true;
     output_state.1.notify_all();
+}
+
+fn wait_exit(pid: Pid) -> i64 {
+    use rustix::process::{WaitId, WaitIdOptions, waitid};
+    let pid = rustix::process::Pid::from_raw(pid.as_raw()).expect("spawned child PID is positive");
+    loop {
+        match waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        ) {
+            Ok(Some(status)) => {
+                return i64::from(
+                    status
+                        .exit_status()
+                        .unwrap_or_else(|| -status.terminating_signal().unwrap_or(1)),
+                );
+            }
+            Err(rustix::io::Errno::INTR) => {}
+            _ => return -1,
+        }
+    }
+}
+
+#[cfg(test)]
+mod construction_tests {
+    use super::*;
+    #[test]
+    fn waiter_start_failure_kills_and_reaps_provisional_group_and_joins_reader() {
+        let root = tempfile::tempdir().unwrap();
+        let pid_file = root.path().join("pid");
+        let before = Instant::now();
+        let result = Process::spawn_with(
+            "fixture".into(),
+            "echo $$ > pid; sleep 30 & wait",
+            root.path(),
+            &std::env::vars().collect(),
+            |_job| {
+                let until = Instant::now() + Duration::from_secs(2);
+                while !pid_file.exists() {
+                    assert!(Instant::now() < until);
+                    thread::sleep(Duration::from_millis(2));
+                }
+                Err(std::io::Error::other("injected waiter creation failure"))
+            },
+        );
+        assert!(result.is_err());
+        assert!(before.elapsed() < Duration::from_secs(3));
+        let pid: i32 = std::fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            nix::sys::signal::kill(Pid::from_raw(pid), None),
+            Err(nix::errno::Errno::ESRCH)
+        );
+    }
 }
