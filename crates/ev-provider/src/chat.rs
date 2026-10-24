@@ -149,8 +149,11 @@ impl Chat {
                     let bytes=crate::read_response(response,64<<10,cancel).await?;let value=serde_json::from_slice(&bytes[..bytes.len().min(64<<10)]).unwrap_or(Value::Null);return Err(rejected(status,&value,delay));
                 }
                 if response.headers().get("Content-Type").and_then(|v|v.to_str().ok()).is_some_and(|v|!v.starts_with("text/event-stream")){return Err(Error::Protocol("chat provider did not return an event stream".into()));}
-                sse::read(response,cancel,|data|state.consume(data)).await?;state.response()
+                sse::read(response,cancel,|data|state.consume(data)).await
             }.await;
+            let observed = state.observed;
+            let usage = state.usage;
+            let result = result.and_then(|()| state.into_response());
             match result {
                 Ok(mut response) => {
                     metrics.first_output = response.stats.first_output;
@@ -158,7 +161,6 @@ impl Chat {
                     return Ok(response);
                 }
                 Err(error) => {
-                    let observed = state.observed;
                     let error = if observed && matches!(error.cause(), Error::ContextLimit(_)) {
                         Error::Protocol(format!("chat completion failed after output: {error}"))
                     } else {
@@ -166,10 +168,10 @@ impl Chat {
                     };
                     let error = mask(error, &key);
                     if request.single_attempt || observed {
-                        return Err(error.with_usage(state.usage));
+                        return Err(error.with_usage(usage));
                     }
                     let Some(delay) = crate::retry_delay(attempt, &error) else {
-                        return Err(error.with_usage(state.usage));
+                        return Err(error.with_usage(usage));
                     };
                     metrics.retry_wait += crate::wait_retry(delay, cancel).await?;
                     metrics.retries += 1;
@@ -490,19 +492,19 @@ impl<'a> Stream<'a> {
         }
         Ok(())
     }
-    fn response(&self) -> Result<Response, Error> {
+    fn into_response(self) -> Result<Response, Error> {
         if !self.done {
             return Err(Error::Protocol("chat stream has no DONE marker".into()));
         }
         let mut message = Message {
             role: "assistant".into(),
-            text: self.text.clone(),
+            text: self.text,
             ..Message::default()
         };
-        for call in self.calls.values() {
+        for call in self.calls.into_values() {
             message.tool_calls.push(ToolCall {
-                id: call.id.clone(),
-                name: call.name.clone(),
+                id: call.id,
+                name: call.name,
                 arguments: serde_json::from_str(&call.arguments)?,
             });
         }
@@ -563,7 +565,7 @@ mod tests {
             state.consume(&serde_json::to_vec(&event).unwrap()).unwrap();
         }
         assert!(state.consume(b"[DONE]").unwrap());
-        let response = state.response().unwrap();
+        let response = state.into_response().unwrap();
         assert_eq!(response.message.tool_calls[0].name, "read");
         assert_eq!(response.message.tool_calls[0].arguments, json!({"a":1}));
         assert_eq!(
@@ -571,8 +573,121 @@ mod tests {
             "hidden"
         );
         assert_eq!(response.usage.input_tokens, 4);
-        drop(state);
         assert_eq!(progress, vec![Progress::Thinking]);
+    }
+    #[test]
+    fn terminal_response_transfers_owned_buffers_in_tool_index_order() {
+        for (reasoning, reasoning_content) in [("", ""), ("", "detail"), ("hidden", "detail")] {
+            let mut progress = Vec::new();
+            let mut cb = |p| progress.push(p);
+            let mut state = Stream::new("fixture", "m", &mut cb, Instant::now());
+            for event in [
+                chunk(
+                    json!({"content":"hé","refusal":"!","reasoning":reasoning,"reasoning_content":reasoning_content,
+                        "tool_calls":[{"index":9,"id":"higher","function":{"name":"wr","arguments":"{\"nested\":"}},
+                            {"index":2,"id":"lower","function":{"name":"re","arguments":"{\"values\":[1,"}}]}),
+                    Value::Null,
+                ),
+                chunk(
+                    json!({"tool_calls":[{"index":9,"function":{"name":"ite","arguments":"{\"ok\":true}}"}},
+                        {"index":2,"function":{"name":"ad","arguments":"null]}"}}]}),
+                    json!("tool_calls"),
+                ),
+                json!({"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":5,
+                    "prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":2},"cost":0.25}}),
+            ] {
+                state.consume(&serde_json::to_vec(&event).unwrap()).unwrap();
+            }
+            state.consume(b"[DONE]").unwrap();
+            let identity = |text: &String| (text.as_ptr(), text.len(), text.capacity());
+            let text_buffer = identity(&state.text);
+            let call_buffers: Vec<_> = state
+                .calls
+                .values()
+                .map(|call| (identity(&call.id), identity(&call.name)))
+                .collect();
+            let first_output = state.first.unwrap();
+            let response = state.into_response().unwrap();
+            assert_eq!(
+                response.message,
+                Message {
+                    role: "assistant".into(),
+                    text: "hé!".into(),
+                    tool_calls: vec![
+                        ToolCall {
+                            id: "lower".into(),
+                            name: "read".into(),
+                            arguments: json!({"values":[1,null]})
+                        },
+                        ToolCall {
+                            id: "higher".into(),
+                            name: "write".into(),
+                            arguments: json!({"nested":{"ok":true}})
+                        },
+                    ],
+                    replay:
+                        (!reasoning.is_empty() || !reasoning_content.is_empty()).then(|| Replay {
+                            provider: "fixture".into(),
+                            model: "m".into(),
+                            items: vec![
+                                json!({"reasoning":reasoning,"reasoning_content":reasoning_content})
+                            ],
+                        }),
+                    ..Message::default()
+                }
+            );
+            assert_eq!(
+                response.usage,
+                Usage {
+                    input_tokens: 7,
+                    output_tokens: 5,
+                    cached_input_tokens: 3,
+                    reasoning_tokens: 2,
+                    cost_usd: 0.25
+                }
+            );
+            assert_eq!(response.stats.first_output, first_output);
+            assert_eq!(response.stats.retries, 0);
+            assert_eq!(response.stats.retry_wait, Duration::ZERO);
+            assert_eq!(identity(&response.message.text), text_buffer);
+            for (call, buffers) in response.message.tool_calls.iter().zip(call_buffers) {
+                assert_eq!((identity(&call.id), identity(&call.name)), buffers);
+            }
+            cb(Progress::Text("reused".into()));
+            let mut expected = Vec::new();
+            if !reasoning.is_empty() || !reasoning_content.is_empty() {
+                expected.push(Progress::Thinking);
+            }
+            expected.extend([
+                Progress::Text("hé!".into()),
+                Progress::Text("reused".into()),
+            ]);
+            assert_eq!(progress, expected);
+        }
+    }
+    #[test]
+    fn terminal_conversion_remains_fallible_and_releases_callback() {
+        let mut progress = Vec::new();
+        let mut callback = |p| progress.push(p);
+        let state = Stream::new("fixture", "m", &mut callback, Instant::now());
+        assert!(
+            matches!(state.into_response(), Err(Error::Protocol(message))
+            if message == "chat stream has no DONE marker")
+        );
+        // synthetic terminal corruption: normal DONE admission rejects these arguments.
+        let mut state = Stream::new("fixture", "m", &mut callback, Instant::now());
+        state.done = true;
+        state.calls.insert(
+            0,
+            Call {
+                id: "call".into(),
+                name: "tool".into(),
+                arguments: "{".into(),
+            },
+        );
+        assert!(matches!(state.into_response(), Err(Error::Json(_))));
+        callback(Progress::Text("reused".into()));
+        assert_eq!(progress, vec![Progress::Text("reused".into())]);
     }
     #[test]
     fn malformed_terminal_contracts_are_rejected() {
