@@ -1816,6 +1816,53 @@ mod tests {
         request
     }
     #[test]
+    fn malformed_debugger_frame_preserves_the_next_buffered_reply() {
+        for malformed in [b"".as_slice(), b"{".as_slice(), b"\xff".as_slice()] {
+            let (parent, mut peer) = pipes();
+            let malformed = malformed.to_vec();
+            let fixture = thread::spawn(move || {
+                let off = AtomicBool::new(false);
+                let until = Instant::now() + Duration::from_secs(2);
+                let first = serde_json::from_slice::<Value>(&peer.read(until, &off, &off).unwrap())
+                    .unwrap();
+                assert_eq!(first["id"], 1);
+                assert_eq!(first["method"], "Test.invalid");
+                // runtime(parent) starts next=0. emit both frames before another
+                // request can cause a reply, so framing must preserve buffered bytes.
+                let mut replies = malformed;
+                replies.push(0);
+                replies.extend(
+                    serde_json::to_vec(&json!({"id":2,"result":{"marker":"next-frame"}})).unwrap(),
+                );
+                replies.push(0);
+                peer.output.write_all(&replies).unwrap();
+                // keep the writer alive and validate the second request; do not reply.
+                let second =
+                    serde_json::from_slice::<Value>(&peer.read(until, &off, &off).unwrap())
+                        .unwrap();
+                assert_eq!(second["id"], 2);
+                assert_eq!(second["method"], "Test.after");
+            });
+            let mut runtime = runtime(parent);
+            let off = AtomicBool::new(false);
+            let error = runtime
+                .call(None, "Test.invalid", json!({}), &off, &off)
+                .unwrap_err();
+            assert_eq!(error.kind, crate::FailureKind::Transport);
+            assert_eq!(error.outcome, crate::ActionOutcome::Unknown);
+            assert_eq!(error.message, "invalid Chrome debugger response");
+            // this private fixture characterizes framing only; public owners may close
+            // a runtime after a transport failure and must retain that policy.
+            assert_eq!(
+                runtime
+                    .call(None, "Test.after", json!({}), &off, &off)
+                    .unwrap()["marker"],
+                "next-frame"
+            );
+            fixture.join().unwrap();
+        }
+    }
+    #[test]
     fn opaque_snapshot_references_stay_stable_and_are_invalid_after_navigation() {
         let (parent, mut peer) = pipes();
         let fixture = thread::spawn(move || {
