@@ -19,6 +19,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .into(),
         );
     };
+    if output == "--check-target" {
+        let target = args
+            .next()
+            .ok_or("usage: ev-worker-bundle --check-target TARGET EXECUTABLE")?;
+        let path = PathBuf::from(
+            args.next()
+                .ok_or("usage: ev-worker-bundle --check-target TARGET EXECUTABLE")?,
+        );
+        if args.next().is_some() {
+            return Err("usage: ev-worker-bundle --check-target TARGET EXECUTABLE".into());
+        }
+        ev_remote::bundle::verify_target(&path, &target)?;
+        println!("verified target {target}");
+        return Ok(());
+    }
     if output == "--verify" {
         let directory = PathBuf::from(
             args.next()
@@ -37,6 +52,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             ("darwin", "arm64"),
         ] {
             let artifact = ev_remote::bundle::open_at(&directory, &id, os, arch)?;
+            ev_remote::bundle::verify_target(&artifact.path, &format!("{os}-{arch}"))?;
             let metadata = std::fs::symlink_metadata(&artifact.path)?;
             if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
                 return Err(format!("worker {os}-{arch} is not an executable regular file").into());
@@ -45,7 +61,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("verified bundle {id}");
         return Ok(());
     }
-    let mut artifacts = BTreeMap::new();
+    let mut artifacts: BTreeMap<String, PathBuf> = BTreeMap::new();
     for argument in args {
         let (target, path) = argument
             .split_once('=')
@@ -56,6 +72,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err(format!("duplicate worker target {target}").into());
         }
+    }
+    for (target, path) in &artifacts {
+        ev_remote::bundle::verify_target(path, target)?;
     }
     let id = ev_remote::bundle::publish(&PathBuf::from(output), &artifacts)?;
     println!("{id}");

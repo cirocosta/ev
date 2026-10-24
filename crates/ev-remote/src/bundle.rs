@@ -1,5 +1,8 @@
 //! Immutable workers bound to the exact installation manifest bytes.
 
+mod binary;
+pub use binary::verify_target;
+
 use crate::Error;
 use nix::fcntl::{OFlag, open as open_file};
 use nix::sys::stat::Mode;

@@ -2320,9 +2320,11 @@ dependencies = [
  "base64 0.22.1",
  "glob",
  "nix 0.31.3",
+ "object 0.37.3",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "socket2 0.6.5",
  "tempfile",
 ]
 

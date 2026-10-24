@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 pub(crate) enum Endpoint {
@@ -13,17 +13,64 @@ pub(crate) enum Endpoint {
     Tcp(String),
 }
 
-trait Connection: Read + Write {}
-impl Connection for UnixStream {}
-impl Connection for TcpStream {}
+trait Connection: Read + Write {
+    fn timeout(&self, timeout: Duration) -> std::io::Result<()>;
+}
+impl Connection for UnixStream {
+    fn timeout(&self, timeout: Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(timeout))?;
+        self.set_write_timeout(Some(timeout))
+    }
+}
+impl Connection for TcpStream {
+    fn timeout(&self, timeout: Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(timeout))?;
+        self.set_write_timeout(Some(timeout))
+    }
+}
+struct Timed {
+    inner: Box<dyn Connection>,
+    deadline: Instant,
+}
+impl Timed {
+    fn remaining(&self) -> std::io::Result<Duration> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "daemon request timed out",
+            ))
+        } else {
+            Ok(remaining)
+        }
+    }
+}
+impl Read for Timed {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.timeout(self.remaining()?)?;
+        self.inner.read(bytes)
+    }
+}
+impl Write for Timed {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.inner.timeout(self.remaining()?)?;
+        self.inner.write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.timeout(self.remaining()?)?;
+        self.inner.flush()
+    }
+}
 
 impl Endpoint {
     fn connect(&self, timeout: Duration) -> Result<Box<dyn Connection>, Error> {
         match self {
             Self::Unix(path) => {
-                let connection = UnixStream::connect(path)?;
-                connection.set_read_timeout(Some(timeout))?;
-                connection.set_write_timeout(Some(timeout))?;
+                let socket =
+                    socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+                socket.connect_timeout(&socket2::SockAddr::unix(path)?, timeout)?;
+                let descriptor: std::os::fd::OwnedFd = socket.into();
+                let connection = UnixStream::from(descriptor);
                 Ok(Box::new(connection))
             }
             Self::Tcp(address) => {
@@ -58,7 +105,11 @@ pub(crate) fn get(
     if path.contains(['\r', '\n']) || authorization.is_some_and(|a| a.contains(['\r', '\n'])) {
         return Err(Error("invalid daemon request".into()));
     }
-    let mut connection = endpoint.connect(timeout)?;
+    let deadline = Instant::now() + timeout;
+    let mut connection = Timed {
+        inner: endpoint.connect(timeout)?,
+        deadline,
+    };
     write!(
         connection,
         "GET {path} HTTP/1.1\r\nHost: local-tailscaled.sock\r\nConnection: close\r\n"
@@ -195,6 +246,37 @@ mod tests {
         );
         server.join().unwrap();
         result
+    }
+
+    #[test]
+    fn trickled_bytes_do_not_extend_the_total_request_deadline() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("socket");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut connection, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = connection.read(&mut request);
+            for byte in b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc" {
+                if connection.write_all(&[*byte]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        });
+        let started = Instant::now();
+        assert!(
+            get(
+                &Endpoint::Unix(path),
+                "/fixture",
+                None,
+                3,
+                Duration::from_millis(100)
+            )
+            .is_err()
+        );
+        assert!(started.elapsed() < Duration::from_millis(500));
+        server.join().unwrap();
     }
 
     #[test]

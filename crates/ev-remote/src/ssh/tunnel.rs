@@ -6,7 +6,10 @@ use nix::unistd::getuid;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
-use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
+use std::io::Read as _;
+use std::os::unix::fs::{
+    FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,11 +60,25 @@ impl Worker {
 }
 
 pub fn read_workers(path: &Path) -> Result<Vec<Worker>, Error> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
+    if !file.metadata()?.is_file() || file.metadata()?.len() > 4 << 20 {
+        return Err(Error(
+            "SSH worker settings must be a regular file of at most 4 MiB".into(),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take((4 << 20) + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > 4 << 20 {
+        return Err(Error("SSH worker settings exceed 4 MiB".into()));
+    }
     let mut root: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)?;
     let Some(workers) = root.remove("ssh_workers") else {
         return Ok(Vec::new());
@@ -154,8 +171,8 @@ impl Tunnel {
         timeout: Duration,
     ) -> Result<Self, Error> {
         worker.validate_endpoint()?;
-        if cancel.load(Ordering::Acquire) {
-            return Err(Error("SSH tunnel cancelled".into()));
+        if cancel.load(Ordering::Acquire) || timeout.is_zero() {
+            return Err(Error("SSH tunnel cancelled or timed out".into()));
         }
         let control = directory.path().join("c");
         let socket = directory.path().join("s");
@@ -194,7 +211,13 @@ impl Tunnel {
                     format!("{}:{}", socket.display(), worker.socket),
                     worker.host.clone(),
                 ];
-                forwarded = process::run(&args, None, cancel, Duration::from_secs(2)).is_ok()
+                forwarded = process::run(
+                    &args,
+                    None,
+                    cancel,
+                    Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())),
+                )
+                .is_ok()
                     || private_socket(&socket);
             }
             if forwarded && let Ok(info) = probe(&socket) {

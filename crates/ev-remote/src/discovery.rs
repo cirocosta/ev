@@ -68,6 +68,7 @@ impl Server {
 
 #[derive(Default)]
 struct Cache {
+    generation: u64,
     at: Option<Instant>,
     servers: Vec<Server>,
     last: HashMap<String, String>,
@@ -87,6 +88,13 @@ impl Discovery {
     }
 
     pub fn list(&self, refresh: bool) -> Result<Vec<Server>, Error> {
+        self.snapshot(refresh).map(|(_, servers)| servers)
+    }
+
+    /// A successful refresh advances the generation once; cached reads retain it.
+    /// Return both values under the same owner so concurrent refreshes cannot
+    /// attach a newer generation to an older list.
+    pub fn snapshot(&self, refresh: bool) -> Result<(u64, Vec<Server>), Error> {
         // one owner covers a refresh so simultaneous clients share its probes.
         let mut cache = self
             .cache
@@ -97,26 +105,31 @@ impl Discovery {
                 .at
                 .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
         {
-            return Ok(cache.servers.clone());
+            return Ok((cache.generation, cache.servers.clone()));
         }
         let machines = self.daemon.machines()?;
-        let servers = std::thread::scope(|scope| {
-            let tasks: Vec<_> = machines
-                .into_iter()
-                .map(|machine| {
-                    let last = cache.last.get(&machine.name).cloned();
-                    scope.spawn(move || discover_machine(&machine, last.as_deref()))
-                })
-                .collect();
-            tasks
-                .into_iter()
-                .map(|task| {
-                    task.join()
-                        .map_err(|_| Error("discovery worker panicked".into()))
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })?;
-        let mut servers = servers;
+        // At most four machines and ten ports per machine are probed at once.
+        // A large tailnet cannot allocate one thread for every device.
+        let mut servers = Vec::with_capacity(machines.len());
+        for batch in machines.chunks(4) {
+            let discovered = std::thread::scope(|scope| {
+                let tasks: Vec<_> = batch
+                    .iter()
+                    .map(|machine| {
+                        let last = cache.last.get(&machine.name).map(String::as_str);
+                        scope.spawn(move || discover_machine(machine, last))
+                    })
+                    .collect();
+                tasks
+                    .into_iter()
+                    .map(|task| {
+                        task.join()
+                            .map_err(|_| Error("discovery worker panicked".into()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })?;
+            servers.extend(discovered);
+        }
         servers.sort_by(|a, b| b.self_.cmp(&a.self_).then_with(|| a.name.cmp(&b.name)));
         for server in &servers {
             if !server.url.is_empty() {
@@ -125,7 +138,8 @@ impl Discovery {
         }
         cache.at = Some(Instant::now());
         cache.servers.clone_from(&servers);
-        Ok(servers)
+        cache.generation = cache.generation.wrapping_add(1);
+        Ok((cache.generation, servers))
     }
 }
 
@@ -288,6 +302,78 @@ impl Admission {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture(
+        responses: Vec<(u16, serde_json::Value)>,
+    ) -> (tempfile::TempDir, Arc<Daemon>, std::thread::JoinHandle<()>) {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("tailscale.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            for (status, value) in responses {
+                let (mut connection, _) = listener.accept().unwrap();
+                connection
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(connection.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let body = serde_json::to_vec(&value).unwrap();
+                write!(
+                    connection,
+                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                connection.write_all(&body).unwrap();
+            }
+        });
+        (temporary, Arc::new(Daemon::at_socket(path)), server)
+    }
+
+    #[test]
+    fn fresh_success_advances_generation_but_cached_or_failed_reads_do_not() {
+        let status = serde_json::json!({"Self":{"DNSName":"self.example.","UserID":42},"Peer":{}});
+        let (_temporary, daemon, server) = fixture(vec![
+            (200, status.clone()),
+            (200, status),
+            (500, serde_json::json!({"error":"offline"})),
+        ]);
+        let discovery = Discovery::new(daemon);
+        let (first, machines) = discovery.snapshot(false).unwrap();
+        assert_eq!(machines.len(), 1);
+        assert_eq!(first, 1);
+        assert_eq!(discovery.snapshot(false).unwrap().0, first);
+        assert_eq!(discovery.snapshot(true).unwrap().0, first + 1);
+        assert!(discovery.snapshot(true).is_err());
+        assert_eq!(discovery.snapshot(false).unwrap().0, first + 1);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn admission_denies_tagged_and_foreign_owners_and_caches_only_success() {
+        let who = |owner| serde_json::json!({"Node":{"DNSName":"caller.example."},"UserProfile":{"ID":owner}});
+        let (_temporary, daemon, server) =
+            fixture(vec![(200, who(0)), (200, who(7)), (200, who(42))]);
+        let admission = Admission {
+            daemon,
+            owner: 42,
+            seen: Mutex::new(HashMap::new()),
+        };
+        let address = "100.64.0.1:54321".parse().unwrap();
+        assert!(admission.check(address).is_err());
+        assert!(admission.check(address).is_err());
+        admission.check(address).unwrap();
+        admission.check(address).unwrap();
+        assert_eq!(admission.seen.lock().unwrap().len(), 1);
+        server.join().unwrap();
+    }
 
     #[test]
     fn ssh_machine_names_require_prefix() {

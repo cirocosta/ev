@@ -75,10 +75,18 @@ pub(super) fn run(
     cancel: &AtomicBool,
     timeout: Duration,
 ) -> Result<String, Error> {
-    if cancel.load(Ordering::Acquire) {
-        return Err(Error("SSH operation cancelled".into()));
+    run_command(command(args), input, cancel, timeout)
+}
+
+fn run_command(
+    mut command: Command,
+    input: Option<File>,
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> Result<String, Error> {
+    if cancel.load(Ordering::Acquire) || timeout.is_zero() {
+        return Err(Error("SSH operation cancelled or timed out".into()));
     }
-    let mut command = command(args);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(input) = input {
         command.stdin(Stdio::from(input));
@@ -108,16 +116,55 @@ pub(super) fn run(
     // ssh may exit while proxy descendants retain pipes; reap its entire group.
     stop(&mut child);
     let output = output.join().unwrap_or_default();
-    let error = error.join().unwrap_or_default();
+    let _diagnostic = error.join().unwrap_or_default();
     let status = result?;
     if !status.success() {
         return Err(Error(format!(
-            "SSH failed; verify authentication and host keys with ssh outside Ev: {}",
-            String::from_utf8_lossy(&error).trim()
+            "SSH failed ({status}); verify authentication and host keys with ssh outside Ev"
         )));
     }
     if output.len() > 8192 {
         return Err(Error("SSH output exceeded the discovery limit".into()));
     }
     String::from_utf8(output).map_err(|_| Error("SSH returned non-UTF-8 output".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .process_group(0);
+        command
+    }
+
+    #[test]
+    fn timeout_kills_proxy_descendants_that_hold_output_pipes() {
+        let started = Instant::now();
+        let result = run_command(
+            shell("sleep 30 & wait"),
+            None,
+            &AtomicBool::new(false),
+            Duration::from_millis(60),
+        );
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn failed_remote_commands_do_not_expose_arbitrary_stderr_credentials() {
+        let error = run_command(
+            shell("echo fixture-secret-credential >&2; exit 7"),
+            None,
+            &AtomicBool::new(false),
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
+        assert!(!error.to_string().contains("fixture-secret-credential"));
+        assert!(error.to_string().contains("exit status: 7"));
+    }
 }

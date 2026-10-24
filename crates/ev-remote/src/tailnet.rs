@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::os::unix::fs::FileTypeExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -48,7 +47,7 @@ struct Connection {
 /// The daemon endpoint is discovered at first use, never on construction.
 #[derive(Default)]
 pub struct Daemon {
-    connection: OnceLock<Result<Connection, Error>>,
+    connection: Option<Connection>,
 }
 
 impl Daemon {
@@ -58,23 +57,29 @@ impl Daemon {
 
     /// An explicit socket is useful for an embedded daemon or a fixture.
     pub fn at_socket(path: PathBuf) -> Self {
-        let connection = OnceLock::new();
-        let _ = connection.set(Ok(Connection {
-            endpoint: Endpoint::Unix(path),
-            authorization: None,
-        }));
-        Self { connection }
+        Self {
+            connection: Some(Connection {
+                endpoint: Endpoint::Unix(path),
+                authorization: None,
+            }),
+        }
     }
 
     pub fn available(&self) -> bool {
         self.connection().is_ok()
     }
 
-    fn connection(&self) -> Result<&Connection, Error> {
-        self.connection
-            .get_or_init(discover)
-            .as_ref()
-            .map_err(Clone::clone)
+    fn connection(&self) -> Result<Connection, Error> {
+        self.resolve_connection(discover)
+    }
+
+    fn resolve_connection(
+        &self,
+        discover: impl FnOnce() -> Result<Connection, Error>,
+    ) -> Result<Connection, Error> {
+        // endpoint discovery is lazy but not permanent: the daemon may start
+        // later or rotate its macOS LocalAPI port and token after a restart.
+        self.connection.clone().map_or_else(discover, Ok)
     }
 
     fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
@@ -283,6 +288,35 @@ fn mac_credentials() -> Option<(u16, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daemon_discovery_retries_failures_and_refreshes_rotated_credentials() {
+        let daemon = Daemon::new();
+        assert!(
+            daemon
+                .resolve_connection(|| Err(Error("daemon stopped".into())))
+                .is_err()
+        );
+        for token in ["first-port-token", "rotated-port-token"] {
+            let connection = daemon
+                .resolve_connection(|| {
+                    Ok(Connection {
+                        endpoint: Endpoint::Tcp("127.0.0.1:12345".into()),
+                        authorization: Some(token.into()),
+                    })
+                })
+                .unwrap();
+            assert_eq!(connection.authorization.as_deref(), Some(token));
+        }
+        let fixed = Daemon::at_socket(PathBuf::from("/fixture/socket"));
+        assert!(
+            fixed
+                .resolve_connection(|| panic!(
+                    "explicit socket must not discover a personal daemon"
+                ))
+                .is_ok()
+        );
+    }
 
     #[test]
     fn status_and_whois_node_fields_have_same_identity() {

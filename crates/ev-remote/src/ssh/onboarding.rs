@@ -359,14 +359,14 @@ fn run_script(
     process::run(&options, input, cancel, timeout)
 }
 
-fn discover(request: &Request, cancel: &AtomicBool) -> Result<Discovery, Error> {
+fn discover(request: &Request, cancel: &AtomicBool, deadline: Instant) -> Result<Discovery, Error> {
     let output = run_script(
         request,
         DISCOVER,
         &[&request.socket],
         None,
         cancel,
-        Duration::from_secs(20),
+        remaining(deadline, Duration::from_secs(20)),
     )?;
     let parts: Vec<_> = output.trim_end_matches('\n').split('\n').collect();
     if parts.len() != 6 || parts[0] != "EVSSH2" {
@@ -425,12 +425,12 @@ fn work(
         "checking",
         "Checking the selected SSH host",
     );
-    let mut discovery = discover(request, cancel)?;
+    let mut discovery = discover(request, cancel, deadline)?;
     bind_discovery(inner, request, &discovery)?;
     if let Ok(tunnel) = Tunnel::connect(
         &request.worker(&discovery.socket),
         cancel,
-        Duration::from_secs(4),
+        remaining(deadline, Duration::from_secs(4)),
     ) {
         drop(tunnel);
         return Ok(ready(&discovery));
@@ -460,7 +460,7 @@ fn work(
             "installing",
             "Transferring the verified local worker bundle",
         );
-        let output = upload(request, file, &artifact.sha256, cancel)?;
+        let output = upload(request, file, &artifact.sha256, cancel, deadline)?;
         let parts: Vec<_> = output.trim_end_matches('\n').split('\n').collect();
         if parts.len() != 3 || parts[0] != "EVINSTALL1" {
             return Err(Error(
@@ -489,7 +489,7 @@ fn work(
         &[&discovery.binary, &discovery.socket, &request.action],
         None,
         cancel,
-        Duration::from_secs(20),
+        remaining(deadline, Duration::from_secs(20)),
     )?;
     update(
         inner,
@@ -501,7 +501,7 @@ fn work(
         if let Ok(tunnel) = Tunnel::connect(
             &request.worker(&discovery.socket),
             cancel,
-            Duration::from_secs(4),
+            remaining(deadline, Duration::from_secs(4)),
         ) {
             drop(tunnel);
             return Ok(ready(&discovery));
@@ -516,6 +516,7 @@ fn upload(
     input: File,
     digest: &str,
     cancel: &AtomicBool,
+    deadline: Instant,
 ) -> Result<String, Error> {
     let mut nonce = [0; 32];
     File::open("/dev/urandom")?.read_exact(&mut nonce)?;
@@ -529,7 +530,7 @@ fn upload(
         &[digest, &token],
         Some(input),
         cancel,
-        Duration::from_secs(90),
+        remaining(deadline, Duration::from_secs(90)),
     ) {
         Ok(output) => Ok(output),
         Err(error) => {
@@ -549,6 +550,10 @@ fn upload(
             Err(error)
         }
     }
+}
+
+fn remaining(deadline: Instant, limit: Duration) -> Duration {
+    limit.min(deadline.saturating_duration_since(Instant::now()))
 }
 
 fn ready(discovery: &Discovery) -> Operation {
