@@ -196,7 +196,10 @@ impl Store {
     pub fn open(directory: impl AsRef<Path>, machine: impl Into<String>) -> Result<Self> {
         fs::private_dir(directory.as_ref())?;
         fs::private_dir(&directory.as_ref().join("projects"))?;
-        let writer = fs::open_file(&directory.as_ref().join(".lock"), true, true)?;
+        let writer = fs::open_file(
+            &directory.as_ref().join(".lock"),
+            fs::OpenMode::ReadWriteCreate,
+        )?;
         writer
             .try_lock()
             .map_err(|_| invalid("memory store already has a writer"))?;
@@ -668,7 +671,7 @@ fn reject_similar(facts: &[Fact], text: &str, skip: &str) -> Result<()> {
     Ok(())
 }
 fn read_lines(path: &Path, limit: usize) -> Result<Vec<Vec<u8>>> {
-    let mut file = match fs::open_file(path, true, false) {
+    let mut file = match fs::open_file(path, fs::OpenMode::ReadWriteExisting) {
         Ok(file) => file,
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Vec::new());

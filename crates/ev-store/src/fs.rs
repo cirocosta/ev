@@ -29,7 +29,23 @@ pub fn private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn open_file(path: &Path, write: bool, create: bool) -> Result<File> {
+/// Supported nontruncating access to a validated store or lock file.
+#[derive(Debug, Clone, Copy)]
+pub enum OpenMode {
+    /// Open an existing file for reading.
+    ReadOnly,
+    /// Open an existing file for reading and writing.
+    ReadWriteExisting,
+    /// Open or create a file for reading and writing.
+    ReadWriteCreate,
+}
+
+pub fn open_file(path: &Path, mode: OpenMode) -> Result<File> {
+    let (write, create) = match mode {
+        OpenMode::ReadOnly => (false, false),
+        OpenMode::ReadWriteExisting => (true, false),
+        OpenMode::ReadWriteCreate => (true, true),
+    };
     let file = OpenOptions::new()
         .read(true)
         .write(write)
@@ -60,7 +76,7 @@ pub fn check_file(file: &File) -> Result<()> {
 }
 
 pub fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
-    let file = open_file(path, false, false)?;
+    let file = open_file(path, OpenMode::ReadOnly)?;
     let mut bytes = Vec::new();
     file.take(max + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
@@ -97,7 +113,7 @@ pub fn replace(path: &Path, data: &[u8]) -> Result<()> {
             .open(&temporary)?;
         file.write_all(data)?;
         file.sync_all()?;
-        match open_file(path, false, false) {
+        match open_file(path, OpenMode::ReadOnly) {
             Ok(_) => (),
             Err(crate::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => return Err(error),
@@ -111,7 +127,7 @@ pub fn replace(path: &Path, data: &[u8]) -> Result<()> {
 
 pub fn append(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::{Seek, SeekFrom};
-    let mut file = open_file(path, true, true)?;
+    let mut file = open_file(path, OpenMode::ReadWriteCreate)?;
     let boundary = file.seek(SeekFrom::End(0))?;
     if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         // roll back uncertain bytes before another append can be admitted.

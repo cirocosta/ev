@@ -229,7 +229,7 @@ impl Catalog {
                 .ok_or_else(|| invalid("settings path has no file name"))?
                 .to_string_lossy()
         ));
-        let lock = fs::open_file(&lock_path, true, true)?;
+        let lock = fs::open_file(&lock_path, fs::OpenMode::ReadWriteCreate)?;
         lock.lock()?;
         let (mut settings, mut projects) = self.snapshot()?;
         if projects.get(alias) != previous.as_ref() {

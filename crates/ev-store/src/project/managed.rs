@@ -546,7 +546,7 @@ pub fn recipe_key(workspace: &WorkspaceIntent, commit: &str) -> String {
 }
 
 async fn lock(path: &Path, cancellation: &CancellationToken) -> Result<File> {
-    let file = fs::open_file(path, true, true)?;
+    let file = fs::open_file(path, fs::OpenMode::ReadWriteCreate)?;
     loop {
         cancellation_check(cancellation)?;
         match file.try_lock() {

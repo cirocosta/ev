@@ -81,7 +81,9 @@ impl Background {
         if lock(&self.manager.sessions).contains_key(id) {
             return true;
         }
-        let Ok(file) = ev_store::fs::open_file(&self.manager.path(id), false, false) else {
+        let Ok(file) =
+            ev_store::fs::open_file(&self.manager.path(id), ev_store::fs::OpenMode::ReadOnly)
+        else {
             return false;
         };
         let mut first = String::new();
