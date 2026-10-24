@@ -1,4 +1,4 @@
-//! Session-owned Git acquisition. These APIs do not advertise transport support.
+//! Session-owned Git acquisition shared by transport and native tools.
 use crate::{AppendClass, ErrorCode, Inner, Manager, Result, Session, SessionError, lock, text};
 use ev_protocol::{
     AttachRequest, AttachmentBinding, AttachmentChange as Change, AttachmentOperation,
@@ -91,13 +91,18 @@ pub struct AttachmentInspection {
 
 /// Admission is durable even if scheduling is currently unavailable. Callers
 /// retain this operation identity and explicitly start it instead of replacing it.
-#[derive(Debug, Clone, Serialize)]
-pub struct AttachmentSubmission {
-    pub operation: AttachmentOperation,
-    pub scheduling_error: Option<String>,
-}
+pub use ev_protocol::AttachmentSubmission;
 
 impl Manager {
+    /// Configuration authority is checked by the transport, not attachment policy.
+    pub fn git_sources(&self) -> Result<&Catalog> {
+        self.config
+            .attachments
+            .as_deref()
+            .map(|backend| &backend.sources)
+            .ok_or_else(|| SessionError::unavailable("attachment backend unavailable"))
+    }
+
     /// Snapshot-only owner lookup. Unlike `get`, archived inspection does not
     /// acquire a journal writer or run unrelated session recovery.
     pub fn attachment_inspect(&self, id: &str) -> Result<AttachmentInspection> {

@@ -5,6 +5,8 @@
 //!
 //! Calls block, so the viewer runs them on threads of their own.
 
+mod attachments;
+pub use attachments::{AttachmentSubmission, GitSourceRecord, WorkspaceInspection};
 mod catalog;
 mod children;
 #[cfg(test)]
@@ -127,6 +129,8 @@ pub struct Info {
     pub service_defaults: Option<provider_settings::Defaults>,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub git_attachments: Option<ev_protocol::AttachmentCapabilities>,
     #[serde(default)]
     pub defaults: ev_protocol::Settings,
     pub api: u32,

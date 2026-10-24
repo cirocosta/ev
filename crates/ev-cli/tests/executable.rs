@@ -561,3 +561,125 @@ fn explicit_blank_cli_creates_without_git_and_retains_owned_scratch() {
         session.owned_workspace
     );
 }
+
+fn run_cli(root: &Path, args: &[&str]) -> Output {
+    let mut c = command(root);
+    c.args(args);
+    checked(bounded(c))
+}
+
+fn register_cli_source(root: &Path) {
+    run_cli(
+        root,
+        &[
+            "git-sources",
+            "create",
+            "fixture",
+            "--remote",
+            "local",
+            "--alias",
+            "fixture",
+            "--endpoint",
+            "https://127.0.0.1:9/repo.git",
+            "--default-branch",
+            "main",
+        ],
+    );
+}
+
+#[test]
+fn workspace_cli_persists_identity_and_inspects_retained_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("home")).unwrap();
+    private_json(
+        &root.join("home/settings.json"),
+        &json!({"tailscale":false}),
+    );
+    let no_server = command(root)
+        .args(["git-sources", "list"])
+        .output()
+        .unwrap();
+    assert!(!no_server.status.success());
+    register_cli_source(root);
+    let client = Client::new(
+        Endpoint::Socket(root.join("state/ev.sock")),
+        "workspace-inspector",
+    );
+    let _guard = ServerGuard(client.clone());
+    let session = client
+        .create(&ev_client::Create {
+            id: "abcdabcdabcdabcdabcdabcdabcdabcd".into(),
+            blank: true,
+            permissions: "full-access".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    fs::write(Path::new(&session.cwd).join("notes"), "scratch").unwrap();
+    let attach = [
+        "workspace",
+        "attach",
+        &session.id,
+        "--remote",
+        "local",
+        "--operation",
+        "stable",
+        "--source",
+        "fixture",
+        "--source-revision",
+        "1",
+        "--path",
+        "api",
+    ];
+    run_cli(root, &attach);
+    let saved = fs::read(root.join("state/attachment-requests/stable.json")).unwrap();
+    run_cli(root, &attach);
+    assert_eq!(
+        fs::read(root.join("state/attachment-requests/stable.json")).unwrap(),
+        saved
+    );
+    let mut changed = attach;
+    changed[changed.len() - 1] = "other";
+    let rejected = command(root).args(changed).output().unwrap();
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("different request"));
+    run_cli(
+        root,
+        &[
+            "workspace",
+            "operation",
+            "cancel",
+            &session.id,
+            "stable",
+            "--remote",
+            "local",
+        ],
+    );
+    let output = run_cli(
+        root,
+        &[
+            "workspace",
+            "operation",
+            "get",
+            &session.id,
+            "stable",
+            "--remote",
+            "local",
+        ],
+    );
+    let operation: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(operation["phase"], "canceled");
+    client.claim(&session.id).unwrap();
+    client.close(&session.id).unwrap();
+    let output = run_cli(
+        root,
+        &["workspace", "inspect", &session.id, "--remote", "local"],
+    );
+    let inspection: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(inspection["retained"], true);
+    assert_eq!(inspection["operation"]["phase"], "canceled");
+    assert_eq!(
+        fs::read_to_string(Path::new(&session.cwd).join("notes")).unwrap(),
+        "scratch"
+    );
+}

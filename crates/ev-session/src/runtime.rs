@@ -236,6 +236,9 @@ impl Session {
                 });
                 let mut tools = ev_tools::ToolSet::new(cwd, environment)
                     .with_skills(skills)
+                    .with_extension(Arc::new(crate::workspace_tools::WorkspaceTools(
+                        Arc::downgrade(self),
+                    )))
                     .with_extension(Arc::new(browser))
                     .with_extension(Arc::new(computer))
                     .with_extension(Arc::new(mcp))

@@ -1,5 +1,6 @@
 //! Durable session ownership, execution, recovery, and cursor subscriptions.
 mod attachments;
+mod workspace_tools;
 pub use attachments::{AttachmentInspection, AttachmentSubmission};
 mod background;
 mod blobs;

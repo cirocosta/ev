@@ -37,20 +37,19 @@ Local children and forks inherit the owner's binding, not ownership. Owner close
 requires active dependents to close first. A child/fork close does not remove the
 root. Asides remain nonexecutable and do not inherit an owned workspace.
 
-## Attachment backend: transport not yet available
+## Configured Git attachment transport
 
-The shared protocol defines configured sources and the single-slot attachment
-state machine. The session backend executes explicit acquisition stages, but does
-**not** advertise `configured-git-attachments-v1`, expose attachment routes, or
-provide the following commands. Native tools and viewer changes are outstanding.
-
-The following spellings are reserved for the next implementation slices:
+The server advertises `configured-git-attachments-v1` and exposes the following
+blocking-client operations. Viewer controls remain outstanding. All workspace and
+catalog CLI commands require an explicit `--remote SERVER` (`local` is supported).
+Catalog writes require the executing server's private socket; authenticated remote
+transport does not grant configuration authority.
 
 | CLI | HTTP contract |
 | --- | --- |
 | `ev git-sources list` | `GET /v1/git-sources` |
 | `ev git-sources get SOURCE` | `GET /v1/git-sources/{source}` |
-| `ev git-sources create` | `POST /v1/git-sources` |
+| `ev git-sources create SOURCE` | `POST /v1/git-sources` |
 | `ev git-sources update SOURCE --expected-revision N` | `PUT /v1/git-sources/{source}` |
 | `ev git-sources remove SOURCE --expected-revision N` | `DELETE /v1/git-sources/{source}` |
 | `ev workspace inspect SESSION` | `GET /v1/sessions/{id}/workspace` |
@@ -58,6 +57,22 @@ The following spellings are reserved for the next implementation slices:
 | `ev workspace operation get SESSION OP` | `GET /v1/sessions/{id}/workspace/operations/{op}` |
 | `ev workspace operation cancel SESSION OP` | `POST /v1/sessions/{id}/workspace/operations/{op}/cancel` |
 | `ev workspace operation retry SESSION OP` | `POST /v1/sessions/{id}/workspace/operations/{op}/retry` |
+
+Source create takes a `GitSource` JSON object (`id`, `revision: 1`, `alias`,
+`endpoint`, `default_branch`). Update takes `SourceMutation::Update` JSON:
+`{"action":"update","expected_revision":N,"source":{...}}`, with source revision
+`N+1` and ID equal to the route identity. Delete takes `{"expected_revision":N}`.
+List returns active `GitSource` objects; get and mutations return
+`GitSourceRecord { source, removed }`, including tombstones on get.
+
+Attach takes `AttachRequest` with the full approved source snapshot, operation,
+branch and destination. The route replaces `server` with the executing origin
+identity; caller assertions cannot switch hosts. Attach/retry return
+`AttachmentSubmission { operation, scheduling_error }`; get/cancel return an
+`AttachmentOperation`. Inspection returns `WorkspaceInspection`, including retained
+storage journal evidence in `allocation`. All calls require `X-Ev-Client`;
+attachment mutations require the existing session-controller claim. Observation and archived
+inspection do not claim control or acquire a session journal writer.
 
 Source create/update take alias, sanitized endpoint, and default branch. Create
 uses revision 1; update compares the expected revision and increments it. Removal
@@ -70,7 +85,7 @@ a stable file lock. Updates require the expected revision; aliases are unique
 among active sources. Removal preserves the last snapshot and a permanent identity
 tombstone. Atomic replacement syncs data before publication and the containing
 directory afterward. Invalid or incomplete ledgers fail closed, not as an empty
-catalog. This backend is not yet connected to administration routes or CLI commands.
+catalog. Administration routes and CLI commands use this ledger directly.
 
 The catalog offers admission checks against the full approved snapshot and a
 separate acquisition checkpoint that rejects removed identities while allowing
@@ -207,9 +222,9 @@ no unbounded queue. A busy start can follow durable admission: inspect/reuse the
 same operation ID, never allocate a replacement. Close and shutdown wait for the
 owned worker; shutdown interrupts rather than terminally cancels the reservation.
 
-Blocking methods must not run on async executor threads. Transport lifecycle
-integration and native tool registration remain outstanding. A disconnect must
-not be wired to `attachment_cancel`. `Manager::attachment_inspect` reads unloaded
+HTTP dispatch runs these blocking methods on blocking workers. Native tools use
+the real admitted invocation and `attachment_attach_tool` permission pipeline.
+A disconnect is not wired to `attachment_cancel`. `Manager::attachment_inspect` reads unloaded
 archives without acquiring a journal writer or running session recovery.
 
 Destination ancestors must already be real directories. Root identity and each
@@ -234,11 +249,43 @@ These are server-account filesystem protections, not an OS sandbox: unrestricted
 shells can replace links, move directories, or access private state. Such mutation
 can fence further binding; it does not grant replacement or cleanup authority.
 
+## CLI request identity and tools
+
+Create a source on its executing machine:
+
+```sh
+ev git-sources create api --remote local --alias api \
+  --endpoint https://example.com/team/api.git --default-branch main
+ev workspace attach SESSION --remote local --operation my-stable-operation \
+  --source api --source-revision 1 --path api
+ev workspace operation get SESSION my-stable-operation --remote local
+ev workspace operation retry SESSION my-stable-operation --remote local
+ev workspace inspect SESSION --remote local
+```
+
+Update requires all source fields plus `--expected-revision N`; removal requires
+that revision too. Both preserve source identity. `get` includes tombstones.
+The create revision is 1; update increments the compared revision.
+
+Attach saves the complete request before sending it, in private
+`EV_STATE/attachment-requests/OP.json`. Operation names use 1-128 ASCII letters,
+digits, hyphens or underscores. Resending the same command reuses that snapshot,
+even after catalog edits. Changed payload or server/session under that identity
+is rejected locally. After a lost response, observe first; do not invent another
+operation. A saved request is evidence of intent, not proof of server acceptance.
+Explicit `operation retry` resumes pending work or retries a retryable failure.
+`operation cancel` retains partial data and the occupied slot. JSON output reports
+`operation.phase` and any `scheduling_error`; accepted does not mean ready.
+
+Native tools are `git_sources_list`, `workspace_inspect`, `volume_attach` and
+`volume_operation_get`. Their session and executing server are context-bound.
+Attach takes source ID/revision, destination, and optional branch only; operation
+identity derives from the admitted turn and invocation. It cannot configure the
+catalog, choose endpoints, switch hosts/sessions, or supply clone options.
+Approval describes the concrete source revision, endpoint, server, branch and
+isolated destination. Read tools do not start acquisition.
+
 ## Next implementation boundary
 
-Add accessible transport, CLI source administration and attach/observe/retry/cancel commands, then native
-tools and viewer parity. Tool adapters must use `attachment_admit_tool`, never
-impersonate a controller to bypass permission approval. Do not publish attachment
-capability until these operations are accessible and functioning. The approved
-[PRD](prds/001-session-first-git-attachment.md) remains the full acceptance scope,
-including independent review and live verification.
+Viewer parity is next. The approved [PRD](prds/001-session-first-git-attachment.md)
+remains the full acceptance scope, including independent review.

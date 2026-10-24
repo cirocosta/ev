@@ -6,6 +6,36 @@ pub const GIT_ATTACHMENTS: &str = "configured-git-attachments-v1";
 pub const MAX_ATTACHMENTS: usize = 1;
 pub const MAX_PROVISIONING: usize = 4;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentCapabilities {
+    pub maximum_attachments: usize,
+    pub retention_only: bool,
+    pub endpoint_schemes: Vec<String>,
+    pub submodules: bool,
+    pub lfs: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitSourceRecord {
+    pub source: GitSource,
+    pub removed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentSubmission {
+    pub operation: AttachmentOperation,
+    pub scheduling_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceInspection {
+    pub workspace: OwnedWorkspace,
+    pub retained: bool,
+    pub operation: Option<AttachmentOperation>,
+    /// Retained storage journal evidence, not a readiness assertion.
+    pub allocation: Option<serde_json::Value>,
+}
+
 /// Logical identity is independent of the root's host path. Device/inode evidence
 /// fences a replaced directory; it is not a claim of OS isolation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

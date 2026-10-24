@@ -2,6 +2,7 @@
 
 mod activity;
 mod api;
+mod attachments;
 mod files;
 mod gzip;
 mod host;

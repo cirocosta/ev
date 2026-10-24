@@ -56,6 +56,8 @@ pub fn run(input: &[String]) -> Result<()> {
         "dictate" => crate::dictate::run(rest, &app.paths),
         "ask" => app.ask(rest),
         "sessions" => app.sessions(rest),
+        "git-sources" => crate::workspace::sources(&app, rest),
+        "workspace" => crate::workspace::workspace(&app, rest),
         "projects" => app.projects(rest),
         "machines" => app.machines(rest),
         "mcp" => app.mcp(rest),

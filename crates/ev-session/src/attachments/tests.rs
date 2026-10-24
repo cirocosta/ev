@@ -113,6 +113,16 @@ impl Drop for Fixture {
 }
 
 fn transcript(session: &Session) -> u64 {
+    transcript_call(
+        session,
+        &ev_protocol::model::ToolCall {
+            id: "call".into(),
+            name: "volume_attach".into(),
+            arguments: json!({}),
+        },
+    )
+}
+fn transcript_call(session: &Session, call: &ev_protocol::model::ToolCall) -> u64 {
     let mut owner = lock(&session.inner);
     let id = new_id();
     for (kind, payload, value) in [
@@ -134,7 +144,7 @@ fn transcript(session: &Session) -> u64 {
         (
             "message",
             "message",
-            json!({"role":"assistant","text":"proposal","tool_calls":[{"id":"call","name":"volume_attach","arguments":{}}]}),
+            json!({"role":"assistant","text":"proposal","tool_calls":[call]}),
         ),
     ] {
         session
@@ -828,4 +838,96 @@ fn default_execution_context_rejects_a_forged_server_identity() {
     session.attachment_admit("client", local).unwrap();
     session.close("client").unwrap();
     manager.shutdown().unwrap();
+}
+
+#[test]
+fn registered_workspace_tool_denial_uses_concrete_permission_pipeline() {
+    use ev_tools::ToolExtension as _;
+    let f = Fixture::new();
+    let call = ev_protocol::model::ToolCall {
+        id: "native-call".into(),
+        name: "volume_attach".into(),
+        arguments: json!({"source":"source","source_revision":1,"destination":"api"}),
+    };
+    transcript_call(&f.session, &call);
+    let tools = crate::workspace_tools::WorkspaceTools(Arc::downgrade(&f.session));
+    assert_eq!(tools.specs().len(), 4);
+    let task = std::thread::spawn(move || {
+        tools
+            .execute(&call, &std::sync::atomic::AtomicBool::new(false))
+            .unwrap()
+    });
+    for _ in 0..1000 {
+        if f.session.events().iter().any(|e| e["type"] == "approval") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    {
+        let mut owner = lock(&f.session.inner);
+        assert!(
+            owner
+                .journal
+                .records
+                .iter()
+                .any(|e| e["type"] == "approval")
+        );
+        owner.decision = Some(false);
+        f.session.changed.notify_all();
+    }
+    let result = task.join().unwrap();
+    assert!(result.failed);
+    assert!(result.text.contains("denied"));
+    assert!(f.session.attachment_inspect().unwrap().operation.is_none());
+    assert!(!Path::new(&f.session.cwd()).join("api").exists());
+}
+
+#[test]
+fn workspace_tools_reject_idle_and_arbitrary_target_arguments() {
+    use ev_tools::ToolExtension as _;
+    let f = Fixture::new();
+    let tools = crate::workspace_tools::WorkspaceTools(Arc::downgrade(&f.session));
+    let call = ev_protocol::model::ToolCall {
+        id: "read".into(),
+        name: "workspace_inspect".into(),
+        arguments: json!({"session":"other","host":"other"}),
+    };
+    assert!(
+        tools
+            .execute(&call, &std::sync::atomic::AtomicBool::new(false))
+            .unwrap()
+            .failed
+    );
+    transcript_call(&f.session, &call);
+    let result = tools
+        .execute(&call, &std::sync::atomic::AtomicBool::new(false))
+        .unwrap();
+    assert!(result.failed);
+    assert!(result.text.contains("unknown field"));
+}
+
+#[test]
+fn native_attach_reuses_invocation_snapshot_after_source_removal() {
+    use ev_tools::ToolExtension as _;
+    let f = Fixture::new();
+    lock(&f.session.inner).state.session["settings"]["permissions"] = json!("full-access");
+    let call = ev_protocol::model::ToolCall {
+        id: "snapshot-call".into(),
+        name: "volume_attach".into(),
+        arguments: json!({"source":"source","source_revision":1,"destination":"api"}),
+    };
+    transcript_call(&f.session, &call);
+    let tools = crate::workspace_tools::WorkspaceTools(Arc::downgrade(&f.session));
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let first = tools.execute(&call, &cancel).unwrap();
+    assert!(!first.failed, "{}", first.text);
+    let submission: ev_protocol::AttachmentSubmission = serde_json::from_str(&first.text).unwrap();
+    assert_ne!(submission.operation.request.operation, "snapshot-call");
+    f.session.attachment_cancel("client").unwrap();
+    f.remove_source();
+    let repeated = tools.execute(&call, &cancel).unwrap();
+    assert!(!repeated.failed, "{}", repeated.text);
+    let repeated: ev_protocol::AttachmentSubmission = serde_json::from_str(&repeated.text).unwrap();
+    assert_eq!(repeated.operation.request, submission.operation.request);
+    assert_eq!(repeated.operation.phase, Phase::Canceled);
 }

@@ -320,7 +320,7 @@ fn require_client(client: &str) -> Result<(), ServerError> {
         Ok(())
     }
 }
-fn require_trusted(app: &App) -> Result<(), ServerError> {
+pub(crate) fn require_trusted(app: &App) -> Result<(), ServerError> {
     if app.trusted {
         Ok(())
     } else {
@@ -341,6 +341,13 @@ fn dispatch(
     body: &[u8],
 ) -> Result<Response, ServerError> {
     let fields: Vec<_> = path.trim_matches('/').split('/').collect();
+    if let ["v1", "git-sources", tail @ ..] = fields.as_slice() {
+        require_client(client)?;
+        if tail.len() > 1 {
+            return Err(ServerError::not_found("unknown source route"));
+        }
+        return crate::attachments::sources(app, method.as_str(), tail.first().copied(), body);
+    }
     match (method.as_str(), fields.as_slice()) {
         ("GET", ["v1", "info"]) => {
             let defaults = app.providers.defaults()?;
@@ -356,6 +363,7 @@ fn dispatch(
                 "mcp",
                 "general-sessions",
                 ev_protocol::OWNED_WORKSPACES,
+                ev_protocol::GIT_ATTACHMENTS,
                 "label-refresh",
                 "projects",
                 "project-management",
@@ -371,6 +379,7 @@ fn dispatch(
             Ok(json_response(json!({
                 "api":7,"build":app.config.build,"name":app.targets.local_name(),"defaults":defaults,
                 "capabilities":capabilities,
+                "git_attachments":{"maximum_attachments":ev_protocol::MAX_ATTACHMENTS,"retention_only":true,"endpoint_schemes":["https","ssh"],"submodules":false,"lfs":false},
                 "service_providers":snapshot.get("providers"),"service_defaults":snapshot.get("effective"),
                 "host":app.host.report(&app.config.cwd,&app.sessions.loaded_infos()),
             })))
@@ -603,6 +612,9 @@ fn session_route(
     body: &[u8],
 ) -> Result<Response, ServerError> {
     require_client(client)?;
+    if let Some(tail) = tail.strip_prefix(&["workspace"]) {
+        return crate::attachments::workspace(app, method.as_str(), id, tail, client, body);
+    }
     let session = app.sessions.get(id)?;
     if matches!(tail.first(), Some(&"file" | &"files" | &"image" | &"skill")) {
         session.executable_workspace()?;
@@ -1490,6 +1502,10 @@ mod tests {
     async fn machine_and_info_expose_native_health_through_client_types() {
         let (_root, app) = fixture(true);
         let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;
+        let capabilities: ev_protocol::AttachmentCapabilities =
+            serde_json::from_value(info["git_attachments"].clone()).unwrap();
+        assert_eq!(capabilities.maximum_attachments, 1);
+        assert!(capabilities.retention_only);
         let host: ev_client::Host = serde_json::from_value(info["host"].clone()).unwrap();
         assert!(host.cpus > 0);
         assert_ne!(host.arch, "");
@@ -1522,5 +1538,110 @@ mod tests {
                 StatusCode::NOT_FOUND
             );
         }
+    }
+    #[tokio::test]
+    async fn attachment_catalog_revision_and_configuration_authority() {
+        let (_root, app) = fixture(true);
+        let source = json!({"id":"fixture","revision":1,"alias":"fixture","endpoint":"https://example.invalid/repo","default_branch":"main"});
+        let mut remote = app.clone();
+        remote.trusted = false;
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/git-sources")
+            .header("Authorization", "Bearer secret")
+            .header("X-Ev-Client", "test")
+            .body(Body::from(source.to_string()))
+            .unwrap();
+        let response = crate::router(remote).oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(app.sessions.git_sources().unwrap().list().unwrap(), []);
+        assert_eq!(
+            request(app.clone(), "POST", "/v1/git-sources", &source.to_string())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        // construct without duplicate JSON keys.
+        let mut next = source.clone();
+        next["revision"] = json!(2);
+        next["alias"] = json!("renamed");
+        let update = json!({"action":"update","expected_revision":1,"source":next});
+        assert_eq!(
+            request(
+                app.clone(),
+                "PUT",
+                "/v1/git-sources/fixture",
+                &update.to_string()
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            request(
+                app.clone(),
+                "PUT",
+                "/v1/git-sources/fixture",
+                &update.to_string()
+            )
+            .await
+            .status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(
+                app.clone(),
+                "DELETE",
+                "/v1/git-sources/fixture",
+                r#"{"expected_revision":2}"#
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        let retained =
+            value(request(app.clone(), "GET", "/v1/git-sources/fixture", "").await).await;
+        assert_eq!(retained["removed"], true);
+        assert_eq!(retained["source"]["alias"], "renamed");
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test]
+    async fn attachment_inspection_of_archive_does_not_load_writer() {
+        let (_root, app) = fixture(true);
+        let id = "11111111111111111111111111111111";
+        let session = app
+            .sessions
+            .create_blank(
+                id,
+                vec![],
+                Settings {
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+            )
+            .unwrap();
+        let root = session.info()["cwd"].as_str().unwrap().to_owned();
+        std::fs::write(std::path::Path::new(&root).join("note"), "scratch").unwrap();
+        session.claim("test").unwrap();
+        app.sessions.archive(id, "test", false, false).unwrap();
+        let inspected = value(
+            request(
+                app.clone(),
+                "GET",
+                &format!("/v1/sessions/{id}/workspace"),
+                "",
+            )
+            .await,
+        )
+        .await;
+        let inspected: ev_client::WorkspaceInspection = serde_json::from_value(inspected).unwrap();
+        assert!(inspected.retained);
+        assert!(inspected.operation.is_none());
+        assert_eq!(
+            std::fs::read_to_string(std::path::Path::new(&root).join("note")).unwrap(),
+            "scratch"
+        );
+        app.sessions.shutdown().unwrap();
     }
 }

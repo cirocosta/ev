@@ -8,6 +8,7 @@ mod search;
 pub mod shell;
 pub mod skills;
 pub mod test_runs;
+pub mod workspace;
 
 use ev_protocol::Facts;
 use ev_protocol::model::{Attachment, ToolCall, ToolSpec as Tool};

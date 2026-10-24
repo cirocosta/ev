@@ -87,7 +87,8 @@ cargo doc -p ev-client -p ev-protocol --no-deps
 ## Create and control a session
 
 For retained project-free roots, see [owned blank workspaces](owned-workspaces.md).
-That guide separates available blank creation from planned attachment routes.
+That guide covers configured-source administration and attachment routes,
+capability discovery, retained inspection, and stable-ID retry semantics.
 
 All paths in this table start with `/v1`. Replace `{id}` with a full session ID.
 Session IDs and input IDs contain exactly 32 lowercase hexadecimal characters.
