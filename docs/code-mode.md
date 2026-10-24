@@ -20,7 +20,7 @@ calls under their program.
 For example, this program sums paid rows of a JSON file:
 
 ```lisp
-(let rows (json (get (call "read_file" (object "path" "ledger.json" "line_count" 2000))
+(let rows (json (get (call "read_file" (object "path" "ledger.json"))
                      "data" "content"))
      paid (filter r rows (= (get r "status") "paid"))
   (round (reduce total 0 row paid (+ total (get row "amount"))) 2))
@@ -81,8 +81,11 @@ reorders nothing. An extra or misplaced `)` is still an error.
 result text. `data` is:
 
 - `read_file`: `{path, content, start_line, end_line, total_lines, truncated}`.
-  `content` is the exact unnumbered window with its original line endings. The
-  ordinary window defaults and the 2000-line maximum apply; check `truncated`.
+  `content` is the exact unnumbered window with its original line endings. In a
+  program, `read_file` reads to the end of the file by default and past the
+  2000-line page, up to the data limit; `start_line` and `line_count` select a
+  window. The journaled text keeps at most 2000 numbered lines and notes the
+  range the program read.
 - `shell` and `experiment`: the process observation (`id`, `running`,
   `exit_code`, `output`, and truncation fields), whole even when the journaled
   text is cut at 64 KiB. A nonzero exit code is data, not a tool failure.
