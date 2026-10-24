@@ -16,6 +16,7 @@ the same server. The server owns execution and keeps session journals.
 | Create and manage project workspaces | [Projects](projects.md) |
 | Run sessions on another machine | [Remote machines](remote.md) |
 | Use instructions, skills, MCP, browsers, and desktop tools | [Tools](tools.md) |
+| Compose tool calls in one program | [Code mode](code-mode.md) |
 | Plan, delegate, schedule, and reuse memory | [Automation](automation.md) |
 | Dictate or talk to a session | [Voice](voice.md) |
 | Diagnose a failure | [Troubleshooting](troubleshooting.md) |

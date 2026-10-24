@@ -1,0 +1,126 @@
+# Code mode evaluation
+
+This page records how [code mode](code-mode.md) was measured: interpreter
+microbenchmarks, the cost to sessions that never use it, and paid sessions with
+real models. A fast interpreter alone does not make agent work faster; model
+requests dominate wall time.
+
+## Interpreter
+
+`cargo run --release -p ev-tools --example codemode_bench [WORKLOAD] [RUNS]`
+runs programs over synthetic rows that a fake tool returns as JSON. Each row has
+five fields, including a nested array.
+
+| Workload | Program |
+| --- | --- |
+| `filter_sum_1200` | Parse 1,200 rows, filter by status, sum amounts. |
+| `parse_10k` | Parse 10,000 rows and count them. |
+| `project_1200` | Map 1,200 rows to two-field objects; encode about 36 KB. |
+| `top_1200` | Sort 1,200 rows by amount and keep ten ids. |
+| `group_1200` | Count and total rows per status. |
+| `compute` | Nested reductions with arithmetic only, about 96,000 ops. |
+
+Hardware counters came from `perf stat` in an Incus VM (Intel Skylake vPMU,
+Ubuntu, Linux 7.0) because the host denies them. Each count is per run: the
+difference between a 120-run and a 20-run invocation, divided by 100, so setup
+cancels. The first column is the first working version; the second is this
+change.
+
+| Workload | Instructions before | after | Cycles before | after |
+| --- | ---: | ---: | ---: | ---: |
+| `filter_sum_1200` | 12.84 M | 8.38 M | 5.04 M | 3.42 M |
+| `parse_10k` | 98.64 M | 59.46 M | 40.89 M | 22.94 M |
+| `project_1200` | 15.50 M | 10.76 M | 5.63 M | 4.01 M |
+| `top_1200` | 12.94 M | 7.96 M | 5.00 M | 2.99 M |
+| `group_1200` | 17.56 M | 13.60 M | 7.52 M | 6.43 M |
+| `compute` | 5.72 M | 5.07 M | 2.50 M | 1.89 M |
+
+On the host (one pinned CPU, median of 300 runs, three alternating rounds), the
+same versions took 7.5 ms and 5.3 ms for `parse_10k`, 1.0 ms and 0.71 ms for
+`filter_sum_1200`, and 519 µs and about 410 µs for `compute`.
+
+Changes kept:
+
+- JSON parsing builds each collection once at its final size from shared
+  stacks, interns repeated keys and short strings in a direct-mapped table, and
+  reuses the sorted order of repeated object shapes. Strings are scanned eight
+  bytes at a time, and short decimals use the exact fast path.
+- Loops charge steps at their back edges instead of counting every op.
+- Scalars are released without calling drop glue; rare ops sit outside the
+  dispatch loop.
+
+Changes measured and reverted: a zero-sized parser error type (1.4% fewer
+instructions, cycles unchanged). Parsing dominates every data workload, at about
+60 instructions per input byte; the dispatch loop costs about 50 instructions per
+op, mostly 24-byte value moves.
+
+## Sessions that do not use code mode
+
+Nested calls are separate event kinds, so folds of ordinary journals gain only a
+few match arms and admission guards. A replay of a synthetic 30,000-event journal
+(3,000 turns of shell calls) measured instructions per replay in the same VM,
+three alternating rounds:
+
+| Fold | Main | This change |
+| --- | ---: | ---: |
+| `AuthoritativeState` | 598.9-599.4 M | 600.0-600.4 M |
+| `Transcript` | 146.1-146.6 M | 146.4-146.8 M |
+
+An earlier version stored the parent call on each transcript tool item. That grew
+the largest item variant from 240 to 256 bytes and cost 8% of transcript
+instructions; the transcript now keeps a separate index. The desktop viewer's
+frame benchmarks need a display and were not run.
+
+## Real sessions
+
+[scripts/codemode_eval.py](../scripts/codemode_eval.py) starts one private server
+per arm and runs `ev ask` with `--effort low` and full access on four tasks with
+deterministic data, checking each answer exactly:
+
+| Task | Data | Question |
+| --- | --- | --- |
+| `ledger` | 1,200 JSON rows | Paid count, total, and top 3 customers. |
+| `regions` | 24 files of 50 rows | Revenue per region, sorted. |
+| `logs` | 6,000 log lines | The two services with the most errors. |
+| `small` | 24 rows | Ids with a score above 90. |
+
+Arms: `control` is the main build without code mode; `codemode` is this change;
+`hinted` adds "Prefer the codemode tool" to the prompt. Each model ran each task
+twice per arm, 2026-10-24, on the Codex adapter. Control ran once; the code-mode
+arms ran twice, before and after the review fixes, and the second run is shown.
+`small` is scored as a set because "ascending" was ambiguous for ids like `r12`.
+
+| Model | Arm | Correct | Median wall | Median requests | Input tokens | Programs | Nested calls |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| gpt-6.1-sol | control | 8/8 | 10.0 s | 4.0 | 108,444 | 0 | 0 |
+| gpt-6.1-sol | codemode | 8/8 | 10.1 s | 4.0 | 117,387 | 0 | 0 |
+| gpt-6.1-sol | hinted | 8/8 | 11.4 s | 4.0 | 127,755 | 19 | 41 |
+| gpt-6-luna | control | 8/8 | 6.3 s | 4.5 | 288,240 | 0 | 0 |
+| gpt-6-luna | codemode | 8/8 | 6.4 s | 4.0 | 337,972 | 2 | 2 |
+| gpt-6-luna | hinted | 8/8 | 5.2 s | 3.0 | 148,288 | 12 | 11 |
+
+Unprompted, both models rarely chose code mode, so the `codemode` arm matches
+control within noise. When asked to prefer it, the effect depends on the task:
+on `ledger`, hinted runs took 3.4 s and 2 requests with gpt-6-luna (control 6.0 s,
+4.5) and 7.7 s with gpt-6.1-sol (control 10.8 s). On the 24-row `small` task,
+hinted gpt-6.1-sol took 8.7 s against 3.6 s. The first hinted run measured 8.6 s
+for gpt-6.1-sol overall, so run-to-run variance is large at two sessions per cell;
+these numbers do not establish a general speedup.
+
+Failed programs showed where the language met models. Their fixes are in this
+change: flat multi-binding `let`, closing forms at the end of the source,
+`group-by`, `assoc`, `get-or`, `round`, `reverse`, unary minus, JSON literals,
+raw line breaks in strings, and errors that name the argument count or point to
+`keys`. Remaining failures were model mistakes, such as returning raw file
+contents over the 64 KiB result limit; each run recovered.
+
+To repeat a comparison, build both binaries and pass `--run`; the script refuses
+to start paid sessions without it:
+
+```sh
+uv run scripts/codemode_eval.py --arm control=/path/to/main/ev \
+  --arm codemode=target/release/ev --models gpt-6.1-sol,gpt-6-luna \
+  --repeat 2 --root /tmp/evcm --out /tmp/evcm/report.json --run
+```
+
+Server sockets live under `--root`, so keep that path short.
