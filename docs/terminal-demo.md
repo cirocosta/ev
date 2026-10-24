@@ -1,5 +1,9 @@
 # Continuous terminal replay
 
+This demo exercises the **native desktop viewer**, not the interactive CLI.
+For the compact CLI transcript, ANSI/control-character behavior, and detailed
+text inspection, see [Read the terminal transcript](sessions.md#read-the-terminal-transcript).
+
 ![Production session view with synthetic shell observations](images/ev-view-continuous-terminal.png)
 
 Replay synthetic shell events through the production native session view:

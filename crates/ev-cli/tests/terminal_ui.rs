@@ -1,0 +1,205 @@
+//! Real terminal checks use only Python's standard library and a loopback provider.
+#![cfg(unix)]
+
+use std::process::Command;
+
+use ev_client::{Client, Endpoint};
+
+struct ServerGuard(Client);
+impl Drop for ServerGuard {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown();
+    }
+}
+
+fn terminal_case(no_color: bool) {
+    let root = tempfile::Builder::new()
+        .prefix("ev-pty-")
+        .tempdir()
+        .unwrap();
+    let _server = ServerGuard(Client::new(
+        Endpoint::Socket(root.path().join("state/ev.sock")),
+        "pty-test-cleanup",
+    ));
+    let output = Command::new("python3")
+        .args(["-c", PTY_TEST, env!("CARGO_BIN_EXE_ev")])
+        .arg(root.path())
+        .arg(if no_color { "plain" } else { "color" })
+        .output()
+        .expect("terminal integration tests require python3");
+    assert!(
+        output.status.success(),
+        "PTY test failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn compact_terminal_no_color_keeps_input_separate_and_cleans_up() {
+    terminal_case(true);
+}
+
+#[test]
+fn compact_terminal_defaults_to_color_and_sanitizes_provider_output() {
+    terminal_case(false);
+}
+
+const PTY_TEST: &str = r#"
+import codecs, errno, fcntl, http.server, json, os, pty, re, select, struct
+import subprocess, sys, termios, threading, time
+
+binary, root, mode = sys.argv[1:]
+for name in ('home', 'codex', 'config', 'data'):
+    os.mkdir(os.path.join(root, name), 0o700)
+def private_json(name, value):
+    path = os.path.join(root, 'home', name)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w') as file:
+        json.dump(value, file)
+
+release = threading.Event()
+requested = threading.Event()
+errors = []
+answer = 'fixture-visible\x1b]0;PTY-INJECTED\x07\x1b[31m unsafe\x1b[0m\rOVERWRITE'
+class Provider(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_POST(self):
+        try:
+            self.connection.settimeout(5)
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            assert self.path == '/v1/chat/completions'
+            assert body['model'] == 'fixture-model'
+            assert any(m.get('content') == 'test prompt' for m in body['messages'])
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            chunk = {'choices':[{'index':0,'delta':{'role':'assistant','content':answer},'finish_reason':None}]}
+            self.wfile.write(('data: ' + json.dumps(chunk) + '\n\n').encode())
+            self.wfile.flush()
+            requested.set()
+            assert release.wait(15), 'test did not release provider'
+            self.wfile.write(b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+            self.wfile.flush()
+        except Exception as error:
+            errors.append(repr(error))
+            requested.set()
+server = http.server.HTTPServer(('127.0.0.1', 0), Provider)
+thread = threading.Thread(target=server.serve_forever, daemon=True)
+thread.start()
+url = 'http://127.0.0.1:%d/v1' % server.server_port
+private_json('settings.json', {'tailscale':False})
+private_json('providers.json', {
+    'connections':[{'id':'fixture','name':'Fixture','adapter':'chat','base_url':url,'models':['fixture-model']}],
+    'defaults':{'work':{'connection':'fixture','model':'fixture-model','enabled':True}}})
+private_json('provider-fixture-auth.json', {'source':'key','adapter':'chat','destination':url,'key':'fixture-secret'})
+env = dict(os.environ)
+for key in list(env):
+    if key.startswith(('EV_', 'OPENAI_', 'ANTHROPIC_', 'CODEX_')) or key in ('NO_COLOR', 'CLICOLOR', 'CLICOLOR_FORCE', 'FORCE_COLOR'):
+        del env[key]
+env.update(HOME=root, EV_STATE=root+'/state', EV_HOME=root+'/home', CODEX_HOME=root+'/codex',
+           XDG_CONFIG_HOME=root+'/config', XDG_DATA_HOME=root+'/data', TERM='xterm-256color')
+if mode == 'plain':
+    env['NO_COLOR'] = '1'
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 100, 0, 0))
+before = termios.tcgetattr(slave)
+process = subprocess.Popen([binary, '--provider', 'fixture', '--model', 'fixture-model', 'test prompt'],
+    cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+raw = bytearray()
+decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+# A small VT model checks the visible input and cursor, not redraw byte snapshots.
+rows = [[]]
+x = y = 0
+pending = ''
+def screen_feed(text):
+    global x, y, pending
+    pending += text
+    while pending:
+        if pending.startswith('\x1b['):
+            match = re.match(r'\x1b\[([0-9;?]*)([ -/]*[@-~])', pending)
+            if not match:
+                return
+            args, op = match.groups()
+            pending = pending[match.end():]
+            n = int(args.split(';')[0] or '1') if not args.startswith('?') else 1
+            if op == 'A': y = max(0, y-n)
+            elif op == 'B': y += n
+            elif op == 'C': x += n
+            elif op == 'D': x = max(0, x-n)
+            elif op == 'G': x = max(0, n-1)
+            elif op == 'J':
+                assert args in ('', '0'), 'composer must not clear committed scrollback'
+                while len(rows) <= y: rows.append([])
+                rows[y] = rows[y][:x]
+                del rows[y+1:]
+            elif op == 'K':
+                while len(rows) <= y: rows.append([])
+                if args == '2': rows[y] = []
+                else: rows[y] = rows[y][:x]
+            continue
+        char, pending = pending[0], pending[1:]
+        if char == '\r': x = 0
+        elif char == '\n': y += 1
+        elif char == '\b': x = max(0, x-1)
+        elif char >= ' ':
+            while len(rows) <= y: rows.append([])
+            while len(rows[y]) <= x: rows[y].append(' ')
+            rows[y][x] = char
+            x += 1
+
+def line():
+    return ''.join(rows[y]) if y < len(rows) else ''
+def wait_for(predicate, label):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if predicate(): return
+        ready, _, _ = select.select([master], [], [], 0.05)
+        if ready:
+            try: data = os.read(master, 65536)
+            except OSError as error:
+                if error.errno == errno.EIO: break
+                raise
+            if not data: break
+            raw.extend(data)
+            screen_feed(decoder.decode(data))
+        if process.poll() is not None and not ready: break
+    raise AssertionError(label + '\nline=' + repr(line()) + '\nraw=' + repr(bytes(raw)))
+try:
+    # The initial prompt is submitted only after replay is ready.
+    wait_for(lambda: requested.is_set() and 'fixture-visible' in raw.decode(errors='replace'), 'streamed status')
+    os.write(master, b'draft-marker')
+    wait_for(lambda: 'draft-marker' in line(), 'visible draft')
+    assert line().strip() == '> draft-marker', repr(line())
+    assert x == len(line()), ('cursor must follow input', x, line())
+    assert 'fixture-visible' not in line(), 'streaming preview overlaps input'
+    assert y > 0 and 'fixture-visible' in ''.join(rows[y-1]), 'preview must occupy its own row'
+    release.set()
+    wait_for(lambda: b'\x1b[31m unsafe' not in raw and sum('fixture-visible' in ''.join(row) for row in rows) >= 1 and 'draft-marker' in line() and 'fixture-visible' not in ''.join(rows[y-1]), 'completed output preserves draft')
+    os.write(master, b'\x03')
+    wait_for(lambda: line().strip() == '>', 'Ctrl-C clears draft')
+    os.write(master, b'\x04')
+    wait_for(lambda: b'\x1b[?2004l' in raw, 'Ctrl-D restores terminal')
+    process.wait(timeout=5)
+    assert process.returncode == 0, process.returncode
+    assert termios.tcgetattr(slave) == before, 'raw terminal mode was not restored'
+    assert b'\x1b[?2004l' in raw, 'bracketed paste not disabled'
+    assert not re.search(rb'\x1b\[\?(?:1049|1047|47)[hl]', raw), 'alternate screen used'
+    assert b'\x1b]0;PTY-INJECTED' not in raw, 'provider OSC escaped sanitization'
+    assert b'\x1b[31m unsafe' not in raw, 'provider SGR escaped sanitization'
+    assert b'\rOVERWRITE' not in raw, 'provider carriage return escaped sanitization'
+    sgr = re.findall(rb'\x1b\[[0-9;]*m', raw)
+    assert (not sgr) if mode == 'plain' else bool(sgr), ('unexpected color policy', sgr)
+    assert not errors, errors
+finally:
+    release.set()
+    if process.poll() is None:
+        process.kill()
+    process.wait(timeout=5)
+    os.close(master)
+    os.close(slave)
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=5)
+"#;

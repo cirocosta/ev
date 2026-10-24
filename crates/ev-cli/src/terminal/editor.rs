@@ -1,5 +1,7 @@
 //! UTF-8 composer editing. Network completions never own the draft.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use unicode_segmentation::UnicodeSegmentation as _;
+use unicode_width::UnicodeWidthStr as _;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Draft {
@@ -111,40 +113,98 @@ impl Draft {
     }
 
     pub fn display(&self, width: usize) -> (String, usize) {
-        use unicode_width::UnicodeWidthStr as _;
         let budget = width.saturating_sub(1);
-        let mut start = self.cursor;
-        let mut before = 0;
-        let before_limit = if self.cursor < self.text.len() {
+        // editing remains scalar-based; display an interior cursor at the
+        // leading edge of its indivisible terminal sequence.
+        let (window, cursor) = render_window(&self.text, self.cursor, budget);
+        let text = escape(window);
+        let units = width_units(&text);
+        let cursor = escape(&window[..cursor]).len();
+        let split = units.partition_point(|unit| unit.end <= cursor);
+        let before_limit = if split < units.len() {
             budget / 2
         } else {
             budget
         };
-        for (at, character) in self.text[..self.cursor].char_indices().rev() {
-            let piece = piece(character);
-            let columns = piece.width();
-            if before + columns > before_limit {
-                break;
-            }
-            before += columns;
-            start = at;
+        let mut start = split;
+        let mut before = 0;
+        while start > 0 && before + units[start - 1].width <= before_limit {
+            start -= 1;
+            before += units[start].width;
         }
-        let mut visible = self.text[start..self.cursor]
-            .chars()
-            .map(piece)
-            .collect::<String>();
+        let mut end = split;
         let mut after = 0;
-        for character in self.text[self.cursor..].chars() {
-            let piece = piece(character);
-            let columns = piece.width();
-            if before + after + columns > budget {
-                break;
-            }
-            after += columns;
-            visible.push_str(&piece);
+        while end < units.len() && before + after + units[end].width <= budget {
+            after += units[end].width;
+            end += 1;
         }
+        let start = units.get(start).map_or(text.len(), |unit| unit.start);
+        let end = units.get(end).map_or(text.len(), |unit| unit.start);
+        let visible = text[start..end].to_owned();
         (visible, after)
     }
+}
+
+// Raw window bytes and grapheme count are bounded independently of draft size.
+// Escaping expands each byte by at most eight; cell clipping happens afterwards.
+const WINDOW_SIDE_BYTES: usize = 512;
+const WINDOW_SIDE_SEQUENCES: usize = 128;
+
+fn render_window(text: &str, cursor: usize, cells: usize) -> (&str, usize) {
+    let limit = cells.saturating_mul(16).clamp(32, WINDOW_SIDE_BYTES);
+    let mut before = std::collections::VecDeque::new();
+    let mut start = cursor;
+    let mut end = cursor;
+    let mut anchor = cursor;
+    let mut after_count = 0;
+    for (at, grapheme) in text.grapheme_indices(true) {
+        let next = at + grapheme.len();
+        if next <= cursor {
+            before.push_back((at, next));
+            while before.len() > WINDOW_SIDE_SEQUENCES
+                || before
+                    .front()
+                    .is_some_and(|&(first, _)| next - first > limit)
+            {
+                before.pop_front();
+            }
+            start = before.front().map_or(next, |&(first, _)| first);
+            end = next;
+        } else {
+            // An interior scalar cursor is displayed at the grapheme's start.
+            if at <= cursor {
+                anchor = at;
+                end = at;
+                if before.is_empty() {
+                    start = at;
+                }
+            }
+            if next - anchor > limit || after_count == WINDOW_SIDE_SEQUENCES {
+                break;
+            }
+            after_count += 1;
+            end = next;
+        }
+    }
+    // A single oversized grapheme is omitted rather than split or escaped.
+    // Hidden context intentionally does not participate in viewport shaping.
+    (&text[start..end], anchor - start)
+}
+
+fn bounded_prefix(text: &str) -> &str {
+    let mut end = 0;
+    for (count, (at, grapheme)) in text.grapheme_indices(true).enumerate() {
+        let next = at + grapheme.len();
+        if next > WINDOW_SIDE_BYTES * 2 || count == WINDOW_SIDE_SEQUENCES * 2 {
+            break;
+        }
+        end = next;
+    }
+    &text[..end]
+}
+
+fn escape(text: &str) -> String {
+    text.chars().map(piece).collect()
 }
 
 fn piece(character: char) -> String {
@@ -156,9 +216,346 @@ fn piece(character: char) -> String {
     }
 }
 
+// retain the hard-ended logical lines so resize accounting includes wide glyphs.
+#[derive(Clone, Debug)]
+pub(super) struct Footprint {
+    columns: usize,
+    status: String,
+    draft: String,
+    cursor: usize,
+}
+
+impl Footprint {
+    pub fn rows_above_cursor(self, columns: usize) -> usize {
+        let columns = columns.max(1);
+        if columns == self.columns {
+            return 1;
+        }
+        let (status_row, _) = reflow(&self.status, columns, usize::MAX);
+        let (draft_row, cursor_row) = reflow(&self.draft, columns, self.cursor);
+        status_row + 1 + cursor_row.min(draft_row)
+    }
+}
+
+struct WidthUnit {
+    start: usize,
+    end: usize,
+    width: usize,
+}
+
+// Unicode width can contract across grapheme boundaries (e.g. Tifinagh).
+// Merge backwards until the units' independent widths equal the full prefix.
+// No provisional width is exposed to clipping, wrapping, or cursor placement.
+// Quadratic prefix measurements are restricted to bounded render windows.
+fn width_units(text: &str) -> Vec<WidthUnit> {
+    debug_assert!(text.len() <= WINDOW_SIDE_BYTES * 32);
+    let mut units: Vec<WidthUnit> = Vec::new();
+    let mut total = 0;
+    for (start, grapheme) in text.grapheme_indices(true) {
+        let end = start + grapheme.len();
+        let prefix_width = text[..end].width();
+        let mut unit = WidthUnit {
+            start,
+            end,
+            width: grapheme.width(),
+        };
+        while total + unit.width != prefix_width {
+            let Some(previous) = units.pop() else { break };
+            total -= previous.width;
+            unit.start = previous.start;
+            unit.width = text[unit.start..end].width();
+        }
+        total += unit.width;
+        units.push(unit);
+    }
+    units
+}
+
+// wide sequences move as a unit when they do not fit the remaining cells.
+fn reflow(text: &str, columns: usize, cursor: usize) -> (usize, usize) {
+    let columns = columns.max(1);
+    let (mut row, mut col, mut cells, mut cursor_row) = (0, 0, 0, 0);
+    for unit in width_units(text) {
+        let width = unit.width.min(columns);
+        if col + width > columns {
+            row += 1;
+            col = 0;
+        }
+        if cells <= cursor {
+            cursor_row = row;
+        }
+        col += width;
+        // cursor offsets refer to logical cells, not the clamped row width.
+        cells += unit.width;
+    }
+    (row, cursor_row)
+}
+
+pub(super) struct Layout {
+    pub status: String,
+    pub prompt: String,
+    pub draft: String,
+    pub after: usize,
+}
+
+fn fit(text: &str, budget: usize) -> String {
+    let text = bounded_prefix(text);
+    let mut end = 0;
+    let mut used = 0;
+    for unit in width_units(text) {
+        if used + unit.width > budget {
+            break;
+        }
+        used += unit.width;
+        end = unit.end;
+    }
+    text[..end].to_owned()
+}
+
+impl Layout {
+    pub fn new(draft: &Draft, prompt: &str, status: &str, columns: usize) -> Self {
+        use unicode_width::UnicodeWidthStr as _;
+        // leave the last column untouched, including for the margin and prompt.
+        let budget = columns.saturating_sub(1);
+        let short = if prompt.starts_with("approve") {
+            "y/N> "
+        } else if prompt.starts_with("answer") {
+            "?> "
+        } else {
+            "> "
+        };
+        let prompt = fit(
+            if prompt.len() <= WINDOW_SIDE_BYTES && prompt.width() <= budget {
+                prompt
+            } else {
+                short
+            },
+            budget,
+        );
+        let (visible, after) = draft.display(columns.saturating_sub(prompt.width()));
+        let status = super::display_text(bounded_prefix(status)).replace(['\n', '\t'], " ");
+        Self {
+            status: fit(&format!("  {status}"), budget).trim_end().to_owned(),
+            prompt,
+            draft: visible,
+            after,
+        }
+    }
+
+    pub fn footprint(&self, columns: usize) -> Footprint {
+        use unicode_width::UnicodeWidthStr as _;
+        let draft = self.prompt.width() + self.draft.width();
+        Footprint {
+            columns,
+            status: self.status.clone(),
+            draft: format!("{}{}", self.prompt, self.draft),
+            cursor: draft - self.after,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn contracted_sequences_are_indivisible_for_resize_clipping_and_cursor() {
+        let ligature = "\u{2d4f}\u{2d7f}\u{2d3e}";
+        assert_eq!(ligature.graphemes(true).next().unwrap().width(), 2);
+        assert_eq!(ligature.width(), 1);
+        assert_eq!(fit(&format!("{ligature}x"), 1), ligature);
+        let mut draft = Draft::default();
+        draft.set(ligature);
+        for cursor in [0, 3, 6, 9] {
+            draft.cursor = cursor;
+            let layout = Layout::new(&draft, "> ", "", 80);
+            assert_eq!(layout.draft, ligature);
+            assert_eq!(layout.after, usize::from(cursor < 9));
+            assert_eq!(layout.footprint(80).cursor, if cursor < 9 { 2 } else { 3 });
+            assert_eq!(layout.footprint(80).rows_above_cursor(3), 1);
+            assert_eq!(
+                draft.display(2),
+                (ligature.to_owned(), usize::from(cursor < 9))
+            );
+        }
+        // The provisional two-cell prefix must not wrap before contracting.
+        let text = format!("ab{ligature}界x");
+        for (cursor, expected) in [(0, 0), (2, 0), (3, 1), (5, 1), (6, 1)] {
+            assert_eq!(reflow(&text, 3, cursor), (1, expected));
+        }
+        assert_eq!(reflow(&format!("abc{ligature}界"), 3, 3), (1, 1));
+        assert_eq!(reflow(&format!("界{ligature}x"), 1, 2), (2, 1));
+    }
+
+    #[test]
+    fn sequence_layout_keeps_home_middle_end_and_reflow_in_bounds() {
+        for text in [
+            "👩‍💻👩‍💻👩‍💻",
+            "✈️✈️✈️",
+            "🇺🇸🇨🇦🇯🇵",
+            "e\u{301}界e\u{301}界",
+            "\u{301}\u{200d}",
+            "لا",
+            "ل\u{061c}ا",
+            "\u{2d4f}\u{2d7f}\u{2d3e}",
+            "\x1b[31m\n\t界",
+        ] {
+            let mut draft = Draft::default();
+            draft.insert(text);
+            draft.edit(key(KeyCode::Home, KeyModifiers::NONE));
+            loop {
+                for columns in [0, 1, 2, 3, 4, 5, 8, 10, 80] {
+                    let layout = Layout::new(&draft, "> ", text, columns);
+                    assert!(
+                        layout.prompt.width() + layout.draft.width() <= columns.saturating_sub(1),
+                        "{text:?} at {} in {columns}",
+                        draft.cursor
+                    );
+                    assert!(layout.after <= layout.draft.width());
+                    assert!(!layout.draft.contains('\x1b'));
+                    let footprint = layout.footprint(columns);
+                    assert!(footprint.cursor <= footprint.draft.width());
+                    for resized in [0, 1, 2, 3, 5, 80] {
+                        footprint.clone().rows_above_cursor(resized);
+                    }
+                }
+                assert_eq!(&*draft, text);
+                if draft.cursor == text.len() {
+                    break;
+                }
+                draft.edit(key(KeyCode::Right, KeyModifiers::NONE));
+            }
+        }
+    }
+
+    #[test]
+    fn joined_sequences_have_sequence_aware_cursor_offsets() {
+        let mut draft = Draft::default();
+        draft.set("👩‍💻👩‍💻👩‍💻");
+        for (cursor, after) in [
+            (0, 6),
+            ("👩".len(), 6),
+            ("👩‍💻".len(), 4),
+            (draft.text.len(), 0),
+        ] {
+            draft.cursor = cursor;
+            let layout = Layout::new(&draft, "> ", "", 80);
+            assert_eq!(layout.draft, "👩‍💻👩‍💻👩‍💻");
+            assert_eq!(layout.after, after);
+            assert_eq!(layout.footprint(80).cursor, 8 - after);
+        }
+        assert_eq!(reflow("👩‍💻👩‍💻👩‍💻", 3, 4), (2, 2));
+        assert_eq!(reflow("✈️✈️✈️", 3, 2), (2, 1));
+        assert_eq!(reflow("🇺🇸🇨🇦🇯🇵", 3, 6), (2, 2));
+        assert_eq!(fit("👩‍💻x", 2), "👩‍💻");
+        assert_eq!(fit("✈️x", 1), "");
+    }
+
+    #[test]
+    fn composer_lines_fit_even_at_degenerate_widths() {
+        use unicode_width::UnicodeWidthStr as _;
+        let mut draft = Draft::default();
+        draft.set("hello 界 world\nnext");
+        for columns in [0, 1, 2, 10, 14, 80] {
+            for prompt in ["> ", "answer> ", "approve [y/N]> "] {
+                let layout = Layout::new(&draft, prompt, "long status 界", columns);
+                assert!(layout.status.width() <= columns.saturating_sub(1));
+                assert!(layout.prompt.width() + layout.draft.width() <= columns.saturating_sub(1));
+                assert!(layout.after <= layout.draft.width());
+            }
+        }
+    }
+
+    #[test]
+    fn footprint_tracks_reflowed_status_and_cursor_in_middle_of_draft() {
+        let footprint = Footprint {
+            columns: 80,
+            status: "s".repeat(70),
+            draft: "d".repeat(60),
+            cursor: 35,
+        };
+        assert_eq!(footprint.clone().rows_above_cursor(80), 1);
+        assert_eq!(footprint.clone().rows_above_cursor(10), 10);
+        assert_eq!(footprint.rows_above_cursor(100), 1);
+        let empty = Footprint {
+            columns: 80,
+            status: String::new(),
+            draft: String::new(),
+            cursor: 0,
+        };
+        assert_eq!(empty.rows_above_cursor(1), 1);
+        let boundary = Footprint {
+            columns: 80,
+            status: "s".repeat(20),
+            draft: "d".repeat(20),
+            cursor: 20,
+        };
+        assert_eq!(boundary.rows_above_cursor(10), 3);
+        // six wide glyphs take three five-column rows, not ceil(12 / 5).
+        let wide = Footprint {
+            columns: 80,
+            status: "界".repeat(6),
+            draft: "draft".into(),
+            cursor: 5,
+        };
+        assert_eq!(wide.rows_above_cursor(5), 3);
+    }
+
+    #[test]
+    fn huge_inputs_have_bounded_measurement_windows() {
+        for text in [
+            "x".repeat(100_000),
+            "ل\u{061c}ا".repeat(20_000),
+            format!("ل{}ا", "\u{061c}".repeat(50_000)),
+            format!("a{}z", "\u{301}".repeat(100_000)),
+        ] {
+            let mut draft = Draft::default();
+            draft.set(&text);
+            for cursor in [0, text.char_indices().nth(20).unwrap().0, text.len()] {
+                draft.cursor = cursor;
+                let (window, local) = render_window(&text, cursor, 80);
+                assert!(window.len() <= 2 * WINDOW_SIDE_BYTES);
+                assert!(window.graphemes(true).count() <= 2 * WINDOW_SIDE_SEQUENCES);
+                assert!(local <= window.len());
+                let layout = Layout::new(&draft, "> ", &text, 80);
+                assert!(layout.draft.width() + layout.prompt.width() < 80);
+                assert!(layout.status.width() < 80);
+                assert!(layout.after <= layout.draft.width());
+                assert_eq!(draft.text, text);
+                assert_eq!(draft.cursor, cursor);
+            }
+        }
+        let text = "x".repeat(100_000);
+        let mut draft = Draft::default();
+        draft.set(&text);
+        assert_eq!(draft.display(80), ("x".repeat(79), 0));
+        draft.edit(key(KeyCode::Home, KeyModifiers::NONE));
+        assert_eq!(draft.display(80), ("x".repeat(79), 79));
+        let arabic = "ل\u{061c}ا";
+        assert_eq!(arabic.width(), 1);
+        assert_eq!(fit(&format!("{arabic}x"), 1), arabic);
+    }
+
+    #[test]
+    #[ignore = "manual viewport timing comparison"]
+    fn viewport_benchmark() {
+        for size in [10_000, 100_000] {
+            for seed in ["a", "a界👩‍💻لا"] {
+                let text = seed.repeat(size / seed.len());
+                let mut draft = Draft::default();
+                draft.set(&text);
+                let start = std::time::Instant::now();
+                for _ in 0..3 {
+                    std::hint::black_box(draft.display(80));
+                }
+                eprintln!(
+                    "viewport bytes={} seed={seed:?}: {:?}/3",
+                    text.len(),
+                    start.elapsed()
+                );
+            }
+        }
+    }
+
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
     }

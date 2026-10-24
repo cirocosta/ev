@@ -1,5 +1,6 @@
 //! The terminal owns input and display. Blocking requests report back through a queue.
 mod editor;
+mod feed;
 mod replay;
 mod replies;
 mod requests;
@@ -8,14 +9,13 @@ mod voice;
 use editor::Draft;
 pub(crate) use replay::{child_activity, unmark};
 use requests::{Completion, Failure, Requests};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
 use std::time::Duration;
-use unicode_width::UnicodeWidthStr as _;
 
 use crossterm::{
     cursor,
@@ -109,6 +109,8 @@ struct Ui<'a> {
     voice_following: bool,
     voice_stop: Arc<AtomicBool>,
     output: io::Stdout,
+    composer: std::cell::RefCell<Option<editor::Footprint>>,
+    shell_output: feed::ShellOutput,
 }
 
 pub fn run(
@@ -153,7 +155,7 @@ pub fn run(
         Ok(())
     })();
 
-    print!("\r\x1b[2K\r\n");
+    let _ = ui.print("");
     drop(raw);
     result
 }
@@ -212,17 +214,46 @@ impl<'a> Ui<'a> {
             voice_following: false,
             voice_stop: Arc::new(AtomicBool::new(false)),
             output: io::stdout(),
+            composer: std::cell::RefCell::new(None),
+            shell_output: feed::ShellOutput::default(),
         }
+    }
+
+    fn color(&self) -> bool {
+        feed::colors(
+            self.output.is_terminal(),
+            std::env::var_os("NO_COLOR").is_some(),
+            std::env::var("TERM").ok().as_deref(),
+        )
     }
 
     fn print(&self, text: &str) -> Result<()> {
         let mut out = self.output.lock();
-        write!(
-            out,
-            "\r\x1b[2K{}\r\n",
-            display_text(text).replace('\n', "\r\n")
-        )?;
+        if self.output.is_terminal() {
+            self.erase_composer(&mut out)?;
+            write!(
+                out,
+                "{}\r\n",
+                feed::styled(text, self.color()).replace('\n', "\r\n")
+            )?;
+        } else {
+            writeln!(out, "{}", display_text(text))?;
+        }
         out.flush()?;
+        Ok(())
+    }
+
+    fn erase_composer(&self, out: &mut impl Write) -> io::Result<()> {
+        if let Some(previous) = self.composer.take() {
+            let (columns, _) = crossterm::terminal::size().unwrap_or((80, 24));
+            let up = previous.rows_above_cursor(usize::from(columns));
+            write!(out, "\r")?;
+            if up > 0 {
+                execute!(out, cursor::MoveUp(u16::try_from(up).unwrap_or(u16::MAX)))?;
+            }
+            // only the composer and its reflowed tail lie below this anchor.
+            write!(out, "\x1b[J")?;
+        }
         Ok(())
     }
 
@@ -274,21 +305,26 @@ impl<'a> Ui<'a> {
                 preview = format!("[{}] ", display_text(&parts.join("; ")));
             }
         }
-        let prefix = if preview.width() + prompt.len() + 8 < usize::from(columns) {
-            format!("{preview}{prompt}")
-        } else {
-            prompt.to_owned()
-        };
-        let (visible, after) = self
-            .draft
-            .display(usize::from(columns).saturating_sub(prefix.width()));
-        write!(out, "\r\x1b[2K{prefix}{visible}")?;
-        if after > 0 {
+        if !self.output.is_terminal() {
+            return Ok(());
+        }
+        self.erase_composer(&mut out)?;
+        let layout = editor::Layout::new(&self.draft, prompt, &preview, usize::from(columns));
+        write!(
+            out,
+            "{}\r\n{}{}",
+            feed::paint(&layout.status, "90", self.color()),
+            feed::paint(&layout.prompt, "36", self.color()),
+            layout.draft,
+        )?;
+        if layout.after > 0 {
             execute!(
                 out,
-                cursor::MoveLeft(u16::try_from(after).unwrap_or(u16::MAX))
+                cursor::MoveLeft(u16::try_from(layout.after).unwrap_or(u16::MAX))
             )?;
         }
+        self.composer
+            .replace(Some(layout.footprint(usize::from(columns))));
         out.flush()?;
         Ok(())
     }
@@ -419,6 +455,7 @@ impl<'a> Ui<'a> {
             Update::Follow(Signal::Reset) => {
                 self.live = false;
                 self.last_message = 0;
+                self.shell_output = feed::ShellOutput::default();
                 self.replay = replay::Replay::default();
                 self.state = ev_protocol::State::default();
                 self.approval = None;
@@ -452,6 +489,7 @@ impl<'a> Ui<'a> {
         self.question = None;
         self.replies.clear();
         self.last_message = 0;
+        self.shell_output = feed::ShellOutput::default();
         self.settings = ev_protocol::Settings::default();
         self.streamed = ev_protocol::Streamed::default();
         self.live = false;
@@ -594,7 +632,11 @@ impl<'a> Ui<'a> {
                 if self.live
                     && let Some(activity) = event.child_activity
                 {
-                    self.print(&replay::child_activity(&activity))?;
+                    if activity.failed {
+                        self.print(&feed::block("!", &replay::child_activity(&activity)))?;
+                    } else {
+                        self.activity = replay::child_activity(&activity);
+                    }
                 }
             }
             "status" => {
@@ -661,6 +703,9 @@ impl<'a> Ui<'a> {
     }
 
     fn emit(&mut self, text: String) -> Result<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
         if self.live {
             self.print(&text)
         } else {
@@ -672,31 +717,26 @@ impl<'a> Ui<'a> {
     fn message(&mut self, seq: u64, message: Option<ev_protocol::Message>) -> Result<()> {
         self.last_message = seq;
         if let Some(message) = message {
-            if !message.text.trim().is_empty() {
-                let text = replay::clip(
-                    &replay::unmark(&message.text, &message.marks),
-                    if message.role == "tool" {
-                        2048
-                    } else {
-                        16 << 10
-                    },
+            let width = usize::from(crossterm::terminal::size().unwrap_or((80, 24)).0);
+            if message.role == "tool" {
+                let rendered = self.shell_output.render(
+                    &message.tool_call_id,
+                    &message.text,
+                    message.failed,
+                    width,
                 );
+                self.emit(rendered)?;
+            } else if !message.text.trim().is_empty() {
+                let text = replay::clip(&replay::unmark(&message.text, &message.marks), 16 << 10);
                 match message.role.as_str() {
-                    "user" => self.emit(format!("you: {text}"))?,
-                    "assistant" => self.emit(text)?,
-                    "tool" => self.emit(format!(
-                        "tool {}: {text}",
-                        if message.failed { "failed" } else { "result" }
-                    ))?,
+                    "user" => self.emit(feed::block(">", &text))?,
+                    "assistant" => self.emit(feed::block(" ", &text))?,
                     _ => {}
                 }
             }
             for call in message.tool_calls {
-                self.emit(format!(
-                    "tool: {} {}",
-                    call.name,
-                    replay::clip(&call.arguments.to_string(), 256)
-                ))?;
+                self.shell_output.record(&call);
+                self.emit(feed::action_at(&call, width))?;
             }
             if !message.attachments.is_empty() {
                 self.emit(format!(
@@ -749,6 +789,7 @@ impl<'a> Ui<'a> {
                 self.recalled = self.history.len();
             }
             KeyCode::Char('z') if ctrl => {
+                self.print("")?;
                 disable_raw_mode()?;
                 rustix::process::kill_process(
                     rustix::process::getpid(),
@@ -1470,6 +1511,56 @@ mod tests {
         assert_eq!(ui.controller, "other");
         assert_eq!(&*ui.draft, "unrelated notes");
     }
+    #[test]
+    fn replay_uses_the_same_compact_feed_as_live_messages() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        ui.message(
+            1,
+            Some(ev_protocol::Message {
+                role: "assistant".into(),
+                text: "A short explanation.\nNext line.".into(),
+                tool_calls: vec![ev_protocol::ToolCall {
+                    name: "shell".into(),
+                    arguments: serde_json::json!({"action":"run","command":"cargo test"}),
+                    ..ev_protocol::ToolCall::default()
+                }],
+                ..ev_protocol::Message::default()
+            }),
+        )
+        .unwrap();
+        ui.message(
+            2,
+            Some(ev_protocol::Message {
+                role: "tool".into(),
+                text: "test passed".into(),
+                ..ev_protocol::Message::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            ui.replay.take(),
+            vec![
+                "  A short explanation.\n  Next line.",
+                "$ cargo test",
+                "  │ test passed"
+            ]
+        );
+    }
+
+    #[test]
+    fn action_arguments_are_sanitized_after_layout() {
+        let call = ev_protocol::ToolCall {
+            name: "shell".into(),
+            arguments: serde_json::json!({"command":"echo hi\u{1b}[2J\rspoof"}),
+            ..ev_protocol::ToolCall::default()
+        };
+        assert_eq!(
+            display_text(&feed::action(&call)),
+            "$ echo hi\\u{1b}[2J\\u{d}spoof"
+        );
+    }
+
     #[test]
     fn untrusted_output_cannot_insert_terminal_control_sequences() {
         assert_eq!(
