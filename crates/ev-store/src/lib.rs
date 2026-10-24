@@ -7,6 +7,7 @@ pub mod memory;
 pub mod notify;
 pub mod project;
 pub mod routine;
+pub mod volume;
 
 use std::io;
 
