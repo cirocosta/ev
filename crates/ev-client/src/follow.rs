@@ -1,4 +1,4 @@
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::ops::ControlFlow;
 use std::time::Duration;
 
@@ -115,6 +115,13 @@ pub fn read_events(
             .iter()
             .rposition(|&b| b == b'\n')
             .map_or(&buf[..0], |last| &buf[..=last]);
+        if buf.len() > crate::MAX_EVENT_LINE
+            && buf
+                .split_inclusive(|byte| *byte == b'\n')
+                .any(|line| line.len() > crate::MAX_EVENT_LINE)
+        {
+            return Err(Error::Decode("event exceeds the maximum frame size".into()));
+        }
         let mut values = serde_json::Deserializer::from_slice(buf).into_iter::<Box<Event>>();
         let mut used = 0;
         while let Some(Ok(e)) = values.next() {
@@ -133,7 +140,14 @@ pub fn read_events(
         // a line that is not whole in the buffer, blank, or not exactly
         // one event is copied out.
         line.clear();
-        if body.read_until(b'\n', &mut line)? == 0 {
+        let read = body
+            .by_ref()
+            .take((crate::MAX_EVENT_LINE + 1) as u64)
+            .read_until(b'\n', &mut line)?;
+        if line.len() > crate::MAX_EVENT_LINE {
+            return Err(Error::Decode("event exceeds the maximum frame size".into()));
+        }
+        if read == 0 {
             return Ok(false);
         }
         if line.trim_ascii().is_empty() {
@@ -201,16 +215,30 @@ impl Client {
     pub(crate) fn follow_lines<S>(
         &self,
         (path, what): (&str, &str),
+        decode: impl FnMut(&str) -> Result<Option<S>, Error>,
+        lost: fn(String) -> S,
+        handle: impl FnMut(S) -> ControlFlow<()>,
+    ) -> Result<(), Error> {
+        self.follow_lines_until((path, what), decode, lost, None, handle)
+    }
+
+    pub(crate) fn follow_lines_until<S>(
+        &self,
+        (path, what): (&str, &str),
         mut decode: impl FnMut(&str) -> Result<Option<S>, Error>,
         lost: fn(String) -> S,
+        stop: Option<&std::sync::atomic::AtomicBool>,
         mut handle: impl FnMut(S) -> ControlFlow<()>,
     ) -> Result<(), Error> {
         let mut delay = LINES_FIRST_DELAY;
         loop {
+            if stopping(stop) {
+                return Ok(());
+            }
             let err = match self.stream(path) {
                 Ok(body) => {
                     delay = LINES_FIRST_DELAY;
-                    match lines(body, what, &mut decode, &mut handle) {
+                    match lines_until(body, what, &mut decode, &mut handle, stop) {
                         Ok(()) => return Ok(()),
                         Err(err) => err,
                     }
@@ -228,22 +256,48 @@ impl Client {
 }
 
 /// Hands each decoded line of one connection to `handle`.
+#[cfg(test)]
 fn lines<S>(
-    mut body: impl BufRead,
+    body: impl BufRead,
     what: &str,
     decode: &mut impl FnMut(&str) -> Result<Option<S>, Error>,
     handle: &mut impl FnMut(S) -> ControlFlow<()>,
 ) -> Result<(), Error> {
+    lines_until(body, what, decode, handle, None)
+}
+
+fn stopping(stop: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    stop.is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
+}
+fn lines_until<S>(
+    mut body: impl BufRead,
+    what: &str,
+    decode: &mut impl FnMut(&str) -> Result<Option<S>, Error>,
+    handle: &mut impl FnMut(S) -> ControlFlow<()>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(), Error> {
     const MAX_REUSED_LINE: usize = 64 << 10;
     let mut line = String::new();
     loop {
+        if stopping(stop) {
+            return Ok(());
+        }
         // reuse ordinary lines without retaining a one-off large record.
         if line.capacity() > MAX_REUSED_LINE {
             line = String::new();
         } else {
             line.clear();
         }
-        if body.read_line(&mut line)? == 0 {
+        let read = body
+            .by_ref()
+            .take((crate::MAX_EVENT_LINE + 1) as u64)
+            .read_line(&mut line)?;
+        if line.len() > crate::MAX_EVENT_LINE {
+            return Err(Error::Decode(
+                "stream frame exceeds the maximum frame size".into(),
+            ));
+        }
+        if read == 0 {
             return Err(ended(what));
         }
         if line.ends_with('\n') {
@@ -251,6 +305,9 @@ fn lines<S>(
             if line.ends_with('\r') {
                 line.pop();
             }
+        }
+        if stopping(stop) {
+            return Ok(());
         }
         if line.trim().is_empty() {
             continue;

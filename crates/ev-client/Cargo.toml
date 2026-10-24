@@ -13,7 +13,8 @@ serde_json.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip"] }
 url = "2"
 bytes = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 
 [dev-dependencies]
 rcgen = "0.14"

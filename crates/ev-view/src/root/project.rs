@@ -340,6 +340,7 @@ mod tests {
                                 model: "picked".into(),
                                 effort: "high".into(),
                                 permissions: "allow".into(),
+                                ..ev_client::Create::default()
                             },
                         },
                         cx,

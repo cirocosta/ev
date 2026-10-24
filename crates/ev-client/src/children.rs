@@ -4,7 +4,7 @@ use ev_protocol::{Decision, Input};
 use serde_json::Value;
 use std::{
     io::{BufRead, Read},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const REPLAY_LIMIT: usize = 64 << 20;
@@ -72,6 +72,36 @@ impl Client {
         after: u64,
         timeout: Duration,
     ) -> Result<Vec<Value>, Error> {
+        let started = Instant::now();
+        let mut cursor = after;
+        let mut collected = Vec::new();
+        let mut bytes = 0;
+        loop {
+            let remaining = timeout
+                .checked_sub(started.elapsed())
+                .ok_or_else(|| Error::Decode("child replay has not reached live state".into()))?;
+            let (events, complete) = self.child_event_batch(session, cursor, remaining)?;
+            for event in events {
+                cursor = cursor.max(event["seq"].as_u64().unwrap_or_default());
+                bytes += event.to_string().len();
+                if bytes > REPLAY_LIMIT {
+                    return Err(Error::Decode("child replay exceeds its byte limit".into()));
+                }
+                collected.push(event);
+            }
+            if complete {
+                return Ok(collected);
+            }
+        }
+    }
+    /// Returns complete durable frames even when a deadline interrupts replay.
+    /// A caller must reach the live boundary before acting on transient state.
+    pub fn child_event_batch(
+        &self,
+        session: &str,
+        after: u64,
+        timeout: Duration,
+    ) -> Result<(Vec<Value>, bool), Error> {
         let path = format!("{}?after={after}", child_path(session, "events")?);
         let response = http::request_with_deadline(
             &self.endpoint,
@@ -92,18 +122,33 @@ impl Client {
         let mut bytes = 0;
         loop {
             let mut line = Vec::new();
-            let count = reader
+            let count = match reader
                 .by_ref()
                 .take(EVENT_LIMIT + 1)
-                .read_until(b'\n', &mut line)?;
+                .read_until(b'\n', &mut line)
+            {
+                Ok(count) => count,
+                Err(_) if !events.is_empty() => return Ok((events, false)),
+                Err(error) => return Err(error.into()),
+            };
             bytes += count;
             if count == 0 {
+                if !events.is_empty() {
+                    return Ok((events, false));
+                }
                 return Err(Error::Decode(
                     "child event stream ended before live state".into(),
                 ));
             }
             if count as u64 > EVENT_LIMIT || bytes > REPLAY_LIMIT {
                 return Err(Error::Decode("child replay exceeds its byte limit".into()));
+            }
+            if !line.ends_with(b"\n") {
+                return if events.is_empty() {
+                    Err(Error::Decode("child replay ended inside a frame".into()))
+                } else {
+                    Ok((events, false))
+                };
             }
             if line.trim_ascii().is_empty() {
                 continue;
@@ -113,7 +158,10 @@ impl Client {
             let done = event["type"] == "live";
             events.push(event);
             if done {
-                return Ok(events);
+                return Ok((events, true));
+            }
+            if events.len() >= 256 || bytes >= REPLAY_LIMIT / 2 {
+                return Ok((events, false));
             }
         }
     }
@@ -219,6 +267,30 @@ mod tests {
                 .is_err()
         );
         assert!(started.elapsed() < Duration::from_millis(120));
+        server.join().unwrap();
+    }
+    #[test]
+    fn replay_deadline_preserves_only_complete_durable_frames() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut header = Vec::new();
+            let mut byte = [0];
+            while !header.ends_with(b"\r\n\r\n") {
+                socket.read_exact(&mut byte).unwrap();
+                header.push(byte[0]);
+            }
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n{\"seq\":1,\"type\":\"session\",\"session\":{}}\n{\"seq\":2").unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        });
+        let client = Client::from_url(&address, "parent").unwrap();
+        let (events, complete) = client
+            .child_event_batch(&"a".repeat(32), 0, Duration::from_millis(30))
+            .unwrap();
+        assert!(!complete);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["seq"], 1);
         server.join().unwrap();
     }
 }

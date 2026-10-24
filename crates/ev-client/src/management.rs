@@ -18,6 +18,43 @@ pub struct MCPMutation {
 }
 
 impl Client {
+    /// Records one voice event with a total deadline. An uncertain response is
+    /// returned to the owner; the mutation is never replayed here.
+    pub fn record_voice_with_timeout(
+        &self,
+        session: &str,
+        event: &ev_protocol::Voice,
+        timeout: std::time::Duration,
+    ) -> Result<(), Error> {
+        let body =
+            serde_json::to_value(event).map_err(|error| Error::Invalid(error.to_string()))?;
+        self.request_json_with_timeout(
+            "POST",
+            &format!("/v1/sessions/{}/voice", escape(session)),
+            Some(&body),
+            timeout,
+        )
+        .map(drop)
+    }
+
+    /// Submits one stable input identity with a total deadline and no automatic
+    /// retry. The caller must settle uncertainty before advancing its own log.
+    pub fn submit_with_timeout(
+        &self,
+        session: &str,
+        input: &ev_protocol::Input,
+        timeout: std::time::Duration,
+    ) -> Result<(), Error> {
+        let body =
+            serde_json::to_value(input).map_err(|error| Error::Invalid(error.to_string()))?;
+        self.request_json_with_timeout(
+            "POST",
+            &format!("/v1/sessions/{}/input", escape(session)),
+            Some(&body),
+            timeout,
+        )
+        .map(drop)
+    }
     /// Records a voice lifecycle event on the session's executing server.
     pub fn record_voice(&self, session: &str, event: &ev_protocol::Voice) -> Result<(), Error> {
         self.post(&format!("/v1/sessions/{}/voice", escape(session)), event)
@@ -68,6 +105,21 @@ impl Client {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, Error> {
+        self.request_json_with_timeout(method, path, body, HEAD_TIMEOUT)
+    }
+
+    /// Sends one API operation, bounding the complete exchange including its
+    /// body. This method never retries a request after an uncertain response.
+    pub fn request_json_with_timeout(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        timeout: std::time::Duration,
+    ) -> Result<Value, Error> {
+        if timeout.is_zero() {
+            return Err(Error::Invalid("request timeout must be positive".into()));
+        }
         if !matches!(method, "GET" | "POST" | "PUT" | "DELETE")
             || !path.starts_with("/v1/")
             || path.bytes().any(|byte| byte <= b' ' || byte == 0x7f)
@@ -81,13 +133,14 @@ impl Client {
             bytes,
             progress: &mut progress as &mut dyn FnMut(usize),
         });
-        let response = http::request(
+        let response = http::request_with_deadline(
             self.endpoint(),
             method,
             path,
             self.id(),
             request_body,
-            (HEAD_TIMEOUT, HEAD_TIMEOUT),
+            (timeout, timeout),
+            Some(timeout),
         )?;
         decode(path, &answer(response, path)?)
     }

@@ -713,6 +713,7 @@ impl SessionView {
             model,
             effort,
             permissions: session.settings.permissions.clone(),
+            ..ev_client::Create::default()
         };
         cx.emit(super::RequestNew {
             repository: session

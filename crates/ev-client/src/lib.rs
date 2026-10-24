@@ -20,6 +20,8 @@ mod memory;
 mod notify;
 mod projects;
 pub mod provider_settings;
+mod raw_follow;
+pub use raw_follow::ConnectionStatus;
 mod routines;
 pub use management::MCPMutation;
 pub mod remotes;
@@ -65,6 +67,8 @@ pub struct SideAnswer {
     pub text: String,
 }
 const MAX_RESPONSE: u64 = 16 << 20;
+// one frame cannot exceed a full journal, including its closing headroom.
+const MAX_EVENT_LINE: usize = (64 << 20) + (1 << 20) + (256 << 10);
 /// How long a stream may stay quiet, keep-alives included, before the
 /// connection counts as lost. The server pings every 15 s.
 const SILENCE: Duration = Duration::from_secs(45);
@@ -396,6 +400,9 @@ pub struct PlanProgress {
 pub struct Create {
     pub id: String,
     pub cwd: String,
+    /// Execution environment supplied only to a trusted local server.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
     /// Allocate a persistent directory instead of using an explicit cwd.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub general: bool,

@@ -162,6 +162,21 @@ impl Client {
             handle,
         )
     }
+    /// Follows voice until cancellation is observed at a frame boundary. The
+    /// server's keep-alive bounds an idle reader; no microphone is started.
+    pub fn follow_voice_until(
+        &self,
+        stop: &std::sync::atomic::AtomicBool,
+        handle: impl FnMut(VoiceSignal) -> ControlFlow<()>,
+    ) -> Result<(), Error> {
+        self.follow_lines_until(
+            ("/v1/voice/events", "voice stream"),
+            |line| Ok(frame(line)?.map(VoiceSignal::Frame)),
+            VoiceSignal::Lost,
+            Some(stop),
+            handle,
+        )
+    }
 }
 
 #[cfg(test)]
