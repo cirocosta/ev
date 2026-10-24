@@ -107,6 +107,15 @@ hinted gpt-6.1-sol took 8.7 s against 3.6 s. The first hinted run measured 8.6 s
 for gpt-6.1-sol overall, so run-to-run variance is large at two sessions per cell;
 these numbers do not establish a general speedup.
 
+A later commit added a short code-mode section to the native system prompt.
+In 16 unhinted sessions on that build (`prompted`), gpt-6.1-sol wrote 8 programs
+with none failing; gpt-6-luna wrote 1 and mostly used shell scripts. All 16 were
+correct, and medians matched control: 10.0 s and 4.0 requests for gpt-6.1-sol,
+6.7 s and 4.5 requests for gpt-6-luna. Both models usually spent one or two calls
+learning the data's shape, as they did before a shell script in control. These
+tasks run with full access; in `ask` mode, shell commands need approval and a
+program's file reads do not, which this comparison does not measure.
+
 Failed programs showed where the language met models. Their fixes are in this
 change: flat multi-binding `let`, closing forms at the end of the source,
 `group-by`, `assoc`, `get-or`, `round`, `reverse`, unary minus, JSON literals,
