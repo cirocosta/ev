@@ -139,10 +139,7 @@ impl Root {
                 theme::border()
             });
         pane = if many {
-            pane.w(px(column.width))
-                .flex_grow()
-                .flex_shrink_0()
-                .max_w(px(1600.))
+            pane.w(px(column.width)).flex_grow().max_w(px(1600.))
         } else {
             pane.flex_1()
         };
@@ -825,6 +822,57 @@ mod tests {
             let neighbor = cx.debug_bounds("peer-column-2").unwrap();
             assert_eq!(resized.right(), left.right() + px(delta));
             assert_eq!(neighbor.right(), right.right());
+        }
+    }
+
+    #[gpui::test]
+    fn dragged_columns_contract_after_resize_and_restore(cx: &mut TestAppContext) {
+        for count in [2, 3] {
+            let (_, rx) = async_channel::bounded(1);
+            let (root, cx) = cx.add_window_view(|_, cx| {
+                let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+                root.machines = Ok(fixture::listing((5..5 + count).map(fixture::session)));
+                root.select_tab(&key(5), cx);
+                for id in 6..5 + count {
+                    root.select_tab(&key(id), cx);
+                    root.workbench.beside(&key(id));
+                }
+                root.select_tab(&key(5), cx);
+                root
+            });
+            cx.simulate_resize(gpui::size(px(3000.), px(900.)));
+            cx.run_until_parked();
+            let selectors = ["peer-column-1", "peer-column-2", "peer-column-3"];
+            let widths: Vec<_> = selectors[..count]
+                .iter()
+                .map(|selector| f32::from(cx.debug_bounds(selector).unwrap().size.width))
+                .collect();
+            assert!(widths.iter().all(|width| *width > 560.));
+            root.update(cx, |root, cx| {
+                resize_columns(&mut root.workbench.columns, 1, &widths, 8.);
+                cx.notify();
+            });
+            for restore in [false, true] {
+                if restore {
+                    root.update(cx, |root, cx| {
+                        let saved = serde_json::to_vec(&root.workbench).unwrap();
+                        root.workbench = serde_json::from_slice(&saved).unwrap();
+                        root.workbench.validate();
+                        cx.notify();
+                    });
+                }
+                cx.simulate_resize(gpui::size(px(2000.), px(900.)));
+                cx.run_until_parked();
+                let row = cx.debug_bounds("workbench-columns").unwrap();
+                let total = selectors[..count]
+                    .iter()
+                    .map(|selector| cx.debug_bounds(selector).unwrap().size.width)
+                    .fold(px(0.), |total, width| total + width);
+                assert!(
+                    total <= row.size.width + px(1.),
+                    "{count} columns, restored {restore}: {total:?} in {row:?}"
+                );
+            }
         }
     }
 
