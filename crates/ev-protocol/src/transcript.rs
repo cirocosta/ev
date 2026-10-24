@@ -714,7 +714,56 @@ impl Transcript {
     }
 
     fn start_setup(&mut self, e: &Event) {
-        let Some(workspace) = e.session.as_ref().and_then(|s| s.workspace.as_ref()) else {
+        let Some(session) = e.session.as_ref() else {
+            return;
+        };
+        if let Some(volume) = &session.volume {
+            // a volume session's inputs, resolved before it was recorded.
+            let describe = |input: &crate::VolumeInput| {
+                if input.resource.is_empty() {
+                    format!("{}=volume:{}/{}", input.name, input.volume, input.path)
+                        .trim_end_matches('/')
+                        .to_owned()
+                } else {
+                    format!("{}={}", input.name, input.resource)
+                }
+            };
+            let commits = volume
+                .inputs
+                .iter()
+                .filter(|input| !input.commit.is_empty())
+                .map(|input| format!("{}@{}", input.name, input.commit))
+                .collect::<Vec<_>>();
+            self.entries.push(Entry::Setup(Box::new(Setup {
+                start: e.time,
+                end: None,
+                repository: volume
+                    .inputs
+                    .iter()
+                    .map(describe)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                base_ref: String::new(),
+                path: session.cwd.clone(),
+                branch: if commits.is_empty() {
+                    String::new()
+                } else {
+                    format!("ev/task/{}", session.id)
+                },
+                commit: if volume.inputs.is_empty() {
+                    "no inputs".into()
+                } else {
+                    commits.join(", ")
+                },
+                skills: Vec::new(),
+                instructions: String::new(),
+                instruction_sources: Vec::new(),
+                failed: false,
+                error: None,
+            })));
+            return;
+        }
+        let Some(workspace) = session.workspace.as_ref() else {
             return;
         };
         self.entries.push(Entry::Setup(Box::new(Setup {
@@ -748,7 +797,9 @@ impl Transcript {
             }
             crate::TYPE_WORKSPACE_READY => {
                 if let Some(ready) = &e.workspace_ready {
-                    setup.commit.clone_from(&ready.commit);
+                    if !ready.commit.is_empty() {
+                        setup.commit.clone_from(&ready.commit);
+                    }
                     setup.skills.clone_from(&ready.skills);
                     setup.instructions.clone_from(&ready.instructions);
                     setup

@@ -316,6 +316,9 @@ pub struct Session {
     pub fork: Option<Fork>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceIntent>,
+    /// The volume this session runs in and the inputs copied into it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<SessionVolume>,
     pub id: String,
     pub cwd: String,
     /// When the session started: the `session` event's time, which the
@@ -1522,6 +1525,90 @@ pub struct WorkspaceIntent {
     pub id: String,
     pub path: String,
     pub branch: String,
+}
+
+/// A session's own volume and its inputs, every commit resolved before the
+/// session was recorded, like a container spec pinned to image digests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SessionVolume {
+    pub handle: String,
+    pub request_hash: String,
+    pub inputs: Vec<VolumeInput>,
+}
+
+/// One input, copied to `name` below the session volume (`.` for its root):
+/// a commit of a configured Git resource, or a directory of a volume. A
+/// request names `resource` and an optional `commit`; the server records the
+/// resolved `commit` with the resource's `endpoint` and `branch`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VolumeInput {
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub resource: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub commit: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub endpoint: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub branch: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub volume: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
+}
+
+impl VolumeInput {
+    /// Parses `NAME=RESOURCE[@COMMIT]` or `NAME=volume:HANDLE[/PATH]`.
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let (name, source) = spec.split_once('=').ok_or_else(|| {
+            format!("input {spec:?} needs NAME=RESOURCE[@COMMIT] or NAME=volume:HANDLE[/PATH]")
+        })?;
+        let mut input = Self {
+            name: name.into(),
+            ..Self::default()
+        };
+        if let Some(volume) = source.strip_prefix("volume:") {
+            let (handle, path) = volume.split_once('/').unwrap_or((volume, ""));
+            input.volume = handle.into();
+            input.path = path.trim_end_matches('/').into();
+        } else {
+            let (resource, commit) = source.split_once('@').unwrap_or((source, ""));
+            input.resource = resource.into();
+            input.commit = commit.into();
+        }
+        if input.name.is_empty() || (input.resource.is_empty() && input.volume.is_empty()) {
+            return Err(format!("input {spec:?} is incomplete"));
+        }
+        Ok(input)
+    }
+}
+
+/// Whether `name` can name an input: `.` alone, or one path segment that
+/// tools can type without quoting.
+pub fn valid_input_name(name: &str, sole: bool) -> bool {
+    (name == "." && sole)
+        || (!name.is_empty()
+            && name.len() <= 64
+            && name.as_bytes()[0].is_ascii_alphanumeric()
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)))
+}
+
+/// A volume as the API reports it. `copy_mode` says how files of other
+/// volumes were copied in: `reflink` shares extents with them, `copy`
+/// duplicated bytes, and `none` means its files were written directly, as in
+/// an empty or pulled volume.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct VolumeInfo {
+    pub handle: String,
+    pub copy_mode: String,
+    pub labels: std::collections::BTreeMap<String, String>,
+    pub created: String,
+    pub path: String,
 }
 
 /// The source commit pinned before materialization.

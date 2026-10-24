@@ -264,3 +264,42 @@ fn replay_preserves_persisted_setup_failure_details() {
     assert_eq!(error.phase, "resolve");
     assert_eq!(error.message, "base unavailable");
 }
+
+#[test]
+fn volume_setup_shows_inputs_and_failure() {
+    let mut transcript = Transcript::default();
+    transcript.push(&event(
+        1,
+        "session",
+        json!({"id":"session","cwd":"/volumes/live/h/data","volume":{"handle":"h","inputs":[
+            {"name":"api","resource":"app","commit":"abc","endpoint":"/repo","branch":"main"},
+            {"name":"notes","volume":"v","path":"report"}
+        ]}}),
+    ));
+    let Entry::Setup(setup) = &transcript.entries[0] else {
+        panic!("setup entry")
+    };
+    assert_eq!(setup.repository, "api=app, notes=volume:v/report");
+    assert_eq!(setup.commit, "api@abc");
+    assert_eq!(setup.branch, "ev/task/session");
+    assert_eq!(setup.path, "/volumes/live/h/data");
+    transcript.push(&event(
+        2,
+        "workspace_error",
+        json!({"phase":"composing","message":"an input volume was destroyed"}),
+    ));
+    let Entry::Setup(setup) = &transcript.entries[0] else {
+        panic!("setup entry")
+    };
+    assert!(setup.failed);
+    transcript.push(&event(
+        3,
+        "workspace_ready",
+        json!({"id":"session","path":"/volumes/live/h/data"}),
+    ));
+    let Entry::Setup(setup) = &transcript.entries[0] else {
+        panic!("setup entry")
+    };
+    assert!(!setup.failed);
+    assert_eq!(setup.commit, "api@abc");
+}

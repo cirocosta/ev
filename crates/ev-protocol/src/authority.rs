@@ -367,7 +367,20 @@ impl AuthoritativeState {
             .ok_or("workspace transition requires pending managed intent")?;
         let w = &self.session["workspace"];
         let p = payload(raw, &e.kind)?;
+        if present(&self.session, "volume") && e.kind == "workspace_ready" {
+            if text(p, "id") != text(&self.session, "id")
+                || text(p, "path") != text(&self.session, "cwd")
+                || !text(p, "branch").is_empty()
+                || !text(p, "commit").is_empty()
+            {
+                return Err("workspace readiness does not match the session volume".into());
+            }
+            return Ok(());
+        }
         match e.kind.as_str() {
+            "workspace_base" if !w.is_object() => {
+                return Err("workspace base requires a managed workspace intent".into());
+            }
             "workspace_base" => {
                 let commit = text(p, "commit");
                 let recipe = text(p, "recipe_key");
@@ -615,7 +628,7 @@ impl AuthoritativeState {
             "session" => {
                 self.session = raw["session"].clone();
                 self.created = Some(e.time);
-                if present(&self.session, "workspace") {
+                if present(&self.session, "workspace") || present(&self.session, "volume") {
                     self.workspace = Some(json!({"ready":false}));
                 }
             }
@@ -945,6 +958,9 @@ fn check_session(s: &Value) -> Result<()> {
             );
         }
     }
+    if present(s, "volume") {
+        check_volume(s)?;
+    }
     if present(s, "discovery") {
         let d = &s["discovery"];
         let root = text(d, "root");
@@ -971,6 +987,66 @@ fn clean_absolute(path: &str) -> bool {
             && path[1..]
                 .split('/')
                 .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+/// A volume session runs in its own volume, composed from inputs whose
+/// versions were resolved before the session existed.
+fn check_volume(s: &Value) -> Result<()> {
+    let v = &s["volume"];
+    let id = text(s, "id");
+    let handle = text(v, "handle");
+    if [
+        "workspace",
+        "discovery",
+        "parent",
+        "routine",
+        "companion",
+        "aside",
+        "fork",
+    ]
+    .iter()
+    .any(|key| present(s, key))
+        || flag(s, "general")
+    {
+        return Err("a volume session starts only from its inputs".into());
+    }
+    if !hex(id, 32)
+        || !hex(handle, 32)
+        || !hex(text(v, "request_hash"), 64)
+        || !clean_absolute(text(s, "cwd"))
+        || !text(s, "cwd").ends_with(&format!("/live/{handle}/data"))
+    {
+        return Err("volume binding does not match the session".into());
+    }
+    if !text(s, "instructions").is_empty()
+        || !list(s, "instruction_sources").is_empty()
+        || !list(s, "skills").is_empty()
+    {
+        return Err("volume sessions discover instructions once their volume is ready".into());
+    }
+    let inputs = list(v, "inputs");
+    let mut names = std::collections::HashSet::new();
+    for input in inputs {
+        let name = text(input, "name");
+        if !crate::valid_input_name(name, inputs.len() == 1) || !names.insert(name) {
+            return Err(
+                "input names are unique single path segments, or . for a sole input".into(),
+            );
+        }
+        let path = text(input, "path");
+        let resource = !text(input, "resource").is_empty()
+            && !text(input, "endpoint").is_empty()
+            && !text(input, "branch").is_empty()
+            && hex(text(input, "commit"), 40)
+            && text(input, "volume").is_empty()
+            && path.is_empty();
+        let volume = text(input, "resource").is_empty()
+            && (hex(text(input, "volume"), 32) || hex(text(input, "volume"), 64))
+            && (path.is_empty() || clean_absolute(&format!("/{path}")));
+        if resource == volume {
+            return Err("an input names a resource version or a volume path".into());
+        }
+    }
+    Ok(())
 }
 fn check_voice(v: &Value) -> Result<()> {
     let _: crate::Voice =
@@ -1567,6 +1643,68 @@ mod tests {
         );
         assert!(s.apply(&bad).is_err());
         assert_eq!(number(&s.compact, "start"), 1);
+    }
+
+    #[test]
+    fn volume_sessions_are_fenced_until_their_volume_is_ready() {
+        let id = "a".repeat(32);
+        let volume = "b".repeat(32);
+        let cwd = format!("/state/volumes/live/{volume}/data");
+        let header = |inputs: Value| json!({"id":id,"cwd":cwd,"volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":inputs}});
+        let api = json!({"name":"api","resource":"app","endpoint":"https://example.com/app.git","branch":"main","commit":"d".repeat(40)});
+        let docs = json!({"name":"docs","volume":"e".repeat(64),"path":"site/docs"});
+        for bad in [
+            json!([api, api]),
+            json!([{"name":".","volume":"e".repeat(32)}, docs]),
+            json!([{"name":"a/b","volume":"e".repeat(32)}]),
+            json!([{"name":"x","volume":"e".repeat(32),"path":"../up"}]),
+            json!([{"name":"x","resource":"app","endpoint":"r","branch":"main","commit":"short"}]),
+            json!([{"name":"x","resource":"app","endpoint":"r","branch":"main","commit":"d".repeat(40),"volume":"e".repeat(32)}]),
+        ] {
+            let mut s = AuthoritativeState::default();
+            assert!(
+                s.apply(&event(&s, "session", "session", header(bad.clone())))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        let mut moved = header(json!([]));
+        moved["cwd"] = json!("/elsewhere");
+        let mut s = AuthoritativeState::default();
+        assert!(s.apply(&event(&s, "session", "session", moved)).is_err());
+
+        let mut s = AuthoritativeState::default();
+        apply(&mut s, "session", "session", header(json!([api, docs])));
+        assert!(!s.runnable());
+        let input = event(
+            &s,
+            "input",
+            "input",
+            json!({"id":"in","mode":"queue","text":"run"}),
+        );
+        assert!(s.apply(&input).is_err());
+        assert!(
+            s.apply(&event(
+                &s,
+                "workspace_base",
+                "workspace_base",
+                json!({"commit":"d".repeat(40)})
+            ))
+            .is_err()
+        );
+        let wrong = json!({"id":id,"path":"/other"});
+        assert!(
+            s.apply(&event(&s, "workspace_ready", "workspace_ready", wrong))
+                .is_err()
+        );
+        apply(
+            &mut s,
+            "workspace_ready",
+            "workspace_ready",
+            json!({"id":id,"path":cwd,"instructions":"found"}),
+        );
+        assert!(s.runnable());
+        assert_eq!(s.session["instructions"], "found");
     }
 
     #[test]
