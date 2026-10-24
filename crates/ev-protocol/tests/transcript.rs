@@ -1123,9 +1123,19 @@ fn codemode_calls_show_after_their_parent_without_a_model_response() {
     let calls = tools(turn);
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].call.name, "codemode");
-    assert_eq!(calls[0].parent, None);
+    let outer = turn
+        .items
+        .iter()
+        .position(|i| matches!(i, Item::Tool(t) if t.call.id == "outer"))
+        .unwrap();
+    assert_eq!(t.parent(t.entries.len() - 1, outer), None);
     assert_eq!(calls[0].result.as_ref().unwrap().text, "6");
-    assert_eq!(calls[1].parent.as_deref(), Some("outer"));
+    let inner = turn
+        .items
+        .iter()
+        .position(|i| matches!(i, Item::Tool(t) if t.call.id == "n1"))
+        .unwrap();
+    assert_eq!(t.parent(t.entries.len() - 1, inner), Some("outer"));
     let nested = calls[1].result.as_ref().unwrap();
     assert_eq!(nested.run.unwrap().duration_ms, 12);
     assert_eq!(turn.calls.len(), 2, "nested calls are not model responses");

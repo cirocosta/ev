@@ -36,6 +36,9 @@ pub struct Transcript {
     spawns: Vec<Spawn>,
     /// Evidence navigation indexes, derived alongside visible message items.
     sources: Vec<Option<(usize, usize)>>,
+    /// Tool items that code-mode programs made, by entry and item, with the
+    /// id of each program's call. Entries and items stay their usual size.
+    nested: Vec<((usize, usize), String)>,
 }
 
 /// Where a subagent call is, by entry and item, the delegation it
@@ -229,8 +232,6 @@ pub struct ToolCallItem {
     pub result: Option<ToolResult>,
     /// The session a `subagent` call runs in.
     pub child: Option<Child>,
-    /// The code-mode call that made this call, which never reached the model.
-    pub parent: Option<Box<str>>,
 }
 
 impl ToolCallItem {
@@ -330,6 +331,14 @@ impl Transcript {
 
     /// A recorded source's visible item, including an input's delivered message
     /// and a tool result's original call. Missing evidence is not guessed by time.
+    /// The code-mode call that made the tool item at `entry` and `item`.
+    pub fn parent(&self, entry: usize, item: usize) -> Option<&str> {
+        self.nested
+            .binary_search_by_key(&(entry, item), |(at, _)| *at)
+            .ok()
+            .map(|i| self.nested[i].1.as_str())
+    }
+
     pub fn source(&self, seq: u64) -> Option<(usize, usize)> {
         self.sources
             .get(usize::try_from(seq).ok()?)
@@ -810,8 +819,8 @@ impl Transcript {
                 .map(Box::new),
             result: None,
             child: None,
-            parent: Some(c.parent.as_str().into()),
         }));
+        self.nested.push(((entry, item), c.parent.clone()));
         self.set_source(seq, (entry, item));
     }
 
@@ -936,7 +945,6 @@ impl Transcript {
                         call,
                         mcp,
                         result: None,
-                        parent: None,
                     }));
                 }
             }

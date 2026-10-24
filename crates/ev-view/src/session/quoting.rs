@@ -289,7 +289,6 @@ mod tests {
 
     fn mcp_tool() -> ev_protocol::ToolCallItem {
         ev_protocol::ToolCallItem {
-            parent: None,
             time: "2026-10-20T12:00:00Z".parse().unwrap(),
             call: ev_protocol::ToolCall {
                 id: "remote".into(),
