@@ -32,7 +32,7 @@ fn seen() -> Seen {
 
 /// Every conversation the trees show, with every branch open.
 fn walk_open<'a>(forest: &mut Forest<'a>) -> Vec<(&'a str, u8, usize)> {
-    forest.open.fill(true);
+    forest.open = (0..forest.entries.len()).collect();
     let mut rows = Vec::new();
     for root in forest.roots().collect::<Vec<_>>() {
         let root = forest.find(root).unwrap();
@@ -95,9 +95,9 @@ fn archived_origin_frees_independent_branches_but_keeps_its_subagents() {
     let mut forest = Forest::new(&all, &seen()).unwrap();
     let roots: Vec<&str> = forest.roots().map(|(_, s)| s.id.as_str()).collect();
     assert_eq!(roots, ["root", "fork"]);
-    assert_eq!(forest.gone, [true, true, false, false]);
+    assert_eq!(forest.shape.gone, [true, true, false, false]);
     let mut gone = Vec::new();
-    forest.open.fill(true);
+    forest.open = (0..forest.entries.len()).collect();
     forest.walk(0, |n| gone.push(n.origin_gone));
     assert_eq!(gone, [false, true], "the open subagent is archived with it");
 }
@@ -159,7 +159,7 @@ fn ids_resolve_on_the_same_machine_first() {
     let forest = Forest::new(&all, &seen()).unwrap();
     // an id listed on two machines resolves on the child's machine; one
     // listed once resolves wherever it is.
-    assert_eq!(forest.parent, [None, None, Some(1), Some(4), None]);
+    assert_eq!(forest.shape.parent, [None, None, Some(1), Some(4), None]);
 }
 
 #[test]
@@ -475,12 +475,68 @@ fn a_repeated_listing_does_not_draw_the_first_tree_twice() {
         session("kid", Some("root"), None),
     ];
     let all = on_mac(&sessions);
-    let forest = Forest::new(&all, &seen()).unwrap();
-    assert_eq!(forest.find(all[0]), Some(0));
+    let mut forest = Forest::new(&all, &seen()).unwrap();
+    // the kid nests under the first; the repeat draws as a row of its own.
     assert_eq!(
-        forest.find(all[1]),
-        None,
-        "the repeat draws as a row of its own"
+        walk_open(&mut forest),
+        [("root", 0, 1), ("kid", 1, 0), ("root", 0, 0)]
     );
-    assert_eq!(forest.parent[2], Some(0));
+}
+
+#[gpui::test]
+fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
+    let mut sessions = family();
+    // a finished turn the reader has not seen marks the fork unread.
+    sessions[3].ended =
+        serde_json::from_value(serde_json::json!({"time": AT, "status": "done"})).unwrap();
+    sessions[4].status = "closed".into();
+    let since = chrono::DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z").unwrap();
+    let (_, rx) = async_channel::bounded(1);
+    let root = cx.new(|cx| {
+        let mut root = Root::with_feed(None, rx, Seen::new(since), cx);
+        root.machines = Ok(fixture::listing(sessions.into_iter()));
+        root.reveal("mac", "deep");
+        root
+    });
+    let rows = |root: &Root| root.side_rows(None).0;
+    // a change shows at once, as rows built without a kept forest show it.
+    let changes = |root: &mut Root, change: &dyn Fn(&mut Root)| {
+        let before = rows(root);
+        change(root);
+        let kept = rows(root);
+        root.forests.get_mut().clear();
+        assert_eq!(kept, rows(root));
+        assert_ne!(kept, before);
+    };
+    root.update(cx, |root, _| {
+        rows(root);
+        let shape = |root: &Root| root.forests.borrow().0[0].shape.clone();
+        let first = shape(root);
+        rows(root);
+        assert!(
+            Rc::ptr_eq(&first, &shape(root)),
+            "an unchanged frame keeps it"
+        );
+        changes(root, &|root| {
+            root.unfolded.remove(&("mac".into(), "root".into()));
+        });
+        changes(root, &|root| {
+            let fork = root.listed(&("mac".into(), "fork".into())).unwrap().clone();
+            root.seen.mark("mac", &fork);
+        });
+        changes(root, &|root| {
+            let mut machines = root.machines.clone();
+            machines.as_mut().unwrap()[0].sessions.as_mut().unwrap()[2].status = "approval".into();
+            root.replace_listing(machines);
+        });
+        changes(root, &|root| {
+            root.listed_mut(&("mac".into(), "deep".into()))
+                .unwrap()
+                .status = "idle".into();
+        });
+        changes(root, &|root| {
+            root.archives
+                .insert(Archive::Sessions(Group::project("host/family".into())));
+        });
+    });
 }

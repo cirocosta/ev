@@ -4,9 +4,11 @@
 //! the list; archive and delete follow subagent ownership alone.
 
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use ev_client::SessionInfo;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHasher};
 
 use super::Key;
 use super::listing::{Entry, archived};
@@ -36,13 +38,76 @@ pub(super) fn top_level<'a>(forest: Option<&Forest<'a>>, all: &[Entry<'a>]) -> V
     }
 }
 
+/// The forests the sidebar keeps between its frames, one per listing
+/// scope, while the listing and the seen record stay the same.
+#[derive(Default)]
+pub(super) struct Cache(Vec<Kept>);
+
+struct Kept {
+    /// Projects, or the machine whose list it is.
+    scope: Option<String>,
+    seen: u64,
+    shape: Rc<Shape>,
+}
+
+impl Cache {
+    /// Forgets every forest, for a listing that changed.
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// The forest of `entries`, the scope named `scope`: the one kept
+    /// when it still applies, or else a new one, kept.
+    pub(super) fn forest<'a>(
+        &mut self,
+        scope: Option<&str>,
+        entries: &'a [Entry<'a>],
+        seen: &Seen,
+    ) -> Option<Forest<'a>> {
+        let kept = self.0.iter().position(|k| k.scope.as_deref() == scope);
+        if let Some(k) = kept.map(|i| &self.0[i])
+            && k.seen == seen.generation()
+            && k.shape.fits(entries)
+        {
+            return Some(Forest::of(entries, k.shape.clone()));
+        }
+        let Some(shape) = Shape::new(entries, seen).map(Rc::new) else {
+            if let Some(i) = kept {
+                self.0.swap_remove(i);
+            }
+            return None;
+        };
+        let k = Kept {
+            scope: scope.map(str::to_string),
+            seen: seen.generation(),
+            shape: shape.clone(),
+        };
+        match kept {
+            Some(i) => self.0[i] = k,
+            None => self.0.push(k),
+        }
+        Some(Forest::of(entries, shape))
+    }
+}
+
 /// The conversations of one listing scope as trees, by their index in
 /// it. Every conversation is in exactly one tree. An archived fork or
 /// aside starts its own tree, so it shows with the archived ones rather
 /// than inline under a live origin.
 pub(super) struct Forest<'a> {
     entries: &'a [Entry<'a>],
-    index: FxHashMap<(&'a str, &'a str), usize>,
+    shape: Rc<Shape>,
+    /// The unfolded branches, sorted.
+    open: Vec<usize>,
+}
+
+/// What a forest knows of its scope, owned so that it can be kept.
+pub(super) struct Shape {
+    /// The scope's conversations by address, to tell it still applies.
+    scope: Vec<usize>,
+    /// Each conversation by address, and the first by machine and id.
+    at: FxHashMap<usize, usize>,
+    keys: FxHashMap<u64, usize>,
     parent: Vec<Option<usize>>,
     /// The children of `i` are `kids[first[i]..first[i + 1]]`, in
     /// listing order.
@@ -52,8 +117,6 @@ pub(super) struct Forest<'a> {
     /// Archived, or delegated by a conversation that is.
     gone: Vec<bool>,
     marks: Vec<Mark>,
-    /// Whether the reader unfolded each branch.
-    open: Vec<bool>,
     descendants: Vec<usize>,
     /// The most pressing mark among each conversation's descendants.
     hidden: Vec<Mark>,
@@ -79,19 +142,36 @@ pub(super) struct Node<'a> {
     pub(super) origin_gone: bool,
 }
 
-impl<'a> Forest<'a> {
+fn address(s: &SessionInfo) -> usize {
+    std::ptr::from_ref(s) as usize
+}
+
+fn key_hash(machine: &str, id: &str) -> u64 {
+    let mut hasher = FxHasher::default();
+    (machine, id).hash(&mut hasher);
+    hasher.finish()
+}
+
+impl Shape {
     /// The trees of `entries`, or `None` when none came from another.
-    pub(super) fn new(entries: &'a [Entry<'a>], seen: &Seen) -> Option<Self> {
+    fn new(entries: &[Entry], seen: &Seen) -> Option<Self> {
         if entries.iter().all(|(_, s)| origin(s).is_none()) {
             return None;
         }
         let n = entries.len();
-        let mut index = FxHashMap::default();
-        index.reserve(n);
+        let scope: Vec<usize> = entries.iter().map(|(_, s)| address(s)).collect();
+        let at = scope.iter().enumerate().map(|(i, &a)| (a, i)).collect();
+        let mut keys = FxHashMap::default();
+        keys.reserve(n);
         for (i, &(machine, s)) in entries.iter().enumerate() {
             // a repeated listing keeps the first; `find` tells them apart.
-            index.entry((machine, s.id.as_str())).or_insert(i);
+            keys.entry(key_hash(machine, &s.id)).or_insert(i);
         }
+        let index = |machine: &str, id: &str| {
+            let &i = keys.get(&key_hash(machine, id))?;
+            let (m, s) = entries[i];
+            (m == machine && s.id == id).then_some(i)
+        };
         // ids are random: an id listed once names its conversation even
         // when a link names its machine differently, or not at all. most
         // links resolve on their own machine, so this waits for one that
@@ -100,7 +180,7 @@ impl<'a> Forest<'a> {
         let mut parent: Vec<Option<usize>> = Vec::with_capacity(n);
         for &(machine, s) in entries {
             parent.push(origin(s).and_then(|id| {
-                index.get(&(machine, id)).copied().or_else(|| {
+                index(machine, id).or_else(|| {
                     let by_id = by_id.get_or_insert_with(|| unique_ids(entries));
                     by_id.get(id).copied().flatten()
                 })
@@ -157,15 +237,15 @@ impl<'a> Forest<'a> {
             }
         }
         Some(Self {
-            entries,
-            index,
+            scope,
+            at,
+            keys,
             parent,
             first,
             kids,
             roots,
             gone,
             marks,
-            open: vec![false; n],
             descendants,
             hidden,
             live,
@@ -174,59 +254,95 @@ impl<'a> Forest<'a> {
         })
     }
 
+    /// Whether this was made from `entries`, as they are listed now.
+    fn fits(&self, entries: &[Entry]) -> bool {
+        self.scope.len() == entries.len()
+            && self
+                .scope
+                .iter()
+                .zip(entries)
+                .all(|(&a, (_, s))| a == address(s))
+    }
+}
+
+impl<'a> Forest<'a> {
+    /// The trees of `entries`, or `None` when none came from another.
+    pub(super) fn new(entries: &'a [Entry<'a>], seen: &Seen) -> Option<Self> {
+        Shape::new(entries, seen).map(|shape| Self::of(entries, Rc::new(shape)))
+    }
+
+    /// The trees of `entries` as `shape`, which was made from them.
+    fn of(entries: &'a [Entry<'a>], shape: Rc<Shape>) -> Self {
+        Self {
+            entries,
+            shape,
+            open: Vec::new(),
+        }
+    }
+
     /// Unfolds the branches the reader unfolded, by one lookup each.
     pub(super) fn unfold(&mut self, unfolded: &HashSet<Key>) {
-        for (machine, id) in unfolded {
-            if let Some(&i) = self.index.get(&(machine.as_str(), id.as_str())) {
-                self.open[i] = true;
-            }
-        }
+        self.open = unfolded
+            .iter()
+            .filter_map(|(machine, id)| {
+                let &i = self.shape.keys.get(&key_hash(machine, id))?;
+                let (m, s) = self.entries[i];
+                (m == machine && s.id == *id).then_some(i)
+            })
+            .collect();
+        self.open.sort_unstable();
     }
 
     /// Where `entry` is, by identity: a repeated listing of a key is not
     /// its first.
-    pub(super) fn find(&self, (machine, s): Entry) -> Option<usize> {
-        let i = *self.index.get(&(machine, s.id.as_str()))?;
-        std::ptr::eq(self.entries[i].1, s).then_some(i)
+    pub(super) fn find(&self, (_, s): Entry) -> Option<usize> {
+        self.shape.at.get(&address(s)).copied()
     }
 
     /// The conversations that start a tree, in listing order.
     pub(super) fn roots(&self) -> impl Iterator<Item = Entry<'a>> + '_ {
-        self.roots.iter().map(|&i| self.entries[i])
+        self.shape.roots.iter().map(|&i| self.entries[i])
     }
 
     /// The conversations that `i` came from, nearest first.
     pub(super) fn ancestors(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
-        std::iter::successors(self.parent[i], |&p| self.parent[p])
+        std::iter::successors(self.shape.parent[i], |&p| self.shape.parent[p])
     }
 
     /// The root of `i`'s tree, and whether it is archived.
     pub(super) fn top(&self, i: usize) -> (Entry<'a>, bool) {
         let top = self.ancestors(i).last().unwrap_or(i);
-        (self.entries[top], self.gone[top])
+        (self.entries[top], self.shape.gone[top])
     }
 
     /// How many live conversations the trees of `roots` hold, or how
     /// many they hold at all once every one closed, as a project counts.
     pub(super) fn live_count(&self, roots: &[Entry]) -> usize {
-        let (live, all) = roots
-            .iter()
-            .filter_map(|&entry| self.find(entry))
-            .fold((0, 0), |(live, all), i| {
-                (live + self.live[i], all + self.descendants[i] + 1)
-            });
+        let (live, all) =
+            roots
+                .iter()
+                .filter_map(|&entry| self.find(entry))
+                .fold((0, 0), |(live, all), i| {
+                    (
+                        live + self.shape.live[i],
+                        all + self.shape.descendants[i] + 1,
+                    )
+                });
         if live == 0 { all } else { live }
     }
 
     /// How many in the trees of `roots` need the reader, and whether
     /// one runs.
     pub(super) fn tally(&self, roots: &[Entry]) -> (usize, bool) {
-        roots
-            .iter()
-            .filter_map(|&entry| self.find(entry))
-            .fold((0, false), |(needing, running), i| {
-                (needing + self.needing[i], running || self.running[i])
-            })
+        roots.iter().filter_map(|&entry| self.find(entry)).fold(
+            (0, false),
+            |(needing, running), i| {
+                (
+                    needing + self.shape.needing[i],
+                    running || self.shape.running[i],
+                )
+            },
+        )
     }
 
     /// Visits the tree at `root` depth first, into the unfolded branches.
@@ -236,16 +352,20 @@ impl<'a> Forest<'a> {
         let mut next = Some((root, 0usize));
         while let Some((i, depth)) = next.take().or_else(|| stack.pop()) {
             let entry = self.entries[i];
-            let kids = &self.kids[self.first[i]..self.first[i + 1]];
-            let open = !kids.is_empty() && self.open[i];
+            let kids = &self.shape.kids[self.shape.first[i]..self.shape.first[i + 1]];
+            let open = !kids.is_empty() && self.open.binary_search(&i).is_ok();
             visit(Node {
                 entry,
-                mark: self.marks[i],
+                mark: self.shape.marks[i],
                 depth: u8::try_from(depth).unwrap_or(u8::MAX).min(DEPTH),
-                descendants: self.descendants[i],
+                descendants: self.shape.descendants[i],
                 open,
-                hidden: if open { Mark::Quiet } else { self.hidden[i] },
-                origin_gone: self.gone[i] && !archived(entry.1),
+                hidden: if open {
+                    Mark::Quiet
+                } else {
+                    self.shape.hidden[i]
+                },
+                origin_gone: self.shape.gone[i] && !archived(entry.1),
             });
             if open {
                 stack.extend(kids.iter().rev().map(|&k| (k, depth + 1)));
