@@ -202,25 +202,7 @@ impl AuthoritativeState {
 
     /// Projects provider-compatible compaction while retaining the original log.
     pub fn conversation(&self, provider: &str, model: &str) -> Vec<model::Message> {
-        let mut start =
-            usize::try_from(number(&self.compact, "start")).expect("validated compaction boundary");
-        let mut replay = self
-            .compact
-            .get("replay")
-            .filter(|v| !v.is_null())
-            .and_then(|v| serde_json::from_value::<model::Replay>(v.clone()).ok());
-        let provider = if provider.is_empty() {
-            "codex"
-        } else {
-            provider
-        };
-        if replay
-            .as_ref()
-            .is_some_and(|r| r.provider != provider || r.model != model)
-        {
-            start = 0;
-            replay = None;
-        }
+        let (start, replay) = self.compaction(provider, model);
         let mut result = Vec::with_capacity(self.messages.len().saturating_sub(start) + 1);
         if let Some(replay) = replay {
             result.push(model::Message {
@@ -239,6 +221,34 @@ impl AuthoritativeState {
         }
         result.extend_from_slice(&self.messages[start.min(self.messages.len())..]);
         result
+    }
+
+    /// The first retained message `conversation` sends: the compaction
+    /// boundary, or 0 when its checkpoint belongs to another model.
+    pub fn conversation_start(&self, provider: &str, model: &str) -> usize {
+        self.compaction(provider, model).0
+    }
+
+    fn compaction(&self, provider: &str, model: &str) -> (usize, Option<model::Replay>) {
+        let start =
+            usize::try_from(number(&self.compact, "start")).expect("validated compaction boundary");
+        let replay = self
+            .compact
+            .get("replay")
+            .filter(|v| !v.is_null())
+            .and_then(|v| serde_json::from_value::<model::Replay>(v.clone()).ok());
+        let provider = if provider.is_empty() {
+            "codex"
+        } else {
+            provider
+        };
+        if replay
+            .as_ref()
+            .is_some_and(|r| r.provider != provider || r.model != model)
+        {
+            return (0, None);
+        }
+        (start.min(self.messages.len()), replay)
     }
 
     pub fn open_calls(&self) -> Vec<model::ToolCall> {
