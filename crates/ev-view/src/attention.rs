@@ -445,6 +445,10 @@ pub struct Seen {
     sessions: HashMap<String, Time>,
     #[serde(skip)]
     path: Option<PathBuf>,
+    /// Counts the changes to the record, so what follows from it can be
+    /// kept until it changes.
+    #[serde(skip)]
+    generation: u64,
 }
 
 /// How long the record keeps a session it has not shown again.
@@ -465,7 +469,13 @@ impl Seen {
             since,
             sessions: HashMap::new(),
             path: None,
+            generation: 0,
         }
+    }
+
+    /// Which change of the record this is.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     fn key(machine: &str, id: &str) -> String {
@@ -503,6 +513,7 @@ impl Seen {
             return false;
         }
         self.sessions.insert(Self::key(machine, &s.id), at);
+        self.generation += 1;
         true
     }
 
@@ -513,6 +524,7 @@ impl Seen {
             .as_ref()
             .map(|e| e.time - chrono::Duration::seconds(1));
         let key = Self::key(machine, &s.id);
+        self.generation += 1;
         match before {
             Some(at) => {
                 self.sessions.insert(key, at);
@@ -528,7 +540,11 @@ impl Seen {
     /// shown for a long time.
     pub fn snapshot(&mut self) -> Option<(PathBuf, Vec<u8>)> {
         let cutoff = chrono::Utc::now().fixed_offset() - chrono::Duration::days(KEEP_DAYS);
+        let before = self.sessions.len();
         self.sessions.retain(|_, t| *t > cutoff);
+        if self.sessions.len() != before {
+            self.generation += 1;
+        }
         let bytes = serde_json::to_vec(self).ok()?;
         Some((self.path.clone()?, bytes))
     }

@@ -173,6 +173,9 @@ pub struct Root {
     opened: HashSet<Group>,
     /// Sessions whose subagents show under them, by machine and id.
     unfolded: HashSet<(String, String)>,
+    /// The sidebar's forests, kept from frame to frame until the listing
+    /// changes.
+    forests: std::cell::RefCell<ancestry::Cache>,
     /// The lists whose archived sessions or projects the reader asked
     /// to see.
     archives: HashSet<Archive>,
@@ -453,6 +456,7 @@ impl Root {
             opened_machines: HashSet::new(),
             opened: HashSet::new(),
             unfolded: HashSet::new(),
+            forests: std::cell::RefCell::default(),
             archives: HashSet::new(),
             titles: None,
             side_anchor: None,
@@ -810,6 +814,8 @@ impl Root {
     }
 
     fn listed_mut(&mut self, (machine, id): &Key) -> Option<&mut SessionInfo> {
+        // what changes in place reshapes the forests too.
+        self.forests.get_mut().clear();
         self.machines
             .as_mut()
             .ok()?

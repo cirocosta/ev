@@ -169,6 +169,7 @@ impl Root {
             self.side_anchor = self.top_conversation();
         }
         self.machines = update;
+        self.forests.get_mut().clear();
         self.prune_unfolded();
     }
 
@@ -357,7 +358,8 @@ impl Root {
         let indent = INDENT * if machine.is_some() { 2. } else { 1. };
         let list = Archive::Projects(machine.map(str::to_string));
         let shown = self.archives.contains(&list);
-        let forest = Forest::new(all, &self.seen).map(|mut forest| {
+        let forest = self.forests.borrow_mut().forest(machine, all, &self.seen);
+        let forest = forest.map(|mut forest| {
             forest.unfold(&self.unfolded);
             forest
         });
