@@ -141,19 +141,43 @@ fn line(value: &Value) -> Result<Vec<u8>, serde_json::Error> {
 }
 
 pub(crate) fn project(app: App, request: Value, environment: Vec<String>) -> Response {
+    let manager = app.sessions.clone();
+    prepared(app, "Preparing project workspace", move |cancel| {
+        Ok(manager
+            .create_project_cancel(request, environment, cancel)?
+            .info())
+    })
+}
+
+pub(crate) fn volumes(app: App, request: Value, environment: Vec<String>) -> Response {
+    let manager = app.sessions.clone();
+    prepared(
+        app,
+        "Pulling inputs and composing the session volume",
+        move |cancel| Ok(manager.create_volumes(request, environment, cancel)?.info()),
+    )
+}
+
+/// Stream progress while slow work prepares a result, such as a session's
+/// directory. A client that disconnects cancels the work; a retry with the
+/// same request resumes it.
+pub(crate) fn prepared(
+    app: App,
+    message: &'static str,
+    work: impl FnOnce(&tokio_util::sync::CancellationToken) -> ev_session::Result<Value>
+    + Send
+    + 'static,
+) -> Response {
     let cancel = tokio_util::sync::CancellationToken::new();
     let work_cancel = cancel.clone();
-    let manager = app.sessions.clone();
-    let mut worker = tokio::task::spawn_blocking(move || {
-        manager.create_project_cancel(request, environment, &work_cancel)
-    });
+    let mut worker = tokio::task::spawn_blocking(move || work(&work_cancel));
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();
         let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
         let deadline = tokio::time::sleep(Duration::from_secs(600));
         tokio::pin!(deadline);
-        let initial = json!({"type":"progress","message":"Preparing project workspace"});
+        let initial = json!({"type":"progress","message":message});
         if sender
             .send(Ok(Bytes::from(line(&initial).unwrap_or_default())))
             .await
@@ -167,9 +191,9 @@ pub(crate) fn project(app: App, request: Value, environment: Vec<String>) -> Res
             let next = tokio::select! {
                 result=&mut worker=>{
                     let frame=match result {
-                        Ok(Ok(session))=>json!({"type":"result","result":session.info()}),
+                        Ok(Ok(result))=>json!({"type":"result","result":result}),
                         Ok(Err(error))=>json!({"type":"error","message":error.to_string(),"code":error.code.as_str()}),
-                        Err(_)=>json!({"type":"error","message":"project worker failed","code":"unavailable"}),
+                        Err(_)=>json!({"type":"error","message":"the worker failed","code":"unavailable"}),
                     };
                     if let Ok(bytes)=line(&frame){let _=tokio::time::timeout(WRITE_TIMEOUT,sender.send(Ok(Bytes::from(bytes)))).await;}
                     return;

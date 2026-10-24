@@ -436,6 +436,7 @@ mod tests {
             aside_closing: false,
             workspace: None,
             provisioning: None,
+            volume: None,
             archive: None,
             review: None,
             id: id.into(),

@@ -29,10 +29,10 @@ pub struct ProjectCreate {
     pub settings: ev_protocol::Settings,
 }
 
-/// One line of a project stream.
+/// One line of a prepared-work stream: progress, then one result or error.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
-enum Frame {
+enum Frame<T> {
     Progress {
         #[serde(default)]
         message: String,
@@ -43,7 +43,7 @@ enum Frame {
         message: String,
     },
     Result {
-        result: Option<Box<SessionInfo>>,
+        result: Option<T>,
     },
 }
 
@@ -83,25 +83,10 @@ impl Client {
         request: &ProjectCreate,
         mut progress: impl FnMut(Option<&str>) -> ControlFlow<()>,
     ) -> Result<SessionInfo, Error> {
-        let bytes = encode(request)?;
-        let response = http::request_with_deadline(
-            &self.endpoint,
-            "POST",
-            PROJECT_SESSIONS,
-            &self.id,
-            Some(http::Body {
-                content_type: "application/json",
-                bytes: &bytes,
-                progress: &mut |_| {},
-            }),
-            (HEAD_TIMEOUT, Duration::from_secs(20)),
-            Some(ATTEMPT),
-        )?;
-        if response.status != 200 {
-            answer(response, PROJECT_SESSIONS).map_err(unsupported)?;
-            return Err(Error::Decode("missing project response".into()));
-        }
-        let info = read_stream(response.body, &request.id, &mut progress)?;
+        let body = self
+            .post_stream(PROJECT_SESSIONS, &encode(request)?, ATTEMPT)
+            .map_err(unsupported)?;
+        let info = read_stream(body, &request.id, &mut progress, ready)?;
         if !info.workspace.as_ref().is_some_and(|w| {
             w.repository == request.repository && w.endpoint_hash == request.endpoint_hash
         }) {
@@ -123,13 +108,44 @@ fn unsupported(err: Error) -> Error {
     }
 }
 
-/// Reads frames until the result. The request's deadline bounds the
-/// whole stream.
-fn read_stream(
+impl Client {
+    /// Posts `body` to a route that streams progress frames before its
+    /// result, bounding the whole attempt by `attempt`.
+    pub(crate) fn post_stream(
+        &self,
+        path: &str,
+        body: &[u8],
+        attempt: Duration,
+    ) -> Result<Box<dyn BufRead + Send>, Error> {
+        let response = http::request_with_deadline(
+            &self.endpoint,
+            "POST",
+            path,
+            &self.id,
+            Some(http::Body {
+                content_type: "application/json",
+                bytes: body,
+                progress: &mut |_| {},
+            }),
+            (HEAD_TIMEOUT, Duration::from_secs(20)),
+            Some(attempt),
+        )?;
+        if response.status != 200 {
+            answer(response, path)?;
+            return Err(Error::Decode(format!("{path}: missing response")));
+        }
+        Ok(response.body)
+    }
+}
+
+/// Reads frames until the result, which `ready` checks. `id` names the
+/// attempt in errors so it can be retried.
+pub(crate) fn read_stream<T: serde::de::DeserializeOwned, R>(
     mut body: impl BufRead,
     id: &str,
     progress: &mut impl FnMut(Option<&str>) -> ControlFlow<()>,
-) -> Result<SessionInfo, Error> {
+    ready: impl FnOnce(Option<T>, &str) -> Result<R, Error>,
+) -> Result<R, Error> {
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -138,7 +154,7 @@ fn read_stream(
             .read_until(b'\n', &mut line)?;
         if line.len() > MAX_FRAME || !line.ends_with(b"\n") {
             return Err(Error::Decode(format!(
-                "ambiguous project result for {id}; retry same ID"
+                "ambiguous result for {id}; retry the same request"
             )));
         }
         let frame = serde_json::from_slice(&line).map_err(|e| Error::Decode(e.to_string()))?;
@@ -150,7 +166,7 @@ fn read_stream(
         };
         if progress(message.as_deref()).is_break() {
             return Err(Error::Invalid(format!(
-                "project attempt cancelled; retry same ID {id}"
+                "attempt cancelled; retry the same request for {id}"
             )));
         }
     }
@@ -187,7 +203,13 @@ mod tests {
             b"{\"type\":\"unknown\"}\n".to_vec(),
         ] {
             assert!(
-                read_stream(bytes.as_slice(), "id", &mut |_| ControlFlow::Continue(())).is_err()
+                read_stream(
+                    bytes.as_slice(),
+                    "id",
+                    &mut |_| ControlFlow::Continue(()),
+                    ready
+                )
+                .is_err()
             );
         }
     }
@@ -198,9 +220,25 @@ mod tests {
             "{\"type\":\"heartbeat\"}\n",
             "{\"type\":\"result\",\"result\":{\"id\":\"id\",\"cwd\":\"/w\",\"status\":\"idle\",\"updated\":\"2026-10-19T00:00:00Z\",\"workspace\":{\"id\":\"id\",\"path\":\"/w\",\"branch\":\"ev/id\"},\"provisioning\":{\"ready\":true,\"commit\":\"abc\"}}}\n"
         );
-        assert!(read_stream(raw.as_bytes(), "id", &mut |_| ControlFlow::Continue(())).is_ok());
-        assert!(read_stream(raw.as_bytes(), "id", &mut |_| ControlFlow::Break(())).is_err());
-        assert!(read_stream(raw.as_bytes(), "other", &mut |_| ControlFlow::Continue(())).is_err());
+        assert!(
+            read_stream(
+                raw.as_bytes(),
+                "id",
+                &mut |_| ControlFlow::Continue(()),
+                ready
+            )
+            .is_ok()
+        );
+        assert!(read_stream(raw.as_bytes(), "id", &mut |_| ControlFlow::Break(()), ready).is_err());
+        assert!(
+            read_stream(
+                raw.as_bytes(),
+                "other",
+                &mut |_| ControlFlow::Continue(()),
+                ready
+            )
+            .is_err()
+        );
     }
 
     /// A server that answers each request in turn with a status and a

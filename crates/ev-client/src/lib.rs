@@ -19,6 +19,9 @@ mod management;
 mod memory;
 mod notify;
 mod projects;
+mod volumes;
+pub use ev_protocol::{VolumeInfo, VolumeInput};
+pub use volumes::VolumeSessionCreate;
 pub mod provider_settings;
 mod raw_follow;
 pub use raw_follow::ConnectionStatus;
@@ -265,6 +268,9 @@ pub struct SessionInfo {
     pub workspace: Option<ev_protocol::WorkspaceIntent>,
     #[serde(default)]
     pub provisioning: Option<ev_protocol::WorkspaceState>,
+    /// The volume the session runs in and its inputs.
+    #[serde(default)]
+    pub volume: Option<ev_protocol::SessionVolume>,
     /// Absent on legacy archives, whose cleanup can still be retried.
     #[serde(default)]
     pub archive: Option<Archive>,
