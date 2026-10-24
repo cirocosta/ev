@@ -726,7 +726,9 @@ impl Manager {
                 }
             }
             let cwd = fs::canonicalize(text(description, "cwd"))?;
-            if !cwd.starts_with(fs::canonicalize(&binding.root)?) {
+            if !cwd.starts_with(fs::canonicalize(&binding.root)?)
+                && !self.ready_attachment_contains(&binding, &cwd)?
+            {
                 return Err(SessionError::invalid(
                     "cwd is outside the inherited owned workspace",
                 ));

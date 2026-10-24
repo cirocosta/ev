@@ -94,6 +94,37 @@ pub struct AttachmentInspection {
 pub use ev_protocol::AttachmentSubmission;
 
 impl Manager {
+    pub(crate) fn ready_attachment_contains(
+        &self,
+        workspace: &OwnedWorkspace,
+        cwd: &Path,
+    ) -> Result<bool> {
+        let inspection = self.attachment_inspect(&workspace.owner)?;
+        if inspection.workspace != *workspace {
+            return Err(SessionError::invalid("attachment workspace owner changed"));
+        }
+        let Some(op) = inspection.operation.filter(|op| op.phase == Phase::Ready) else {
+            return Ok(false);
+        };
+        verify_reservation(workspace, &op)?;
+        let backend = self
+            .config
+            .attachments
+            .as_deref()
+            .ok_or_else(|| SessionError::unavailable("attachment backend unavailable"))?;
+        let target = backend
+            .store
+            .verify_ready(&workspace.owner, &op.request.operation)
+            .map_err(store_error)?;
+        let binding = op.binding.as_ref().expect("verified reservation");
+        if binding.target.as_deref() != Some(target.to_string_lossy().as_ref())
+            || fs::read_link(&binding.gate)? != target
+        {
+            return Err(SessionError::conflict("attachment binding changed"));
+        }
+        Ok(cwd.starts_with(fs::canonicalize(target)?))
+    }
+
     /// Configuration authority is checked by the transport, not attachment policy.
     pub fn git_sources(&self) -> Result<&Catalog> {
         self.config

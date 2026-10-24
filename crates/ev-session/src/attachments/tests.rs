@@ -709,6 +709,87 @@ fn unloaded_archived_inspection_does_not_acquire_a_writer_or_change_history() {
 }
 
 #[test]
+fn child_cwd_in_ready_attachment_is_verified_before_and_after_restart() {
+    let f = Fixture::new();
+    f.admit();
+    let allocation = f.storage_ready();
+    f.session.attachment_advance("client").unwrap();
+    fs::create_dir(allocation.attempts[0].join("src")).unwrap();
+    let id = f.session.info()["id"].as_str().unwrap().to_owned();
+    let root = f.session.cwd();
+    for cwd in [
+        root.clone(),
+        format!("{root}/api"),
+        format!("{root}/api/src"),
+    ] {
+        f.manager
+            .create(
+                &new_id(),
+                &cwd,
+                vec![],
+                Settings {
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                Some(crate::Parent {
+                    session: id.clone(),
+                    call: "child-call".into(),
+                    ..crate::Parent::default()
+                }),
+            )
+            .unwrap();
+    }
+    let outside = f.root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, Path::new(&root).join("escape")).unwrap();
+    assert!(
+        f.manager
+            .create(
+                &new_id(),
+                &format!("{root}/escape"),
+                vec![],
+                Settings {
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                Some(crate::Parent {
+                    session: id.clone(),
+                    call: "child-call".into(),
+                    ..crate::Parent::default()
+                })
+            )
+            .is_err()
+    );
+    f.manager.shutdown().unwrap();
+    let mut config = (*f.manager.config).clone();
+    config.bugs = None;
+    let reopened = Manager::open(config).unwrap();
+    for cwd in [
+        root.clone(),
+        format!("{root}/api"),
+        format!("{root}/api/src"),
+    ] {
+        reopened
+            .create(
+                &new_id(),
+                &cwd,
+                vec![],
+                Settings {
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                Some(crate::Parent {
+                    session: id.clone(),
+                    call: "child-call".into(),
+                    ..crate::Parent::default()
+                }),
+            )
+            .unwrap();
+    }
+    reopened.shutdown().unwrap();
+}
+
+#[test]
 fn local_child_cannot_duplicate_allocation_or_cancel_owner() {
     let f = Fixture::new();
     f.admit();
