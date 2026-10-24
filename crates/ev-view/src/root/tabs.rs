@@ -553,22 +553,10 @@ impl Root {
         self.composer_focus = self.session.as_ref().map(gpui::Entity::entity_id);
     }
 
-    /// Starts a session where the open one works, or where the empty pane
-    /// would; with neither, opens the directory form.
+    /// Starts a blank owned session on the selected session's machine, or locally.
     pub(super) fn new_session_here(&mut self, cx: &mut Context<Self>) {
-        let Ok(machines) = &self.machines else {
-            return;
-        };
-        let all = super::listing::entries(machines);
-        let keys = super::listing::Keys::new(&all);
-        let here = self.selected.as_ref().and_then(|key| {
-            let s = super::listing::listed(machines, key)?;
-            Some((keys.of(s), key.0.clone(), s.cwd.clone()))
-        });
-        match here.or_else(|| self.start_of(&all, &keys)) {
-            Some((key, machine, cwd)) => self.start_project(&key, Some(&machine), cwd, cx),
-            None => self.show_directory(cx),
-        }
+        let machine = self.selected.as_ref().map(|key| key.0.clone());
+        self.start_general(machine.as_deref(), cx);
     }
 
     /// Closes the top page or overlay: Settings, a page such as the
@@ -917,7 +905,7 @@ mod tests {
     }
 
     #[test]
-    fn new_session_starts_where_the_open_one_works() {
+    fn global_new_session_keeps_machine_but_not_cwd() {
         let mut cx = TestAppContext::single();
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
@@ -928,15 +916,9 @@ mod tests {
         root.update(&mut cx, |root, cx| {
             let key: Key = ("mac".into(), format!("{:032x}", 6));
             root.select_tab(&key, cx);
-            let cwd = root.listed(&key).unwrap().cwd.clone();
             root.new_session_here(cx);
             let setup = root.setups.last().expect("a new session starts");
-            let dir = cwd.rsplit('/').next().unwrap();
-            assert!(
-                setup.title.contains("mac") && setup.title.contains(dir),
-                "{}",
-                setup.title
-            );
+            assert_eq!(setup.title, "New blank session on mac");
         });
     }
 

@@ -126,6 +126,7 @@ pub struct SessionView {
     /// The bar, the transcript and the inspector, drawn as views of
     /// their own.
     panes: pane::Panes,
+    workspace_panel: Entity<workspace::Workspace>,
     /// the window owns navigation; this view only places its strip.
     tab_strip: Option<AnyView>,
     presentation: pane::Presentation,
@@ -403,6 +404,9 @@ impl SessionView {
         Self::fetch_verdicts(client.clone(), id.clone(), cx);
         let voice = Self::voice_events(cx);
         Self {
+            workspace_panel: cx.new(|cx| {
+                workspace::Workspace::new(client.clone(), id.clone(), machine.clone(), cx)
+            }),
             machine,
             id,
             transcript: Transcript::default(),
@@ -595,6 +599,8 @@ impl SessionView {
             }))
     }
 
+    // declarative layout keeps the conversation surfaces together.
+    #[allow(clippy::too_many_lines)]
     fn render_traced(
         &mut self,
         window: &mut Window,
@@ -697,6 +703,14 @@ impl SessionView {
                         pane.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::bubble()))
                     })
                     .child(bar)
+                    .children(
+                        self.transcript
+                            .state
+                            .session
+                            .owned_workspace
+                            .as_ref()
+                            .map(|_| self.workspace_panel.clone()),
+                    )
                     .children(self.tab_strip.as_ref().map(pane::tab_strip))
                     .child(body),
             )
@@ -770,6 +784,7 @@ mod visuals;
 #[cfg(test)]
 mod visuals_tests;
 mod voicing;
+mod workspace;
 
 use composing::{Confirm, PLACEHOLDER, Slash};
 pub use naming::{Described, Field, Naming, Surface};

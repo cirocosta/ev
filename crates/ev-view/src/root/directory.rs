@@ -25,7 +25,7 @@ impl Root {
             server.client,
             super::starting::Plan::Plain(ev_client::Create {
                 id: ev_client::new_input_id(),
-                general: true,
+                blank: true,
                 ..ev_client::Create::default()
             }),
             cx,
@@ -127,8 +127,8 @@ mod tests {
             root.start_general(None, cx);
             root.start_general(Some("remote"), cx);
             assert_eq!(root.setups.len(), 2);
-            assert_eq!(root.setups[0].title, "New General session on mac");
-            assert_eq!(root.setups[1].title, "New General session on remote");
+            assert_eq!(root.setups[0].title, "New blank session on mac");
+            assert_eq!(root.setups[1].title, "New blank session on remote");
             assert_ne!(root.setups[0].id, root.setups[1].id);
             root.start_general(Some("missing"), cx);
             assert!(matches!(root.page, Some(Page::Directory(_))));

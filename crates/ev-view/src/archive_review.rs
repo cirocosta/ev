@@ -41,6 +41,12 @@ enum Mode {
     ConfirmDiscard,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Retention {
+    LegacyCleanup,
+    Retain,
+}
+
 pub(crate) struct Review {
     pub summary: Entity<Editor>,
     labels: Entity<Editor>,
@@ -53,6 +59,7 @@ pub(crate) struct Review {
     activity: Activity,
     pub error: Option<String>,
     pub dirty: bool,
+    pub retention: Retention,
     pub completed: Vec<(String, String)>,
     pub dirty_keys: Vec<(String, String)>,
     scope: usize,
@@ -106,6 +113,7 @@ impl Review {
             activity: Activity::Idle,
             error: None,
             dirty: false,
+            retention: Retention::LegacyCleanup,
             completed: Vec::new(),
             dirty_keys: Vec::new(),
             scope,
@@ -202,7 +210,7 @@ impl Review {
         if self.working() {
             return;
         }
-        if self.dirty {
+        if self.dirty && self.retention != Retention::Retain {
             self.mode = Mode::ConfirmDiscard;
             self.pending_focus = Some(self.controls[RETURN].clone());
             cx.notify();
@@ -212,6 +220,9 @@ impl Review {
     }
 
     fn submit_request(&mut self, force: bool, cx: &mut Context<Self>) {
+        if force && self.retention == Retention::Retain {
+            return;
+        }
         let review = self.value(cx);
         if let Err(e) = review.validate() {
             self.error = Some(e.into());
@@ -703,7 +714,11 @@ impl Review {
                 str::to_string,
             );
         }
-        "History stays. Archiving stops active work and removes the managed workspace.".into()
+        if self.retention == Retention::Retain {
+            "Closing retains scratch, Git attachments, partial allocations and ownership. Close active dependents first; unresolved provisioning may require cancellation and reconciliation.".into()
+        } else {
+            "History stays. Archiving stops active work and removes the managed workspace.".into()
+        }
     }
 
     fn scope_note(&self) -> Option<String> {
@@ -830,6 +845,8 @@ impl Review {
                         SUBMIT,
                         if self.working() {
                             "Archiving…"
+                        } else if self.retention == Retention::Retain {
+                            "Close (retain workspace)"
                         } else if self.dirty {
                             "Discard changes…"
                         } else if self.approved.is_some() {
@@ -993,6 +1010,20 @@ fn normalized_labels(existing: &[String], input: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use gpui::{Keystroke, TestAppContext};
+
+    #[gpui::test]
+    fn owned_close_retains_and_never_confirms_discard(cx: &mut TestAppContext) {
+        let view = cx.new(|cx| Review::new("Owned", "Keep context", None, 1, cx));
+        view.update(cx, |view, cx| {
+            view.retention = Retention::Retain;
+            assert!(view.notice_text(cx).contains("retains scratch"));
+            view.dirty = true;
+            view.submit_request(true, cx);
+            assert!(!view.working());
+            view.submit(cx);
+            assert!(view.mode != Mode::ConfirmDiscard);
+        });
+    }
 
     #[gpui::test]
     fn dispatched_send_cannot_confirm_discard(cx: &mut TestAppContext) {

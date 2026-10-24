@@ -150,6 +150,13 @@ impl Root {
                 cx,
             )
         });
+        view.update(cx, |view, _| {
+            view.retention = if session.owned_workspace.is_some() {
+                crate::archive_review::Retention::Retain
+            } else {
+                crate::archive_review::Retention::LegacyCleanup
+            };
+        });
         let owner = key.clone();
         cx.subscribe(&view, move |root, view, event, cx| {
             if root.archive_review.as_ref() != Some(&view) {

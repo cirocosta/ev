@@ -135,7 +135,11 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Div {
         let has_project = start.is_some();
-        let mut actions = div().w_full().flex().flex_col().items_start();
+        let mut actions = div().w_full().flex().flex_col().items_start().child(
+            button("empty-blank", true)
+                .child("New session")
+                .on_click(cx.listener(|root, _, _, cx| root.start_general(None, cx))),
+        );
         if let Some((key, machine, cwd)) = start {
             let destination = format!("{} on {machine}", project_name(&key));
             actions = actions
@@ -146,7 +150,7 @@ impl Root {
                             root.start_project(&key, Some(&machine), cwd.clone(), cx);
                         }))
                         .child(icons::icon(Icon::Plus, 13., theme::ground()))
-                        .child("New session"),
+                        .child("New project session"),
                 )
                 .child(
                     div()

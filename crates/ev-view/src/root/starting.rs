@@ -482,12 +482,14 @@ impl Root {
         let (id, title, path) = match &plan {
             Plan::Plain(create) => (
                 create.id.clone(),
-                if create.general {
+                if create.blank {
+                    format!("New blank session on {machine}")
+                } else if create.general {
                     format!("New General session on {machine}")
                 } else {
                     plain_title(&create.cwd, &machine)
                 },
-                (!create.general).then_some(create.cwd.as_str()),
+                (!create.general && !create.blank).then_some(create.cwd.as_str()),
             ),
             Plan::Project { target, .. } => (
                 ev_client::new_input_id(),
@@ -1115,6 +1117,56 @@ mod tests {
             assert_eq!(view.editor.read(cx).text(), "draft");
             assert!(view.path.is_none());
             root.discard_setup("general-id", cx);
+        });
+    }
+
+    #[gpui::test]
+    fn blank_setup_failure_keeps_queued_text_and_has_no_directory_correction(
+        cx: &mut TestAppContext,
+    ) {
+        let (client, task) = server(2, 200, r#"{"api":7,"capabilities":[]}"#);
+        let (root, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.start_setup(
+                "remote".into(),
+                client,
+                Plan::Plain(Create {
+                    id: "blank-id".into(),
+                    blank: true,
+                    ..Create::default()
+                }),
+                cx,
+            );
+            assert_eq!(root.setups[0].title, "New blank session on remote");
+            type_and_queue(root, "blank-id", "first", "draft", cx);
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            let setup = &root.setups[0];
+            assert_eq!(setup.state, State::Failed);
+            let view = setup.view.read(cx);
+            assert!(view.path.is_none());
+            assert!(view.path_field().is_none());
+            assert!(view.status.contains("upgrade"));
+            assert_eq!(view.queued.as_ref().unwrap().text, "first");
+            assert_eq!(view.editor.read(cx).text(), "draft");
+            root.run_setup("blank-id", cx);
+        });
+        cx.run_until_parked();
+        let seen = task.join().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(
+            seen.iter()
+                .all(|(request, _)| request == "GET /v1/info HTTP/1.1")
+        );
+        root.update(cx, |root, cx| {
+            let setup = &root.setups[0];
+            assert!(matches!(&setup.plan, Plan::Plain(create) if create.blank && create.id == "blank-id" && create.cwd.is_empty()));
+            let view = setup.view.read(cx);
+            assert_eq!(view.queued.as_ref().unwrap().text, "first");
+            assert_eq!(view.editor.read(cx).text(), "draft");
+            assert!(view.path.is_none());
+            root.discard_setup("blank-id", cx);
         });
     }
 

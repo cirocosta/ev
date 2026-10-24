@@ -435,6 +435,8 @@ mod tests {
             aside: None,
             aside_closing: false,
             workspace: None,
+            owned_workspace: None,
+            owned_workspace_retained: false,
             provisioning: None,
             archive: None,
             review: None,

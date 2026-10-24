@@ -877,6 +877,8 @@ impl Root {
         if s.status != SESSION_CLOSED || cleanup_pending {
             let label = if s.status == SESSION_CLOSED {
                 "Retry archive cleanup"
+            } else if s.owned_workspace.is_some() {
+                "Close (retain workspace)"
             } else {
                 "Archive"
             };

@@ -647,7 +647,9 @@ fn cleanup_pending(session: &SessionInfo) -> bool {
 }
 
 fn state(record: &Record) -> &'static str {
-    if cleanup_pending(&record.session) {
+    if record.session.owned_workspace_retained {
+        "Archived - workspace retained (open record to inspect)"
+    } else if cleanup_pending(&record.session) {
         "Cleanup pending"
     } else if record.session.review.as_ref().is_some_and(|r| r.learning) {
         "Kept for learning"

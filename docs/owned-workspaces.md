@@ -40,7 +40,7 @@ root. Asides remain nonexecutable and do not inherit an owned workspace.
 ## Configured Git attachment transport
 
 The server advertises `configured-git-attachments-v1` and exposes the following
-blocking-client operations. Viewer controls remain outstanding. All workspace and
+blocking-client operations. The viewer uses these same operations. All workspace and
 catalog CLI commands require an explicit `--remote SERVER` (`local` is supported).
 Catalog writes require the executing server's private socket; authenticated remote
 transport does not grant configuration authority.
@@ -285,7 +285,16 @@ catalog, choose endpoints, switch hosts/sessions, or supply clone options.
 Approval describes the concrete source revision, endpoint, server, branch and
 isolated destination. Read tools do not start acquisition.
 
-## Next implementation boundary
+## Viewer
 
-Viewer parity is next. The approved [PRD](prds/001-session-first-git-attachment.md)
-remains the full acceptance scope, including independent review.
+Global New session creates an owned blank root on the selected session's server
+(or the local server); explicit project and directory actions remain available.
+Open Workspace in a live or archived record for root, owner, retained allocation
+and operation inspection. Refresh/Observe are explicit; idle panels do not poll.
+The owner can select a configured source and relative destination, attach, retry
+or cancel. The complete intent is synced in private `EV_STATE/view-attachments/`
+records before sending. Uncertain responses and refused retries retain it. Only a
+first-send refusal with an empty inspected slot allows correction. Accepted and
+provisioning are not ready. Close retains data; no discard is offered. Source
+administration stays in the CLI. The approved [PRD](prds/001-session-first-git-attachment.md)
+remains the full acceptance scope, including independent review and live GUI checks.

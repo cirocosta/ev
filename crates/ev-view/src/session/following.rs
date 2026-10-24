@@ -75,6 +75,8 @@ impl SessionView {
         self.refresh_file_client(&machine, client, cx);
         // discovery has its own identity; keep this view's control identity.
         self.client = ev_client::Client::new(client.endpoint().clone(), self.client.id());
+        self.workspace_panel
+            .update(cx, |panel, cx| panel.refresh_client(&self.client, cx));
         self.refresh_explorer_client(&machine, client, cx);
         if let Some((panel, _)) = &self.memory {
             panel.update(cx, |panel, cx| panel.refresh_client(&self.client, cx));
