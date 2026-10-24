@@ -497,10 +497,10 @@ impl Store {
     }
     pub fn digests(&self) -> Result<BTreeMap<String, Digest>> {
         let inner = self.lock()?;
-        let mut digests: BTreeMap<String, (usize, [u8; 16])> = BTreeMap::new();
+        let mut digests: BTreeMap<&str, (usize, [u8; 16])> = BTreeMap::new();
         for version in &inner.versions {
             if version.fact.level == "project" {
-                let digest = digests.entry(version.fact.scope.clone()).or_default();
+                let digest = digests.entry(version.fact.scope.as_str()).or_default();
                 let hash = Sha256::digest(version_key(version));
                 for (sum, byte) in digest.1.iter_mut().zip(hash) {
                     *sum ^= byte;
@@ -512,7 +512,7 @@ impl Store {
             .into_iter()
             .map(|(key, (count, sum))| {
                 (
-                    key,
+                    key.to_owned(),
                     Digest {
                         count,
                         sum: hex(&sum),

@@ -154,6 +154,110 @@ fn peer_merge_is_idempotent_and_converges_with_ties() {
     assert_eq!(alpha.steward("github.com/cirocosta/ev").unwrap(), "alpha");
 }
 #[test]
+fn project_digest_has_canonical_history_bytes_and_survives_replay() {
+    let directory = private_temp().unwrap();
+    let store = Store::open(directory.path(), "local").unwrap();
+    assert!(store.digests().unwrap().is_empty());
+    store
+        .add(
+            draft("machine", "Local builds require the fixture server."),
+            FactSource::default(),
+            false,
+        )
+        .unwrap();
+    assert!(store.digests().unwrap().is_empty());
+    let first = "github.com/example/canonical";
+    let second = "github.com/\u{e9}/app";
+    let revisions = [
+        (
+            "m0000000001",
+            first,
+            "2026-01-02T03:04:05Z",
+            "air",
+            "add",
+            false,
+        ),
+        (
+            "m0000000002",
+            second,
+            "2026-01-02T03:04:05.120000000Z",
+            "xps",
+            "merge",
+            false,
+        ),
+        (
+            "m0000000001",
+            first,
+            "2026-01-02T03:04:06.0000001Z",
+            "xps",
+            "edit",
+            false,
+        ),
+        (
+            "m0000000002",
+            second,
+            "2026-01-02T03:04:06-07:00",
+            "",
+            "edit",
+            false,
+        ),
+        (
+            "m0000000001",
+            first,
+            "2026-01-02T12:04:07+09:00",
+            "air",
+            "forget",
+            true,
+        ),
+    ]
+    .into_iter()
+    .map(
+        |(id, scope, time, machine, change, forgotten)| memory::Version {
+            fact: memory::Fact {
+                id: id.into(),
+                level: "project".into(),
+                scope: scope.into(),
+                text: "Preserve canonical memory digest bytes across replay.".into(),
+                updated: Some(chrono::DateTime::parse_from_rfc3339(time).unwrap()),
+                forgotten,
+                ..Default::default()
+            },
+            by: FactSource {
+                machine: machine.into(),
+                ..Default::default()
+            },
+            change: change.into(),
+            ..Default::default()
+        },
+    )
+    .collect::<Vec<_>>();
+    assert_eq!(store.merge(revisions.clone()).unwrap(), 5);
+    assert_eq!(store.merge(revisions).unwrap(), 0);
+    // fixed canonical-byte goldens, independent of the digest implementation.
+    let expected: BTreeMap<String, memory::Digest> = BTreeMap::from([
+        (
+            first.into(),
+            memory::Digest {
+                count: 3,
+                sum: "28e4fd2fcc4d3ccacb46b7b2b30e0487".into(),
+            },
+        ),
+        (
+            second.into(),
+            memory::Digest {
+                count: 2,
+                sum: "d99b2434dd524d72fe85d18863a80901".into(),
+            },
+        ),
+    ]);
+    assert!(store.get("m0000000001").unwrap().unwrap().forgotten);
+    assert_eq!(store.digests().unwrap(), expected);
+    drop(store);
+    let reopened = Store::open(directory.path(), "local").unwrap();
+    assert_eq!(reopened.digests().unwrap(), expected);
+}
+
+#[test]
 fn secrets_and_near_duplicates_are_rejected() {
     let directory = private_temp().unwrap();
     let store = Store::open(directory.path(), "alpha").unwrap();
