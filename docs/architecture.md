@@ -11,7 +11,7 @@ preserve when changing either side.
 
 ## Workspace boundaries
 
-The workspace has 17 crates. Root default builds select the CLI and headless visual
+The workspace has 19 crates. Root default builds select the CLI and headless visual
 validator; the desktop viewer has its own build target. Shared dependency versions,
 Rust edition, and lint policy live in the root `Cargo.toml`.
 
@@ -23,6 +23,8 @@ Rust edition, and lint policy live in the root `Cargo.toml`.
 | `ev-provider` | Provider selection, credentials, native model streams, replay, and the Claude Code adapter. |
 | `ev-tools` | Native files, search, shell execution, permissions, skills, and tool adapters. |
 | `ev-store` | Managed project resources, durable memory versions, routine definitions, and notifications. |
+| `ev-machine` | Separate machine journal, verified assets, prepared Firecracker launch, and in-process lifecycle ownership; see [machines](machines.md). |
+| `ev-cow-lab` | Opt-in containerd storage experiments, not a production workspace backend; see [the COW experiment](cow-experiment.md). |
 | `ev-server` | HTTP routes, listener admission, host assembly, and service shutdown. |
 | `ev-cli` | The `ev` executable, daemon commands, terminal interaction, and viewer launch. |
 | `ev-remote` | Same-owner Tailscale discovery, SSH workers, and immutable worker bundles. |

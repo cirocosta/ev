@@ -60,6 +60,12 @@ Install the prerequisites in [Install](docs/install.md). The root
 A C compiler and CMake build bundled audio dependencies. GUI builds need the
 platform libraries listed in the installation guide.
 
+On Linux, `make check` enables the optional containerd COW lab and also needs
+`protoc` (the Protobuf compiler) on `PATH`, or an explicit `PROTOC` path. Default
+application builds do not need it. See [the COW experiment](docs/cow-experiment.md)
+for its isolated, privileged live-test prerequisites; compiling all features does
+not run those tests.
+
 Use private scratch paths for branch builds. Do not replace an installation or
 state directory used by a running personal or shared server.
 

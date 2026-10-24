@@ -1,0 +1,40 @@
+[package]
+name = "ev-machine"
+version = "0.1.0"
+description = "Durable machine lifecycle ownership foundations"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ev-protocol.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util", "fs"] }
+uuid = { version = "1", features = ["v4"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process", "event"] }
+tempfile = "3"
+command-fds = "=0.3.3"
+
+[dev-dependencies]
+rcgen = "0.13"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+socket2 = { version = "0.6", features = ["all"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "descriptor_feasibility"
+path = "tests/descriptor_feasibility.rs"
+harness = false
+
+[[test]]
+name = "live_recovery"
+path = "tests/live_recovery.rs"
+harness = false
