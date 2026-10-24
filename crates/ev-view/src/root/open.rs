@@ -189,9 +189,6 @@ impl Root {
 
     pub(super) fn reveal_focused_column(&self) {
         self.column_reveal.borrow_mut().clone_from(&self.selected);
-        self.companion_reveal
-            .borrow_mut()
-            .clone_from(&self.selected);
     }
 
     /// Retains one view and one set of listeners per conversation, even off screen.
@@ -270,17 +267,15 @@ impl Root {
                         created.session.session.clone(),
                     );
                     if let Some(client) = root.client_for(&target.0) {
+                        let referenced = root.workbench.references().contains(&owner);
+                        // register previews before retaining their view so ensure does not
+                        // turn an unopened context dock into a full-session tab.
+                        if referenced && created.dock {
+                            root.workbench.dock(&owner, &target);
+                        }
                         root.ensure_tab(target.clone(), &client, cx);
-                        if root
-                            .workbench
-                            .columns
-                            .iter()
-                            .any(|column| column.tabs.contains(&owner))
-                            || root.workbench.owner_of(&owner).is_some()
-                        {
-                            if created.dock {
-                                root.workbench.dock(&owner, &target);
-                            } else {
+                        if referenced {
+                            if !created.dock {
                                 root.workbench.companion(&owner, &target);
                             }
                             root.bind_context_docks(cx);
@@ -644,6 +639,13 @@ mod tests {
             assert_eq!(root.workbench.group(&key(5)).dock, Some(key(6)));
             assert_eq!(root.workbench.group(&key(5)).mode, Auxiliary::Hidden);
             assert!(!root.workbench.visible(&key(6)));
+            assert!(
+                !root
+                    .workbench
+                    .columns
+                    .iter()
+                    .any(|c| c.tabs.contains(&key(6)))
+            );
             root.tabs.retain(|tab| tab != &key(6));
             root.drop_hidden(None, cx);
             assert!(root.retained.contains_key(&key(6)));
@@ -672,8 +674,9 @@ mod tests {
         });
         cx.run_until_parked();
         root.update(cx, |root, _| {
-            assert_eq!(root.workbench.group(&key(5)).mode, Auxiliary::Companion);
-            assert_eq!(root.workbench.owner_of(&key(7)), Some(key(5)));
+            assert_eq!(root.workbench.group(&key(5)).mode, Auxiliary::Hidden);
+            assert!(root.workbench.columns[1].tabs.contains(&key(7)));
+            assert_eq!(root.workbench.owner_of(&key(7)), None);
             assert_eq!(root.selected, Some(key(5)));
             root.workbench.dock(&key(5), &key(6));
         });
@@ -681,7 +684,7 @@ mod tests {
         cx.run_until_parked();
         root.update(cx, |root, cx| {
             assert_eq!(root.selected, Some(key(6)));
-            assert_eq!(root.workbench.owner_of(&key(6)), Some(key(5)));
+            assert_eq!(root.workbench.owner_of(&key(6)), None);
             assert_eq!(
                 root.composer_focus,
                 Some(root.retained[&key(6)].entity_id())
