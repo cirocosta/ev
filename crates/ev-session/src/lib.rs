@@ -986,12 +986,12 @@ impl Session {
         if !payload.is_empty() {
             event[payload] = value;
         }
-        owner.journal.fits(&event, class)?;
+        let encoded = owner.journal.encode_checked(&event, class)?;
         let prepared = owner
             .state
             .prepare(&event)
             .map_err(|e| SessionError::invalid(e.to_string()))?;
-        if let Err(error) = owner.journal.append(event.clone(), class) {
+        if let Err(error) = owner.journal.append_encoded(encoded) {
             if owner.journal.pending() {
                 owner.broken = Some(error.clone());
                 if let Some(cancel) = &owner.cancel {

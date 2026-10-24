@@ -1381,3 +1381,44 @@ fn creating_after_a_torn_empty_header_reuses_the_requested_identity() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn append_capacity_precedes_authority_validation_without_writing() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let path = manager.path(text(&session.info(), "id"));
+    let before_bytes = fs::read(&path).unwrap();
+    let mut owner = lock(&session.inner);
+    let before_seq = owner.state.last_seq;
+    let original_size = owner.journal.size;
+    let invalid = json!({"role":"invalid"});
+    let error = session
+        .append(
+            &mut owner,
+            "message",
+            "message",
+            invalid.clone(),
+            AppendClass::Normal,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Invalid);
+    owner.journal.size = journal::MAX_LOG_BYTES;
+    let error = session
+        .append(
+            &mut owner,
+            "message",
+            "message",
+            invalid,
+            AppendClass::Normal,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(owner.state.last_seq, before_seq);
+    assert!(owner.broken.is_none());
+    assert!(!owner.journal.pending());
+    assert_eq!(fs::read(&path).unwrap(), before_bytes);
+    owner.journal.size = original_size;
+    drop(owner);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

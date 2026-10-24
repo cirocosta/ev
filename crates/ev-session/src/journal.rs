@@ -26,6 +26,13 @@ impl AppendClass {
     }
 }
 
+#[must_use]
+pub(crate) struct EncodedRecord<'event> {
+    event: &'event Value,
+    bytes: Vec<u8>,
+    class: AppendClass,
+}
+
 trait Storage: Write + Send {
     fn truncate(&mut self, size: u64) -> std::io::Result<()>;
     fn sync(&mut self) -> std::io::Result<()>;
@@ -128,31 +135,47 @@ impl Journal {
             fail_sync: false,
         })
     }
-    pub fn fits(&self, event: &Value, class: AppendClass) -> Result<()> {
-        let size = serde_json::to_vec(event)?.len() as u64 + 1;
-        let limit = class.limit();
-        if self.size + size > limit {
+    pub fn encode_checked<'event>(
+        &self,
+        event: &'event Value,
+        class: AppendClass,
+    ) -> Result<EncodedRecord<'event>> {
+        let bytes = encode(event)?;
+        self.check_capacity(bytes.len(), class)?;
+        Ok(EncodedRecord {
+            event,
+            bytes,
+            class,
+        })
+    }
+    fn check_capacity(&self, length: usize, class: AppendClass) -> Result<()> {
+        if self.size + length as u64 > class.limit() {
             return Err(SessionError::conflict(
                 "the session log reached its size limit; start a new session",
             ));
         }
         Ok(())
     }
-    pub fn append(&mut self, event: Value, class: AppendClass) -> Result<()> {
+    fn check_pending(&self) -> Result<()> {
         if self.pending.is_some() {
             return Err(SessionError::unavailable(
                 "session journal needs recovery before another write",
             ));
         }
-        let mut bytes = serde_json::to_vec(&event)?;
-        bytes.push(b'\n');
-        let limit = class.limit();
-        if self.size + bytes.len() as u64 > limit {
-            return Err(SessionError::new(
-                ErrorCode::Conflict,
-                "the session log reached its size limit; start a new session",
-            ));
-        }
+        Ok(())
+    }
+    pub fn append_encoded(&mut self, record: EncodedRecord<'_>) -> Result<()> {
+        self.check_pending()?;
+        self.check_capacity(record.bytes.len(), record.class)?;
+        self.commit(record.event.clone(), record.bytes)
+    }
+    pub fn append(&mut self, event: Value, class: AppendClass) -> Result<()> {
+        self.check_pending()?;
+        let bytes = encode(&event)?;
+        self.check_capacity(bytes.len(), class)?;
+        self.commit(event, bytes)
+    }
+    fn commit(&mut self, event: Value, bytes: Vec<u8>) -> Result<()> {
         self.pending = Some(bytes);
         self.write_pending()?;
         self.records.push(event);
@@ -196,6 +219,12 @@ impl Journal {
     pub fn sync(&mut self) -> Result<()> {
         self.storage.sync().map_err(Into::into)
     }
+}
+
+fn encode(event: &Value) -> Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec(event)?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 fn private_options(options: &mut OpenOptions) {
@@ -244,14 +273,31 @@ mod tests {
         io,
         sync::{Arc, Mutex},
     };
+    #[derive(Default)]
     struct FaultFile {
         bytes: Arc<Mutex<Vec<u8>>>,
         fail_sync: bool,
+        fail_write_after: Option<usize>,
     }
     impl Write for FaultFile {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.bytes.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
+            let length = match self.fail_write_after {
+                Some(0) => {
+                    self.fail_write_after = None;
+                    return Err(io::Error::other("injected write failure"));
+                }
+                Some(remaining) => {
+                    let length = remaining.min(bytes.len());
+                    self.fail_write_after = Some(remaining - length);
+                    length
+                }
+                None => bytes.len(),
+            };
+            self.bytes
+                .lock()
+                .unwrap()
+                .extend_from_slice(&bytes[..length]);
+            Ok(length)
         }
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
@@ -274,6 +320,15 @@ mod tests {
             }
         }
     }
+    fn memory_journal(size: u64, storage: FaultFile) -> Journal {
+        Journal {
+            storage: Box::new(storage),
+            size,
+            records: Vec::new(),
+            pending: None,
+            fail_sync: false,
+        }
+    }
     #[test]
     fn finalization_can_spend_only_the_reserved_headroom() {
         let bytes = Arc::new(Mutex::new(Vec::new()));
@@ -283,35 +338,36 @@ mod tests {
             storage: Box::new(FaultFile {
                 bytes: bytes.clone(),
                 fail_sync: false,
+                fail_write_after: None,
             }),
             size: MAX_LOG_BYTES - record_size,
             records: Vec::new(),
             pending: None,
             fail_sync: false,
         };
-        journal.fits(&event, AppendClass::Normal).unwrap();
-        journal.append(event.clone(), AppendClass::Normal).unwrap();
+        let encoded = journal.encode_checked(&event, AppendClass::Normal).unwrap();
+        journal.append_encoded(encoded).unwrap();
         assert_eq!(journal.size, MAX_LOG_BYTES);
         let written = bytes.lock().unwrap().len();
-        assert!(journal.fits(&event, AppendClass::Normal).is_err());
+        assert!(journal.encode_checked(&event, AppendClass::Normal).is_err());
         assert!(journal.append(event.clone(), AppendClass::Normal).is_err());
         assert_eq!(bytes.lock().unwrap().len(), written);
         assert!(!journal.pending());
-        journal.fits(&event, AppendClass::Finalization).unwrap();
-        journal
-            .append(event.clone(), AppendClass::Finalization)
+        let encoded = journal
+            .encode_checked(&event, AppendClass::Finalization)
             .unwrap();
+        journal.append_encoded(encoded).unwrap();
         assert_eq!(journal.size, MAX_LOG_BYTES + record_size);
 
         journal.size = MAX_LOG_BYTES + ENDING_HEADROOM - record_size;
-        journal.fits(&event, AppendClass::Finalization).unwrap();
-        journal
-            .append(event.clone(), AppendClass::Finalization)
+        let encoded = journal
+            .encode_checked(&event, AppendClass::Finalization)
             .unwrap();
+        journal.append_encoded(encoded).unwrap();
         assert_eq!(journal.size, MAX_LOG_BYTES + ENDING_HEADROOM);
         let written = bytes.lock().unwrap().len();
         for class in [AppendClass::Normal, AppendClass::Finalization] {
-            assert!(journal.fits(&event, class).is_err());
+            assert!(journal.encode_checked(&event, class).is_err());
             assert!(journal.append(event.clone(), class).is_err());
         }
         assert_eq!(journal.size, MAX_LOG_BYTES + ENDING_HEADROOM);
@@ -320,12 +376,107 @@ mod tests {
         assert!(!journal.pending());
     }
     #[test]
+    fn held_encoded_record_rechecks_current_capacity_without_writing() {
+        let storage = FaultFile::default();
+        let bytes = storage.bytes.clone();
+        let event = serde_json::json!({"seq":1,"type":"close"});
+        let record_size = u64::try_from(encode(&event).unwrap().len()).unwrap();
+        let mut journal = memory_journal(MAX_LOG_BYTES - record_size, storage);
+        let encoded = journal.encode_checked(&event, AppendClass::Normal).unwrap();
+        journal.append(event.clone(), AppendClass::Normal).unwrap();
+        let before = bytes.lock().unwrap().clone();
+        let error = journal.append_encoded(encoded).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(journal.size, MAX_LOG_BYTES);
+        assert_eq!(journal.records.len(), 1);
+        assert_eq!(*bytes.lock().unwrap(), before);
+        assert!(!journal.pending());
+    }
+    #[test]
+    fn pending_record_precedes_capacity_checks_for_both_append_paths() {
+        let storage = FaultFile::default();
+        let bytes = storage.bytes.clone();
+        let event = serde_json::json!({"seq":1,"type":"close"});
+        let record_size = u64::try_from(encode(&event).unwrap().len()).unwrap();
+        let mut journal = memory_journal(MAX_LOG_BYTES - record_size, storage);
+        let encoded = journal.encode_checked(&event, AppendClass::Normal).unwrap();
+        journal.append(event.clone(), AppendClass::Normal).unwrap();
+        journal.fail_next_sync();
+        assert!(
+            journal
+                .append(event.clone(), AppendClass::Finalization)
+                .is_err()
+        );
+        let pending = journal.pending.clone();
+        let before = bytes.lock().unwrap().clone();
+        drop(
+            journal
+                .encode_checked(&event, AppendClass::Finalization)
+                .unwrap(),
+        );
+        let error = journal.append_encoded(encoded).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        let error = journal.append(event, AppendClass::Normal).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert_eq!(journal.pending, pending);
+        assert_eq!(journal.size, MAX_LOG_BYTES);
+        assert_eq!(journal.records.len(), 1);
+        assert_eq!(*bytes.lock().unwrap(), before);
+    }
+    #[test]
+    fn encoded_write_and_sync_failures_retry_exact_owned_bytes() {
+        for storage in [
+            FaultFile {
+                fail_sync: true,
+                ..FaultFile::default()
+            },
+            FaultFile {
+                fail_write_after: Some(0),
+                ..FaultFile::default()
+            },
+            FaultFile {
+                fail_write_after: Some(7),
+                ..FaultFile::default()
+            },
+        ] {
+            let bytes = storage.bytes.clone();
+            let mut journal = memory_journal(0, storage);
+            let mut event =
+                serde_json::json!({"seq":1,"type":"future","text":"original\nquoted \"value\""});
+            let expected = event.clone();
+            let encoded_bytes = encode(&event).unwrap();
+            let encoded = journal.encode_checked(&event, AppendClass::Normal).unwrap();
+            assert!(journal.append_encoded(encoded).is_err());
+            assert_eq!(journal.size, 0);
+            assert_eq!(journal.records.len(), 0);
+            assert_eq!(journal.pending.as_ref().unwrap(), &encoded_bytes);
+            event["text"] = serde_json::json!("changed after failed write");
+            assert_eq!(journal.retry().unwrap(), Some(expected.clone()));
+            assert_eq!(*bytes.lock().unwrap(), encoded_bytes);
+            assert_eq!(journal.records, vec![expected]);
+            assert_eq!(journal.size, u64::try_from(encoded_bytes.len()).unwrap());
+            assert!(!journal.pending());
+        }
+    }
+    #[test]
+    fn direct_append_moves_the_owned_value_into_retained_records() {
+        let mut journal = memory_journal(0, FaultFile::default());
+        let event = serde_json::json!({"text":"owned buffer".repeat(1024)});
+        let pointer = event["text"].as_str().unwrap().as_ptr();
+        journal.append(event, AppendClass::Normal).unwrap();
+        assert_eq!(
+            journal.records[0]["text"].as_str().unwrap().as_ptr(),
+            pointer
+        );
+    }
+    #[test]
     fn uncertain_complete_write_is_replaced_before_retry() {
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let mut journal = Journal {
             storage: Box::new(FaultFile {
                 bytes: bytes.clone(),
                 fail_sync: true,
+                fail_write_after: None,
             }),
             size: 0,
             records: vec![],
