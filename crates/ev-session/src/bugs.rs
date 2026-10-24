@@ -1,4 +1,5 @@
 //! Transcript-assisted bug reports with one bounded, cancellable publication owner.
+use crate::journal::AppendClass;
 mod evidence;
 mod github;
 #[cfg(test)]
@@ -489,7 +490,13 @@ impl Session {
                         SessionError::conflict("bug reports need an active native turn")
                     })?;
                     let change = json!({"action":"queue","id":id,"request":request.description(),"settings":owner.state.session["settings"],"turn":turn,"call":call.id,"through":owner.state.last_seq,"build":self.config.build});
-                    self.append(&mut owner, "bug.report", "bug_report", change, false)?;
+                    self.append(
+                        &mut owner,
+                        "bug.report",
+                        "bug_report",
+                        change,
+                        AppendClass::Normal,
+                    )?;
                 }
                 let report = owner
                     .state
@@ -557,7 +564,7 @@ impl Session {
             "bug.report",
             "bug_report",
             change,
-            false,
+            AppendClass::Normal,
         )
     }
     fn bug_error(&self, id: &str, error: &str) -> Result<()> {
@@ -611,7 +618,7 @@ impl Session {
             let finding = Finding::parse(&message, &sources, &candidates)?;
             journal.append(
                 json!({"finding":finding,"candidates":candidates,"through":report["through"]}),
-                false,
+                AppendClass::Normal,
             )?;
             finding
         };

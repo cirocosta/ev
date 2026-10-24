@@ -1,3 +1,4 @@
+use crate::journal::AppendClass;
 use crate::{Arc, Inner, Input, Result, Session, SessionError, Value, json, lock, new_id};
 
 pub(crate) fn prepare_voice_input(input: &mut Input) -> Result<()> {
@@ -48,7 +49,7 @@ impl Session {
                 "voice",
                 "voice",
                 json!({"action":"end","by":live["by"]}),
-                true,
+                AppendClass::Finalization,
             )?;
         }
         Ok(())
@@ -113,7 +114,7 @@ impl Session {
         if owner.stopping || owner.state.closed {
             return Err(SessionError::closed());
         }
-        self.append(&mut owner, "voice", "voice", value, false)?;
+        self.append(&mut owner, "voice", "voice", value, AppendClass::Normal)?;
         Ok(())
     }
     pub fn voice_context(&self) -> String {

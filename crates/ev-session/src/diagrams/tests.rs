@@ -1,4 +1,5 @@
 use super::*;
+use crate::journal::AppendClass;
 use crate::{Config, Input, Manager, new_id};
 use ev_protocol::model::{Message, ToolCall};
 use ev_provider::{Error, Progress, Provider, Request, Response};
@@ -87,7 +88,13 @@ impl Fixture {
             ..Default::default()
         };
         session
-            .append(&mut owner, "input", "input", json!(input), false)
+            .append(
+                &mut owner,
+                "input",
+                "input",
+                json!(input),
+                AppendClass::Normal,
+            )
             .unwrap();
         session
             .append(
@@ -95,7 +102,7 @@ impl Fixture {
                 "turn.start",
                 "turn_start",
                 json!({"id":new_id()}),
-                false,
+                AppendClass::Normal,
             )
             .unwrap();
         session
@@ -104,7 +111,7 @@ impl Fixture {
                 "message",
                 "message",
                 json!({"role":"user","input":input.id,"text":input.text}),
-                false,
+                AppendClass::Normal,
             )
             .unwrap();
         drop(owner);
@@ -341,7 +348,7 @@ fn steering_cancels_a_blocked_repair_without_cancelling_the_main_turn() {
                     mode: "steer".into(),
                     ..Default::default()
                 }),
-                false,
+                AppendClass::Normal,
             )
             .unwrap();
         worker.join().unwrap().unwrap();

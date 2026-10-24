@@ -1,4 +1,5 @@
 //! Human editor saves with descriptor-relative paths and optimistic versions.
+use crate::journal::AppendClass;
 use crate::{
     Arc, BTreeMap, Mutex, Path, Result, Session, SessionError, Value, fs, json, lock, new_id, text,
 };
@@ -277,7 +278,13 @@ impl Session {
                 facts.before.clear();
             }
             let event = json!({"client":client,"edit":facts});
-            if let Err(error) = self.append(&mut owner, "file.edit", "file_edit", event, false) {
+            if let Err(error) = self.append(
+                &mut owner,
+                "file.edit",
+                "file_edit",
+                event,
+                AppendClass::Normal,
+            ) {
                 return Err(SessionError::new(
                     "saved_uncertain",
                     format!(

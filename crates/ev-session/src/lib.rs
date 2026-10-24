@@ -30,7 +30,7 @@ use ev_protocol::authority::AuthoritativeState;
 pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 pub use files::{file_version, read_file};
 use flume::{Receiver, Sender as SyncSender};
-use journal::Journal;
+use journal::{AppendClass, Journal};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -159,6 +159,10 @@ impl Manager {
         let _operation = lock(&self.operations);
         self.create_raw_locked(description, environment)
     }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "creation validates and records one session under the operation fence"
+    )]
     fn create_raw_locked(
         &self,
         mut description: Value,
@@ -255,7 +259,13 @@ impl Manager {
         *lock(&session.manager) = Some(self.downgrade());
         {
             let mut owner = lock(&session.inner);
-            session.append(&mut owner, "session", "session", description, false)?;
+            session.append(
+                &mut owner,
+                "session",
+                "session",
+                description,
+                AppendClass::Normal,
+            )?;
         }
         lock(&self.sessions).insert(id, session.clone());
         Ok(session)
@@ -653,7 +663,13 @@ impl Session {
                 "compaction recovery requires the paused turn identity",
             ));
         }
-        self.append(&mut owner, "input", "input", json!(input), false)?;
+        self.append(
+            &mut owner,
+            "input",
+            "input",
+            json!(input),
+            AppendClass::Normal,
+        )?;
         self.changed.notify_all();
         drop(owner);
         self.start_turn();
@@ -667,7 +683,7 @@ impl Session {
             "settings",
             "settings",
             serde_json::to_value(change)?,
-            false,
+            AppendClass::Normal,
         )
     }
     pub fn set_meta(&self, client: &str, change: MetaChange) -> Result<()> {
@@ -705,7 +721,7 @@ impl Session {
             "meta",
             "meta",
             serde_json::to_value(change)?,
-            false,
+            AppendClass::Normal,
         )
     }
     pub fn discard(&self, client: &str, input_id: &str) -> Result<()> {
@@ -716,7 +732,7 @@ impl Session {
             "discard",
             "discard",
             json!({"input":input_id,"reason":"discarded by user"}),
-            false,
+            AppendClass::Normal,
         )
     }
     pub fn interrupt(&self, client: &str, turn: &str) -> Result<()> {
@@ -805,7 +821,7 @@ impl Session {
             "decision",
             "decision",
             serde_json::to_value(decision)?,
-            false,
+            AppendClass::Normal,
         )?;
         if delegated.is_empty() {
             owner.decision = Some(approved);
@@ -834,7 +850,13 @@ impl Session {
         )?;
         let typed: ev_protocol::Answer = serde_json::from_value(answer.clone())?;
         questions::validate_answer(&queries, &typed)?;
-        self.append(&mut owner, "answer", "answer", answer.clone(), false)?;
+        self.append(
+            &mut owner,
+            "answer",
+            "answer",
+            answer.clone(),
+            AppendClass::Normal,
+        )?;
         owner.answer = Some(answer);
         self.changed.notify_all();
         Ok(())
@@ -882,7 +904,7 @@ impl Session {
             "planning",
             "planning",
             json!({"enabled":enabled,"client":client}),
-            false,
+            AppendClass::Normal,
         )
     }
     pub fn close(&self, client: &str) -> Result<()> {
@@ -954,7 +976,7 @@ impl Session {
         kind: &str,
         payload: &str,
         value: Value,
-        ending: bool,
+        class: AppendClass,
     ) -> Result<()> {
         if let Some(error) = &owner.broken {
             return Err(error.clone());
@@ -963,12 +985,12 @@ impl Session {
         if !payload.is_empty() {
             event[payload] = value;
         }
-        owner.journal.fits(&event, ending)?;
+        owner.journal.fits(&event, class)?;
         let prepared = owner
             .state
             .prepare(&event)
             .map_err(|e| SessionError::invalid(e.to_string()))?;
-        if let Err(error) = owner.journal.append(event.clone(), ending) {
+        if let Err(error) = owner.journal.append(event.clone(), class) {
             if owner.journal.pending() {
                 owner.broken = Some(error.clone());
                 if let Some(cancel) = &owner.cancel {
@@ -1066,7 +1088,7 @@ impl Session {
                 "discard",
                 "discard",
                 json!({"input":input.id,"reason":reason}),
-                true,
+                AppendClass::Finalization,
             )?;
         }
         Ok(())

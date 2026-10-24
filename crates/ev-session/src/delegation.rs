@@ -1,4 +1,5 @@
 //! Durable local child intent and observations; detaching never cancels a child.
+use crate::journal::AppendClass;
 mod task;
 
 use crate::{
@@ -77,7 +78,7 @@ impl Session {
                 "message",
                 "message",
                 json!({"role":"user","delegation":delegation.child,"text":body}),
-                false,
+                AppendClass::Normal,
             )?;
         }
         Ok(!pending.is_empty())
@@ -174,7 +175,7 @@ impl Session {
                     "delegation",
                     "delegation",
                     intent.clone(),
-                    false,
+                    AppendClass::Normal,
                 )?;
                 drop(owner);
                 self.follow_delegation(intent);
@@ -439,7 +440,7 @@ impl Session {
         {
             return;
         }
-        if self.append(&mut owner,"delegation","delegation",json!({"action":"update","child":id,"status":status,"text":ev_tools::cap_at(body,64<<10)}),false).is_err(){return;}
+        if self.append(&mut owner,"delegation","delegation",json!({"action":"update","child":id,"status":status,"text":ev_tools::cap_at(body,64<<10)}),AppendClass::Normal).is_err(){return;}
         drop(owner);
         self.start_turn();
     }
@@ -463,13 +464,19 @@ impl Session {
                 .as_ref()
                 .is_none_or(|a| text(a, "id") != text(&current, "id"))
         {
-            let _=self.append(&mut owner,"decision","decision",json!({"approval":current["id"],"approved":false,"reason":"the child no longer waits for this approval"}),false);
+            let _=self.append(&mut owner,"decision","decision",json!({"approval":current["id"],"approved":false,"reason":"the child no longer waits for this approval"}),AppendClass::Normal);
         }
         if owner.state.approval.is_none()
             && let Some(mut approval) = approval
         {
             approval["delegation"] = json!(id);
-            let _ = self.append(&mut owner, "approval", "approval", approval, false);
+            let _ = self.append(
+                &mut owner,
+                "approval",
+                "approval",
+                approval,
+                AppendClass::Normal,
+            );
         }
     }
     pub(crate) fn forward_decision(&self, child: &str, decision: Decision) -> Result<()> {
@@ -676,13 +683,19 @@ impl Session {
                 .as_ref()
                 .is_none_or(|a| text(a, "id") != text(&current, "id"))
         {
-            let _=self.append(&mut owner,"decision","decision",json!({"approval":current["id"],"approved":false,"reason":"the remote child no longer waits for this approval"}),false);
+            let _=self.append(&mut owner,"decision","decision",json!({"approval":current["id"],"approved":false,"reason":"the remote child no longer waits for this approval"}),AppendClass::Normal);
         }
         if owner.state.approval.is_none()
             && let Some(mut approval) = approval
         {
             approval["delegation"] = json!(id);
-            let _ = self.append(&mut owner, "approval", "approval", approval, false);
+            let _ = self.append(
+                &mut owner,
+                "approval",
+                "approval",
+                approval,
+                AppendClass::Normal,
+            );
         }
     }
 }

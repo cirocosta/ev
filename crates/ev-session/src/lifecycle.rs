@@ -1,4 +1,5 @@
 //! Journal-driven creation, independent history branches and resource retirement.
+use crate::journal::AppendClass;
 use crate::{
     Arc, AuthoritativeState, Duration, HashMap, Inner, Input, Journal, Manager, MutexGuard,
     Ordering, Path, PathBuf, ResourceCleanup, Result, Session, SessionError, Settings, Value, fs,
@@ -273,7 +274,7 @@ impl Manager {
         {
             let mut journal = Journal::create(&log)?;
             for event in events {
-                journal.append(event.clone(), false)?;
+                journal.append(event.clone(), AppendClass::Normal)?;
             }
             journal.sync()?;
         }
@@ -472,7 +473,7 @@ impl Manager {
                             "archive",
                             "archive",
                             json!({"keep_workspace":false,"complete":false}),
-                            true,
+                            AppendClass::Finalization,
                         )?;
                     }
                 }
@@ -485,7 +486,7 @@ impl Manager {
             "archive",
             "archive",
             json!({"keep_workspace":keep,"complete":true}),
-            true,
+            AppendClass::Finalization,
         )
     }
 
@@ -545,7 +546,13 @@ impl Manager {
         {
             let mut owner = lock(&session.inner);
             if owner.state.delete.is_none() {
-                session.append(&mut owner, "delete", "delete", json!({}), true)?;
+                session.append(
+                    &mut owner,
+                    "delete",
+                    "delete",
+                    json!({}),
+                    AppendClass::Finalization,
+                )?;
             }
             owner.stopping = true;
             owner.subscribers.clear();
@@ -842,7 +849,7 @@ impl Manager {
                     "workspace_base",
                     "workspace_base",
                     json!({"commit":commit,"recipe_key":recipe}),
-                    false,
+                    AppendClass::Normal,
                 )?;
             }
             run_provision(
@@ -862,7 +869,7 @@ impl Manager {
                 true,
             );
             let mut owner = lock(&session.inner);
-            session.append(&mut owner,"workspace_ready","workspace_ready",json!({"id":intent.id,"path":intent.path,"branch":intent.branch,"commit":commit,"instructions":discovery.instructions,"instruction_sources":discovery.instruction_sources,"skills":skills.catalog}),false)
+            session.append(&mut owner,"workspace_ready","workspace_ready",json!({"id":intent.id,"path":intent.path,"branch":intent.branch,"commit":commit,"instructions":discovery.instructions,"instruction_sources":discovery.instruction_sources,"skills":skills.catalog}),AppendClass::Normal)
         })();
         if result.is_err() {
             let mut owner = lock(&session.inner);
@@ -873,7 +880,7 @@ impl Manager {
                 .is_none_or(|workspace| workspace["ready"].as_bool() != Some(true))
                 && owner.broken.is_none()
             {
-                session.append(&mut owner,"workspace_error","workspace_error",json!({"phase":if commit.is_empty(){"selecting"}else{"materializing"},"message":"Project provisioning failed; check repository access and retry the same request"}),true)?;
+                session.append(&mut owner,"workspace_error","workspace_error",json!({"phase":if commit.is_empty(){"selecting"}else{"materializing"},"message":"Project provisioning failed; check repository access and retry the same request"}),AppendClass::Finalization)?;
             }
         }
         result
@@ -898,7 +905,7 @@ impl Session {
                     "archive",
                     "archive",
                     json!({"keep_workspace":keep,"complete":true}),
-                    true,
+                    AppendClass::Finalization,
                 )?,
             }
         }
@@ -952,7 +959,13 @@ impl Session {
         }
         self.discard_pending(&mut owner, "the session closed")?;
         if !owner.state.closed {
-            self.append(&mut owner, "close", "", Value::Null, true)?;
+            self.append(
+                &mut owner,
+                "close",
+                "",
+                Value::Null,
+                AppendClass::Finalization,
+            )?;
         }
         Ok(owner)
     }
@@ -1031,7 +1044,13 @@ impl Session {
             } else {
                 review["client"] = json!(client);
                 review["time"] = json!(now());
-                self.append(&mut owner, "archive.review", "review", review, true)?;
+                self.append(
+                    &mut owner,
+                    "archive.review",
+                    "review",
+                    review,
+                    AppendClass::Finalization,
+                )?;
             }
         }
         Ok(())
@@ -1080,7 +1099,13 @@ impl Session {
         }
         if !owner.state.view.aside_closing {
             self.action(&owner, client)?;
-            self.append(&mut owner, "aside.close", "", Value::Null, true)?;
+            self.append(
+                &mut owner,
+                "aside.close",
+                "",
+                Value::Null,
+                AppendClass::Finalization,
+            )?;
         } else if !owner.controller.is_empty() && owner.controller != client {
             return Err(SessionError::new(
                 "not_controller",
@@ -1096,7 +1121,7 @@ impl Session {
             return Ok(());
         }
         if !owner.state.closed {
-            self.append(owner, "close", "", Value::Null, true)?;
+            self.append(owner, "close", "", Value::Null, AppendClass::Finalization)?;
         }
         if owner
             .state
@@ -1104,7 +1129,13 @@ impl Session {
             .as_ref()
             .is_none_or(|archive| archive["complete"].as_bool() != Some(true))
         {
-            self.append(owner, "archive", "archive", json!({"complete":true}), true)?;
+            self.append(
+                owner,
+                "archive",
+                "archive",
+                json!({"complete":true}),
+                AppendClass::Finalization,
+            )?;
         }
         owner.subscribers.clear();
         Ok(())
@@ -1556,7 +1587,7 @@ mod tests {
     fn record(session: &Session, kind: &str, key: &str, payload: Value) {
         let mut owner = lock(&session.inner);
         session
-            .append(&mut owner, kind, key, payload, false)
+            .append(&mut owner, kind, key, payload, AppendClass::Normal)
             .unwrap();
     }
     fn transcript(session: &Session) -> u64 {
@@ -1797,7 +1828,7 @@ mod tests {
         let path = fixture.manager.path(&target);
         let mut journal = Journal::create(&path).unwrap();
         for event in events {
-            journal.append(event, false).unwrap();
+            journal.append(event, AppendClass::Normal).unwrap();
         }
         let session = Session::new(fixture.manager.config.clone(), journal, Vec::new());
         lock(&session.inner).state = state;
@@ -1854,7 +1885,7 @@ mod tests {
         validate_history(&events).unwrap();
         let mut journal = Journal::create(&fixture.manager.path(&target)).unwrap();
         for event in events {
-            journal.append(event, false).unwrap();
+            journal.append(event, AppendClass::Normal).unwrap();
         }
         drop(journal);
         let stale = fixture

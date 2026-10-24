@@ -1,3 +1,4 @@
+use crate::journal::AppendClass;
 mod hosted;
 
 use crate::{
@@ -37,7 +38,7 @@ impl Session {
             "turn.start",
             "turn_start",
             json!({"id":id}),
-            false,
+            AppendClass::Normal,
         ) {
             let _ = self.discard_pending(&mut owner, &format!("no turn could start: {error}"));
             return;
@@ -49,7 +50,7 @@ impl Session {
                 "message",
                 "message",
                 json!({"role":"user","voice":true,"text":voice_context}),
-                false,
+                AppendClass::Normal,
             )
         {
             let _ = self.end_turn(
@@ -136,7 +137,7 @@ impl Session {
         });
     }
     fn deliver(&self, owner: &mut Inner, input: &Input) -> Result<()> {
-        self.append(owner,"message","message",json!({"role":"user","text":input.text,"input":input.id,"attachments":input.attachments}),false)
+        self.append(owner,"message","message",json!({"role":"user","text":input.text,"input":input.id,"attachments":input.attachments}),AppendClass::Normal)
     }
     fn steer(&self) -> Result<bool> {
         let mut owner = lock(&self.inner);
@@ -534,7 +535,7 @@ impl Session {
         }) {
             return Ok(());
         }
-        self.append(&mut owner, "prompt", "prompt", prompt, false)
+        self.append(&mut owner, "prompt", "prompt", prompt, AppendClass::Normal)
     }
     fn annotation_sources(&self, settings: &Settings) -> Vec<Value> {
         if !self.config.annotations {
@@ -596,7 +597,7 @@ impl Session {
                 })
                 .count()
                 + 1;
-            self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"implementation":"rust","turn":turn,"started":started,"attempt":attempt,"phase":"started","timeout_ms":120_000,"call":{"start":started}}), false)?;
+            self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"implementation":"rust","turn":turn,"started":started,"attempt":attempt,"phase":"started","timeout_ms":120_000,"call":{"start":started}}), AppendClass::Normal)?;
             (turn, attempt)
         };
         let clock = Instant::now();
@@ -625,7 +626,7 @@ impl Session {
         });
         let mut owner = lock(&self.inner);
         owner.compaction_failed = result.is_err() && !cancel.load(Ordering::Acquire);
-        self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"implementation":"rust","turn":turn,"started":started,"attempt":attempt,"phase":"finished","timeout_ms":120_000,"call":{"start":started,"duration_ms":clock.elapsed().as_millis()},"error":result.as_ref().err().map(ToString::to_string).unwrap_or_default()}), false)?;
+        self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"implementation":"rust","turn":turn,"started":started,"attempt":attempt,"phase":"finished","timeout_ms":120_000,"call":{"start":started,"duration_ms":clock.elapsed().as_millis()},"error":result.as_ref().err().map(ToString::to_string).unwrap_or_default()}), AppendClass::Normal)?;
         result
     }
     fn compact_inner(
@@ -682,7 +683,7 @@ impl Session {
             "compact",
             "compact",
             json!({"start":start,"summary":response.message.text,"replay":response.message.replay}),
-            false,
+            AppendClass::Normal,
         )
     }
     fn calls(
@@ -810,7 +811,13 @@ impl Session {
     pub(crate) fn record_with_sequence(&self, message: Value) -> Result<u64> {
         let mut owner = lock(&self.inner);
         let assistant = text(&message, "role") == "assistant";
-        self.append(&mut owner, "message", "message", message, false)?;
+        self.append(
+            &mut owner,
+            "message",
+            "message",
+            message,
+            AppendClass::Normal,
+        )?;
         if assistant {
             owner.partial.clear();
         }
@@ -824,7 +831,7 @@ impl Session {
             "approval",
             "approval",
             json!({"id":new_id(),"call_id":call.id,"tool":call.name,"effect":effect}),
-            false,
+            AppendClass::Normal,
         )?;
         while owner.decision.is_none() && !cancel.load(Ordering::Acquire) && owner.broken.is_none()
         {
@@ -852,7 +859,7 @@ impl Session {
             "question",
             "question",
             json!({"id":new_id(),"call_id":call.id,"questions":typed}),
-            false,
+            AppendClass::Normal,
         )?;
         while owner.answer.is_none() && !cancel.load(Ordering::Acquire) && owner.broken.is_none() {
             owner = self
@@ -928,12 +935,12 @@ impl Session {
                 "message",
                 "message",
                 json!({"role":"tool","tool_call_id":call.id,"text":result_text,"failed":true}),
-                true,
+                AppendClass::Finalization,
             )?;
         }
         if !owner.partial.is_empty() {
             let partial = std::mem::take(&mut owner.partial);
-            self.append(owner,"message","message",json!({"role":"assistant","text":ev_tools::cap_at(&partial,64<<10),"interrupted":true}),true)?;
+            self.append(owner,"message","message",json!({"role":"assistant","text":ev_tools::cap_at(&partial,64<<10),"interrupted":true}),AppendClass::Finalization)?;
         }
         if let Some(approval) = owner
             .state
@@ -941,7 +948,7 @@ impl Session {
             .clone()
             .filter(|approval| text(approval, "delegation").is_empty())
         {
-            self.append(owner,"decision","decision",json!({"approval":approval["id"],"approved":false,"reason":"the turn ended before a decision"}),true)?;
+            self.append(owner,"decision","decision",json!({"approval":approval["id"],"approved":false,"reason":"the turn ended before a decision"}),AppendClass::Finalization)?;
         }
         if let Some(question) = owner.state.question.clone() {
             self.append(
@@ -949,7 +956,7 @@ impl Session {
                 "answer",
                 "answer",
                 json!({"question":question["id"],"reason":"the turn ended before an answer"}),
-                true,
+                AppendClass::Finalization,
             )?;
         }
         let status = if interrupted {
@@ -966,7 +973,7 @@ impl Session {
                 "delegation",
                 "delegation",
                 json!({"action":"pause"}),
-                true,
+                AppendClass::Finalization,
             )?;
         }
         let reason = if std::mem::take(&mut owner.compaction_failed) {
@@ -979,7 +986,7 @@ impl Session {
             "turn.end",
             "turn_end",
             json!({"id":id,"status":status,"error":error.unwrap_or(""),"usage":usage,"reason":reason}),
-            true,
+            AppendClass::Finalization,
         )?;
         self.finish_aside(owner)
     }
@@ -1130,7 +1137,7 @@ mod compaction_tests {
                     "turn.start",
                     "turn_start",
                     json!({"id":"compact-turn"}),
-                    false,
+                    AppendClass::Normal,
                 )
                 .unwrap();
         }

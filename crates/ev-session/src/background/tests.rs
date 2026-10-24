@@ -1,4 +1,5 @@
 use super::*;
+use crate::journal::AppendClass;
 use crate::{Config, Input, RuntimeFactory};
 use ev_provider::{Error, Progress};
 use std::collections::VecDeque;
@@ -109,7 +110,7 @@ fn source_session(manager: &Manager, root: &Path) -> Arc<Session> {
                 "input",
                 "input",
                 json!({"id":new_id(),"mode":"queue","text":"build a thing"}),
-                false,
+                AppendClass::Normal,
             )
             .unwrap();
     }
@@ -260,10 +261,10 @@ fn companion_batches_bound_truncated_evidence_and_keep_shell_outcomes_explicit()
                 "turn.start",
                 "turn_start",
                 json!({"id":"t"}),
-                false,
+                AppendClass::Normal,
             )
             .unwrap();
-        session.append(&mut owner,"message","message",json!({"role":"tool","text":"é".repeat(5000),"tool_call_id":"c","facts":{"shell":{"exit_code":7,"background":false}}}),false).unwrap();
+        session.append(&mut owner,"message","message",json!({"role":"tool","text":"é".repeat(5000),"tool_call_id":"c","facts":{"shell":{"exit_code":7,"background":false}}}),AppendClass::Normal).unwrap();
         let batch = companion_batch(&owner).unwrap();
         let source = batch.sources.last().unwrap();
         assert!(source.truncated);
@@ -571,7 +572,7 @@ fn record_turn(session: &Session, turn: &str, prompt: &str) {
             "input",
             "input",
             json!({"id":input,"text":prompt,"mode":"queue"}),
-            false,
+            AppendClass::Normal,
         )
         .unwrap();
     session
@@ -580,7 +581,7 @@ fn record_turn(session: &Session, turn: &str, prompt: &str) {
             "turn.start",
             "turn_start",
             json!({"id":turn}),
-            false,
+            AppendClass::Normal,
         )
         .unwrap();
     session
@@ -589,7 +590,7 @@ fn record_turn(session: &Session, turn: &str, prompt: &str) {
             "message",
             "message",
             json!({"role":"user","text":prompt,"input":input}),
-            false,
+            AppendClass::Normal,
         )
         .unwrap();
     session
@@ -598,7 +599,7 @@ fn record_turn(session: &Session, turn: &str, prompt: &str) {
             "message",
             "message",
             json!({"role":"assistant","text":"done"}),
-            false,
+            AppendClass::Normal,
         )
         .unwrap();
     session
@@ -607,7 +608,7 @@ fn record_turn(session: &Session, turn: &str, prompt: &str) {
             "turn.end",
             "turn_end",
             json!({"id":turn,"status":"done"}),
-            false,
+            AppendClass::Normal,
         )
         .unwrap();
 }

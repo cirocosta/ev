@@ -1,3 +1,4 @@
+use crate::journal::AppendClass;
 use crate::{
     Arc, AtomicBool, Inner, Result, Session, SessionError, Value, json, lock, new_id, text,
 };
@@ -73,7 +74,13 @@ impl Session {
         if action == "pause" {
             change["reason"] = json!("You paused it");
         }
-        self.append(&mut owner, "goal", "goal", change.clone(), false)?;
+        self.append(
+            &mut owner,
+            "goal",
+            "goal",
+            change.clone(),
+            AppendClass::Normal,
+        )?;
         let prompt = match action.as_str() {
             "set" => Some(text(&change, "objective").to_owned()),
             "resume" if owner.state.turn.is_none() && !owner.auditing => Some(format!(
@@ -101,7 +108,7 @@ impl Session {
             "input",
             "input",
             json!({"id":new_id(),"text":Value::String(text),"mode":"queue"}),
-            false,
+            AppendClass::Normal,
         )
     }
     fn pause_goal(&self, owner: &mut Inner, reason: &str) -> Result<()> {
@@ -116,7 +123,7 @@ impl Session {
             "goal",
             "goal",
             json!({"id":goal.id,"action":"pause","reason":reason}),
-            false,
+            AppendClass::Normal,
         )
     }
     pub(crate) fn pause_goal_after_panic(&self, owner: &mut Inner) -> Result<()> {
@@ -269,7 +276,7 @@ impl Session {
             "goal",
             "goal",
             json!({"id":goal.id,"action":"audit","verdict":verdict}),
-            false,
+            AppendClass::Normal,
         ) {
             let _ = self.pause_goal(
                 &mut owner,

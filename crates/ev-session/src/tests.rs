@@ -1,4 +1,5 @@
 use super::*;
+use crate::journal::AppendClass;
 use ev_protocol::model::{Message, ToolCall, Usage};
 use ev_provider::{Error, Progress, Provider, Request, Response};
 use std::{
@@ -246,7 +247,13 @@ fn restart_closes_unknown_tool_outcomes_and_discards_queued_input() {
     {
         let mut owner = lock(&session.inner);
         session
-            .append(&mut owner, "input", "input", json!(input("first")), false)
+            .append(
+                &mut owner,
+                "input",
+                "input",
+                json!(input("first")),
+                AppendClass::Normal,
+            )
             .unwrap();
         session
             .append(
@@ -254,7 +261,7 @@ fn restart_closes_unknown_tool_outcomes_and_discards_queued_input() {
                 "turn.start",
                 "turn_start",
                 json!({"id":"turn-one"}),
-                false,
+                AppendClass::Normal,
             )
             .unwrap();
         let queued = owner.state.queue[0].clone();
@@ -264,12 +271,18 @@ fn restart_closes_unknown_tool_outcomes_and_discards_queued_input() {
                 "message",
                 "message",
                 json!({"role":"user","text":queued.text,"input":queued.id}),
-                false,
+                AppendClass::Normal,
             )
             .unwrap();
-        session.append(&mut owner,"message","message",json!({"role":"assistant","tool_calls":[{"id":"shell-one","name":"shell","arguments":{"action":"run","command":"unknown"}}]}),false).unwrap();
+        session.append(&mut owner,"message","message",json!({"role":"assistant","tool_calls":[{"id":"shell-one","name":"shell","arguments":{"action":"run","command":"unknown"}}]}),AppendClass::Normal).unwrap();
         session
-            .append(&mut owner, "input", "input", json!(input("queued")), false)
+            .append(
+                &mut owner,
+                "input",
+                "input",
+                json!(input("queued")),
+                AppendClass::Normal,
+            )
             .unwrap();
     }
     manager.shutdown().unwrap();
@@ -306,7 +319,7 @@ fn invalid_cursor_is_rejected_and_raw_future_payload_replays() {
                 "future.contract",
                 "future",
                 json!({"nested":[1,{"retained":true}]}),
-                false,
+                AppendClass::Normal,
             )
             .unwrap();
     }
@@ -428,10 +441,10 @@ fn side_question_is_transient_and_discloses_running_call_outcome_unknown() {
                 "turn.start",
                 "turn_start",
                 json!({"id":"main"}),
-                false,
+                AppendClass::Normal,
             )
             .unwrap();
-        session.append(&mut owner,"message","message",json!({"role":"assistant","tool_calls":[{"id":"unfinished","name":"shell","arguments":{"action":"run","command":"unknown"}}]}),false).unwrap();
+        session.append(&mut owner,"message","message",json!({"role":"assistant","tool_calls":[{"id":"unfinished","name":"shell","arguments":{"action":"run","command":"unknown"}}]}),AppendClass::Normal).unwrap();
     }
     let before = session.events();
     let result = session.side_question("What was recorded?").unwrap();
@@ -466,7 +479,7 @@ fn unloaded_listing_does_not_recover_or_acquire_writer_lock() {
                 "turn.start",
                 "turn_start",
                 json!({"id":"unfinished"}),
-                false,
+                AppendClass::Normal,
             )
             .unwrap();
     }
@@ -678,7 +691,7 @@ fn restart_pauses_goal_even_when_crash_precedes_first_input() {
                 "goal",
                 "goal",
                 json!({"id":new_id(),"action":"set","objective":"unfinished","budget":3}),
-                false,
+                AppendClass::Normal,
             )
             .unwrap();
     }
@@ -1103,7 +1116,7 @@ fn prompt_sync_failure_prevents_provider_dispatch_and_prompt_dedup_is_per_turn()
                 "turn.start",
                 "turn_start",
                 json!({"id":"manual"}),
-                false,
+                AppendClass::Normal,
             )
             .unwrap();
         owner.journal.fail_next_sync();

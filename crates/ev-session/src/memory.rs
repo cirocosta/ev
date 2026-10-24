@@ -1,3 +1,4 @@
+use crate::journal::AppendClass;
 use crate::{Arc, BTreeMap, Inner, Result, Session, SessionError, Value, json, lock, text};
 use ev_protocol::{Fact, FactSource, Version};
 use ev_store::memory::{self, Draft, Edit, Pool};
@@ -80,7 +81,13 @@ impl Session {
         draft.scope = text(&owner.state.session, "id").into();
         let version = memory::new_fact(draft, source, chrono::Utc::now().fixed_offset())
             .map_err(store_error)?;
-        self.append(owner, "memory", "memory", json!(version), false)?;
+        self.append(
+            owner,
+            "memory",
+            "memory",
+            json!(version),
+            AppendClass::Normal,
+        )?;
         Ok(version.fact)
     }
     pub fn memory_change(
@@ -95,6 +102,10 @@ impl Session {
         self.start_turn();
         result
     }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "scope transfers keep admission, destination handoff and durable completion together"
+    )]
     fn memory_change_inner(&self, client: &str, id: &str, request: Value) -> Result<Value> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
@@ -189,7 +200,13 @@ impl Session {
             self.changed.notify_all();
             stored?;
         }
-        self.append(&mut owner, "memory", "memory", json!(version), false)?;
+        self.append(
+            &mut owner,
+            "memory",
+            "memory",
+            json!(version),
+            AppendClass::Normal,
+        )?;
         Ok(json!(version.fact))
     }
     pub fn take_fact(&self, client: &str, mut version: Version) -> Result<Fact> {
@@ -214,7 +231,13 @@ impl Session {
         version.change = "move".into();
         version.fact.forgotten = false;
         validate_session_fact(&owner, &version.fact)?;
-        self.append(&mut owner, "memory", "memory", json!(version), false)?;
+        self.append(
+            &mut owner,
+            "memory",
+            "memory",
+            json!(version),
+            AppendClass::Normal,
+        )?;
         Ok(version.fact)
     }
     pub(crate) fn recall(&self, query: &str, fresh: bool) -> Result<()> {
@@ -298,7 +321,7 @@ impl Session {
             "message",
             "message",
             json!({"role":"user","text":body,"memory":recall}),
-            false,
+            AppendClass::Normal,
         )
     }
     pub(crate) fn memory_tool(&self, call: &ev_protocol::model::ToolCall) -> ev_tools::ToolResult {
@@ -393,7 +416,13 @@ impl Session {
                 let version = memory::apply(&old, edit, source, chrono::Utc::now().fixed_offset())
                     .map_err(store_error)?;
                 validate_session_fact(&owner, &version.fact)?;
-                self.append(&mut owner, "memory", "memory", json!(version), false)?;
+                self.append(
+                    &mut owner,
+                    "memory",
+                    "memory",
+                    json!(version),
+                    AppendClass::Normal,
+                )?;
                 Ok(json!(vec![version.fact]))
             }
             _ => Err(SessionError::invalid(

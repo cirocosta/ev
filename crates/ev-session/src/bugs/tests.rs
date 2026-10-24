@@ -1,4 +1,5 @@
 use super::*;
+use crate::journal::AppendClass;
 use crate::{Input, new_id};
 use ev_protocol::model::{ToolCall, Usage};
 use std::path::PathBuf;
@@ -143,7 +144,13 @@ impl Fixture {
                 ..Default::default()
             };
             self.session
-                .append(&mut owner, "input", "input", json!(input), false)
+                .append(
+                    &mut owner,
+                    "input",
+                    "input",
+                    json!(input),
+                    AppendClass::Normal,
+                )
                 .unwrap();
             self.session
                 .append(
@@ -151,7 +158,7 @@ impl Fixture {
                     "turn.start",
                     "turn_start",
                     json!({"id":new_id()}),
-                    false,
+                    AppendClass::Normal,
                 )
                 .unwrap();
             self.session
@@ -160,18 +167,18 @@ impl Fixture {
                     "message",
                     "message",
                     json!({"role":"user","input":input.id,"text":input.text}),
-                    false,
+                    AppendClass::Normal,
                 )
                 .unwrap();
-            self.session.append(&mut owner,"message","message",json!({"role":"assistant","tool_calls":[{"id":"shell-call","name":"shell","arguments":{"action":"run","command":"ev status"}}]}),false).unwrap();
-            self.session.append(&mut owner,"message","message",json!({"role":"tool","tool_call_id":"shell-call","failed":true,"text":"ev: stream ended before output"}),false).unwrap();
+            self.session.append(&mut owner,"message","message",json!({"role":"assistant","tool_calls":[{"id":"shell-call","name":"shell","arguments":{"action":"run","command":"ev status"}}]}),AppendClass::Normal).unwrap();
+            self.session.append(&mut owner,"message","message",json!({"role":"tool","tool_call_id":"shell-call","failed":true,"text":"ev: stream ended before output"}),AppendClass::Normal).unwrap();
             self.session
                 .append(
                     &mut owner,
                     "message",
                     "message",
                     json!({"role":"assistant","tool_calls":[call]}),
-                    false,
+                    AppendClass::Normal,
                 )
                 .unwrap();
         }
@@ -187,7 +194,7 @@ impl Fixture {
                     "message",
                     "message",
                     json!({"role":"tool","tool_call_id":call.id,"text":result.text}),
-                    false,
+                    AppendClass::Normal,
                 )
                 .unwrap();
             self.session
@@ -486,7 +493,7 @@ fn closed_history_restart_reuses_durable_finding_before_source_transition() {
     receipt
         .append(
             json!({"finding":finding,"candidates":candidates,"through":report["through"]}),
-            false,
+            AppendClass::Normal,
         )
         .unwrap();
     drop(receipt);

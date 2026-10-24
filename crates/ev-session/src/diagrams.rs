@@ -1,4 +1,5 @@
 //! Bounded visual repair uses the viewer validator and tool-free provider calls.
+use crate::journal::AppendClass;
 use crate::{Result, Session, Settings, json, lock, text};
 use ev_protocol::model::Usage;
 use sha2::{Digest as _, Sha256};
@@ -220,7 +221,7 @@ impl Session {
             "diagram.repair",
             "diagram_repair",
             repair,
-            false,
+            AppendClass::Normal,
         )
     }
 }

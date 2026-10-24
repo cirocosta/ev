@@ -1,4 +1,5 @@
 //! Capture requested skill bodies and planning guidance in durable history.
+use crate::journal::AppendClass;
 use crate::{
     AtomicBool, BTreeMap, Ordering, Result, Session, SessionError, Value, json, lock, text,
 };
@@ -100,7 +101,7 @@ impl Session {
                 "message",
                 "message",
                 json!({"role":"user","text":body,"skill":path}),
-                false,
+                AppendClass::Normal,
             )?;
         }
         let planning = owner.state.view.planning.as_ref();
@@ -125,7 +126,7 @@ impl Session {
                 "message",
                 "message",
                 json!({"role":"user","text":body,"planning":true}),
-                false,
+                AppendClass::Normal,
             )?;
         }
         Ok(())
@@ -225,7 +226,7 @@ mod tests {
         fn record(&self, kind: &str, key: &str, value: Value) {
             let mut owner = lock(&self.session.inner);
             self.session
-                .append(&mut owner, kind, key, value, false)
+                .append(&mut owner, kind, key, value, AppendClass::Normal)
                 .unwrap();
         }
         fn begin(&self, input: &str) {
@@ -408,7 +409,7 @@ mod tests {
             "input",
             "input",
             json!({"id":id,"text":"continue","mode":"queue"}),
-            false,
+            AppendClass::Normal,
         )
         .unwrap();
         fork.append(
@@ -416,7 +417,7 @@ mod tests {
             "turn.start",
             "turn_start",
             json!({"id":new_id()}),
-            false,
+            AppendClass::Normal,
         )
         .unwrap();
         fork.append(
@@ -424,7 +425,7 @@ mod tests {
             "message",
             "message",
             json!({"role":"user","text":"continue","input":id}),
-            false,
+            AppendClass::Normal,
         )
         .unwrap();
         drop(owner);

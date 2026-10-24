@@ -1,4 +1,5 @@
 //! Explicitly started background observation and durable workflow dispatch.
+use crate::journal::AppendClass;
 mod audits;
 mod consolidate;
 mod memory_sync;
@@ -681,7 +682,7 @@ impl Companion {
         self.state
             .validate_event(&event)
             .map_err(|e| SessionError::invalid(e.to_string()))?;
-        if let Err(error) = self.journal.append(event.clone(), false) {
+        if let Err(error) = self.journal.append(event.clone(), AppendClass::Normal) {
             self.broken = true;
             return Err(error);
         }
@@ -933,7 +934,13 @@ fn publish_observation(root: &Session, observation: Value) -> Result<Value> {
             .as_ref()
             .map_or(Value::Null, |label| json!(label)));
     }
-    root.append(&mut owner, "observation", "observation", observation, false)?;
+    root.append(
+        &mut owner,
+        "observation",
+        "observation",
+        observation,
+        AppendClass::Normal,
+    )?;
     Ok(owner
         .state
         .view
