@@ -910,10 +910,11 @@ impl Transcript {
     }
 
     fn add_message(&mut self, seq: u64, time: Time, mut m: Message) {
-        // generated context is not a message from the person.
+        // generated context and peer mail are not messages from the person.
         if m.planning
             || !m.skill.is_empty()
             || !m.delegation.is_empty()
+            || !m.mail.is_empty()
             || m.voice
             || m.text.starts_with(crate::event::VOICE_HEADER)
         {

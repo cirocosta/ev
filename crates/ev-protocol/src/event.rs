@@ -126,6 +126,10 @@ pub const CODEMODE_FORBIDDEN: &[&str] = &[
 ];
 /// A voice attachment started or ended, or a final line was spoken.
 pub const TYPE_VOICE: &str = "voice";
+/// Peer mail a session received; it never schedules a turn.
+pub const TYPE_MAIL: &str = "mail";
+/// A session's outbox record of mail it is about to deliver.
+pub const TYPE_MAIL_SENT: &str = "mail.sent";
 
 // live-only frames: no sequence number, never persisted, may be missed.
 pub const TYPE_STATUS: &str = "status";
@@ -596,6 +600,10 @@ pub struct MCPCall {
 pub struct Message {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub delegation: String,
+    /// The received peer mail this user message delivers; its text is
+    /// attributed data, never a human request.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mail: String,
     pub role: String,
     #[serde(default)]
     pub text: String,
@@ -1023,6 +1031,10 @@ pub struct Approval {
     pub tool: String,
     #[serde(default)]
     pub effect: String,
+    /// A person must decide even in full-access, including through a
+    /// parent's approval relay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
 }
 
 /// One tool call of the code-mode call `parent`.
