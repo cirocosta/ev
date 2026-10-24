@@ -1346,12 +1346,9 @@ fn companion_request_keeps_utf8_clipping_after_native_projection() {
         session.append(&mut owner,"message","message",json!({"role":"assistant","replay":{"provider":"codex-output","model":"native","items":[{"type":"reasoning","encrypted_content":"opaque-native-sentinel".repeat(600),"summary":[{"text":"é界𐐀".repeat(1000)}]}]},"text":"readable but beyond clip"}),AppendClass::Normal).unwrap();
     }
     let original = session.events().last().unwrap().clone();
-    let mut expected = original;
-    expected["message"]["replay"]["items"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("encrypted_content");
-    let bytes = serde_json::to_string(&expected).unwrap();
+    // projection rebuilds object order; test clipping against that stage's
+    // exact output with either sorted or insertion-ordered JSON maps.
+    let bytes = companion_source_text(&original).unwrap();
     assert!(bytes.len() > 4096);
     let id = text(&session.info(), "id").to_owned();
     background.observe(&id, &AtomicBool::new(false)).unwrap();
