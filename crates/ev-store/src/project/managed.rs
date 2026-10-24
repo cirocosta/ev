@@ -1,9 +1,10 @@
 use super::Definition;
+use crate::volume::{Spec, Stage, Volume, Volumes};
 use crate::{Error, Result, fs, hex, invalid, random_id, valid_hex};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::{self as stdfs, File},
     io,
     os::unix::process::CommandExt,
@@ -15,6 +16,7 @@ use tokio::{io::AsyncReadExt, process::Command};
 use tokio_util::sync::CancellationToken;
 
 const MATERIALIZATION: &str = "git-copy-v1";
+const VOLUME: &str = "git-volume-v1";
 const RECIPE_POLICY: &str =
     "sha1;full-ancestry;raw-blobs;no-conversions;no-gitlinks;private-admin;v1";
 
@@ -133,10 +135,10 @@ impl Provisioner {
         fs::private_dir(&self.root.join("workspaces"))?;
         Ok(())
     }
-    fn cache(&self, workspace: &WorkspaceIntent) -> PathBuf {
+    fn cache(&self, endpoint_hash: &str) -> PathBuf {
         self.root
             .join("repositories")
-            .join(format!("{}.git", workspace.endpoint_hash))
+            .join(format!("{endpoint_hash}.git"))
     }
     fn removal(&self, workspace: &WorkspaceIntent) -> PathBuf {
         self.root
@@ -157,21 +159,54 @@ impl Provisioner {
         cancellation: &CancellationToken,
     ) -> Result<String> {
         self.binding(workspace)?;
-        let cache = self.cache(workspace);
+        self.fetch(
+            &workspace.endpoint,
+            &workspace.endpoint_hash,
+            &workspace.base_ref,
+            cancellation,
+        )
+        .await
+    }
+
+    /// Resolve a definition's branch to its current commit, fetching it into
+    /// the shared acquisition cache.
+    pub async fn resolve(
+        &self,
+        definition: &Definition,
+        cancellation: &CancellationToken,
+    ) -> Result<String> {
+        self.fetch(
+            &definition.repository,
+            &definition.endpoint_hash(),
+            &format!("refs/heads/{}", definition.base_branch),
+            cancellation,
+        )
+        .await
+    }
+
+    async fn fetch(
+        &self,
+        endpoint: &str,
+        endpoint_hash: &str,
+        base_ref: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<String> {
+        let cache = self.cache(endpoint_hash);
         let _lock = lock(&cache.with_extension("lock"), cancellation).await?;
-        self.ensure_repository(workspace, cancellation).await?;
+        self.ensure_repository(endpoint, endpoint_hash, cancellation)
+            .await?;
         let remote = format!(
             "refs/remotes/origin/{}",
-            workspace.base_ref.trim_start_matches("refs/heads/")
+            base_ref.trim_start_matches("refs/heads/")
         );
-        let selection = format!("+{}:{remote}", workspace.base_ref);
+        let selection = format!("+{base_ref}:{remote}");
         run_git(
             &cache,
             &[
                 "fetch",
                 "--no-tags",
                 "--no-recurse-submodules",
-                &workspace.endpoint,
+                endpoint,
                 &selection,
             ],
             false,
@@ -196,12 +231,94 @@ impl Provisioner {
         Ok(selected.into())
     }
 
+    /// The sealed volume holding a checkout of one commit of a definition. Every
+    /// session that mounts this version copies it; nothing writes to it. The
+    /// commit must already be in the cache, so resolve or fetch first.
+    pub async fn version_volume(
+        &self,
+        volumes: &Volumes,
+        definition: &Definition,
+        commit: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<Volume> {
+        let spec = version_spec(definition, commit)?;
+        if let Some(volume) = volumes.get(&spec.handle)? {
+            return Ok(volume);
+        }
+        let Stage::Staged(staged) = volumes.stage(&spec)? else {
+            return volumes
+                .get(&spec.handle)?
+                .ok_or_else(|| invalid("version volume disappeared"));
+        };
+        let stage = staged.data();
+        stdfs::remove_dir(&stage)?;
+        {
+            let cache = self.cache(&definition.endpoint_hash());
+            let _cache_lock = lock(&cache.with_extension("lock"), cancellation).await?;
+            safe_admin(&cache, true)?;
+            run_git(
+                &cache,
+                &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+                true,
+                cancellation,
+            )
+            .await
+            .map_err(|_| invalid("the commit is not in the repository's fetched history"))?;
+            run_git(
+                &cache,
+                &[
+                    "merge-base",
+                    "--is-ancestor",
+                    commit,
+                    &format!("refs/remotes/origin/{}", definition.base_branch),
+                ],
+                true,
+                cancellation,
+            )
+            .await
+            .map_err(|_| {
+                invalid(format!(
+                    "the commit is not in the history of branch {}",
+                    definition.base_branch
+                ))
+            })?;
+            run_git(
+                &self.root,
+                &[
+                    "clone",
+                    "--quiet",
+                    "--no-checkout",
+                    "--no-hardlinks",
+                    "--template=",
+                    "--",
+                    path_str(&cache)?,
+                    path_str(&stage)?,
+                ],
+                true,
+                cancellation,
+            )
+            .await?;
+        }
+        materialize(
+            &stage,
+            &definition.repository,
+            &definition.base_branch,
+            &format!("refs/heads/{}", definition.base_branch),
+            commit,
+            cancellation,
+        )
+        .await?;
+        cancellation_check(cancellation)?;
+        staged.publish()
+    }
+
     async fn ensure_repository(
         &self,
-        workspace: &WorkspaceIntent,
+        endpoint: &str,
+        endpoint_hash: &str,
         cancellation: &CancellationToken,
     ) -> Result<()> {
-        let cache = self.cache(workspace);
+        let cache = self.cache(endpoint_hash);
         match stdfs::symlink_metadata(&cache) {
             Ok(_) => {
                 fs::private_dir(&cache)?;
@@ -227,10 +344,7 @@ impl Provisioner {
                     cancellation,
                 )
                 .await?;
-                if bare.trim() != "true"
-                    || managed.trim() != "1"
-                    || origin.trim() != workspace.endpoint
-                {
+                if bare.trim() != "true" || managed.trim() != "1" || origin.trim() != endpoint {
                     return Err(invalid(
                         "unowned or changed managed cache; inspect it manually",
                     ));
@@ -255,7 +369,7 @@ impl Provisioner {
                 .await?;
                 run_git(
                     &stage,
-                    &["config", "remote.origin.url", &workspace.endpoint],
+                    &["config", "remote.origin.url", endpoint],
                     true,
                     cancellation,
                 )
@@ -301,7 +415,7 @@ impl Provisioner {
             .join(format!("workspace-{}", workspace.id));
         fresh_stage(&stage)?;
         {
-            let cache = self.cache(workspace);
+            let cache = self.cache(&workspace.endpoint_hash);
             let _cache_lock = lock(&cache.with_extension("lock"), cancellation).await?;
             safe_admin(&cache, true)?;
             run_git(
@@ -321,8 +435,15 @@ impl Provisioner {
             )
             .await?;
         }
-        self.materialize(workspace, commit, &stage, cancellation)
-            .await?;
+        materialize(
+            &stage,
+            &workspace.endpoint,
+            &workspace.branch,
+            &workspace.base_ref,
+            commit,
+            cancellation,
+        )
+        .await?;
         let owner = Owner {
             kind: "workspace".into(),
             id: workspace.id.clone(),
@@ -337,76 +458,6 @@ impl Provisioner {
         )?;
         cancellation_check(cancellation)?;
         publish(&stage, destination)
-    }
-
-    async fn materialize(
-        &self,
-        workspace: &WorkspaceIntent,
-        commit: &str,
-        stage: &Path,
-        cancellation: &CancellationToken,
-    ) -> Result<()> {
-        safe_admin(&stage.join(".git"), true)?;
-        write_config(stage, &workspace.endpoint)?;
-        run_git(
-            stage,
-            &[
-                "update-ref",
-                &format!("refs/heads/{}", workspace.branch),
-                commit,
-            ],
-            true,
-            cancellation,
-        )
-        .await?;
-        run_git(
-            stage,
-            &[
-                "symbolic-ref",
-                "HEAD",
-                &format!("refs/heads/{}", workspace.branch),
-            ],
-            true,
-            cancellation,
-        )
-        .await?;
-        run_git(
-            stage,
-            &[
-                "update-ref",
-                &format!(
-                    "refs/remotes/origin/{}",
-                    workspace.base_ref.trim_start_matches("refs/heads/")
-                ),
-                commit,
-            ],
-            true,
-            cancellation,
-        )
-        .await?;
-        run_git(
-            stage,
-            &["fsck", "--full", "--no-reflogs"],
-            true,
-            cancellation,
-        )
-        .await?;
-        let tree = run_git_bytes(
-            stage,
-            &["ls-tree", "-r", "-z", "--full-tree", commit],
-            true,
-            cancellation,
-        )
-        .await?;
-        check_tree(&tree, stage)?;
-        run_git(
-            stage,
-            &["read-tree", "--reset", "-u", "HEAD"],
-            true,
-            cancellation,
-        )
-        .await?;
-        Ok(())
     }
 
     pub fn verify(&self, workspace: &WorkspaceIntent, recipe: &str) -> Result<()> {
@@ -536,6 +587,126 @@ impl Provisioner {
             Err(error) => Err(error.into()),
         }
     }
+}
+
+/// The deterministic handle and labels of a definition's version volume.
+fn version_spec(definition: &Definition, commit: &str) -> Result<Spec> {
+    if !valid_hex(commit, 40) {
+        return Err(invalid("versions are full SHA-1 commits"));
+    }
+    let mut hash = Sha256::new();
+    for value in [
+        VOLUME,
+        &definition.repository,
+        &definition.base_branch,
+        commit,
+        RECIPE_POLICY,
+    ] {
+        hash.update(format!("{}:{value}", value.len()));
+    }
+    Ok(Spec {
+        handle: hex(&hash.finalize()),
+        labels: BTreeMap::from([
+            ("resource".into(), "git".into()),
+            ("repository".into(), definition.identity()),
+            ("branch".into(), definition.base_branch.clone()),
+            ("commit".into(), commit.into()),
+        ]),
+    })
+}
+
+/// The version volume of a commit if it already exists, without a fetch.
+pub fn cached_version(
+    volumes: &Volumes,
+    definition: &Definition,
+    commit: &str,
+) -> Result<Option<Volume>> {
+    volumes.get(&version_spec(definition, commit)?.handle)
+}
+
+/// Check out a commit in a fresh clone of the acquisition cache, on `branch`,
+/// with `origin` pointing at the endpoint and its base at the commit.
+async fn materialize(
+    stage: &Path,
+    endpoint: &str,
+    branch: &str,
+    base_ref: &str,
+    commit: &str,
+    cancellation: &CancellationToken,
+) -> Result<()> {
+    safe_admin(&stage.join(".git"), true)?;
+    write_config(stage, endpoint)?;
+    for args in [
+        vec![
+            "update-ref".to_owned(),
+            format!("refs/heads/{branch}"),
+            commit.to_owned(),
+        ],
+        vec![
+            "symbolic-ref".to_owned(),
+            "HEAD".to_owned(),
+            format!("refs/heads/{branch}"),
+        ],
+        vec![
+            "update-ref".to_owned(),
+            format!(
+                "refs/remotes/origin/{}",
+                base_ref.trim_start_matches("refs/heads/")
+            ),
+            commit.to_owned(),
+        ],
+        vec![
+            "fsck".to_owned(),
+            "--full".to_owned(),
+            "--no-reflogs".to_owned(),
+        ],
+    ] {
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        run_git(stage, &args, true, cancellation).await?;
+    }
+    let tree = run_git_bytes(
+        stage,
+        &["ls-tree", "-r", "-z", "--full-tree", commit],
+        true,
+        cancellation,
+    )
+    .await?;
+    check_tree(&tree, stage)?;
+    run_git(
+        stage,
+        &["read-tree", "--reset", "-u", "HEAD"],
+        true,
+        cancellation,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Point a copied checkout's HEAD at a new branch at `commit`, leaving the
+/// files and index alone.
+pub async fn switch_branch(
+    path: &Path,
+    branch: &str,
+    commit: &str,
+    cancellation: &CancellationToken,
+) -> Result<()> {
+    safe_admin(&path.join(".git"), false)?;
+    let reference = format!("refs/heads/{branch}");
+    run_git(
+        path,
+        &["update-ref", &reference, commit, ""],
+        true,
+        cancellation,
+    )
+    .await?;
+    run_git(
+        path,
+        &["symbolic-ref", "HEAD", &reference],
+        true,
+        cancellation,
+    )
+    .await?;
+    Ok(())
 }
 
 pub fn recipe_key(workspace: &WorkspaceIntent, commit: &str) -> String {

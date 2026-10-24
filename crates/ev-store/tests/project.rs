@@ -323,3 +323,98 @@ async fn non_utf8_git_names_remain_independent_and_do_not_block_safe_removal() {
         .unwrap();
     assert!(!Path::new(&intent.path).exists());
 }
+
+#[tokio::test]
+async fn version_volumes_are_shared_and_session_copies_are_independent() {
+    use ev_store::{
+        project::switch_branch,
+        volume::{Spec, Stage, Volumes},
+    };
+    let source = private_temp().unwrap();
+    repository(source.path());
+    let state = private_temp().unwrap();
+    let provisioner = Provisioner::new(state.path().join("managed")).unwrap();
+    let volumes = Volumes::open(state.path().join("volumes")).unwrap();
+    let definition = definition(source.path());
+    let cancel = CancellationToken::new();
+    let commit = provisioner.resolve(&definition, &cancel).await.unwrap();
+    let version = provisioner
+        .version_volume(&volumes, &definition, &commit, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(version.labels["commit"], commit);
+    assert_eq!(
+        provisioner
+            .version_volume(&volumes, &definition, &commit, &cancel)
+            .await
+            .unwrap(),
+        version
+    );
+    // the source moves on; the recorded version does not.
+    fs::write(source.path().join("README"), "newer\n").unwrap();
+    git(source.path(), &["commit", "-qam", "newer"], None);
+    let newer = provisioner.resolve(&definition, &cancel).await.unwrap();
+    assert_ne!(newer, commit);
+    assert!(
+        provisioner
+            .version_volume(&volumes, &definition, "0".repeat(40).as_str(), &cancel)
+            .await
+            .is_err()
+    );
+    // a commit fetched for another branch is not a version of this one.
+    git(source.path(), &["checkout", "-qb", "dev"], None);
+    fs::write(source.path().join("README"), "dev\n").unwrap();
+    git(source.path(), &["commit", "-qam", "dev"], None);
+    let dev = Definition {
+        base_branch: "dev".into(),
+        ..definition.clone()
+    };
+    let other = provisioner.resolve(&dev, &cancel).await.unwrap();
+    assert!(
+        provisioner
+            .version_volume(&volumes, &definition, &other, &cancel)
+            .await
+            .is_err()
+    );
+    git(source.path(), &["checkout", "-q", "main"], None);
+
+    let mut sessions = Vec::new();
+    for name in ["one", "two"] {
+        let spec = Spec {
+            handle: Volumes::new_handle().unwrap(),
+            labels: [("session".to_owned(), name.to_owned())].into(),
+        };
+        let Stage::Staged(mut staged) = volumes.stage(&spec).unwrap() else {
+            panic!("new volume");
+        };
+        let reader = volumes.reader(&version.handle).unwrap();
+        staged
+            .copy_in(&reader, Path::new(""), Path::new("api"), &|| false)
+            .unwrap();
+        switch_branch(
+            &staged.data().join("api"),
+            &format!("ev/task/{name}"),
+            &commit,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        sessions.push(staged.publish().unwrap());
+    }
+    let one = sessions[0].path.join("api");
+    let two = sessions[1].path.join("api");
+    assert_eq!(fs::read_to_string(one.join("README")).unwrap(), "hello\n");
+    assert_eq!(
+        git(&one, &["rev-parse", "--abbrev-ref", "HEAD"], None),
+        "ev/task/one"
+    );
+    assert_eq!(git(&one, &["status", "--porcelain"], None), "");
+    fs::write(one.join("README"), "edited\n").unwrap();
+    git(&one, &["commit", "-qam", "edit"], None);
+    assert_eq!(fs::read_to_string(two.join("README")).unwrap(), "hello\n");
+    assert_eq!(git(&two, &["rev-parse", "HEAD"], None), commit);
+    assert_eq!(
+        fs::read_to_string(version.path.join("README")).unwrap(),
+        "hello\n"
+    );
+}
