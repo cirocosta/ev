@@ -17,7 +17,7 @@ impl Native {
         }
     }
     #[cfg_attr(not(target_os = "macos"), allow(clippy::unused_self))]
-    fn call(&self, method: &str, data: serde_json::Value) -> Result<serde_json::Value, Error> {
+    fn call(&self, method: &str, data: &serde_json::Value) -> Result<serde_json::Value, Error> {
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (method, data);
@@ -32,43 +32,43 @@ impl Native {
 impl Backend for Native {
     fn permissions(&mut self) -> Result<Permissions, Error> {
         Ok(serde_json::from_value(
-            self.call("permissions", serde_json::Value::Null)?,
+            self.call("permissions", &serde_json::Value::Null)?,
         )?)
     }
     fn windows(&mut self) -> Result<Vec<Window>, Error> {
         Ok(serde_json::from_value(
-            self.call("windows", serde_json::Value::Null)?,
+            self.call("windows", &serde_json::Value::Null)?,
         )?)
     }
     fn focus(&mut self, window: &Window) -> Result<(), Error> {
-        self.call("focus", serde_json::json!({"window":window}))?;
+        self.call("focus", &serde_json::json!({"window":window}))?;
         Ok(())
     }
     fn focused(&mut self, window: &Window) -> Result<(), Error> {
-        self.call("focused", serde_json::json!({"window":window}))?;
+        self.call("focused", &serde_json::json!({"window":window}))?;
         Ok(())
     }
     fn receiver(&mut self, window: &Window, point: Point) -> Result<(), Error> {
         self.call(
             "receiver",
-            serde_json::json!({"window":window,"point":point}),
+            &serde_json::json!({"window":window,"point":point}),
         )?;
         Ok(())
     }
     fn bounds(&mut self, window: &Window, bounds: Rect) -> Result<(), Error> {
         self.call(
             "bounds",
-            serde_json::json!({"window":window,"bounds":bounds}),
+            &serde_json::json!({"window":window,"bounds":bounds}),
         )?;
         Ok(())
     }
     fn held(&mut self) -> Result<bool, Error> {
         Ok(serde_json::from_value(
-            self.call("held", serde_json::Value::Null)?,
+            self.call("held", &serde_json::Value::Null)?,
         )?)
     }
     fn post(&mut self, input: &Input) -> Result<(), Error> {
-        self.call("post", serde_json::to_value(input)?)?;
+        self.call("post", &serde_json::to_value(input)?)?;
         Ok(())
     }
     fn capture(&mut self, window: &Window) -> Result<Vec<u8>, Error> {
@@ -209,11 +209,11 @@ mod macos {
     pub fn call(
         helper: &Path,
         method: &str,
-        data: serde_json::Value,
+        data: &serde_json::Value,
     ) -> Result<serde_json::Value, Error> {
         let directory = crate::private_tempdir()?;
         let request = directory.path().join("request.json");
-        std::fs::write(&request, serde_json::to_vec(&data)?)?;
+        std::fs::write(&request, serde_json::to_vec(data)?)?;
         let mut command = Command::new(helper);
         command.arg(method).arg(request);
         let bytes = run(command, Duration::from_secs(5))?;
