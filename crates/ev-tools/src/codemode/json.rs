@@ -10,22 +10,6 @@ pub fn parse(text: &str, budget: &mut Budget) -> Result<Value, String> {
     parse_counted(text, budget)
 }
 
-/// Parses one JSON value at the start of `text`, returning the bytes it used.
-pub fn parse_prefix(text: &str, budget: &mut Budget) -> Result<(Value, usize), String> {
-    let mut p = Parser {
-        text,
-        bytes: text.as_bytes(),
-        at: 0,
-        budget,
-        values: Vec::new(),
-        keys: Vec::new(),
-        interned: vec![None; INTERNED],
-        shapes: Vec::new(),
-    };
-    let value = p.value(0)?;
-    Ok((value, p.at))
-}
-
 /// Parses text whose bytes the caller already counted.
 pub fn parse_counted(text: &str, budget: &mut Budget) -> Result<Value, String> {
     let mut p = Parser {

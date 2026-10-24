@@ -170,11 +170,11 @@ impl Data {
         let size = match &self {
             Data::FromText => 0,
             Data::Json(text) => text.len(),
-            // file windows dominate structured values.
+            // a file window's content dominates it; search data is measured whole.
             Data::Value(v) => v
                 .get("content")
                 .and_then(serde_json::Value::as_str)
-                .map_or(0, str::len),
+                .map_or_else(|| serde_json::to_string(v).map_or(0, |s| s.len()), str::len),
         };
         if size <= MAX_DATA {
             return self;
@@ -262,9 +262,9 @@ pub fn spec() -> ToolSpec {
 }
 
 const DESCRIPTION: &str = r#"Run one bounded Lisp expression that calls other tools serially and reduces their data locally; only the final value returns to you. Prefer it when a task chains several tool calls or would otherwise read large intermediate output (filter, count, sum, group, join, pick fields). Use ordinary tools for one simple call.
-Syntax: JSON literals (strings, numbers, true, false, null); bare names are variables; ; starts a comment. {} and [] JSON literals work too. Keep programs flat with one let of several bindings. Return a small summary, never raw file contents: the result is limited to 64 KiB.
+Syntax: JSON literals (strings, numbers, true, false, null); bare names are variables; ; starts a comment. {"k": expr, ...} and [expr ...] build objects and arrays. Keep programs flat with one let of several bindings. Return a small summary, never raw file contents: the result is limited to 64 KiB.
 Forms: (let a value b value ... body) binds in order; (do expr...) (if cond then else) (and a b) (or a b) (map item array expr) (filter item array pred) (reduce acc init item array expr) (sort-by item array key) (group-by item array string-key) returns {key: [items]}. Conditions must be booleans.
 Builtins: (list v...) (object "k" v ...) (get container key-or-index...) (get-or container key default) (has container key) (assoc object "k" v) returns a new object; (len v) (keys object) (+ a b...) (- a b) (- a) (* a b...) (/ a b) (round n [decimals]) (= a b) (< a b) (> a b) (<= a b) (>= a b) (not b) (json string) (str v) (concat strings-or-arrays...) (split string sep) (contains string-or-array v) (slice array-or-string start end) (reverse array) (call "tool" args-object).
-call returns {"text":..., "data":...}. read_file data: {content (unnumbered, exact), path, start_line, end_line, total_lines, truncated}; pass line_count up to 2000 and check truncated. shell data: the observation {id, running, exit_code, output, ...}. Other tools: data is the JSON-parsed text, or null. A failed or denied call stops the program; effects are never rolled back, so do not blindly rerun a program with effects.
+call returns {"text":..., "data":...}. read_file data: {content (unnumbered, exact), path, start_line, end_line, total_lines, truncated}; pass line_count up to 2000 and check truncated. shell data: the observation {id, running, exit_code, output, ...}. glob_files data: {matches: [path...], limited}; grep_files data: {matches: [{path, line, text}...], limited}; paths work with read_file. Other tools: data is the JSON-parsed text, or null. A failed or denied call stops the program; effects are never rolled back, so do not blindly rerun a program with effects.
 Example: (let rows (json (get (call "read_file" (object "path" "rows.json" "line_count" 2000)) "data" "content")) paid (filter r rows (= (get r "status") "paid")) groups (group-by r paid (get r "customer")) (map c (keys groups) (list c (round (reduce t 0 r (get groups c) (+ t (get r "amount"))) 2))))
 No functions, recursion, mutation, or imports. Limits: 64 KiB source, 1M steps, 100K values, 8 MiB data, 32 calls, 64 KiB result."#;
