@@ -200,9 +200,9 @@ pub const SESSION_CLOSED: &str = "closed";
 pub const LABEL_BLOCKED: &str = "blocked";
 
 /// The folded archive workspace disposition.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Archive {
-    #[serde(default)]
     pub keep_workspace: bool,
     pub complete: bool,
 }
@@ -2216,20 +2216,25 @@ mod tests {
     }
 
     #[test]
-    fn decodes_archive_without_keep_workspace() {
-        let session: SessionInfo = serde_json::from_value(serde_json::json!({
-            "id": "a", "cwd": "/w", "status": "closed",
-            "updated": "2026-10-19T10:00:00Z",
-            "archive": {"complete": true}
-        }))
-        .unwrap();
-        assert_eq!(
-            session.archive,
-            Some(Archive {
-                keep_workspace: false,
-                complete: true
-            })
-        );
+    fn decodes_archive_with_missing_fields() {
+        for (archive, keep_workspace, complete) in [
+            (serde_json::json!({"complete": true}), false, true),
+            (serde_json::json!({"keep_workspace": true}), true, false),
+        ] {
+            let session: SessionInfo = serde_json::from_value(serde_json::json!({
+                "id": "a", "cwd": "/w", "status": "closed",
+                "updated": "2026-10-19T10:00:00Z",
+                "archive": archive
+            }))
+            .unwrap();
+            assert_eq!(
+                session.archive,
+                Some(Archive {
+                    keep_workspace,
+                    complete
+                })
+            );
+        }
     }
 
     #[test]
