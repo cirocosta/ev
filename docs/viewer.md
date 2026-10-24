@@ -103,6 +103,11 @@ Use `/fold` to collapse turns and `/unfold` to expand them. `/timeline` toggles 
 timeline. Follow a child-session activity link to inspect delegated work in its
 own session. See [Tools](tools.md) for execution and permission boundaries.
 
+Click a rendered Mermaid or SVG diagram in chat to inspect it in a window-sized
+preview. Choose **Close**, press Escape or Space, or click the backdrop to return
+to the same reading position and draft. **Source** switches to the original text
+without opening the preview. Preparing or failed SVGs are not clickable.
+
 To leave feedback, use a comment control beside supported transcript content or a
 diff location. Save the comment as a draft, then send the review from the message
 box. Text in the box becomes the review summary. Draft comments can be edited or

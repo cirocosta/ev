@@ -747,13 +747,20 @@ impl SessionView {
             .filter(|(k, _)| *k == key)
             .map(|&(_, hash)| hash)
             .collect();
+        let expand_view = view.downgrade();
+        let expand: markdown::Toggle = Rc::new(move |hash, window, cx| {
+            let _ = expand_view.update(cx, |view, cx| view.open_diagram(key, hash, window, cx));
+        });
         let view = view.clone();
-        markdown::Diagrams::new(
+        let mut diagrams = markdown::Diagrams::new(
             Rc::new(sources),
             Some(Rc::new(move |hash, _, cx| {
                 view.update(cx, |v, cx| v.toggle_source(key, hash, cx));
             })),
-        )
+        );
+        diagrams.expand = Some(expand.clone());
+        diagrams.expand_svg = Some(expand);
+        diagrams
     }
 
     /// The refs of this session's answer at `key`: what each names, and
