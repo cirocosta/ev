@@ -8,7 +8,7 @@ INSTALL_VALIDATE ?=
 # release rebuilds the viewer in about 30s; dist trades minutes per build
 # for slightly faster frames, so packaging opts into it.
 VIEW_PROFILE ?= release
-VIEW_BIN = $(CARGO_TARGET_DIR)/$(VIEW_PROFILE)/ev-view
+VIEW_BIN = $(CARGO_TARGET_DIR)/$(if $(filter dev test,$(VIEW_PROFILE)),debug,$(VIEW_PROFILE))/ev-view
 VALIDATE_BIN := $(CARGO_TARGET_DIR)/release/ev-validate
 
 # the GUI is optional; the CLI and validation service build on a headless host.
