@@ -11,17 +11,28 @@ use crate::{Config, api::ServerError};
 pub(crate) struct Targets {
     pub config: Arc<Config>,
     pub name: Arc<OnceLock<String>>,
+    pub hostname: String,
     pub discovery: Arc<Discovery>,
     pub workers: Arc<OnceLock<WorkerPool>>,
+    pub host: OnceLock<Arc<dyn Fn() -> serde_json::Value + Send + Sync>>,
+    pub presence: crate::notifications::Presence,
 }
 impl Targets {
     pub fn local_name(&self) -> &str {
         self.name.get().map_or("", String::as_str)
     }
+    pub fn origin_name(&self) -> &str {
+        let advertised = self.local_name();
+        if advertised.is_empty() {
+            &self.hostname
+        } else {
+            advertised
+        }
+    }
     pub fn client(&self, machine: &str, identity: &str) -> Result<Option<Client>, ServerError> {
         if machine.is_empty()
             || machine == "local"
-            || (!self.local_name().is_empty() && machine.eq_ignore_ascii_case(self.local_name()))
+            || (!self.origin_name().is_empty() && machine.eq_ignore_ascii_case(self.origin_name()))
         {
             return Ok(None);
         }
@@ -63,14 +74,21 @@ impl Targets {
         ))
     }
     pub fn machines(&self, refresh: bool) -> Result<Vec<Server>, ServerError> {
-        let mut machines = if self.local_name().is_empty() {
-            Vec::new()
+        let (generation, mut machines) = if self.local_name().is_empty() {
+            (0, Vec::new())
         } else {
-            self.discovery.list(refresh)?
+            self.discovery.snapshot(refresh)?
         };
+        if generation > 0 {
+            self.presence.observe(generation, &machines)?;
+        }
         for machine in machines.iter_mut().filter(|machine| machine.self_) {
             machine.build.clone_from(&self.config.build);
-            machine.host = Some(crate::api::host_report());
+            machine.host = Some(
+                self.host
+                    .get()
+                    .map_or_else(|| serde_json::json!({}), |host| host()),
+            );
         }
         if machines.is_empty() {
             machines.push(Server {
@@ -78,7 +96,11 @@ impl Targets {
                 online: true,
                 self_: true,
                 build: self.config.build.clone(),
-                host: Some(crate::api::host_report()),
+                host: Some(
+                    self.host
+                        .get()
+                        .map_or_else(|| serde_json::json!({}), |host| host()),
+                ),
                 ..Server::default()
             });
         }

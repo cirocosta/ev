@@ -1,0 +1,516 @@
+//! Compress network replay once; idle followers retain no deflate state.
+use axum::{
+    body::{Body, Bytes},
+    extract::Request,
+    http::{HeaderValue, StatusCode, header},
+    middleware::Next,
+    response::Response,
+};
+use flate2::{Compress, Compression, FlushCompress};
+use http_body::{Body as HttpBody, Frame};
+use std::{
+    io,
+    pin::Pin,
+    task::{Context, Poll},
+};
+
+const COMPRESS_ABOVE: u64 = 1400;
+/// The first empty data frame ends replay; live frames retain no compressor.
+#[derive(Clone, Copy)]
+pub(crate) struct ReplayStream;
+
+pub(crate) async fn middleware(request: Request, next: Next) -> Response {
+    let accepted = request
+        .headers()
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(accepts_gzip);
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    let streaming = response.extensions().get::<ReplayStream>().is_some();
+    let prefix = response.body().size_hint().exact();
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if !accepted
+        || response.status() != StatusCode::OK
+        || response.headers().contains_key(header::CONTENT_ENCODING)
+        || !matches!(content_type, "application/json" | "application/x-ndjson")
+        || !streaming && prefix.is_none_or(|prefix| prefix < COMPRESS_ABOVE)
+    {
+        return response;
+    }
+    let (mut parts, mut body) = response.into_parts();
+    let first = if streaming {
+        let frame = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await;
+        if frame
+            .as_ref()
+            .and_then(|frame| frame.as_ref().ok())
+            .and_then(Frame::data_ref)
+            .is_none_or(|bytes| {
+                bytes.len() < usize::try_from(COMPRESS_ABOVE).expect("constant threshold")
+            })
+        {
+            return Response::from_parts(
+                parts,
+                Body::new(PrependBody {
+                    first: frame,
+                    inner: body,
+                }),
+            );
+        }
+        frame
+            .and_then(Result::ok)
+            .and_then(|frame| frame.into_data().ok())
+    } else {
+        None
+    };
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts
+        .headers
+        .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    Response::from_parts(
+        parts,
+        Body::new(GzipBody::new(
+            body,
+            if streaming { None } else { prefix },
+            first,
+        )),
+    )
+}
+
+struct PrependBody {
+    first: Option<Result<Frame<Bytes>, axum::Error>>,
+    inner: Body,
+}
+impl HttpBody for PrependBody {
+    type Data = Bytes;
+    type Error = axum::Error;
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        let this = self.get_mut();
+        if let Some(first) = this.first.take() {
+            return Poll::Ready(Some(first));
+        }
+        Pin::new(&mut this.inner).poll_frame(cx)
+    }
+}
+
+fn accepts_gzip(value: &str) -> bool {
+    value
+        .split(',')
+        .find_map(|part| {
+            let mut parameters = part.split(';');
+            if !parameters.next()?.trim().eq_ignore_ascii_case("gzip") {
+                return None;
+            }
+            let quality = parameters.find_map(|parameter| {
+                let (name, value) = parameter.split_once('=')?;
+                name.trim().eq_ignore_ascii_case("q").then(|| {
+                    value
+                        .trim()
+                        .parse::<f64>()
+                        .is_ok_and(|quality| quality > 0.0)
+                })
+            });
+            Some(quality.unwrap_or(true))
+        })
+        .unwrap_or(false)
+}
+
+struct GzipBody {
+    inner: Body,
+    compressor: Option<Compress>,
+    remaining: Option<u64>,
+    first: Option<Bytes>,
+    crc: crc32fast::Hasher,
+    size: u32,
+    started: bool,
+    ended: bool,
+}
+impl GzipBody {
+    fn new(inner: Body, remaining: Option<u64>, first: Option<Bytes>) -> Self {
+        Self {
+            inner,
+            compressor: Some(Compress::new(Compression::fast(), false)),
+            remaining,
+            first,
+            crc: crc32fast::Hasher::new(),
+            size: 0,
+            started: false,
+            ended: false,
+        }
+    }
+    fn encode(&mut self, bytes: &[u8]) -> io::Result<Vec<u8>> {
+        let mut output = Vec::new();
+        if !self.started {
+            output.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 4, 255]);
+            self.started = true;
+        }
+        self.crc.update(bytes);
+        self.size = self.size.wrapping_add(
+            u32::try_from(bytes.len() as u64 & u64::from(u32::MAX)).expect("masked byte count"),
+        );
+        if bytes.is_empty() && self.remaining.is_none() {
+            self.remaining = Some(0);
+        }
+        let prefix = usize::try_from(self.remaining.unwrap_or(u64::MAX))
+            .unwrap_or(usize::MAX)
+            .min(bytes.len());
+        if let Some(compressor) = self.compressor.as_mut() {
+            if let Some(remaining) = self.remaining.as_mut() {
+                *remaining -= prefix as u64;
+            }
+            let flush = if self.remaining == Some(0) {
+                FlushCompress::Sync
+            } else {
+                FlushCompress::None
+            };
+            deflate(compressor, &bytes[..prefix], flush, &mut output)?;
+            if self.remaining == Some(0) {
+                self.compressor = None;
+            }
+        }
+        if prefix < bytes.len() {
+            store(&bytes[prefix..], &mut output);
+        }
+        Ok(output)
+    }
+    fn finish(&mut self) -> io::Result<Vec<u8>> {
+        let mut output = self.encode(&[])?;
+        if let Some(compressor) = self.compressor.as_mut() {
+            deflate(compressor, &[], FlushCompress::Sync, &mut output)?;
+            self.compressor = None;
+        }
+        output.extend_from_slice(&[1, 0, 0, 255, 255]);
+        output.extend_from_slice(&self.crc.clone().finalize().to_le_bytes());
+        output.extend_from_slice(&self.size.to_le_bytes());
+        Ok(output)
+    }
+}
+fn deflate(
+    compressor: &mut Compress,
+    mut input: &[u8],
+    flush: FlushCompress,
+    output: &mut Vec<u8>,
+) -> io::Result<()> {
+    loop {
+        let mut buffer = [0u8; 8192];
+        let before_in = compressor.total_in();
+        let before_out = compressor.total_out();
+        compressor
+            .compress(input, &mut buffer, flush)
+            .map_err(io::Error::other)?;
+        let consumed =
+            usize::try_from(compressor.total_in() - before_in).expect("bounded compressor input");
+        let written = usize::try_from(compressor.total_out() - before_out)
+            .expect("bounded compressor output");
+        output.extend_from_slice(&buffer[..written]);
+        input = &input[consumed..];
+        if input.is_empty() && written < buffer.len() {
+            return Ok(());
+        }
+        if consumed == 0 && written == 0 {
+            return Err(io::Error::other("gzip compressor made no progress"));
+        }
+    }
+}
+fn store(mut bytes: &[u8], output: &mut Vec<u8>) {
+    while !bytes.is_empty() {
+        let size =
+            u16::try_from(bytes.len().min(usize::from(u16::MAX))).expect("bounded stored block");
+        output.push(0);
+        output.extend_from_slice(&size.to_le_bytes());
+        output.extend_from_slice(&(!size).to_le_bytes());
+        output.extend_from_slice(&bytes[..usize::from(size)]);
+        bytes = &bytes[usize::from(size)..];
+    }
+}
+impl HttpBody for GzipBody {
+    type Data = Bytes;
+    type Error = axum::Error;
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        let this = self.get_mut();
+        if this.ended {
+            return Poll::Ready(None);
+        }
+        loop {
+            let frame = if let Some(first) = this.first.take() {
+                Poll::Ready(Some(Ok(Frame::data(first))))
+            } else {
+                Pin::new(&mut this.inner).poll_frame(cx)
+            };
+            match frame {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Some(Err(error))) => {
+                    this.ended = true;
+                    return Poll::Ready(Some(Err(error)));
+                }
+                Poll::Ready(Some(Ok(frame))) => {
+                    if let Ok(data) = frame.into_data() {
+                        match this.encode(&data) {
+                            Ok(bytes) if bytes.is_empty() => {}
+                            Ok(bytes) => return Poll::Ready(Some(Ok(Frame::data(bytes.into())))),
+                            Err(error) => {
+                                this.ended = true;
+                                return Poll::Ready(Some(Err(axum::Error::new(error))));
+                            }
+                        }
+                    }
+                }
+                Poll::Ready(None) => {
+                    this.ended = true;
+                    return Poll::Ready(Some(
+                        this.finish()
+                            .map(|bytes| Frame::data(bytes.into()))
+                            .map_err(axum::Error::new),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, routing::get};
+    use http_body_util::BodyExt;
+    use std::{convert::Infallible, io::Read, time::Duration};
+    use tower::ServiceExt;
+    #[tokio::test]
+    async fn compression_negotiates_large_json_and_preserves_small_or_refused_responses() {
+        let text = "large answer ".repeat(1000);
+        let payload = text.clone();
+        let router = Router::new()
+            .route(
+                "/",
+                get(move || {
+                    let payload = payload.clone();
+                    async move { axum::Json(payload) }
+                }),
+            )
+            .layer(axum::middleware::from_fn(middleware));
+        for (accept, gzipped) in [
+            ("gzip", true),
+            ("br, gzip; q=0.5", true),
+            ("gzip;q=0", false),
+            ("gzip;q=bad", false),
+            ("br", false),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/")
+                        .header(header::ACCEPT_ENCODING, accept)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.headers().contains_key(header::CONTENT_ENCODING),
+                gzipped
+            );
+            assert!(response.headers().contains_key(header::VARY));
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let bytes = if gzipped {
+                let mut decoded = Vec::new();
+                flate2::read::GzDecoder::new(body.as_ref())
+                    .read_to_end(&mut decoded)
+                    .unwrap();
+                decoded
+            } else {
+                body.to_vec()
+            };
+            assert_eq!(serde_json::from_slice::<String>(&bytes).unwrap(), text);
+        }
+        let response = Router::new()
+            .route("/", get(|| async { axum::Json("small") }))
+            .layer(axum::middleware::from_fn(middleware))
+            .oneshot(
+                Request::builder()
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+    }
+    #[tokio::test]
+    async fn replay_is_decodable_before_idle_and_live_frames_hold_no_compressor() {
+        let replay = b"{\"text\":\"replay\"}\n".repeat(500);
+        let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(2);
+        sender.send(Ok(replay.clone().into())).await.unwrap();
+        sender.send(Ok(Bytes::new())).await.unwrap();
+        let mut body = GzipBody::new(
+            Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receiver)),
+            None,
+            None,
+        );
+        let mut compressed = Vec::new();
+        while body.compressor.is_some() {
+            let frame = tokio::time::timeout(Duration::from_millis(100), body.frame())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .into_data()
+                .unwrap();
+            compressed.extend_from_slice(&frame);
+        }
+        assert!(
+            body.compressor.is_none(),
+            "idle stream must release the deflater"
+        );
+        let mut decoded = Vec::new();
+        let _ = flate2::read::GzDecoder::new(compressed.as_slice()).read_to_end(&mut decoded);
+        assert_eq!(decoded, replay, "replay must flush before any live frame");
+        let live = b"{\"type\":\"live\"}\n";
+        sender.send(Ok(Bytes::from_static(live))).await.unwrap();
+        let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert!(body.compressor.is_none());
+        drop(sender);
+        let ending = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        let mut stream = compressed.clone();
+        stream.extend_from_slice(&frame);
+        stream.extend_from_slice(&ending);
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(stream.as_slice())
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, [replay.as_slice(), live].concat());
+    }
+
+    #[test]
+    fn compressed_prefix_and_multiblock_live_payload_share_a_valid_crc_trailer() {
+        let mut state = 0x1234_5678_u32;
+        let payload: Vec<u8> = (0..200_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state.to_le_bytes()[0]
+            })
+            .collect();
+        let mut body = GzipBody::new(Body::empty(), Some(100_000), None);
+        let mut encoded = Vec::new();
+        for chunk in payload.chunks(7333) {
+            encoded.extend_from_slice(&body.encode(chunk).unwrap());
+        }
+        encoded.extend_from_slice(&body.finish().unwrap());
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(encoded.as_slice())
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, payload);
+    }
+
+    #[tokio::test]
+    async fn only_network_listener_encodes_replay_and_empty_marker_never_ends_http_body() {
+        use axum::response::IntoResponse;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let replay = b"{\"text\":\"replay\"}\n".repeat(500);
+        let expected = [replay.as_slice(), b"{\"type\":\"live\"}\n"].concat();
+        let route = Router::new().route(
+            "/",
+            get(move || {
+                let replay = replay.clone();
+                async move {
+                    let frames = [
+                        Ok::<_, Infallible>(Bytes::from(replay)),
+                        Ok(Bytes::new()),
+                        Ok(Bytes::from_static(b"{\"type\":\"live\"}\n")),
+                    ];
+                    let mut response = (
+                        [("Content-Type", "application/x-ndjson")],
+                        Body::from_stream(tokio_stream::iter(frames)),
+                    )
+                        .into_response();
+                    response.extensions_mut().insert(ReplayStream);
+                    response
+                }
+            }),
+        );
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = tcp.local_addr().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("server.sock");
+        let unix = tokio::net::UnixListener::bind(&socket).unwrap();
+        let (stop, receiver) = tokio::sync::watch::channel(false);
+        let tcp_task = tokio::spawn(crate::transport::serve(
+            tcp,
+            route.clone().layer(axum::middleware::from_fn(middleware)),
+            receiver.clone(),
+            Some,
+        ));
+        let unix_task = tokio::spawn(crate::transport::serve(unix, route, receiver, |_| None));
+        let request=b"GET / HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n";
+        let mut network = tokio::net::TcpStream::connect(address).await.unwrap();
+        network.write_all(request).await.unwrap();
+        let mut network_bytes = Vec::new();
+        network.read_to_end(&mut network_bytes).await.unwrap();
+        let mut local = tokio::net::UnixStream::connect(socket).await.unwrap();
+        local.write_all(request).await.unwrap();
+        let mut local_bytes = Vec::new();
+        local.read_to_end(&mut local_bytes).await.unwrap();
+        let split = |bytes: &[u8]| {
+            bytes
+                .windows(4)
+                .position(|bytes| bytes == b"\r\n\r\n")
+                .unwrap()
+                + 4
+        };
+        let network_head = split(&network_bytes);
+        let local_head = split(&local_bytes);
+        assert!(
+            String::from_utf8_lossy(&network_bytes[..network_head])
+                .to_lowercase()
+                .contains("content-encoding: gzip")
+        );
+        assert!(
+            !String::from_utf8_lossy(&local_bytes[..local_head])
+                .to_lowercase()
+                .contains("content-encoding:")
+        );
+        let encoded = unchunk(&network_bytes[network_head..]);
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(encoded.as_slice())
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, expected);
+        assert_eq!(unchunk(&local_bytes[local_head..]), expected);
+        stop.send_replace(true);
+        tcp_task.await.unwrap().unwrap();
+        unix_task.await.unwrap().unwrap();
+    }
+    fn unchunk(mut bytes: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        loop {
+            let newline = bytes.windows(2).position(|bytes| bytes == b"\r\n").unwrap();
+            let size =
+                usize::from_str_radix(std::str::from_utf8(&bytes[..newline]).unwrap(), 16).unwrap();
+            bytes = &bytes[newline + 2..];
+            if size == 0 {
+                return body;
+            }
+            body.extend_from_slice(&bytes[..size]);
+            bytes = &bytes[size + 2..];
+        }
+    }
+}

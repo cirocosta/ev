@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -19,8 +19,20 @@ impl Cache {
         {
             return Ok(report.clone());
         }
+        let started = Instant::now();
         let infos = app.sessions.list()?;
         let loaded = app.sessions.loaded_shells();
+        let groups = loaded
+            .values()
+            .flatten()
+            .map(|shell| shell.pid)
+            .filter(|pid| *pid != 0)
+            .collect::<BTreeSet<_>>();
+        let sampled = crate::procs::snapshot(&groups);
+        let (usage, problem) = match sampled {
+            Ok(usage) => (usage, None),
+            Err(error) => (BTreeMap::new(), Some(error.to_string())),
+        };
         let mut sessions = Vec::new();
         for info in &infos {
             let Some(id) = info["id"].as_str() else {
@@ -29,28 +41,25 @@ impl Cache {
             let Some(shells) = loaded.get(id) else {
                 continue;
             };
+            let shells=shells.iter().map(|shell|{
+                let metrics=usage.get(&shell.pid).copied().unwrap_or_default();
+                json!({"id":shell.id,"command":command_line(&shell.command),"pid":shell.pid,"running":shell.running,"exit_code":shell.exit_code,"started":shell.started,"processes":metrics.processes,"cpu_ms":metrics.cpu_ms,"rss":metrics.rss})
+            }).collect::<Vec<_>>();
             sessions.push(json!({"id":id,"title":info["title"],"cwd":info["cwd"],"status":info["status"],"shells":shells}));
         }
-        let mut projects = BTreeMap::<String, (usize, usize)>::new();
-        for info in &infos {
-            let Some(cwd) = info["cwd"].as_str().filter(|cwd| !cwd.is_empty()) else {
-                continue;
-            };
-            let counts = projects.entry(cwd.into()).or_default();
-            counts.0 += 1;
-            counts.1 += usize::from(info["status"] == "running");
-        }
+        let projects = projects(&infos);
+        let timeout = Duration::from_secs(2).saturating_sub(started.elapsed());
         let runtime = tokio::runtime::Handle::current();
         let projects = std::thread::scope(|scope| {
             let runtime = &runtime;
             let tasks: Vec<_> = projects
                 .into_iter()
                 .take(16)
-                .map(|(cwd, (sessions, running))| {
+                .map(|(cwd, sessions, running)| {
                     scope.spawn(move || {
                         let _entered = runtime.enter();
                         let mut report = json!({"dir":cwd,"sessions":sessions,"running":running});
-                        match git(&cwd) {
+                        match git(&cwd, timeout) {
                             Ok(git) => report["git"] = git,
                             Err(error) => report["error"] = json!(error.to_string()),
                         }
@@ -63,14 +72,17 @@ impl Cache {
                 .filter_map(|task| task.join().ok())
                 .collect::<Vec<_>>()
         });
-        let report =
+        let mut report =
             json!({"time":chrono::Utc::now().to_rfc3339(),"sessions":sessions,"projects":projects});
+        if let Some(problem) = problem {
+            report["process_error"] = json!(problem);
+        }
         *cache = Some((Instant::now(), report.clone()));
         Ok(report)
     }
 }
-fn git(cwd: &str) -> Result<Value, ServerError> {
-    let bytes = crate::files::git(
+fn git(cwd: &str, timeout: Duration) -> Result<Value, ServerError> {
+    let bytes = crate::files::git_with_timeout(
         cwd,
         &[
             "status",
@@ -79,7 +91,11 @@ fn git(cwd: &str) -> Result<Value, ServerError> {
             "-z",
             "--untracked-files=normal",
         ],
+        timeout,
     )?;
+    Ok(parse_status(&bytes))
+}
+fn parse_status(bytes: &[u8]) -> Value {
     let mut report = json!({"branch":"","dirty":0});
     let mut dirty = 0;
     let mut records = bytes.split(|b| *b == 0);
@@ -111,5 +127,66 @@ fn git(cwd: &str) -> Result<Value, ServerError> {
         }
     }
     report["dirty"] = json!(dirty);
-    Ok(report)
+    report
+}
+
+fn command_line(command: &str) -> &str {
+    let mut end = command.len().min(200);
+    while !command.is_char_boundary(end) {
+        end -= 1;
+    }
+    &command[..end]
+}
+fn projects(infos: &[Value]) -> Vec<(String, usize, usize)> {
+    let mut projects = Vec::<(String, usize, usize)>::new();
+    let mut positions = HashMap::new();
+    for info in infos {
+        let Some(cwd) = info["cwd"].as_str().filter(|cwd| !cwd.is_empty()) else {
+            continue;
+        };
+        let index = if let Some(index) = positions.get(cwd) {
+            *index
+        } else {
+            if projects.len() == 16 {
+                continue;
+            }
+            let index = projects.len();
+            positions.insert(cwd, index);
+            projects.push((cwd.into(), 0, 0));
+            index
+        };
+        projects[index].1 += 1;
+        projects[index].2 += usize::from(matches!(
+            info["status"].as_str(),
+            Some("running" | "approval" | "question")
+        ));
+    }
+    projects
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn keeps_recent_projects_and_counts_waiting_sessions() {
+        let mut infos = (0..20)
+            .map(|index| json!({"cwd":format!("/{:02}",20-index),"status":"idle"}))
+            .collect::<Vec<_>>();
+        infos.push(json!({"cwd":"/20","status":"approval"}));
+        infos.push(json!({"cwd":"/19","status":"question"}));
+        let result = projects(&infos);
+        assert_eq!(result.len(), 16);
+        assert_eq!(result[0], ("/20".into(), 2, 1));
+        assert_eq!(result[1], ("/19".into(), 2, 1));
+        assert!(result.iter().all(|(path, _, _)| path != "/01"));
+        assert!(command_line(&"é".repeat(101)).len() <= 200);
+    }
+    #[test]
+    fn parses_git_rename_as_one_path_and_keeps_branch_counters() {
+        let report = parse_status(b"# branch.head topic\0# branch.upstream origin/topic\0# branch.ab +3 -2\x002 R. moved name\0old name\x001 .M changed\0? untracked\0");
+        assert_eq!(
+            report,
+            json!({"branch":"topic","upstream":"origin/topic","ahead":3,"behind":2,"dirty":3})
+        );
+    }
 }

@@ -89,17 +89,8 @@ fn view(app: &App, job: &Job) -> Result<Value, ServerError> {
         )
     });
     let last = app.results.get("jobs", &job.id)?;
-    if job.enabled && scheduled {
-        let after = last.as_ref().map_or_else(
-            || {
-                job.activated
-                    .unwrap_or_else(|| chrono::Utc::now().fixed_offset())
-            },
-            |last| last.time,
-        );
-        if let Ok(next) = job.schedule.next(after) {
-            value["next"] = json!(next);
-        }
+    if let Some(next) = app.background.next_workflow(job)? {
+        value["next"] = json!(next);
     }
     if let Some(last) = last {
         value["last"] = json!({"time":last.time,"session":last.data.get("session").and_then(Value::as_str).unwrap_or_default(),"error":last.error});

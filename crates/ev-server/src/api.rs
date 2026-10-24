@@ -152,6 +152,10 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
         .and_then(|h| h.to_str().ok())
         .unwrap_or_default()
         .to_owned();
+    if !app.memory_enabled && (path == "/v1/memory" || path.starts_with("/v1/memory/")) {
+        require_client(&client)?;
+        return Err(ServerError::not_found("memory is off on this server"));
+    }
     let method = head.method;
     let fields: Vec<_> = path.trim_matches('/').split('/').collect();
     if method == Method::GET && (path == "/v1/voice" || path == "/v1/voice/events") {
@@ -362,13 +366,13 @@ fn dispatch(
                 "api":7,"build":app.config.build,"name":app.targets.local_name(),"defaults":defaults,
                 "capabilities":capabilities,
                 "service_providers":snapshot.get("providers"),"service_defaults":snapshot.get("effective"),
-                "host":host_report(),
+                "host":app.host.report(&app.config.cwd,&app.sessions.loaded_infos()),
             })))
         }
         ("GET", ["v1", "models"]) => Ok(json_response(app.providers.catalog()?)),
         ("GET", ["v1", "sessions"]) => {
             require_client(client)?;
-            tagged_response(&json!(app.sessions.list()?), headers)
+            tagged_response(&json!(crate::listing::sessions(app)?), headers)
         }
         ("POST", ["v1", "sessions"]) => create(app, client, body),
         ("POST", ["v1", "shutdown"]) => {
@@ -410,9 +414,11 @@ fn dispatch(
         ("GET", ["v1", "machines"]) => {
             require_client(client)?;
             require_trusted(app)?;
-            let machines = app
-                .targets
-                .machines(query.get("refresh").is_some_and(|v| v == "1"))?;
+            let machines = app.targets.machines(
+                query
+                    .get("refresh")
+                    .is_some_and(|value| value == "true" || value == "1"),
+            )?;
             Ok(json_response(json!(machines)))
         }
         ("GET", ["v1", "machine"]) => {
@@ -424,6 +430,7 @@ fn dispatch(
             let now = chrono::Utc::now().fixed_offset();
             let since = crate::activity::since(query.get("since").map_or("", String::as_str), now)?;
             let sessions = app.activity.sessions(
+                &app.sessions,
                 &app.config.state_dir.join("sessions"),
                 app.sessions.list()?,
                 since,
@@ -578,6 +585,9 @@ fn session_route(
 ) -> Result<Response, ServerError> {
     require_client(client)?;
     let session = app.sessions.get(id)?;
+    if matches!(tail.first(), Some(&"file" | &"files" | &"image" | &"skill")) {
+        session.executable_workspace()?;
+    }
     if let Some(tail) = tail.strip_prefix(&["skill"]) {
         let skill = query
             .get("skill")
@@ -640,12 +650,12 @@ fn session_route(
             Ok(done())
         }
         ("POST", ["decide"]) => {
-            let request: Decision = decode(body, &["approval", "approved"])?;
+            let request: Decision = decode(body, &["approval", "approved", "reason"])?;
             session.decide(client, request)?;
             Ok(done())
         }
         ("POST", ["answer"]) => {
-            let request: Answer = decode(body, &["question", "answers"])?;
+            let request: Answer = decode(body, &["question", "answers", "reason"])?;
             session.answer(client, request)?;
             Ok(done())
         }
@@ -889,9 +899,6 @@ fn tagged_response(value: &Value, headers: &HeaderMap) -> Result<Response, Serve
         HeaderValue::from_str(&tag).map_err(|e| ServerError::internal(e.to_string()))?,
     );
     Ok(response)
-}
-pub(crate) fn host_report() -> Value {
-    json!({"os":std::env::consts::OS,"cpus":std::thread::available_parallelism().map_or(1,usize::from)})
 }
 
 #[derive(Default, Deserialize)]
@@ -1407,5 +1414,42 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(value(response).await["code"], "invalid");
         assert_eq!(app.sessions.get(id).unwrap().events().len(), 1);
+    }
+    #[tokio::test]
+    async fn machine_and_info_expose_native_health_through_client_types() {
+        let (_root, app) = fixture(true);
+        let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;
+        let host: ev_client::Host = serde_json::from_value(info["host"].clone()).unwrap();
+        assert!(host.cpus > 0);
+        assert_ne!(host.arch, "");
+        assert!(host.mem_total > 0);
+        let response = request(app, "GET", "/v1/machine", "").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let report: ev_client::MachineReport =
+            serde_json::from_value(value(response).await).unwrap();
+        assert_eq!(report.sessions.unwrap().len(), 0);
+    }
+    #[tokio::test]
+    async fn explicitly_disabled_memory_refuses_snapshot_and_watch() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        std::fs::write(home.join("settings.json"), r#"{"memory":false}"#).unwrap();
+        std::fs::set_permissions(
+            home.join("settings.json"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        )
+        .unwrap();
+        let config = crate::Config::new(root.path().join("state"), home, root.path().into());
+        let (shutdown, _) = tokio::sync::watch::channel(false);
+        let app = crate::make_app(config, String::new(), shutdown).unwrap();
+        for path in ["/v1/memory", "/v1/memory/watch"] {
+            assert_eq!(
+                request(app.clone(), "GET", path, "").await.status(),
+                StatusCode::NOT_FOUND
+            );
+        }
     }
 }

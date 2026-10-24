@@ -1,5 +1,5 @@
-use std::collections::BTreeSet;
-use std::sync::{Mutex, mpsc};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use axum::{http::Method, response::Response};
@@ -30,6 +30,9 @@ impl Queue {
         if let Ok(mut dirty) = self.dirty.lock() {
             dirty.insert(id.into());
         }
+        self.wake();
+    }
+    pub fn wake(&self) {
         let _ = self.sender.try_send(());
     }
     fn take(&self) -> Vec<String> {
@@ -50,7 +53,11 @@ pub(crate) fn start(app: App) -> tokio::task::JoinHandle<()> {
         else {
             return;
         };
+        let mut children = Children::default();
         if let Ok(sessions) = app.sessions.list() {
+            for info in &sessions {
+                children.remember(info);
+            }
             for info in sessions {
                 let _ = refresh(&app, &info);
             }
@@ -59,11 +66,18 @@ pub(crate) fn start(app: App) -> tokio::task::JoinHandle<()> {
             for id in app.notice_queue.take() {
                 match app.sessions.describe(&id) {
                     Ok(info) => {
+                        children.remember(&info);
                         if let Err(error) = refresh(&app, &info) {
                             eprintln!("ev: notifications: {error}");
                         }
+                        for child in children.of(&id) {
+                            if let Ok(info) = app.sessions.describe(&child) {
+                                let _ = subagent(&app, &info);
+                            }
+                        }
                     }
                     Err(error) if error.code == "not_found" => {
+                        children.forget(&id);
                         let _ = app.notifications.set(&format!("session/{id}"), None);
                     }
                     Err(error) => eprintln!("ev: notifications: {error}"),
@@ -82,9 +96,27 @@ pub(crate) fn start(app: App) -> tokio::task::JoinHandle<()> {
 }
 fn refresh(app: &App, info: &Value) -> Result<(), ServerError> {
     let id = info.get("id").and_then(Value::as_str).unwrap_or_default();
-    let verdicts = app.background.verdicts(id)?;
-    app.notifications.refresh_session(info, verdicts.last())?;
-    Ok(())
+    let result = app.results.get("jev", id).ok().flatten();
+    let enabled = app
+        .providers
+        .effective()
+        .is_ok_and(|config| config.defaults.decisions.enabled);
+    let verdict = crate::listing::verdict(
+        info,
+        result.as_ref(),
+        enabled,
+        chrono::Utc::now().fixed_offset(),
+    );
+    app.notifications.refresh_session(
+        info,
+        verdict.as_ref().filter(|verdict| {
+            matches!(
+                verdict["verdict"].as_str(),
+                Some("verified" | "not_done" | "uncertain")
+            )
+        }),
+    )?;
+    subagent(app, info)
 }
 fn proposals(app: &App) -> Result<(), ServerError> {
     let proposals = app.memory.proposals()?;
@@ -216,4 +248,337 @@ struct Act {
     action: String,
     #[serde(default)]
     claim: bool,
+}
+
+#[derive(Default)]
+struct Children {
+    parents: BTreeMap<String, String>,
+    children: BTreeMap<String, BTreeSet<String>>,
+}
+impl Children {
+    fn remember(&mut self, info: &Value) {
+        let id = text(info, "id");
+        let parent = text(&info["parent"], "session");
+        if self.parents.get(id).is_some_and(|old| old != parent) {
+            self.forget(id);
+        }
+        if !id.is_empty() && !parent.is_empty() {
+            self.parents.insert(id.into(), parent.into());
+            self.children
+                .entry(parent.into())
+                .or_default()
+                .insert(id.into());
+        }
+    }
+    fn forget(&mut self, id: &str) {
+        if let Some(parent) = self.parents.remove(id)
+            && let Some(children) = self.children.get_mut(&parent)
+        {
+            children.remove(id);
+            if children.is_empty() {
+                self.children.remove(&parent);
+            }
+        }
+    }
+    fn of(&self, id: &str) -> Vec<String> {
+        self.children
+            .get(id)
+            .map_or_else(Vec::new, |children| children.iter().cloned().collect())
+    }
+}
+fn subagent(app: &App, info: &Value) -> Result<(), ServerError> {
+    let parent = text(&info["parent"], "session");
+    if parent.is_empty() {
+        return Ok(());
+    }
+    let parent = app.sessions.describe(parent).ok();
+    let slot = format!("subagents/{}", text(&info["parent"], "session"));
+    let previous = app.notifications.projection_previous(&slot)?;
+    if let Some(next) = child_notification(info, parent.as_ref(), previous.as_ref()) {
+        app.notifications.set(&slot, Some(next))?;
+    }
+    Ok(())
+}
+fn child_notification(
+    info: &Value,
+    parent: Option<&Value>,
+    previous: Option<&ev_store::notify::Notification>,
+) -> Option<ev_store::notify::Notification> {
+    use ev_store::notify::{Notification, Target};
+    if parent.is_some_and(|parent| !matches!(text(parent, "status"), "idle" | "closed"))
+        || text(info, "status") != "idle"
+        || info["watchers"].as_u64().unwrap_or(0) > 0
+    {
+        return None;
+    }
+    let ended = &info["ended"];
+    if !ended.is_object() || text(ended, "status") == "interrupted" {
+        return None;
+    }
+    let turn = text(ended, "turn");
+    let boundary = if turn.is_empty() {
+        text(ended, "time")
+    } else {
+        turn
+    };
+    let member = format!("{}@ended:{boundary}", text(info, "id"));
+    if previous.is_some_and(|previous| previous.members.contains(&member)) {
+        return None;
+    }
+    let mut members = previous.map_or_else(Vec::new, |previous| previous.members.clone());
+    let prefix = format!("{}@ended:", text(info, "id"));
+    members.retain(|member| !member.starts_with(&prefix));
+    members.push(member.clone());
+    let count = previous
+        .filter(|previous| !previous.read)
+        .map_or(1, |previous| previous.count.saturating_add(1));
+    let title = if count > 1 {
+        format!("{count} subagents finished")
+    } else if text(ended, "status") == "error" {
+        "Subagent failed".into()
+    } else {
+        "Subagent finished".into()
+    };
+    let detail = [
+        text(&info["label"], "title"),
+        text(info, "title"),
+        text(info, "id"),
+    ]
+    .into_iter()
+    .find(|value| !value.is_empty())
+    .unwrap_or_default()
+    .chars()
+    .take(80)
+    .collect();
+    Some(Notification {
+        kind: "subagents".into(),
+        level: "quiet".into(),
+        title,
+        detail,
+        state: format!("subagents:{member}"),
+        members,
+        count,
+        target: Target {
+            session: text(&info["parent"], "session").into(),
+            machine: text(&info["parent"], "machine").into(),
+            ..Target::default()
+        },
+        ..Notification::default()
+    })
+}
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+pub(crate) struct Presence {
+    center: Arc<ev_store::notify::Center>,
+    state: Mutex<PresenceState>,
+}
+#[derive(Default)]
+struct PresenceState {
+    generation: u64,
+    machines: BTreeMap<String, Seen>,
+}
+#[derive(Default)]
+struct Seen {
+    online: bool,
+    misses: u32,
+}
+impl Presence {
+    pub fn new(center: Arc<ev_store::notify::Center>) -> Self {
+        Self {
+            center,
+            state: Mutex::new(PresenceState::default()),
+        }
+    }
+    pub fn observe(
+        &self,
+        generation: u64,
+        machines: &[ev_remote::discovery::Server],
+    ) -> Result<(), ServerError> {
+        use ev_store::notify::{Notification, Target};
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| ServerError::internal("machine presence owner failed"))?;
+        if generation <= state.generation {
+            return Ok(());
+        }
+        state.generation = generation;
+        let online = machines
+            .iter()
+            .filter(|machine| !machine.self_ && !machine.url.is_empty())
+            .map(|machine| machine.name.as_str())
+            .collect::<BTreeSet<_>>();
+        for name in &online {
+            let previous = state.machines.entry((*name).into()).or_default();
+            if !previous.online
+                && previous.misses >= 2
+                && self.center.get(&format!("machine/{name}"))?.is_some()
+            {
+                self.center.set(
+                    &format!("machine/{name}"),
+                    Some(Notification {
+                        kind: "machine".into(),
+                        level: "normal".into(),
+                        title: format!("{name} is back online"),
+                        detail: "Its ev server answers again".into(),
+                        state: format!("online:{generation}"),
+                        target: Target {
+                            machine: (*name).into(),
+                            ..Target::default()
+                        },
+                        ..Notification::default()
+                    }),
+                )?;
+            }
+            previous.online = true;
+            previous.misses = 0;
+        }
+        for (name, previous) in &mut state.machines {
+            if online.contains(name.as_str()) {
+                continue;
+            }
+            previous.misses = previous.misses.saturating_add(1);
+            if previous.online && previous.misses == 2 {
+                previous.online = false;
+                self.center.set(
+                    &format!("machine/{name}"),
+                    Some(Notification {
+                        kind: "machine".into(),
+                        level: "important".into(),
+                        title: format!("{name} went offline"),
+                        detail: "Its ev server stopped answering; its sessions show as they were"
+                            .into(),
+                        state: format!("offline:{generation}"),
+                        target: Target {
+                            machine: name.clone(),
+                            ..Target::default()
+                        },
+                        ..Notification::default()
+                    }),
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn completed_children_are_quiet_counted_once_and_wait_for_parent() {
+        let parent = json!({"status":"running"});
+        let mut child = json!({"id":"child","status":"idle","parent":{"session":"parent","machine":"xps"},"ended":{"turn":"one","status":"done"}});
+        assert!(child_notification(&child, Some(&parent), None).is_none());
+        let first = child_notification(&child, Some(&json!({"status":"idle"})), None).unwrap();
+        assert_eq!(first.level, "quiet");
+        assert_eq!(first.members.len(), 1);
+        assert_eq!(first.target.machine, "xps");
+        assert!(child_notification(&child, None, Some(&first)).is_none());
+        child["id"] = json!("second");
+        child["ended"]["status"] = json!("error");
+        let second = child_notification(&child, None, Some(&first)).unwrap();
+        assert_eq!(second.title, "2 subagents finished");
+        let mut read = first;
+        read.read = true;
+        let next = child_notification(&child, None, Some(&read)).unwrap();
+        assert_eq!(next.title, "Subagent failed");
+        assert_eq!(next.members.len(), 2);
+        assert_eq!(next.count, 1);
+        child["watchers"] = json!(1);
+        assert!(child_notification(&child, None, None).is_none());
+        child["watchers"] = json!(0);
+        child["ended"]["status"] = json!("interrupted");
+        assert!(child_notification(&child, None, None).is_none());
+    }
+    #[test]
+    fn machine_offline_requires_two_fresh_misses_and_recovery_reuses_slot() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(
+            root.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let center = Arc::new(
+            ev_store::notify::Center::open(root.path().join("notifications.json")).unwrap(),
+        );
+        let presence = Presence::new(center.clone());
+        let online = vec![ev_remote::discovery::Server {
+            name: "air".into(),
+            url: "http://100.1.2.3:7448".into(),
+            ..ev_remote::discovery::Server::default()
+        }];
+        presence.observe(1, &online).unwrap();
+        assert_eq!(center.list().unwrap().notifications.len(), 0);
+        presence.observe(2, &[]).unwrap();
+        presence.observe(2, &[]).unwrap();
+        assert_eq!(center.list().unwrap().notifications.len(), 0);
+        presence.observe(3, &[]).unwrap();
+        let offline = center.get("machine/air").unwrap().unwrap();
+        assert_eq!(offline.level, "important");
+        center
+            .mark_read(std::slice::from_ref(&offline.id), false)
+            .unwrap();
+        presence.observe(4, &online).unwrap();
+        let recovered = center.get("machine/air").unwrap().unwrap();
+        assert_eq!(recovered.title, "air is back online");
+        assert!(!recovered.read);
+        assert_eq!(recovered.created, offline.created);
+    }
+    #[test]
+    fn child_index_follows_source_links_and_releases_deleted_entries() {
+        let mut index = Children::default();
+        index.remember(&json!({"id":"c","parent":{"session":"p"}}));
+        assert_eq!(index.of("p"), vec!["c"]);
+        index.forget("c");
+        assert_eq!(index.of("p").len(), 0);
+    }
+    #[test]
+    fn old_read_child_does_not_reappear_after_new_child_and_restart() {
+        let child_a = json!({"id":"a","status":"idle","ended":{"turn":"t1","status":"done"},"parent":{"session":"p"}});
+        let mut first = child_notification(&child_a, None, None).unwrap();
+        first.read = true;
+        let mut child_b = child_a.clone();
+        child_b["id"] = json!("b");
+        let second = child_notification(&child_b, None, Some(&first)).unwrap();
+        assert_eq!(second.count, 1);
+        assert_eq!(second.title, "Subagent finished");
+        let restored = serde_json::from_value(serde_json::to_value(second).unwrap()).unwrap();
+        assert!(child_notification(&child_a, None, Some(&restored)).is_none());
+        let mut next_turn = child_a;
+        next_turn["ended"]["turn"] = json!("t2");
+        let next = child_notification(&next_turn, None, Some(&restored)).unwrap();
+        assert_eq!(next.count, 2);
+        assert_eq!(next.members.len(), 2);
+    }
+    #[test]
+    fn dismissed_child_history_survives_restart_and_only_new_completion_reopens_slot() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(
+            root.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let path = root.path().join("notices.json");
+        let center = ev_store::notify::Center::open(&path).unwrap();
+        let child = json!({"id":"a","status":"idle","ended":{"turn":"t1","status":"done"},"parent":{"session":"p"}});
+        center
+            .set("subagents/p", child_notification(&child, None, None))
+            .unwrap();
+        center.dismiss("subagents/p").unwrap();
+        drop(center);
+        let center = ev_store::notify::Center::open(&path).unwrap();
+        assert!(center.get("subagents/p").unwrap().is_none());
+        assert_eq!(center.list().unwrap().notifications.len(), 0);
+        let previous = center.projection_previous("subagents/p").unwrap().unwrap();
+        assert!(child_notification(&child, None, Some(&previous)).is_none());
+        let mut next = child;
+        next["id"] = json!("b");
+        let notice = child_notification(&next, None, Some(&previous)).unwrap();
+        assert_eq!(notice.count, 1);
+        center.set("subagents/p", Some(notice)).unwrap();
+        assert!(!center.get("subagents/p").unwrap().unwrap().read);
+    }
 }

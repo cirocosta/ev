@@ -245,6 +245,13 @@ fn git_status(root: &str, path: &str) -> Result<BTreeMap<String, String>, Server
     Ok(result)
 }
 pub(crate) fn git(root: &str, args: &[&str]) -> Result<Vec<u8>, ServerError> {
+    git_with_timeout(root, args, Duration::from_secs(5))
+}
+pub(crate) fn git_with_timeout(
+    root: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Vec<u8>, ServerError> {
     use tokio::io::AsyncReadExt;
     let root = PathBuf::from(root);
     let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
@@ -261,6 +268,7 @@ pub(crate) fn git(root: &str, args: &[&str]) -> Result<Vec<u8>, ServerError> {
         for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("GIT_")) {
             command.env_remove(key);
         }
+        command.env("GIT_OPTIONAL_LOCKS", "0");
         let mut child = command.spawn()?;
         let stdout = child
             .stdout
@@ -280,7 +288,7 @@ pub(crate) fn git(root: &str, args: &[&str]) -> Result<Vec<u8>, ServerError> {
             }
             Ok(bytes)
         };
-        tokio::time::timeout(Duration::from_secs(5), operation)
+        tokio::time::timeout(timeout, operation)
             .await
             .map_err(|_| {
                 ServerError::new(

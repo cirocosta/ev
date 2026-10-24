@@ -1,5 +1,7 @@
 use std::collections::HashMap;
+#[cfg(test)]
 use std::fs::File;
+#[cfg(test)]
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -38,6 +40,7 @@ impl Span {
 impl Cache {
     pub fn sessions(
         &self,
+        manager: &ev_session::Manager,
         directory: &Path,
         infos: Vec<Value>,
         since: Time,
@@ -82,7 +85,7 @@ impl Cache {
                     id.into(),
                     Cached {
                         identity,
-                        spans: track(file)?,
+                        spans: track_events(manager.raw_events(id)?),
                     },
                 );
             }
@@ -101,32 +104,26 @@ impl Cache {
         Ok(results)
     }
 }
-#[allow(clippy::too_many_lines)] // one ordered event state machine
+#[cfg(test)]
 fn track(file: File) -> Result<Vec<Span>, ServerError> {
+    let events: Result<Vec<Value>, _> = BufReader::new(file)
+        .lines()
+        .map(|line| {
+            let line = line?;
+            serde_json::from_str(&line).map_err(|error| ServerError::internal(error.to_string()))
+        })
+        .collect();
+    Ok(track_events(events?))
+}
+#[allow(clippy::too_many_lines)] // one ordered event state machine
+fn track_events(events: impl IntoIterator<Item = Value>) -> Vec<Span> {
     let mut spans = Vec::<Span>::new();
     let mut turn = None;
     let mut approval = None;
     let mut calls = HashMap::<String, usize>::new();
-    let mut reader = BufReader::new(file);
-    let mut line = Vec::new();
     let mut last = None;
     let mut restarted = false;
-    loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 || !line.ends_with(b"\n") {
-            break;
-        }
-        let event: Value = match serde_json::from_slice(&line) {
-            Ok(event) => event,
-            Err(error) => {
-                if reader.fill_buf()?.is_empty() {
-                    break;
-                }
-                return Err(ServerError::internal(format!(
-                    "invalid activity journal: {error}"
-                )));
-            }
-        };
+    for event in events {
         let Some(time) = event
             .get("time")
             .and_then(Value::as_str)
@@ -215,7 +212,7 @@ fn track(file: File) -> Result<Vec<Span>, ServerError> {
             last = Some(time);
         }
     }
-    Ok(spans)
+    spans
 }
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()

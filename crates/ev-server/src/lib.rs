@@ -3,13 +3,21 @@
 mod activity;
 mod api;
 mod files;
+mod gzip;
+mod host;
+mod listing;
 mod machine;
+#[cfg(test)]
+mod machine_tests;
 mod mcp;
 mod notifications;
+mod procs;
+mod repositories;
 mod routines;
 mod stores;
 mod stream;
 mod targets;
+mod transport;
 mod voice;
 
 use std::collections::BTreeMap;
@@ -59,6 +67,7 @@ struct App {
     sessions: Arc<ev_session::Manager>,
     providers: Arc<ev_provider::config::Store>,
     memory: Arc<ev_store::memory::Store>,
+    memory_enabled: bool,
     projects: ev_store::project::Catalog,
     notifications: Arc<ev_store::notify::Center>,
     notice_queue: Arc<notifications::Queue>,
@@ -67,6 +76,8 @@ struct App {
     background: Arc<ev_session::Background>,
     activity: Arc<activity::Cache>,
     machine: Arc<machine::Cache>,
+    host: Arc<host::Cache>,
+    repositories: Arc<repositories::Cache>,
     ssh: Arc<ev_remote::ssh::Onboarding>,
     daemon: Arc<ev_remote::tailnet::Daemon>,
     workers: Arc<OnceLock<ev_remote::ssh::WorkerPool>>,
@@ -93,6 +104,25 @@ pub async fn run_until(
     config: Config,
     stopped: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServerError> {
+    run_with_tailnet(config, stopped, |daemon| async move {
+        tokio::task::spawn_blocking(move || ev_remote::discovery::Listener::bind(daemon))
+            .await
+            .map_err(std::io::Error::other)?
+            .map_err(std::io::Error::other)
+    })
+    .await
+}
+
+#[allow(clippy::too_many_lines)] // startup and teardown own all listener lifetimes.
+async fn run_with_tailnet<F, B>(
+    config: Config,
+    stopped: impl Future<Output = ()> + Send + 'static,
+    bind: F,
+) -> Result<(), ServerError>
+where
+    F: FnOnce(Arc<ev_remote::tailnet::Daemon>) -> B + Send + 'static,
+    B: Future<Output = std::io::Result<ev_remote::discovery::Listener>> + Send,
+{
     let _lock = prepare_state(&config.state_dir)?;
     let socket = config.state_dir.join("ev.sock");
     remove_stale_socket(&socket)?;
@@ -119,55 +149,42 @@ pub async fn run_until(
     let (shutdown, _) = watch::channel(false);
     let tailnet_enabled = tailscale_enabled(&config)?;
     let app = make_app(config, token, shutdown.clone())?;
-    let tailnet = if tailnet_enabled {
-        let daemon = app.daemon.clone();
-        tokio::task::spawn_blocking(move || ev_remote::discovery::Listener::bind(daemon))
-            .await
-            .map_err(|e| ServerError::internal(e.to_string()))?
-            .ok()
-    } else {
-        None
-    };
-    if let Some(tailnet) = &tailnet {
-        let _ = app.name.set(tailnet.name.clone());
-    }
     app.background.start()?;
     let notices = notifications::start(app.clone());
     let mut listeners = tokio::task::JoinSet::new();
     let unix_router = router(app.clone());
     let unix_stop = shutdown.subscribe();
-    listeners.spawn(async move {
-        axum::serve(unix, unix_router)
-            .with_graceful_shutdown(wait_shutdown(unix_stop))
-            .await
-    });
+    listeners.spawn(async move { transport::serve(unix, unix_router, unix_stop, |_| None).await });
     if let Some(listener) = tcp {
         let mut remote_app = app.clone();
         remote_app.trusted = false;
         let remote_stop = shutdown.subscribe();
         listeners.spawn(async move {
-            axum::serve(
-                listener,
-                router(remote_app).into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(wait_shutdown(remote_stop))
-            .await
+            transport::serve(listener, network_router(remote_app), remote_stop, Some).await
         });
     }
-    if let Some(listener) = tailnet {
-        listener.listener.set_nonblocking(true)?;
-        let socket = tokio::net::TcpListener::from_std(listener.listener)?;
+    if tailnet_enabled {
         let mut remote_app = app.clone();
         remote_app.trusted = false;
-        remote_app.admission = Some(Arc::new(listener.admission));
         let remote_stop = shutdown.subscribe();
         listeners.spawn(async move {
-            axum::serve(
-                socket,
-                router(remote_app).into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(wait_shutdown(remote_stop))
-            .await
+            let daemon = remote_app.daemon.clone();
+            let listener = tokio::select! {
+                ()=wait_shutdown(remote_stop.clone())=>return Ok(()),
+                listener=bind(daemon)=>listener,
+            };
+            let Ok(listener) = listener else {
+                wait_shutdown(remote_stop).await;
+                return Ok(());
+            };
+            if *remote_stop.borrow() {
+                return Ok(());
+            }
+            let _ = remote_app.name.set(listener.name.clone());
+            listener.listener.set_nonblocking(true)?;
+            let socket = tokio::net::TcpListener::from_std(listener.listener)?;
+            remote_app.admission = Some(Arc::new(listener.admission));
+            transport::serve(socket, network_router(remote_app), remote_stop, Some).await
         });
     }
     let mut stop_rx = shutdown.subscribe();
@@ -177,6 +194,7 @@ pub async fn run_until(
         ended=listeners.join_next()=>ended,
     };
     shutdown.send_replace(true);
+    app.notice_queue.wake();
     if let Some(voice) = app.voice.get() {
         voice.close().await;
     }
@@ -248,9 +266,14 @@ fn make_app(
         codex_home.clone(),
         environment.clone(),
     ));
+    let hostname = sysinfo::System::host_name()
+        .filter(|name| !name.is_empty() && name.len() <= 253 && !name.chars().any(char::is_control))
+        .ok_or_else(|| {
+            ServerError::internal("a valid OS hostname is required for machine identity")
+        })?;
     let memory = Arc::new(ev_store::memory::Store::open(
         config.state_dir.join("memory"),
-        "local",
+        host::memory_name(&hostname),
     )?);
     let projects = ev_store::project::Catalog::open(config.config_dir.join("settings.json"))?;
     let notifications = Arc::new(ev_store::notify::Center::open(
@@ -266,8 +289,11 @@ fn make_app(
     let targets = Arc::new(targets::Targets {
         config: config.clone(),
         name: name.clone(),
+        hostname,
         discovery: discovery.clone(),
         workers: workers.clone(),
+        host: OnceLock::new(),
+        presence: notifications::Presence::new(notifications.clone()),
     });
     let resolver_targets = targets.clone();
     let list_targets = targets.clone();
@@ -295,6 +321,8 @@ fn make_app(
                 .map_err(|e| ev_session::SessionError::new("unavailable", e.to_string()))
         }),
     )));
+    let machine_targets = targets.clone();
+    session_config.machine = Some(Arc::new(move || machine_targets.origin_name().to_owned()));
     session_config.provider = Arc::new(ev_provider::Factory {
         home: config.config_dir.clone(),
         codex_home,
@@ -306,21 +334,70 @@ fn make_app(
         .clone_from(&config.config_dir);
     session_config.user_home = home;
     session_config.build.clone_from(&config.build);
-    session_config.memory = Some(memory.clone());
+    let memory_enabled = setting(&config, "memory").and_then(|value| value.as_bool())
+        != Some(false)
+        && std::env::var("EV_MEMORY").as_deref() != Ok("off");
+    session_config.memory = memory_enabled.then(|| memory.clone());
     session_config.changed = Some(Arc::new(move |id, _kind| callback.changed(id)));
+    session_config.annotations = setting(&config, "annotations")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+        || std::env::var("EV_ANNOTATIONS").as_deref() == Ok("on");
     let sessions = Arc::new(ev_session::Manager::open(session_config)?);
+    sessions.resume_bug_reports()?;
+    let host = Arc::new(host::Cache::default());
+    let host_owner = host.clone();
+    let loaded = Arc::downgrade(&sessions);
+    let host_config = config.clone();
+    let _ = targets.host.set(Arc::new(move || {
+        host_owner.report(
+            &host_config.cwd,
+            &loaded
+                .upgrade()
+                .map_or_else(Vec::new, |sessions| sessions.loaded_infos()),
+        )
+    }));
     let jobs = Arc::new(ev_store::routine::Jobs::open(
         config.state_dir.join("routines.json"),
     )?);
     let results = Arc::new(ev_store::routine::Store::new(
         config.state_dir.join("routines"),
     ));
-    let background = ev_session::Background::new(sessions.clone(), jobs.clone(), results.clone());
+    let peer_targets = targets.clone();
+    let background = ev_session::Background::with_config(
+        sessions.clone(),
+        jobs.clone(),
+        results.clone(),
+        ev_session::BackgroundConfig {
+            memory_peers: Some(Arc::new(move |cancel: &std::sync::atomic::AtomicBool| {
+                if cancel.load(std::sync::atomic::Ordering::Acquire)
+                    || peer_targets.local_name().is_empty()
+                {
+                    return Ok(Vec::new());
+                }
+                Ok(peer_targets
+                    .discovery
+                    .list(false)
+                    .map_err(|error| {
+                        ev_session::SessionError::new("unavailable", error.to_string())
+                    })?
+                    .into_iter()
+                    .filter(|peer| !peer.self_ && !peer.url.is_empty())
+                    .map(|peer| ev_session::MemoryPeer {
+                        name: peer.name,
+                        url: peer.url,
+                    })
+                    .collect())
+            })),
+            ..ev_session::BackgroundConfig::default()
+        },
+    );
     Ok(App {
         config,
         sessions,
         providers,
         memory,
+        memory_enabled,
         projects,
         notifications,
         notice_queue,
@@ -329,6 +406,8 @@ fn make_app(
         background,
         activity: Arc::new(activity::Cache::default()),
         machine: Arc::new(machine::Cache::default()),
+        host,
+        repositories: Arc::new(repositories::Cache::default()),
         ssh: Arc::new(ev_remote::ssh::Onboarding::default()),
         shutdown,
         trusted: true,
@@ -365,6 +444,10 @@ fn tailscale_enabled(config: &Config) -> Result<bool, ServerError> {
 
 fn router(app: App) -> Router {
     Router::new().fallback(api::handle).with_state(app)
+}
+
+fn network_router(app: App) -> Router {
+    router(app).layer(axum::middleware::from_fn(gzip::middleware))
 }
 
 pub(crate) fn frame(kind: &str, payload: Value) -> Value {
@@ -459,10 +542,114 @@ impl Drop for SocketGuard {
     }
 }
 
+fn setting(config: &Config, name: &str) -> Option<Value> {
+    let file = std::fs::File::open(config.config_dir.join("settings.json")).ok()?;
+    let mut bytes = Vec::new();
+    file.take((4 << 20) + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 4 << 20 {
+        return None;
+    }
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()?
+        .get(name)
+        .cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn local_socket_serves_before_tailnet_binding_finishes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::new(
+            root.path().join("state"),
+            root.path().join("config"),
+            root.path().into(),
+        );
+        config.tailscale = Some(true);
+        let socket = config.state_dir.join("ev.sock");
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(run_with_tailnet(
+            config,
+            async {
+                let _ = stopped.await;
+            },
+            move |_| async move {
+                let _ = started.send(());
+                let _ = released.await;
+                Err(std::io::Error::other("unavailable test tailnet"))
+            },
+        ));
+        ready.await.unwrap();
+        let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+        stream
+            .write_all(b"GET /v1/info HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            stream.read_to_string(&mut response),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"));
+        release.send(()).unwrap();
+        stop.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!socket.exists());
+    }
+
+    #[tokio::test]
+    async fn shutdown_cancels_a_tailnet_binding_that_never_finishes() {
+        struct Bound(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Bound {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::new(
+            root.path().join("state"),
+            root.path().join("config"),
+            root.path().into(),
+        );
+        config.tailscale = Some(true);
+        let socket = config.state_dir.join("ev.sock");
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let bound = Bound(cancelled.clone());
+        let task = tokio::spawn(run_with_tailnet(
+            config,
+            async {
+                let _ = stopped.await;
+            },
+            move |_| async move {
+                let _bound = bound;
+                let _ = started.send(());
+                std::future::pending().await
+            },
+        ));
+        ready.await.unwrap();
+        stop.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!socket.exists());
+        assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
+    }
 
     #[tokio::test]
     async fn private_socket_serves_and_shutdown_removes_socket() {

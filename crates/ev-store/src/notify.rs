@@ -84,6 +84,8 @@ pub struct Notification {
     pub question: Option<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<String>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub count: usize,
     pub version: u64,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -110,6 +112,7 @@ struct Saved {
     version: u64,
     notifications: Vec<Notification>,
     dismissed: BTreeMap<String, String>,
+    projection_history: BTreeMap<String, Notification>,
 }
 struct Inner {
     file: Saved,
@@ -214,6 +217,18 @@ impl Center {
         }
         Ok(())
     }
+    /// Private derived history for projections that aggregate several occurrences.
+    /// Dismissed entries remain absent from public get/list/action lookups.
+    pub fn projection_previous(&self, id: &str) -> Result<Option<Notification>> {
+        let inner = self.lock()?;
+        Ok(inner
+            .file
+            .notifications
+            .iter()
+            .find(|notification| notification.id == id)
+            .or_else(|| inner.file.projection_history.get(id))
+            .cloned())
+    }
     pub fn dismiss(&self, id: &str) -> Result<()> {
         let mut inner = self.lock()?;
         let mut saved = inner.file.clone();
@@ -227,6 +242,11 @@ impl Center {
                     "no such notification; it may have been answered or dismissed".into(),
                 )
             })?;
+        if notification.kind == "subagents" {
+            let mut hidden = notification.clone();
+            hidden.read = true;
+            saved.projection_history.insert(id.into(), hidden);
+        }
         saved.dismissed.insert(id.into(), notification.state);
         let frame =
             set(&mut saved, id, None, Utc::now().fixed_offset()).expect("notification existed");
@@ -261,6 +281,18 @@ impl Center {
                 .is_some_and(|updated| updated >= cutoff)
         });
         saved.notifications.truncate(200);
+        if saved.projection_history.len() > 200 {
+            let mut oldest = saved
+                .projection_history
+                .values()
+                .map(|notification| (notification.updated, notification.id.clone()))
+                .collect::<Vec<_>>();
+            oldest.sort();
+            let excess = oldest.len() - 200;
+            for (_, id) in oldest.into_iter().take(excess) {
+                saved.projection_history.remove(&id);
+            }
+        }
         if saved.dismissed.len() > 500 {
             saved.dismissed.retain(|id, _| {
                 saved
@@ -370,6 +402,7 @@ fn set(saved: &mut Saved, slot: &str, mut next: Option<Notification>, now: Time)
             notifications: Vec::new(),
         });
     };
+    saved.projection_history.remove(slot);
     next.id = slot.into();
     match previous {
         None => {

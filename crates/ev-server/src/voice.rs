@@ -1,8 +1,7 @@
-use std::io::BufRead;
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
 use std::time::Duration;
@@ -21,14 +20,16 @@ use ev_voice::{
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::sync::CancellationToken;
 
 use crate::{App, api::ServerError};
 
 pub(crate) struct Service {
     providers: Arc<ev_provider::config::Store>,
-    auth: Arc<Auth>,
+    codex: ev_provider::auth::CodexAuth,
     host: Arc<Host>,
     current: tokio::sync::Mutex<Option<Running>>,
+    generation: AtomicU64,
     state: Arc<Mutex<VoiceState>>,
     frames: broadcast::Sender<Value>,
 }
@@ -43,13 +44,10 @@ impl Service {
             .unwrap_or_default();
         let codex_home =
             std::env::var_os("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from);
-        let auth = Arc::new(Auth {
-            providers: app.providers.clone(),
-            codex: ev_provider::auth::CodexAuth {
-                home: app.config.config_dir.clone(),
-                codex_home,
-            },
-        });
+        let codex = ev_provider::auth::CodexAuth {
+            home: app.config.config_dir.clone(),
+            codex_home,
+        };
         let host = Arc::new(Host {
             sessions: app.sessions.clone(),
             targets: app.targets.clone(),
@@ -57,9 +55,10 @@ impl Service {
         let (frames, _) = broadcast::channel(256);
         Self {
             providers: app.providers.clone(),
-            auth,
+            codex,
             host,
             current: tokio::sync::Mutex::new(None),
+            generation: AtomicU64::new(0),
             state: Arc::new(Mutex::new(VoiceState::default())),
             frames,
         }
@@ -78,33 +77,50 @@ impl Service {
         let _ = self.frames.send(json!({"type":"state","state":state}));
     }
     pub async fn control(&self, client: &str, control: Control) -> Result<VoiceState, ServerError> {
-        let mut current = self.current.lock().await;
         if control.action == "start" {
+            let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
             let providers = self.providers.clone();
-            let realtime = tokio::task::spawn_blocking(move || {
+            let (connection, realtime) = tokio::task::spawn_blocking(move || {
                 let (connection, assignment) = providers.resolve("realtime")?;
                 if connection.adapter != "codex" {
                     return Err(ev_provider::Error::Protocol(
                         "realtime requires a Codex subscription connection".into(),
                     ));
                 }
-                Ok(RealtimeConfig {
-                    model: assignment.model,
-                    voice: assignment.voice,
-                    ..RealtimeConfig::default()
-                })
+                providers.session_enabled(&connection)?;
+                Ok((
+                    connection,
+                    RealtimeConfig {
+                        model: assignment.model,
+                        voice: assignment.voice,
+                        ..RealtimeConfig::default()
+                    },
+                ))
             })
             .await
             .map_err(|e| ServerError::internal(e.to_string()))??;
             realtime
                 .validate()
                 .map_err(|e| ServerError::invalid(e.to_string()))?;
+            let mut current = self.current.lock().await;
+            if self.generation.load(Ordering::Acquire) != generation {
+                return Err(ServerError::new(
+                    axum::http::StatusCode::CONFLICT,
+                    "conflict",
+                    "voice start was superseded by another control",
+                ));
+            }
             if let Some(previous) = current.take() {
                 previous.owner.close().await;
                 previous.relay.abort();
+                let _ = previous.relay.await;
             }
             let owner = Arc::new(VoiceOwner::new(OwnerConfig {
-                auth: self.auth.clone(),
+                auth: Arc::new(Auth {
+                    providers: self.providers.clone(),
+                    codex: self.codex.clone(),
+                    connection,
+                }),
                 host: self.host.clone(),
                 realtime,
                 audio: ev_voice::audio::device::Config {
@@ -118,23 +134,13 @@ impl Service {
                         .is_some_and(|s| s == "none"),
                 },
             }));
-            let mut receiver = owner.subscribe();
+            let receiver = owner.subscribe();
             let sender = self.frames.clone();
             let state = self.state.clone();
-            let relay = tokio::spawn(async move {
-                while let Ok(frame) = receiver.recv().await {
-                    if frame["type"] == "state"
-                        && let Ok(next) =
-                            serde_json::from_value::<VoiceState>(frame["state"].clone())
-                    {
-                        let mut state = state.lock().expect("voice service state");
-                        *state = next;
-                        let _ = sender.send(frame);
-                    } else {
-                        let _ = sender.send(frame);
-                    }
-                }
-            });
+            let relay_owner = owner.clone();
+            let relay = tokio::spawn(relay_frames(receiver, sender, state, move || {
+                relay_owner.state()
+            }));
             let result = owner
                 .control(client, control)
                 .await
@@ -142,39 +148,78 @@ impl Service {
             *current = Some(Running { owner, relay });
             let state = result?;
             Ok(state)
-        } else if let Some(running) = current.as_ref() {
-            let state = running
-                .owner
-                .control(client, control)
-                .await
-                .map_err(|e| ServerError::invalid(e.to_string()))?;
-            Ok(state)
-        } else if control.action == "stop" {
-            Ok(self.state())
         } else {
-            Err(ServerError::invalid("no voice attachment is active"))
+            if control.action == "stop" {
+                self.generation.fetch_add(1, Ordering::AcqRel);
+            }
+            let current = self.current.lock().await;
+            if let Some(running) = current.as_ref() {
+                running
+                    .owner
+                    .control(client, control)
+                    .await
+                    .map_err(|error| ServerError::invalid(error.to_string()))
+            } else if control.action == "stop" {
+                Ok(self.state())
+            } else {
+                Err(ServerError::invalid("no voice attachment is active"))
+            }
         }
     }
+
     pub async fn close(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
         let mut current = self.current.lock().await;
         if let Some(previous) = current.take() {
             previous.owner.close().await;
             previous.relay.abort();
+            let _ = previous.relay.await;
         }
         self.transition(&VoiceState::default());
     }
 }
+async fn relay_frames(
+    mut receiver: broadcast::Receiver<Value>,
+    sender: broadcast::Sender<Value>,
+    state: Arc<Mutex<VoiceState>>,
+    snapshot: impl Fn() -> VoiceState + Send + 'static,
+) {
+    loop {
+        let frame = match receiver.recv().await {
+            Ok(frame) => frame,
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                json!({"type":"state","state":snapshot()})
+            }
+            Err(broadcast::error::RecvError::Closed) => break,
+        };
+        if frame["type"] == "state"
+            && let Ok(next) = serde_json::from_value::<VoiceState>(frame["state"].clone())
+        {
+            *state.lock().expect("voice service state") = next;
+        }
+        let _ = sender.send(frame);
+    }
+}
+
 struct Auth {
     providers: Arc<ev_provider::config::Store>,
+    connection: ev_protocol::providers::Connection,
     codex: ev_provider::auth::CodexAuth,
 }
 impl TokenSource for Auth {
     fn credentials(&self, force: bool) -> Result<Credentials, Error> {
-        let (connection, _) = self.providers.resolve("realtime")?;
-        if connection.adapter != "codex" {
+        self.credentials_cancellable(force, &AtomicBool::new(false))
+    }
+    fn credentials_cancellable(
+        &self,
+        force: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Credentials, Error> {
+        if self.connection.adapter != "codex" {
             return Err("realtime requires the configured Codex subscription".into());
         }
-        let credentials = self.codex.credentials(force, &AtomicBool::new(false))?;
+        self.providers.session_enabled(&self.connection)?;
+        let credentials = self.codex.credentials(force, cancel)?;
         Ok(Credentials {
             token: credentials.token,
             account_id: credentials.account,
@@ -195,28 +240,8 @@ impl Host {
 impl VoiceHost for Host {
     fn context(&self, machine: &str, session: &str) -> Result<String, Error> {
         if let Some(client) = self.remote(machine, "voice-context")? {
-            let (replay, _body) = remote_replay(&client, session)?;
-            let mut context = String::new();
-            for event in replay {
-                if event["type"] == "message"
-                    && let (Some(role), Some(text)) = (
-                        event["message"]["role"].as_str(),
-                        event["message"]["text"].as_str(),
-                    )
-                    && matches!(role, "user" | "assistant" | "tool")
-                {
-                    use std::fmt::Write as _;
-                    let _ = writeln!(context, "{role}: {text}");
-                }
-            }
-            if context.len() > 16 << 10 {
-                let mut start = context.len() - (16 << 10);
-                while !context.is_char_boundary(start) {
-                    start += 1;
-                }
-                context = context[start..].into();
-            }
-            Ok(context)
+            let events = remote_events(client, session, &CancellationToken::new())?;
+            context_from_replay(&events.replay, machine)
         } else {
             Ok(self.sessions.get(session)?.voice_context())
         }
@@ -230,7 +255,7 @@ impl VoiceHost for Host {
         request: Request,
     ) -> Result<(), Error> {
         if let Some(client) = self.remote(machine, client)? {
-            client.submit(
+            client.submit_with_timeout(
                 session,
                 &ev_protocol::Input {
                     id: input.into(),
@@ -244,6 +269,7 @@ impl VoiceHost for Host {
                     }),
                     ..ev_protocol::Input::default()
                 },
+                Duration::from_secs(5),
             )?;
         } else {
             self.sessions.get(session)?.voice_request(client,json!({"input":input,"id":request.id,"text":request.text,"human_text":request.human_text,"revision":request.revision,"correction":request.correction}))?;
@@ -258,7 +284,26 @@ impl VoiceHost for Host {
         event: Value,
     ) -> Result<(), Error> {
         if let Some(client) = self.remote(machine, client)? {
-            client.record_voice(session, &serde_json::from_value(event)?)?;
+            client.record_voice_with_timeout(
+                session,
+                &serde_json::from_value(event)?,
+                Duration::from_secs(5),
+            )?;
+        } else {
+            self.sessions.get(session)?.record_voice(client, event)?;
+        }
+        Ok(())
+    }
+    fn record_with_timeout(
+        &self,
+        machine: &str,
+        session: &str,
+        client: &str,
+        event: Value,
+        timeout: Duration,
+    ) -> Result<(), Error> {
+        if let Some(client) = self.remote(machine, client)? {
+            client.record_voice_with_timeout(session, &serde_json::from_value(event)?, timeout)?;
         } else {
             self.sessions.get(session)?.record_voice(client, event)?;
         }
@@ -266,61 +311,108 @@ impl VoiceHost for Host {
     }
     fn events(&self, machine: &str, session: &str) -> Result<TargetEvents, Error> {
         if let Some(client) = self.remote(machine, "voice-observer")? {
-            let (replay, mut body) = remote_replay(&client, session)?;
-            let (sender, receiver) = mpsc::sync_channel(1024);
-            let cancel = Arc::new(AtomicBool::new(false));
-            let stopped = cancel.clone();
-            std::thread::spawn(move || {
-                while !stopped.load(Ordering::Acquire) {
-                    let Ok(frame) = next(&mut *body) else {
-                        return;
-                    };
-                    if sender.try_send(frame).is_err() {
-                        return;
-                    }
-                }
-            });
-            Ok(TargetEvents {
-                replay,
-                receiver,
-                guard: Box::new(RemoteGuard(cancel)),
-            })
+            remote_events(client, session, &CancellationToken::new())
         } else {
-            let mut subscription = self.sessions.get(session)?.subscribe(0, "")?;
-            let replay = std::mem::take(&mut subscription.replay);
-            let source = subscription.receiver.clone();
-            let (sender, receiver) = mpsc::sync_channel(1024);
-            let cancel = Arc::new(AtomicBool::new(false));
-            let stopped = cancel.clone();
-            let thread = std::thread::spawn(move || {
-                while !stopped.load(Ordering::Acquire) {
-                    match source.recv_timeout(Duration::from_millis(50)) {
-                        Ok(frame) => {
-                            if sender.try_send(frame).is_err() {
-                                return;
-                            }
-                        }
-                        Err(_) if source.is_disconnected() => return,
-                        Err(_) => {}
-                    }
-                }
-            });
-            Ok(TargetEvents {
-                replay,
-                receiver,
-                guard: Box::new(LocalGuard {
-                    cancel,
-                    thread: Some(thread),
-                    _subscription: subscription,
-                }),
-            })
+            local_events(self.sessions.get(session)?)
         }
     }
+    fn attach(
+        &self,
+        machine: &str,
+        session: &str,
+        cancel: CancellationToken,
+    ) -> Result<(String, TargetEvents), Error> {
+        if let Some(client) = self.remote(machine, "voice-observer")? {
+            let events = remote_events(client, session, &cancel)?;
+            Ok((context_from_replay(&events.replay, machine)?, events))
+        } else {
+            Ok((
+                self.sessions.get(session)?.voice_context(),
+                self.events(machine, session)?,
+            ))
+        }
+    }
+}
+fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error> {
+    let mut subscription = session.subscribe(0, "")?;
+    let replay = std::mem::take(&mut subscription.replay);
+    let mut after = replay
+        .last()
+        .and_then(|event| event["seq"].as_u64())
+        .unwrap_or_default();
+    let (sender, receiver) = mpsc::sync_channel(1024);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stopped = cancel.clone();
+    let thread = std::thread::spawn(move || {
+        loop {
+            if stopped.load(Ordering::Acquire) {
+                return;
+            }
+            match subscription
+                .receiver
+                .recv_timeout(Duration::from_millis(50))
+            {
+                Ok(event) => {
+                    let sequence = event["seq"].as_u64().unwrap_or_default();
+                    let closed = sequence > 0 && event["type"] == "close";
+                    if !send_local(&sender, event, &stopped) {
+                        return;
+                    }
+                    after = after.max(sequence);
+                    if closed {
+                        return;
+                    }
+                }
+                Err(_) if subscription.receiver.is_disconnected() => {
+                    drop(subscription);
+                    subscription = match session.subscribe(after, "") {
+                        Ok(subscription) => subscription,
+                        Err(error) => {
+                            let _ = sender.try_send(
+                                json!({"type":"voice.target.error","error":error.to_string()}),
+                            );
+                            return;
+                        }
+                    };
+                    for event in std::mem::take(&mut subscription.replay) {
+                        let sequence = event["seq"].as_u64().unwrap_or_default();
+                        let closed = sequence > 0 && event["type"] == "close";
+                        if !send_local(&sender, event, &stopped) {
+                            return;
+                        }
+                        after = after.max(sequence);
+                        if closed {
+                            return;
+                        }
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+    });
+    Ok(TargetEvents {
+        replay,
+        receiver,
+        guard: Box::new(LocalGuard {
+            cancel,
+            thread: Some(thread),
+        }),
+    })
+}
+fn send_local(sender: &mpsc::SyncSender<Value>, mut event: Value, cancel: &AtomicBool) -> bool {
+    while !cancel.load(Ordering::Acquire) {
+        match sender.try_send(event) {
+            Ok(()) => return true,
+            Err(mpsc::TrySendError::Disconnected(_)) => return false,
+            Err(mpsc::TrySendError::Full(pending)) => event = pending,
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
 }
 struct LocalGuard {
     cancel: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
-    _subscription: ev_session::Subscription,
 }
 impl Drop for LocalGuard {
     fn drop(&mut self) {
@@ -330,38 +422,109 @@ impl Drop for LocalGuard {
         }
     }
 }
-struct RemoteGuard(Arc<AtomicBool>);
+struct RemoteGuard {
+    cancel: CancellationToken,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
 impl Drop for RemoteGuard {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
-}
-fn remote_replay(
-    client: &ev_client::Client,
-    session: &str,
-) -> Result<(Vec<Value>, Box<dyn BufRead + Send>), Error> {
-    let mut body = client.event_stream(session, 0)?;
-    let mut replay = Vec::new();
-    loop {
-        let frame = next(&mut *body)?;
-        if frame["type"] == "live" {
-            break;
+        self.cancel.cancel();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
-        replay.push(frame);
     }
-    Ok((replay, body))
 }
-fn next(body: &mut dyn BufRead) -> Result<Value, Error> {
-    use std::io::Read;
-    let mut line = Vec::new();
-    body.take((4 << 20) + 1).read_until(b'\n', &mut line)?;
-    if line.is_empty() {
-        return Err("remote session stream ended".into());
+fn remote_events(
+    client: ev_client::Client,
+    session: &str,
+    parent: &CancellationToken,
+) -> Result<TargetEvents, Error> {
+    let cancel = parent.child_token();
+    let stopped = cancel.clone();
+    let session = session.to_owned();
+    let (sender, receiver) = mpsc::sync_channel(1024);
+    let thread = std::thread::spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                let _ =
+                    sender.try_send(json!({"type":"voice.target.error","error":error.to_string()}));
+                return;
+            }
+        };
+        let result = runtime.block_on(client.follow_raw(&session, 0, stopped.clone(), |event| {
+            let sender = sender.clone();
+            async move {
+                let mut event = event;
+                loop {
+                    match sender.try_send(event) {
+                        Ok(()) => return Ok(std::ops::ControlFlow::Continue(())),
+                        Err(mpsc::TrySendError::Disconnected(_)) => {
+                            return Ok(std::ops::ControlFlow::Break(()));
+                        }
+                        Err(mpsc::TrySendError::Full(queued)) => event = queued,
+                    }
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            }
+        }));
+        if let Err(error) = result {
+            let _ = sender.try_send(json!({"type":"voice.target.error","error":error.to_string()}));
+        }
+    });
+    let guard = RemoteGuard {
+        cancel: cancel.clone(),
+        thread: Some(thread),
+    };
+    let mut replay = Vec::new();
+    let mut bytes = 0_usize;
+    loop {
+        if cancel.is_cancelled() {
+            return Err("voice target startup cancelled".into());
+        }
+        match receiver.recv_timeout(Duration::from_millis(50)) {
+            Ok(event) if event["type"] == "live" => {
+                return Ok(TargetEvents {
+                    replay,
+                    receiver,
+                    guard: Box::new(guard),
+                });
+            }
+            Ok(event) if event["type"] == "voice.target.error" => {
+                return Err(event["error"]
+                    .as_str()
+                    .unwrap_or("remote voice target failed")
+                    .to_owned()
+                    .into());
+            }
+            Ok(event) => {
+                bytes += serde_json::to_vec(&event)?.len();
+                if bytes > 66 << 20 {
+                    return Err("remote voice replay exceeds journal bounds".into());
+                }
+                replay.push(event);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("remote session stream ended before its live state".into());
+            }
+        }
     }
-    if line.len() > 4 << 20 {
-        return Err("remote voice event exceeds 4 MiB".into());
+}
+fn context_from_replay(replay: &[Value], machine: &str) -> Result<String, Error> {
+    let mut state = ev_protocol::authority::AuthoritativeState::default();
+    for event in replay {
+        if event["seq"].as_u64().unwrap_or_default() > 0 {
+            state.apply(event)?;
+        }
     }
-    Ok(serde_json::from_slice(&line)?)
+    if state.closed {
+        return Err("the session was closed".into());
+    }
+    Ok(state.voice_handoff(machine))
 }
 
 pub(crate) fn events(app: App, voice: &Service) -> Response {
@@ -408,3 +571,7 @@ async fn send(
         .await
         .is_ok_and(|r| r.is_ok())
 }
+
+#[cfg(test)]
+#[path = "voice_tests.rs"]
+mod tests;

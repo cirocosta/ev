@@ -17,19 +17,27 @@ ev-mcp = { path = "../ev-mcp" }
 ev-voice = { path = "../ev-voice" }
 ev-client.workspace = true
 fs2 = "0.4"
-rustix = { version = "1", features = ["fs"] }
+flate2 = "1"
+crc32fast = "1"
+http-body = "1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+tower = { version = "0.5", features = ["util"] }
+rustix = { version = "1", features = ["fs", "param", "process"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 subtle = "2"
+socket2 = "0.6"
+sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros", "process", "io-util"] }
 tokio-stream = "0.1"
 tokio-util = { version = "0.7", features = ["rt"] }
 url = "2"
 
 [dev-dependencies]
+http-body-util = "0.1"
 tempfile = "3"
-tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true

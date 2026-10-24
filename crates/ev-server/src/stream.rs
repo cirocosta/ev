@@ -84,6 +84,11 @@ pub(crate) fn values(app: App, replay: Vec<Value>, mut source: Source, ping: Val
         if !buffer.is_empty() && !send(&sender, buffer).await {
             return;
         }
+        // an empty internal frame marks the replay boundary without retaining
+        // its bytes. HTTP emits no bytes for this frame on an unencoded stream.
+        if !send(&sender, Vec::new()).await {
+            return;
+        }
         if *shutdown.borrow() {
             return;
         }
@@ -106,14 +111,16 @@ pub(crate) fn values(app: App, replay: Vec<Value>, mut source: Source, ping: Val
             }
         }
     });
-    (
+    let mut response = (
         [
             ("Content-Type", "application/x-ndjson"),
             ("Cache-Control", "no-store"),
         ],
         Body::from_stream(ReceiverStream::new(receiver)),
     )
-        .into_response()
+        .into_response();
+    response.extensions_mut().insert(crate::gzip::ReplayStream);
+    response
 }
 async fn send(
     sender: &tokio::sync::mpsc::Sender<Result<Bytes, Infallible>>,
