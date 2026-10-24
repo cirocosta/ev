@@ -128,6 +128,18 @@ The viewer shows compaction progress and reports **Compaction paused** or
 enabled, or send a new message. If another client has control, the button reads
 **Take control and resume**. A compaction failure does not delete the history.
 
+Native context compaction reduces what the model receives while retaining the
+recorded transcript. Codex compaction uses a five-minute read-idle timeout and
+retries transient failures at most twice. Receiving stream data resets the idle
+timer; a separate 30-minute overall deadline also bounds compaction. Cancelling
+the turn interrupts compaction and retry waits.
+
+A failed native compaction pauses the turn without replacing its history. It
+does not silently fall back to a text summary. Providers without native
+compaction support use a text summary instead. After a failure, inspect the
+error before continuing: Continue retries compaction if the context is still
+above its threshold.
+
 ## Archive or stop
 
 Archiving retains the session journal:
