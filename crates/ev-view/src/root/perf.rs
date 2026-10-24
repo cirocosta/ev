@@ -29,6 +29,9 @@ pub const CASES: &[Case] = &[
     // the same over 2000 sessions created in another order than they
     // were last active in: each frame sorts them by creation.
     Case::new("sidebar.two_thousand", 6_000, two_thousand),
+    // the open sidebar over 300 sessions in branches, every one unfolded:
+    // a chain 100 deep, then fans of subagents and forks under it.
+    Case::new("sidebar.ancestry", 6_000, ancestry),
     Case::new("sidebar.first_frame", 80_000, first_frame),
     Case::new("sidebar.scroll", 4_000, scroll),
     // a frame of the halos reuses the sidebar and the session view.
@@ -237,6 +240,27 @@ fn two_thousand_machines() -> Vec<MachineSessions> {
 
 fn two_thousand(cx: &mut App) -> Vec<Sample> {
     let root = root_with(cx, two_thousand_machines(), true);
+    let window = bench::window(cx, |_, _| root);
+    frames(cx, window, |_, _| {})
+}
+
+fn ancestry(cx: &mut App) -> Vec<Sample> {
+    let mut sessions: Vec<_> = (0..super::fixture::SESSIONS)
+        .map(super::fixture::session)
+        .collect();
+    for i in 1..sessions.len() {
+        let session = sessions[if i < 100 { i - 1 } else { i % 100 }].id.clone();
+        if i % 5 == 0 {
+            sessions[i].fork = Some(ev_protocol::Fork { session, seq: 3 });
+        } else {
+            sessions[i].parent = Some(ev_protocol::Parent {
+                session,
+                machine: "mac".into(),
+                call: format!("c{i}"),
+            });
+        }
+    }
+    let root = root_with(cx, super::fixture::listing(sessions.into_iter()), true);
     let window = bench::window(cx, |_, _| root);
     frames(cx, window, |_, _| {})
 }
