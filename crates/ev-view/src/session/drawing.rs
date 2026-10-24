@@ -890,11 +890,8 @@ pub(super) fn row_spacing(row: Row, activity: bool, previous_activity: bool) -> 
 
 /// How wide `pad` makes the reading column in a list `list` wide.
 pub(super) fn column_width(list: Pixels) -> Pixels {
-    (list - px(2. * PAD)).clamp(px(0.), px(theme::READING_MEASURE))
+    (list - px(2. * theme::READING_INSET)).clamp(px(0.), px(theme::READING_MEASURE))
 }
-
-/// Space on each side of the reading column.
-const PAD: f32 = 24.;
 
 /// A row in the reading column, `top` pixels under the one before, in
 /// the transcript's text size. Blocks center by auto margins, which
@@ -933,7 +930,7 @@ fn column(body: AnyElement, top: f32, activity: bool, framed: bool) -> AnyElemen
     div()
         .text_size(px(theme::TEXT))
         .w_full()
-        .px(px(PAD))
+        .px(px(theme::READING_INSET))
         .child(column)
         .into_any_element()
 }

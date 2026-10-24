@@ -490,7 +490,10 @@ mod tests {
         let answer = cx.debug_bounds("context-dock-answer").unwrap();
         assert!(answer.size.height <= px(120.));
         assert!(send.bottom() <= px(480.));
-        assert!(send.right() <= shell.right());
+        assert!(
+            send.right() <= shell.right(),
+            "send {send:?}, shell {shell:?}"
+        );
         assert!(shell.top() >= px(0.));
     }
 

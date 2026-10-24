@@ -319,7 +319,7 @@ pub fn render(
         .child(line);
     div()
         .flex()
-        .px_6()
+        .px(px(theme::READING_INSET))
         .pt_2()
         .pb_1()
         .justify_center()

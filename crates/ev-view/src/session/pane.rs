@@ -711,19 +711,22 @@ mod tests {
             view.strip.open = true;
             cx.notify();
         });
-        cx.simulate_resize(gpui::size(px(1800.), px(800.)));
-        cx.run_until_parked();
-        assert_reading_column(cx, 1520.);
-        let composer = cx.debug_bounds("session-composer").unwrap();
-        for selector in ["session-goal-column", "session-timeline-column"] {
-            let bounds = cx.debug_bounds(selector).unwrap();
-            assert_eq!(bounds.left(), composer.left());
-            assert_eq!(bounds.size.width, composer.size.width);
+        for width in [700., 1800.] {
+            cx.simulate_resize(gpui::size(px(width), px(800.)));
+            cx.run_until_parked();
+            assert_reading_column(cx, width - 280.);
+            let composer = cx.debug_bounds("session-composer").unwrap();
+            for selector in ["session-goal-column", "session-timeline-column"] {
+                let bounds = cx.debug_bounds(selector).unwrap();
+                assert_eq!(bounds.left(), composer.left());
+                assert_eq!(bounds.size.width, composer.size.width);
+            }
         }
     }
 
     fn assert_reading_column(cx: &mut VisualTestContext, room: f32) {
-        let expected = px(crate::theme::READING_MEASURE.min(room - 48.));
+        let expected =
+            px(crate::theme::READING_MEASURE.min(room - 2. * crate::theme::READING_INSET));
         let transcript = cx.debug_bounds("transcript-column").unwrap();
         let composer = cx.debug_bounds("session-composer").unwrap();
         for bounds in [transcript, composer] {

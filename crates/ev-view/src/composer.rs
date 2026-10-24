@@ -504,11 +504,16 @@ fn pickers(choice: &Choice) -> gpui::Div {
     let picker = |which: Picker, value: &str| {
         let open = choice.open == Some(which);
         let view = choice.view.clone();
-        let button = clickable(ElementId::Name(format!("picker-{which:?}").into()))
+        let (id, selector) = match which {
+            Picker::Model => ("picker-Model", "composer-picker-Model"),
+            Picker::Effort => ("picker-Effort", "composer-picker-Effort"),
+        };
+        let button = clickable(id)
+            .debug_selector(move || selector.into())
             .flex()
             .items_center()
-            .px_1p5()
-            .mx(px(-6.))
+            .min_w_0()
+            .max_w_full()
             .rounded_md()
             .text_color(theme::muted())
             .when(open, |b| b.bg(theme::hover()))
@@ -517,11 +522,11 @@ fn pickers(choice: &Choice) -> gpui::Div {
                 let next = (!open).then_some(which);
                 view.update(cx, |v, cx| v.open_picker(next, cx));
             })
-            .child(value.to_string())
+            .child(div().min_w_0().truncate().child(value.to_string()))
             .child(
-                div()
-                    .ml_1()
-                    .child(icons::icon(Icon::ChevronDown, 11., theme::faint())),
+                icons::icon(Icon::ChevronDown, 11., theme::faint())
+                    .flex_none()
+                    .ml_1(),
             );
         let available = match which {
             Picker::Model if choice.models.providers.is_empty() => !choice.models.models.is_empty(),
@@ -532,6 +537,8 @@ fn pickers(choice: &Choice) -> gpui::Div {
         // a long menu then ends above it instead of covering it.
         div()
             .relative()
+            .min_w_0()
+            .max_w_full()
             .children((open && available).then(|| {
                 deferred(
                     anchored()
@@ -548,10 +555,11 @@ fn pickers(choice: &Choice) -> gpui::Div {
     div()
         .flex()
         .items_center()
-        .flex_none()
-        .mr_4()
+        .min_w_0()
+        .max_w_full()
+        .gap_x_3()
         .child(picker(Picker::Model, choice.model))
-        .child(div().ml_3().child(picker(Picker::Effort, choice.effort)))
+        .child(picker(Picker::Effort, choice.effort))
 }
 
 fn provider_label(provider: &str) -> &str {
@@ -712,7 +720,8 @@ fn footer(
     };
     let button = clickable("composer-send")
         .debug_selector(|| "composer-send-button".into())
-        .flex_none()
+        .min_w_0()
+        .max_w_full()
         .flex()
         .items_center()
         .justify_center()
@@ -721,7 +730,10 @@ fn footer(
         .font_weight(FontWeight::MEDIUM)
         // a plain send is a round arrow; taking control says so in words.
         .when(taking, |b| {
-            b.h(px(28.)).px_3().child("Take control and send")
+            b.min_h(px(28.))
+                .px_3()
+                .py_1()
+                .child("Take control and send")
         })
         .when(!taking, |b| {
             b.size(px(28.))
@@ -742,9 +754,11 @@ fn footer(
         .w_full()
         .mt_2()
         .flex()
+        // only takeover needs another row; ordinary pickers shrink their labels.
+        .when(taking, |row| row.flex_wrap())
         .items_center()
         .text_xs()
-        .child(pickers)
+        .child(pickers.pr_3())
         .child(
             div()
                 .flex_1()
@@ -761,12 +775,13 @@ fn footer(
             div()
                 .debug_selector(|| "composer-shortcut-hint".into())
                 .pl_3()
+                .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(theme::faint())
                 .child(hint),
         )
-        .child(div().ml_3().child(button))
+        .child(div().ml_auto().flex_none().max_w_full().child(button))
 }
 
 /// `top` above `below`, a line apart; either may be empty.
@@ -820,7 +835,7 @@ pub fn center(column: gpui::Div) -> AnyElement {
     div()
         .flex()
         .justify_center()
-        .px_6()
+        .px(px(theme::READING_INSET))
         .pt_3()
         .pb_4()
         .child(column)
@@ -897,6 +912,114 @@ mod tests {
         let other = assert_footer(cx, &Control::Other("ev-view-peer".into()), true);
         assert_eq!(free.size.height, mine.size.height);
         assert_eq!(free.size.height, other.size.height);
+    }
+
+    struct CompactFooter {
+        view: Entity<SessionView>,
+        control: Control,
+        sent: std::rc::Rc<std::cell::Cell<usize>>,
+        inset: bool,
+    }
+
+    impl Render for CompactFooter {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let sent = self.sent.clone();
+            let body = footer(
+                &self.control,
+                false,
+                Box::new(move |_, _, _| sent.set(sent.get() + 1)),
+                pickers(&Choice {
+                    model: "a-very-long-model-name-with-many-components",
+                    effort: "high",
+                    provider: "codex",
+                    models: &ev_client::Models::default(),
+                    efforts: &[],
+                    open: None,
+                    view: &self.view,
+                }),
+                "Enter to send, Cmd+Enter to queue".into(),
+            );
+            if self.inset {
+                div().w_full().child(center(body)).into_any_element()
+            } else {
+                body.into_any_element()
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn compact_footer_keeps_real_pickers_and_send_reachable(cx: &mut TestAppContext) {
+        let sent = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (fixture, cx) = cx.add_window_view(|_, cx| {
+            let view = cx.new(|cx| {
+                let (_, rx) = async_channel::unbounded();
+                SessionView::with_feed(
+                    "m".into(),
+                    "s".into(),
+                    crate::bench_client(),
+                    crate::subagent::Clients::default(),
+                    rx,
+                    cx,
+                )
+            });
+            CompactFooter {
+                view,
+                control: Control::Mine,
+                sent: sent.clone(),
+                inset: false,
+            }
+        });
+        for inset in [false, true] {
+            for control in [Control::Mine, Control::Free, Control::Other("peer".into())] {
+                fixture.update(cx, |fixture, cx| {
+                    fixture.control = control.clone();
+                    fixture.inset = inset;
+                    cx.notify();
+                });
+                for width in [84., 160., 240., 364., 624.] {
+                    let pad = if inset { theme::READING_INSET } else { 0. };
+                    cx.simulate_resize(gpui::size(px(width + 2. * pad), px(400.)));
+                    cx.run_until_parked();
+                    for selector in [
+                        "composer-picker-Model",
+                        "composer-picker-Effort",
+                        "composer-send-button",
+                    ] {
+                        let bounds = cx.debug_bounds(selector).unwrap();
+                        assert!(bounds.size.width > px(0.), "{selector}: {bounds:?}");
+                        assert!(
+                            bounds.left() >= px(pad) && bounds.right() <= px(width + pad),
+                            "{control:?}, width {width}, {selector}: {bounds:?}"
+                        );
+                    }
+                    let button = cx.debug_bounds("composer-send-button").unwrap();
+                    assert_eq!(
+                        button.right(),
+                        px(width + pad),
+                        "{control:?}: button {button:?}, footer {:?}",
+                        cx.debug_bounds("composer-footer")
+                    );
+                    for selector in ["composer-picker-Model", "composer-picker-Effort"] {
+                        let picker = cx.debug_bounds(selector).unwrap();
+                        assert!(
+                            picker.right() <= button.left() || picker.bottom() <= button.top(),
+                            "{control:?}, inset {inset}, width {width}: picker {picker:?}, send {button:?}"
+                        );
+                    }
+                    if width >= 624. {
+                        let footer = cx.debug_bounds("composer-footer").unwrap();
+                        assert_eq!(
+                            footer.size.height,
+                            px(28.),
+                            "hints must yield before controls wrap"
+                        );
+                    }
+                    let before = sent.get();
+                    cx.simulate_click(button.center(), gpui::Modifiers::default());
+                    assert_eq!(sent.get(), before + 1);
+                }
+            }
+        }
     }
 
     #[test]
