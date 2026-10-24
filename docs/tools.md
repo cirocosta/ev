@@ -39,12 +39,16 @@ mind. Pending steering can prevent an unstarted tool call from running.
 | `grep_files` | Search file contents |
 | `plan` | Maintain ordered steps with at most one step in progress |
 | `skill` | Read an installed skill and its resources |
+| `codemode` | Run a small program that calls tools serially and returns only its result |
 
 Shell commands use Bash. A shell tool's `yield_ms` controls how long to wait
 for an observation, not how long the command may run. The default is 10 seconds,
 with a maximum of 30 seconds per observation. Long-running processes retain a
 handle for polling or stopping. Session ownership includes process cleanup;
 stopping a shell targets its process group.
+
+Native sessions offer `codemode` for chained calls and large intermediate data.
+Its nested calls use the same permissions and approvals; see [Code mode](code-mode.md).
 
 The runtime also supplies session-aware tools for questions, delegation,
 memory, bug reports, and decisions when their prerequisites are available.

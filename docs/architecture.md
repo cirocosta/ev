@@ -106,6 +106,10 @@ mutex. Their results return to the owner for admission. A captured turn identity
 prevents a stale result from modifying newer work. Durable observations record
 what happened without assuming that cancellation undid an external effect.
 
+A `codemode` program runs on the turn's thread and makes nested calls one at a
+time. Each is journaled as its own event kind before approval or execution, so
+nested results never enter the conversation. See [code mode](code-mode.md).
+
 Eligible native reads execute in bounded groups, currently at most four. Read
 policy also prevents conflicting operations on the same resource from sharing a
 group. Writes and other effects form ordering boundaries. Tool results are retained
