@@ -292,9 +292,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn archive_regression_review_drafts_and_inflight_requests_block_quit(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn archive_review_allows_quit_unless_request_is_inflight(cx: &mut gpui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             Root::with_feed(
@@ -313,15 +311,19 @@ mod tests {
                     .update(cx, |editor, cx| editor.set_text("My edited summary", cx));
             });
             root.archive_review = Some(review.clone());
-            assert!(
-                root.keep_drafts(cx),
-                "edited archive review must block quitting"
-            );
+            for close_window in [false, true] {
+                assert!(
+                    !root.keep_window_open(close_window, cx),
+                    "unsubmitted review must allow quitting or closing the window"
+                );
+            }
             review.update(cx, crate::archive_review::Review::submit);
-            assert!(
-                root.keep_drafts(cx),
-                "in-flight archive must block quitting"
-            );
+            for close_window in [false, true] {
+                assert!(
+                    root.keep_window_open(close_window, cx),
+                    "in-flight archive must block quitting or closing the window"
+                );
+            }
             assert_eq!(root.archive_review.as_ref(), Some(&review));
         });
     }

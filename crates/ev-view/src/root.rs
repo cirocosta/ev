@@ -545,12 +545,13 @@ impl Root {
         if let Some(session) = &self.session {
             session.update(cx, SessionView::cancel_dictation);
         }
-        let why = if let Some(review) = &self.archive_review {
-            if review.read(cx).working() {
-                "Wait for the archive request to finish before quitting"
-            } else {
-                "Approve or cancel the archive review before quitting"
-            }
+        // unsubmitted archive reviews are dismissible, just like navigation away.
+        let why = if self
+            .archive_review
+            .as_ref()
+            .is_some_and(|review| review.read(cx).working())
+        {
+            "Wait for the archive request to finish before quitting"
         } else if self
             .project_manager
             .as_ref()
