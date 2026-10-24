@@ -134,6 +134,22 @@ impl Client {
         )
     }
 
+    /// Follows notifications until cancellation is observed at a frame boundary.
+    /// A healthy idle stream observes cancellation on its next keep-alive.
+    pub fn follow_notifications_until(
+        &self,
+        stop: &std::sync::atomic::AtomicBool,
+        handle: impl FnMut(NotifySignal) -> ControlFlow<()>,
+    ) -> Result<(), Error> {
+        self.follow_lines_until(
+            ("/v1/notifications/events", "notification stream"),
+            signal,
+            NotifySignal::Lost,
+            Some(stop),
+            handle,
+        )
+    }
+
     /// Marks notifications read: those of `ids`, or all when `all`.
     pub fn read_notifications(&self, ids: &[String], all: bool) -> Result<(), Error> {
         #[derive(Serialize)]
@@ -174,6 +190,9 @@ impl Client {
         }
     }
 }
+
+#[cfg(test)]
+mod follow_tests;
 
 #[cfg(test)]
 mod tests {

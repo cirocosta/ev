@@ -14,6 +14,8 @@ use crate::icons::Icon;
 use crate::theme;
 
 pub mod center;
+#[cfg(test)]
+mod ownership_tests;
 mod question;
 mod toasts;
 
@@ -63,6 +65,7 @@ struct Feed {
     machine: String,
     client: Client,
     items: Items,
+    _follow: feed::NotificationFollow,
     _task: Task<()>,
 }
 
@@ -219,7 +222,7 @@ impl Inbox {
             if self.feeds.iter().any(|f| f.machine == *machine) {
                 continue;
             }
-            let rx = feed::notifications(client.clone());
+            let (rx, follow) = feed::notifications(client.clone());
             let name = machine.clone();
             let task = feed::deliver(rx, cx, move |inbox: &mut Self, signal, cx| {
                 inbox.apply(&name, signal, cx);
@@ -228,6 +231,7 @@ impl Inbox {
                 machine: machine.clone(),
                 client: client.clone(),
                 items: Items::default(),
+                _follow: follow,
                 _task: task,
             });
         }
@@ -501,6 +505,7 @@ impl Inbox {
             machine: machine.to_string(),
             client,
             items,
+            _follow: feed::NotificationFollow::default(),
             _task: Task::ready(()),
         });
     }

@@ -36,6 +36,7 @@ fn inbox(cx: &mut TestAppContext, client: Client) -> Entity<Inbox> {
                 list: vec![note],
                 synced: true,
             },
+            _follow: crate::feed::NotificationFollow::default(),
             _task: Task::ready(()),
         });
         inbox
