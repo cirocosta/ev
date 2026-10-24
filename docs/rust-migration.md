@@ -126,7 +126,11 @@ need verification on the host where they run.
 The root [checks](../CONTRIBUTING.md#checks) cover the workspace. Portable worker
 production requires Docker and the pinned cross toolchain; a native-only install
 is an explicit option. ELF/Mach-O and manifest checks verify target identity and
-bytes, while actual execution must be checked on the relevant target.
+bytes. The four-target production build and complete bundle verification passed.
+Private release smoke tests also ran on Linux x86-64, Linux ARM64, and macOS ARM64:
+scripted model turns, actual shell CPU/RSS measurements, durable event replay,
+and shutdown cleanup passed. The macOS x86-64 artifact was built and inspected,
+but was not executed on an Intel Mac.
 
 ## Verification limits
 
@@ -140,8 +144,8 @@ bytes, while actual execution must be checked on the relevant target.
   creation, every tailnet/SSH deployment and every worker architecture are not
   established by local protocol fixtures. The opt-in tests and installation
   checks remain necessary for those environments.
-- Linux process fixtures measure actual groups. Darwin parsing/native compilation
-  do not by themselves establish live process telemetry on every macOS host.
+- Linux and macOS process checks measured actual owned groups. These observations
+  cover the tested hosts and workloads; they do not establish every deployment.
 - Managed checkouts use independent Git object copies without hardlinks. The
   original Darwin clonefile acceleration is not retained; no equivalent APFS
   throughput claim has been measured. Cold listing and GUI frame performance
