@@ -128,6 +128,25 @@ impl Store {
         owner: &str,
         request: AttachRequest,
     ) -> Result<Allocation> {
+        self.reserve_inner(catalog, owner, request, false).await
+    }
+    /// Reserve from a session's already durable, approved snapshot. Catalog edits
+    /// cannot redirect that intent; removal still blocks new acquisition.
+    pub async fn reserve_admitted(
+        &self,
+        catalog: &Catalog,
+        owner: &str,
+        request: AttachRequest,
+    ) -> Result<Allocation> {
+        self.reserve_inner(catalog, owner, request, true).await
+    }
+    async fn reserve_inner(
+        &self,
+        catalog: &Catalog,
+        owner: &str,
+        request: AttachRequest,
+        admitted: bool,
+    ) -> Result<Allocation> {
         request.validate().map_err(Error::Invalid)?;
         if owner.is_empty() || owner.len() > 128 || request.operation.len() > 128 {
             return Err(invalid("invalid volume identity"));
@@ -145,7 +164,11 @@ impl Store {
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
         }
-        catalog.check_admission(&request)?;
+        if admitted {
+            catalog.check_acquisition(&request.source.id)?;
+        } else {
+            catalog.check_admission(&request)?;
+        }
         let a = Allocation {
             owner: owner.into(),
             request,

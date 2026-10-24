@@ -37,12 +37,12 @@ Local children and forks inherit the owner's binding, not ownership. Owner close
 requires active dependents to close first. A child/fork close does not remove the
 root. Asides remain nonexecutable and do not inherit an owned workspace.
 
-## Attachment contracts: not yet executable
+## Attachment backend: transport not yet available
 
 The shared protocol defines configured sources and the single-slot attachment
-state machine. This foundation does **not** advertise
-`configured-git-attachments-v1`, run attachment effects, expose attachment routes,
-or provide the following commands. Viewer changes are also outstanding.
+state machine. The session backend executes explicit acquisition stages, but does
+**not** advertise `configured-git-attachments-v1`, expose attachment routes, or
+provide the following commands. Native tools and viewer changes are outstanding.
 
 The following spellings are reserved for the next implementation slices:
 
@@ -114,11 +114,11 @@ stateDiagram
 
 Failed observations expose `retryable` and `reconciliation_required`. Retry is
 admitted only for a live, retryable failure after reconciliation; a `reconciled`
-event records the future storage owner's verification before releasing that
+event records the storage owner's verification before releasing that
 fence. A canceled outcome also requires reconciliation, not deletion.
 
 Commit selection is immutable across retries. Ready publication requires a pinned
-commit and instance identity; the future storage owner must verify storage before
+commit and instance identity; the session owner must verify storage before
 journaling it. Cancel admitted before ready fences readiness until reconciliation;
 cancel after ready observes ready. Ready and canceled retries are terminal
 observations. Archived owners cannot start or retry acquisition. Owner close is
@@ -128,8 +128,8 @@ Pending responses must expose operation state rather than imply a ready checkout
 Errors are bounded to 1024 bytes and must be sanitized by the execution owner.
 The root cwd stays executable during provisioning and never moves into the
 attachment. Inspection must retain partial allocations and resolved ownership.
-The future scheduler uses one active operation per owner and at most four
-server-wide (`MAX_PROVISIONING`); these constants do not themselves run workers.
+The owner permits one active stage per session and at most four server-wide
+(`MAX_PROVISIONING`). Saturation returns busy without spawning or queuing work.
 
 ## Retained Git allocation backend
 
@@ -161,19 +161,84 @@ was already published. Removal is checked before each new stage and before
 materialization; ready/canceled observations remain available after removal.
 
 The allocation journal is storage authority, not a session event or attachment
-binding. The next owner integration must enforce approval, owner/live checks,
-the single slot, exclusive destination reservation, scheduling limits, sanitized
-errors, cancellation/close reconciliation, and session-ready publication. It must
-not call `advance` for archived observation. No allocation is moved into a session
-root by this backend, and storage readiness alone must not authorize attachment
-readiness. There is no cleanup API, automatic recovery worker, or capability claim.
+binding. `reserve_admitted` accepts a previously journaled session snapshot and
+checks removal without requiring its revision to remain current. Only the session
+owner's admission path may use it; normal `reserve` rechecks the full snapshot.
+This closes the catalog-edit window between session and storage journals.
+
+## Session owner API
+
+`ev-session` initializes private attachment state under `sessions/.attachments/`:
+`sources/`, `volumes/`, and `bindings/`. This is separate from user content and
+legacy project catalogs. Source administration transport must enforce the existing
+executing-server configuration authority before using this catalog.
+
+The blocking `Session` APIs are:
+
+- `attachment_admit(client, request)`: controller/live/owner admission, current
+  catalog snapshot check, durable acceptance, exclusive destination reservation,
+  and durable reservation evidence. Same payload/operation observes the existing
+  slot. Failed and canceled intents still occupy it.
+- `attachment_admit_tool(call, request, cancel)`: the same admission after existing
+  permission approval of the concrete source, revision, endpoint, server, branch,
+  and destination. Operation identity derives from owner plus tool invocation;
+  server identity comes from execution context, not model arguments.
+- `attachment_advance(client)`: explicitly performs one storage stage outside the
+  state mutex, pins the commit in the session journal, and verifies storage before
+  durable bind intent and ready publication. It does not spawn a worker or queue.
+- `attachment_retry(client)`: explicitly readmits a retryable failure, retaining
+  its snapshot and commit; it does not perform acquisition. Ready and canceled
+  return their terminal outcome, including after source removal.
+- `attachment_cancel(client)`: journals cancellation before waiting for any active
+  stage, reconciles storage, retains partial data, and publishes canceled. Session
+  ready admitted first wins; storage ready alone does not defeat cancellation.
+- `attachment_inspect()`: reads the session and storage records without starting
+  acquisition. Inherited sessions project the authoritative owner's operation.
+  Archived inspection includes retained paths and allocation identities.
+
+`attachment_attach` and `attachment_attach_tool` combine admission with an owned
+background worker. Their typed `AttachmentSubmission` always reports successful
+admission separately from a bounded scheduling error, preserving the operation ID
+when capacity or thread creation is unavailable. `attachment_start` explicitly resumes pending acquisition after
+restart or a capacity failure. The worker retains its session independently of
+observers and drives stages until a terminal result or an error; it never retries
+a failed operation. There are at most four worker threads/stages process-wide and
+no unbounded queue. A busy start can follow durable admission: inspect/reuse the
+same operation ID, never allocate a replacement. Close and shutdown wait for the
+owned worker; shutdown interrupts rather than terminally cancels the reservation.
+
+Blocking methods must not run on async executor threads. Transport lifecycle
+integration and native tool registration remain outstanding. A disconnect must
+not be wired to `attachment_cancel`. `Manager::attachment_inspect` reads unloaded
+archives without acquiring a journal writer or running session recovery.
+
+Destination ancestors must already be real directories. Root identity and each
+ancestor are checked with descriptor-relative no-follow opens. Reservation creates
+an exclusive symlink to a private, initially absent binding gate; user scratch is
+never replaced. Device/inode evidence and the exact gate are journaled. After
+storage verification, bind intent records the target, then an exclusive gate link
+exposes the retained checkout. Only these backend-created binding links are
+followed; user-supplied symlink ancestors are rejected. The workspace root and cwd
+never change. Tools that intentionally skip symlinks need an explicit attachment
+path; this slice does not change recursive search policy.
+
+An interrupted acceptance without reservation evidence is fenced, not adopted by
+matching path text. A lost bind response reconciles against recorded intent and
+verified storage identity, never directory presence. Conflicting destination or
+gate entries fail closed without overwriting them. No API resets or removes an
+attempt. Cancellation retains even storage-ready data when session publication
+has not won. Close first checks active dependents, stops admission, cancels and
+quiesces attachment work, and only then archives. Delete protection is unchanged.
+
+These are server-account filesystem protections, not an OS sandbox: unrestricted
+shells can replace links, move directories, or access private state. Such mutation
+can fence further binding; it does not grant replacement or cleanup authority.
 
 ## Next implementation boundary
 
-The source catalog and retained Git allocation backend are available. Connect
-owner admission, policy, exclusive path reservation, bounded Git workers,
-cancellation, and truthful inspection to the shared transitions. Do not publish
-attachment capability until those effects and transport are available. CLI/tool
-consumers precede viewer parity. The approved
+Add accessible transport, CLI source administration and attach/observe/retry/cancel commands, then native
+tools and viewer parity. Tool adapters must use `attachment_admit_tool`, never
+impersonate a controller to bypass permission approval. Do not publish attachment
+capability until these operations are accessible and functioning. The approved
 [PRD](prds/001-session-first-git-attachment.md) remains the full acceptance scope,
 including independent review and live verification.

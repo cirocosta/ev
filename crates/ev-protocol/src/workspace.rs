@@ -156,8 +156,18 @@ pub enum AttachmentPhase {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentBinding {
+    pub gate: String,
+    pub device: u64,
+    pub inode: u64,
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentOperation {
     pub request: AttachRequest,
+    #[serde(default)]
+    pub binding: Option<AttachmentBinding>,
     pub phase: AttachmentPhase,
     pub commit: Option<String>,
     pub instance: Option<String>,
@@ -171,6 +181,14 @@ pub struct AttachmentOperation {
 pub enum AttachmentChange {
     Accept {
         request: AttachRequest,
+    },
+    ReserveDestination {
+        operation: String,
+        binding: AttachmentBinding,
+    },
+    Bind {
+        operation: String,
+        target: String,
     },
     Start {
         operation: String,
@@ -236,6 +254,7 @@ pub fn attachment_transition(
         }
         return Ok(AttachmentOperation {
             request: request.clone(),
+            binding: None,
             phase: P::Accepted,
             commit: None,
             instance: None,
@@ -246,7 +265,9 @@ pub fn attachment_transition(
     }
     let mut next = current.cloned().ok_or("no attachment operation")?;
     let operation = match change {
-        C::Start { operation }
+        C::ReserveDestination { operation, .. }
+        | C::Bind { operation, .. }
+        | C::Start { operation }
         | C::Pin { operation, .. }
         | C::Ready { operation, .. }
         | C::Fail { operation, .. }
@@ -260,6 +281,24 @@ pub fn attachment_transition(
         return Err("unknown attachment operation".into());
     }
     match change {
+        C::ReserveDestination { binding, .. }
+            if next.phase == P::Accepted
+                && next.binding.is_none()
+                && binding.gate.starts_with('/')
+                && binding.target.is_none() =>
+        {
+            next.binding = Some(binding.clone());
+        }
+        C::Bind { target, .. }
+            if next.phase == P::Provisioning
+                && target.starts_with('/')
+                && next
+                    .binding
+                    .as_ref()
+                    .is_some_and(|b| b.target.as_ref().is_none_or(|old| old == target)) =>
+        {
+            next.binding.as_mut().expect("checked binding").target = Some(target.clone());
+        }
         C::Cancel { .. } | C::Retry { .. }
             if next.phase == P::Ready || next.phase == P::Canceled => {}
         C::Cancel { .. } => {

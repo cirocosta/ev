@@ -1005,6 +1005,7 @@ impl Session {
                 owner.stopping = true;
             }
         }
+        self.cancel_attachment_work()?;
         let owner = lock(&self.inner);
         let mut owner = self.settle_close(owner, client)?;
         if let Some(keep) = keep {

@@ -863,7 +863,12 @@ impl Session {
         }
         Ok(owner.state.last_seq)
     }
-    fn approve(&self, call: &ToolCall, effect: &str, cancel: &AtomicBool) -> Result<bool> {
+    pub(crate) fn approve(
+        &self,
+        call: &ToolCall,
+        effect: &str,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
         let mut owner = lock(&self.inner);
         owner.decision = None;
         self.append(

@@ -1,4 +1,6 @@
 //! Durable session ownership, execution, recovery, and cursor subscriptions.
+mod attachments;
+pub use attachments::{AttachmentInspection, AttachmentSubmission};
 mod background;
 mod blobs;
 pub mod bugs;
@@ -63,6 +65,7 @@ pub type ToolExtensions =
     Arc<dyn Fn(&Session) -> Vec<Arc<dyn ev_tools::ToolExtension>> + Send + Sync>;
 #[derive(Clone)]
 pub struct Config {
+    attachments: Option<Arc<attachments::Backend>>,
     pub directory: PathBuf,
     pub provider: Arc<ev_provider::Factory>,
     pub runtime: Option<Arc<dyn RuntimeFactory>>,
@@ -88,6 +91,7 @@ impl Config {
         let codex_home =
             std::env::var_os("CODEX_HOME").map_or_else(|| user_home.join(".codex"), PathBuf::from);
         Self {
+            attachments: None,
             directory,
             provider: Arc::new(ev_provider::Factory {
                 home: config_directory.clone(),
@@ -132,6 +136,9 @@ impl Manager {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&config.directory, fs::Permissions::from_mode(0o700))?;
         }
+        config.attachments = Some(Arc::new(attachments::Backend::open(
+            &config.directory.join(".attachments"),
+        )?));
         let manager = Self {
             config: Arc::new(config),
             sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -510,6 +517,9 @@ pub struct Session {
     blob_lock: Mutex<()>,
     memory_edits: Mutex<()>,
     lifecycle: Mutex<()>,
+    attachment_work: Mutex<()>,
+    attachment_running: AtomicBool,
+    attachment_cancel: tokio_util::sync::CancellationToken,
     manager: Mutex<Option<ManagerLink>>,
     observer_cancel: Arc<AtomicBool>,
 }
@@ -564,6 +574,9 @@ impl Session {
             blob_lock: Mutex::new(()),
             memory_edits: Mutex::new(()),
             lifecycle: Mutex::new(()),
+            attachment_work: Mutex::new(()),
+            attachment_running: AtomicBool::new(false),
+            attachment_cancel: tokio_util::sync::CancellationToken::new(),
             manager: Mutex::new(None),
             observer_cancel: Arc::new(AtomicBool::new(false)),
         })
@@ -924,6 +937,7 @@ impl Session {
         self.close_with_archive(client, None)
     }
     fn shutdown(&self) -> Result<()> {
+        self.attachment_cancel.cancel();
         let mut owner = lock(&self.inner);
         owner.stopping = true;
         self.observer_cancel.store(true, Ordering::Release);
@@ -944,6 +958,15 @@ impl Session {
                 .wait(owner)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
+        while self.attachment_running.load(Ordering::Acquire) {
+            owner = self
+                .changed
+                .wait(owner)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        drop(owner);
+        let _attachment = lock(&self.attachment_work);
+        let mut owner = lock(&self.inner);
         owner.subscribers.clear();
         let journal = owner.journal.close();
         let cleanup = self.close_resources(owner);
