@@ -82,6 +82,7 @@ type Result<T> = std::result::Result<T, String>;
 pub struct PreparedEvent<'a> {
     raw: &'a Value,
     event: Event,
+    message: Option<model::Message>,
     parent_seq: u64,
 }
 
@@ -102,6 +103,7 @@ impl AuthoritativeState {
         let PreparedEvent {
             raw,
             event,
+            message,
             parent_seq,
         } = prepared;
         let seq = event.seq;
@@ -114,7 +116,7 @@ impl AuthoritativeState {
         self.view
             .apply(&event)
             .map_err(|error| fail(error.message))?;
-        self.retain(raw, &event);
+        self.retain(raw, &event, message);
         self.last_seq = seq;
         self.turn.clone_from(&self.view.turn);
         self.queue = self.view.queue().to_vec();
@@ -157,13 +159,14 @@ impl AuthoritativeState {
         let fail = |message| AuthorityError { seq, message };
         let event: Event =
             Event::deserialize(raw).map_err(|error| fail(format!("invalid event: {error}")))?;
-        self.validate(raw, &event).map_err(fail)?;
+        let message = self.validate(raw, &event).map_err(fail)?;
         self.view
             .validate_event(&event)
             .map_err(|error| fail(error.message))?;
         Ok(PreparedEvent {
             raw,
             event,
+            message,
             parent_seq: self.last_seq,
         })
     }
@@ -259,7 +262,7 @@ impl AuthoritativeState {
         )
     }
 
-    fn validate(&self, raw: &Value, e: &Event) -> Result<()> {
+    fn validate(&self, raw: &Value, e: &Event) -> Result<Option<model::Message>> {
         if e.seq != self.last_seq + 1 {
             return Err(format!("event {} after {}", e.seq, self.last_seq));
         }
@@ -321,7 +324,7 @@ impl AuthoritativeState {
             "turn.end" if self.nested.is_some() => {
                 Err("a turn cannot end while a code-mode nested call is open".into())
             }
-            "message" => check_message(payload(raw, "message")?),
+            "message" => return check_message(payload(raw, "message")?).map(Some),
             "codemode.call" => self.check_codemode_call(e),
             "codemode.result" => self.check_codemode_result(e),
             "workspace_base" | "workspace_ready" | "workspace_error" => {
@@ -356,7 +359,8 @@ impl AuthoritativeState {
             }
             "bug.report" => self.check_bug(payload(raw, "bug_report")?),
             _ => Ok(()),
-        }
+        }?;
+        Ok(None)
     }
 
     fn check_workspace(&self, raw: &Value, e: &Event) -> Result<()> {
@@ -623,7 +627,7 @@ impl AuthoritativeState {
         Ok(())
     }
 
-    fn retain(&mut self, raw: &Value, e: &Event) {
+    fn retain(&mut self, raw: &Value, e: &Event, message: Option<model::Message>) {
         match e.kind.as_str() {
             "session" => {
                 self.session = raw["session"].clone();
@@ -675,8 +679,7 @@ impl AuthoritativeState {
             "turn.start" => self.start_turn(),
             "message" => {
                 let record = &raw["message"];
-                let message: model::Message =
-                    serde_json::from_value(record.clone()).expect("validated full model message");
+                let message = message.expect("validated full model message");
                 if message.role == "assistant" {
                     self.assistant_sequences.insert(e.seq, self.messages.len());
                 }
@@ -1950,22 +1953,23 @@ mod go_reference {
     }
 }
 
-fn check_message(message: &Value) -> Result<()> {
-    let _: model::Message = serde_json::from_value(message.clone())
+fn check_message(message: &Value) -> Result<model::Message> {
+    // keep the admitted model message for retention after the journal append.
+    let decoded = model::Message::deserialize(message)
         .map_err(|error| format!("invalid model message: {error}"))?;
     if let Some(marks) = message.get("marks").filter(|value| !value.is_null()) {
-        let _: Vec<crate::Mark> = serde_json::from_value(marks.clone())
+        let _ = Vec::<crate::Mark>::deserialize(marks)
             .map_err(|error| format!("invalid message marks: {error}"))?;
     }
     if let Some(memory) = message.get("memory").filter(|value| !value.is_null()) {
-        let _: crate::Recall = serde_json::from_value(memory.clone())
+        let _ = crate::Recall::deserialize(memory)
             .map_err(|error| format!("invalid message memory: {error}"))?;
     }
     if let Some(calls) = message.get("mcp_calls").filter(|value| !value.is_null()) {
-        let _: BTreeMap<String, crate::MCPCall> = serde_json::from_value(calls.clone())
+        let _ = BTreeMap::<String, crate::MCPCall>::deserialize(calls)
             .map_err(|error| format!("invalid message MCP calls: {error}"))?;
     }
-    Ok(())
+    Ok(decoded)
 }
 
 #[cfg(test)]
@@ -1977,6 +1981,60 @@ mod admission_tests {
         value[key] = payload;
         value
     }
+    #[test]
+    fn prepared_message_is_retained_without_redecoding_or_early_mutation() {
+        let mut state = AuthoritativeState::default();
+        state
+            .apply(&event(
+                1,
+                "session",
+                "session",
+                json!({"id":"s","cwd":"/tmp"}),
+            ))
+            .unwrap();
+        state
+            .apply(&event(2, "turn.start", "turn_start", json!({"id":"t"})))
+            .unwrap();
+        let raw = event(
+            3,
+            "message",
+            "message",
+            json!({"role":"assistant",
+            "text":"owned model text","replay":{"provider":"fixture","items":[{"opaque":true}]},
+            "future":{"retained":true}}),
+        );
+        let before = state.clone();
+        let prepared = state.prepare(&raw).unwrap();
+        assert_eq!(state, before);
+        assert!(prepared.message.is_some());
+        drop(prepared);
+        assert_eq!(state, before);
+
+        let prepared = state.prepare(&raw).unwrap();
+        let text = prepared.message.as_ref().unwrap().text.as_ptr();
+        state.apply_prepared(prepared).unwrap();
+        assert_eq!(state.messages[0].text.as_ptr(), text);
+        assert_eq!(state.message_records[0], raw["message"]);
+
+        let raw = event(
+            4,
+            "message",
+            "message",
+            json!({"role":"assistant","text":"stale"}),
+        );
+        let prepared = state.prepare(&raw).unwrap();
+        state
+            .apply(&event(4, "meta", "meta", json!({"title":"intervening"})))
+            .unwrap();
+        let before = state.clone();
+        let error = state.apply_prepared(prepared).unwrap_err();
+        assert_eq!(
+            error.message,
+            "prepared event is stale; admit it again against the current sequence"
+        );
+        assert_eq!(state, before);
+    }
+
     #[test]
     fn unrelated_payloads_cannot_replace_the_waiting_control_operation() {
         let mut state = AuthoritativeState::default();

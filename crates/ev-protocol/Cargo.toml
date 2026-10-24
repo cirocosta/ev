@@ -17,3 +17,7 @@ workspace = true
 [[bench]]
 name = "admission"
 harness = false
+
+[[bench]]
+name = "message_fold"
+harness = false
