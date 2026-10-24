@@ -1,8 +1,8 @@
 //! Journal-driven creation, independent history branches and resource retirement.
 use crate::{
     Arc, AuthoritativeState, Duration, HashMap, Inner, Input, Journal, Manager, MutexGuard,
-    Ordering, Path, PathBuf, Result, Session, SessionError, Settings, Value, fs, json, lock,
-    new_id, now, text, valid_id, validate_id,
+    Ordering, Path, PathBuf, ResourceCleanup, Result, Session, SessionError, Settings, Value, fs,
+    json, lock, new_id, now, text, valid_id, validate_id,
 };
 use ev_store::project::{Catalog, Provisioner, WorkspaceIntent};
 use serde::Serialize;
@@ -958,16 +958,16 @@ impl Session {
     }
 
     pub(crate) fn close_resources(&self, mut owner: MutexGuard<'_, Inner>) -> Result<()> {
-        while owner.resources_closing {
+        while owner.resource_cleanup == ResourceCleanup::Running {
             owner = self
                 .changed
                 .wait(owner)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
-        if owner.resources_closed {
+        if owner.resource_cleanup == ResourceCleanup::Complete {
             return Ok(());
         }
-        owner.resources_closing = true;
+        owner.resource_cleanup = ResourceCleanup::Running;
         drop(owner);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if let Some(tools) = self.tools.get() {
@@ -975,8 +975,11 @@ impl Session {
             }
         }));
         let mut owner = lock(&self.inner);
-        owner.resources_closing = false;
-        owner.resources_closed = result.is_ok();
+        owner.resource_cleanup = if result.is_ok() {
+            ResourceCleanup::Complete
+        } else {
+            ResourceCleanup::Pending
+        };
         self.changed.notify_all();
         result.map_err(|_| {
             SessionError::new(

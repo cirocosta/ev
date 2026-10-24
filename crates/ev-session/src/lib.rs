@@ -447,6 +447,13 @@ impl Manager {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum ResourceCleanup {
+    Pending,
+    Running,
+    Complete,
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent transient gates for shutdown, saves, audit and delegated replies"
@@ -463,8 +470,7 @@ struct Inner {
     forwarding: bool,
     stopping: bool,
     closing: bool,
-    resources_closing: bool,
-    resources_closed: bool,
+    resource_cleanup: ResourceCleanup,
     saving: bool,
     broken: Option<SessionError>,
     partial: String,
@@ -519,8 +525,7 @@ impl Session {
                 forwarding: false,
                 stopping: false,
                 closing: false,
-                resources_closing: false,
-                resources_closed: false,
+                resource_cleanup: ResourceCleanup::Pending,
                 saving: false,
                 broken: None,
                 partial: String::new(),
