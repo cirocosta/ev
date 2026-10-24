@@ -861,6 +861,7 @@ mod tests {
                         root.session_row(
                             ("mac", &sessions[ix]),
                             (0, false),
+                            crate::attention::Mark::Quiet,
                             parent_gone,
                             super::super::fixture::at(0),
                             cx,

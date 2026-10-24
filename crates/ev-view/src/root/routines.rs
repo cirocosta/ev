@@ -70,7 +70,7 @@ impl Root {
                     })
                     .take(RUNS);
                 for run in runs {
-                    self.session_tree(run, &[], 2. * INDENT, at, out);
+                    self.session_tree(run, None, 2. * INDENT, at, out);
                 }
             }
         }
