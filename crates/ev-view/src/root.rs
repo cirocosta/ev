@@ -127,8 +127,6 @@ pub struct Root {
     archive_library: Option<Entity<crate::archives::Library>>,
     archive_review: Option<Entity<crate::archive_review::Review>>,
     archive_review_key: Option<Key>,
-    archive_presentation: archive_review::Presentation,
-    archive_return_focus: FocusHandle,
     session_events: HashMap<Key, Vec<Subscription>>,
     /// Open conversations in the order the reader opened them.
     tabs: Vec<Key>,
@@ -427,8 +425,6 @@ impl Root {
             archive_library: None,
             archive_review: None,
             archive_review_key: None,
-            archive_presentation: archive_review::Presentation::Suspended,
-            archive_return_focus: cx.focus_handle().tab_stop(true),
             session_events: HashMap::new(),
             tabs: Vec::new(),
             workbench: workbench::Workbench::default(),

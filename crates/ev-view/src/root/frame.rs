@@ -99,20 +99,6 @@ impl Root {
         let frame = frame.when(!self.archive_review_visible(), |frame| {
             Self::session_actions(frame, cx)
         });
-        let inspecting = self.archive_presentation
-            == super::archive_review::Presentation::Inspecting
-            && self.page.is_none()
-            && !self.settings.visible;
-        let frame = frame.when(inspecting, |frame| {
-            frame.capture_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                    if !event.is_held {
-                        root.resume_archive_review(cx);
-                    }
-                    cx.stop_propagation();
-                }
-            }))
-        });
         self.connection_actions(frame, cx)
     }
 
@@ -230,65 +216,7 @@ impl Root {
                 .h_full()
                 .into_any_element();
         }
-        let pane = self.conversation_content(window, cx);
-        if self.archive_review.is_none() {
-            return pane;
-        }
-        let focus = self.archive_return_focus.clone();
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .px_4()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .child(
-                        crate::cards::button("return-archive-review", false)
-                            .track_focus(&focus)
-                            .capture_key_up(|event, window, cx| {
-                                // inspection can move focus here before its opening key is released.
-                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                    window.prevent_default();
-                                    cx.stop_propagation();
-                                }
-                            })
-                            .border_1()
-                            .border_color(if focus.is_focused(window) {
-                                theme::attention()
-                            } else {
-                                theme::border()
-                            })
-                            .child("Return to archive review")
-                            .on_key_down(cx.listener(
-                                |root, event: &gpui::KeyDownEvent, window, cx| {
-                                    if event.keystroke.key == "tab" {
-                                        if event.keystroke.modifiers.shift {
-                                            window.focus_prev();
-                                        } else {
-                                            window.focus_next();
-                                        }
-                                        cx.stop_propagation();
-                                    }
-                                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                        && !event.is_held
-                                    {
-                                        root.resume_archive_review(cx);
-                                        cx.stop_propagation();
-                                    }
-                                },
-                            ))
-                            .on_click(cx.listener(|root, _, _, cx| root.resume_archive_review(cx))),
-                    ),
-            )
-            .child(pane)
-            .into_any_element()
+        self.conversation_content(window, cx)
     }
 
     fn conversation_content(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -548,51 +476,6 @@ mod tests {
                 );
                 assert_eq!(crate::layout::Panes::of(cx).inspector_open, inspector);
             });
-        }
-    }
-
-    #[gpui::test]
-    fn inspection_key_release_does_not_activate_return_banner(cx: &mut gpui::TestAppContext) {
-        for key in ["enter", "space"] {
-            let (_, rx) = async_channel::bounded(1);
-            let target = ("mac".to_string(), format!("{:032x}", 5));
-            let (root, cx) = cx.add_window_view(|_, cx| {
-                let mut root = Root::with_feed(
-                    None,
-                    rx,
-                    crate::attention::Seen::new(super::super::fixture::at(1)),
-                    cx,
-                );
-                root.machines = Ok(super::super::fixture::listing(std::iter::once(
-                    super::super::fixture::session(5),
-                )));
-                root.begin_archive_review(&target, cx);
-                root
-            });
-            let review = root.read_with(cx, |root, _| root.archive_review.clone().unwrap());
-            review.update(cx, |_, cx| {
-                cx.emit(crate::archive_review::ReviewEvent::InspectChanges);
-            });
-            cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.draw(cx).clear();
-                window.focus(&root.read(cx).archive_return_focus);
-                window.draw(cx).clear();
-            });
-            cx.simulate_event(gpui::KeyUpEvent {
-                keystroke: gpui::Keystroke::parse(key).unwrap(),
-            });
-            assert!(
-                root.read_with(cx, |root, _| root.archive_presentation
-                    == super::super::archive_review::Presentation::Inspecting),
-                "releasing the inspection key must not immediately return to review"
-            );
-            cx.simulate_keystrokes("enter");
-            assert!(root.read_with(cx, |root, _| root.archive_review_visible()));
-            assert_eq!(
-                root.read_with(cx, |root, _| root.archive_review.clone()),
-                Some(review)
-            );
         }
     }
 

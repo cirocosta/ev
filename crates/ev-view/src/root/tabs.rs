@@ -389,6 +389,9 @@ impl Root {
     }
 
     pub(super) fn close_tab(&mut self, key: &Key, cx: &mut Context<Self>) {
+        if !self.leave_archive_review(cx) {
+            return;
+        }
         self.workbench.clear_dock(key);
         self.bind_context_docks(cx);
         let Some(index) = self.tabs.iter().position(|tab| tab == key) else {
@@ -459,6 +462,9 @@ impl Root {
 
     /// Closes the open conversation's tab.
     pub(super) fn close_selected_tab(&mut self, cx: &mut Context<Self>) {
+        if !self.leave_archive_review(cx) {
+            return;
+        }
         if !self.settings.visible && (self.close_session_file(cx) || self.close_composer_draft(cx))
         {
             return;
@@ -538,6 +544,9 @@ impl Root {
     /// directory form or a machine, then the session's timeline, Changes or
     /// file pane; the box takes the keys.
     pub(super) fn back(&mut self, cx: &mut Context<Self>) {
+        if !self.leave_archive_review(cx) {
+            return;
+        }
         if self.settings.visible {
             self.hide_settings(cx);
         } else if self.page.is_some() {
