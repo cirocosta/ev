@@ -66,6 +66,7 @@ impl Session {
         };
         let runtime = ev_provider::claude::Claude {
             model: settings.model.clone(),
+            effort: settings.effort.clone(),
             executable: self.config.claude_executable.as_ref().map_or_else(
                 || "claude".into(),
                 |path| path.to_string_lossy().into_owned(),

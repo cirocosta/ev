@@ -266,7 +266,7 @@ fn pending_key_blocks_endpoint_and_id_save(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn defaults_fit_work_and_background_and_only_codex_has_effort(cx: &mut gpui::TestAppContext) {
+fn defaults_fit_work_and_background_and_native_adapters_have_effort(cx: &mut gpui::TestAppContext) {
     let (panel, cx) = cx.add_window_view(|_, cx| Providers::new(cx));
     cx.simulate_resize(gpui::size(px(1000.), px(840.)));
     panel.update(cx, |p, cx| {
@@ -306,6 +306,13 @@ fn defaults_fit_work_and_background_and_only_codex_has_effort(cx: &mut gpui::Tes
             "{selector}: {bounds:?}"
         );
     }
+    assert!(cx.debug_bounds("role-0-effort").unwrap().size.height > px(0.));
+    click(cx, "role-0-connection-claude");
+    panel.update(cx, |p, cx| {
+        p.sync(cx);
+        assert_eq!(p.draft.defaults.work.effort, "low");
+    });
+    cx.update(|w, cx| w.draw(cx).clear());
     assert!(cx.debug_bounds("role-0-effort").unwrap().size.height > px(0.));
     for selector in [
         "role-0-connection-router",

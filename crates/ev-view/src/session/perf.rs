@@ -1379,6 +1379,7 @@ fn composer_model_menu(cx: &mut App) -> Vec<Sample> {
                 .map(|(name, count)| ev_client::Provider {
                     name: name.into(),
                     models: (0..count).map(|i| format!("{name}/model-{i:02}")).collect(),
+                    ..Default::default()
                 })
                 .collect();
             view.open_picker(Some(crate::composer::Picker::Model), cx);
