@@ -127,6 +127,11 @@ pub fn compile(source: &str, limits: &Limits) -> Result<Program, Error> {
     }
     let root = reader.node(0).map_err(|(m, at)| fail(m, at))?;
     reader.space();
+    // surplus closers after the last form change nothing; models add them.
+    while matches!(reader.bytes.get(reader.at), Some(b')' | b']' | b'}')) {
+        reader.at += 1;
+        reader.space();
+    }
     if reader.at != source.len() {
         return Err(fail(
             "one expression per program; wrap several in (do ...)".into(),
@@ -202,9 +207,11 @@ impl Reader<'_> {
                             self.at += 1;
                             break;
                         }
-                        // models often drop final parentheses; the end of the
-                        // source closes every open form, which reorders nothing.
-                        None => {
+                        // models often drop final parentheses: the end of the
+                        // source, or a bracket, closes the forms still open
+                        // inside it, which reorders nothing. A bracket's own
+                        // collection consumes it.
+                        None | Some(b']' | b'}') => {
                             self.closed = true;
                             break;
                         }
@@ -270,7 +277,7 @@ impl Reader<'_> {
         Ok(Spanned { node, at })
     }
     /// Reads `[a, b]` as `(list a b)` and `{"k": v}` as `(object "k" v)`;
-    /// commas are optional, and values are any expressions.
+    /// commas and colons are optional, and values are any expressions.
     fn collection(&mut self, depth: u32) -> Result<Spanned, Fail> {
         let at = to_u32(self.at);
         if depth >= self.limit {
@@ -306,11 +313,14 @@ impl Reader<'_> {
                     }
                     let key = self.string()?;
                     self.space();
-                    if self.bytes.get(self.at) != Some(&b':') {
-                        return Err(("expected : after an object literal key".into(), key_at));
+                    // {"k": v} and Clojure-style {"k" v} both read.
+                    if self.bytes.get(self.at) == Some(&b':') {
+                        self.at += 1;
                     }
-                    self.at += 1;
                     self.separators();
+                    if matches!(self.bytes.get(self.at), None | Some(b'}')) {
+                        return Err(("an object literal key needs a value".into(), key_at));
+                    }
                     items.push(Spanned {
                         node: Node::Const(Const::Str(key.into())),
                         at: key_at,
@@ -414,11 +424,33 @@ fn overfull(node: &Spanned) -> Option<(String, u32)> {
     let most = most_arguments(head)?;
     let n = items.len() - 1;
     (n > most).then(|| {
+        let moved: Vec<String> = items[most + 1..].iter().take(6).map(brief).collect();
+        let more = if n - most > 6 { ", ..." } else { "" };
         (
-            format!("({head} ...) has {n} arguments but takes at most {most}; a closing parenthesis is probably missing inside it, so the forms after it moved in"),
+            format!(
+                "({head} ...) has {n} arguments but takes at most {most}; a closing parenthesis is probably missing inside it. These arguments moved in from after it: {}{more}. Close the {head} before the first of them.",
+                moved.join(", ")
+            ),
             node.at,
         )
     })
+}
+
+/// A short name for a node: a variable, a literal, or `(head ...)`.
+fn brief(node: &Spanned) -> String {
+    match &node.node {
+        Node::Name(name) => name.clone(),
+        Node::Const(Const::Str(s)) => format!("{:?}", s.chars().take(20).collect::<String>()),
+        Node::Const(Const::Num(n)) => n.to_string(),
+        Node::Const(_) => "a literal".into(),
+        Node::List(items) => match items.first() {
+            Some(Spanned {
+                node: Node::Name(head),
+                ..
+            }) => format!("({head} ...)"),
+            _ => "(...)".into(),
+        },
+    }
 }
 
 struct Compiler {
@@ -661,6 +693,17 @@ impl Compiler {
                 self.arity(name, n >= 1, "value...", at)?;
                 (Op::Concat(to_u32(n)), None)
             }
+            "+" | "*" if n == 1 => {
+                // (+ x) is x, still checked as a number.
+                self.expr(&args[0])?;
+                let index = to_u32(self.consts.len());
+                self.consts
+                    .push(Const::Num(if name == "+" { 0.0 } else { 1.0 }));
+                self.emit(Op::Const(index), at)?;
+                return self
+                    .emit(if name == "+" { Op::Add } else { Op::Mul }, at)
+                    .map(drop);
+            }
             "+" | "*" => {
                 self.arity(name, n >= 2, "number number...", at)?;
                 let op = if name == "+" { Op::Add } else { Op::Mul };
@@ -694,7 +737,16 @@ impl Compiler {
             "call" => (Op::Call, Some((2, "\"tool_name\" argument_object"))),
             "split" => (Op::Split, Some((2, "string separator"))),
             "contains" => (Op::Contains, Some((2, "haystack needle"))),
-            "slice" => (Op::Slice, Some((3, "value start end"))),
+            "slice" if n == 2 => {
+                // (slice v start) runs to the end; end is clamped.
+                self.expr(&args[0])?;
+                self.expr(&args[1])?;
+                let index = to_u32(self.consts.len());
+                self.consts.push(Const::Num(9_007_199_254_740_991.0));
+                self.emit(Op::Const(index), at)?;
+                return self.emit(Op::Slice, at).map(drop);
+            }
+            "slice" => (Op::Slice, Some((3, "value start [end]"))),
             "str" => (Op::Str, Some((1, "value"))),
             "reverse" => (Op::Reverse, Some((1, "array"))),
             "assoc" => (Op::Assoc, Some((3, "object \"key\" value"))),
