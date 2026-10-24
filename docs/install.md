@@ -11,6 +11,12 @@ Run commands from the repository root.
 
 Docker is needed only when explicitly building portable SSH workers.
 
+On macOS, install CMake if it is missing:
+
+```sh
+brew install cmake
+```
+
 On Debian or Ubuntu, install the build tools and viewer libraries:
 
 ```sh

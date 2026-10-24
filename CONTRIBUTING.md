@@ -10,6 +10,13 @@ Describe the problem, intended behavior, and verification before implementation.
 For large changes, write a plan and have an independent reviewer critique it.
 Get an independent implementation review and resolve its findings before merging.
 
+Use [Google's Rust style guide](https://google.github.io/styleguide/rustguide.html)
+for API and readability guidance. Apply its application-code guidance to this
+workspace: favor direct designs, name lifecycle and policy choices, and borrow
+data when its lifetime permits. Shared ownership must serve independently owned
+work. Rules specific to Chromium or Fuchsia infrastructure do not define this
+Cargo workspace's build or concurrency model.
+
 Prefer existing crates and standard library facilities. Add dependencies for a
 concrete capability. Keep types and ownership explicit, use narrow interfaces,
 and remove abstractions that do not justify their cost. Use short lowercase
