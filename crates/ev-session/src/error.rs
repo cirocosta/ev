@@ -1,29 +1,65 @@
 use std::fmt;
 
+/// The closed set of failures produced by session operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorCode {
+    Cancelled,
+    Closed,
+    Conflict,
+    Cursor,
+    Forbidden,
+    Invalid,
+    NotController,
+    NotFound,
+    SavedUncertain,
+    Unavailable,
+}
+
+impl ErrorCode {
+    /// The stable code exposed by HTTP and streaming responses.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cancelled => "cancelled",
+            Self::Closed => "closed",
+            Self::Conflict => "conflict",
+            Self::Cursor => "cursor",
+            Self::Forbidden => "forbidden",
+            Self::Invalid => "invalid",
+            Self::NotController => "not_controller",
+            Self::NotFound => "not_found",
+            Self::SavedUncertain => "saved_uncertain",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionError {
-    pub code: &'static str,
+    pub code: ErrorCode,
     pub message: String,
 }
 
 impl SessionError {
-    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
         }
     }
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Unavailable, message)
+    }
     pub fn invalid(message: impl Into<String>) -> Self {
-        Self::new("invalid", message)
+        Self::new(ErrorCode::Invalid, message)
     }
     pub fn conflict(message: impl Into<String>) -> Self {
-        Self::new("conflict", message)
+        Self::new(ErrorCode::Conflict, message)
     }
     pub fn closed() -> Self {
-        Self::new("closed", "the session is closed")
+        Self::new(ErrorCode::Closed, "the session is closed")
     }
     pub fn not_found() -> Self {
-        Self::new("not_found", "no such session")
+        Self::new(ErrorCode::NotFound, "no such session")
     }
 }
 impl fmt::Display for SessionError {
@@ -34,7 +70,7 @@ impl fmt::Display for SessionError {
 impl std::error::Error for SessionError {}
 impl From<std::io::Error> for SessionError {
     fn from(e: std::io::Error) -> Self {
-        Self::new("unavailable", e.to_string())
+        Self::new(ErrorCode::Unavailable, e.to_string())
     }
 }
 impl From<serde_json::Error> for SessionError {

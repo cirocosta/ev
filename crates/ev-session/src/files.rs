@@ -1,4 +1,5 @@
 //! Human editor saves with descriptor-relative paths and optimistic versions.
+use crate::ErrorCode;
 use crate::journal::AppendClass;
 use crate::{
     Arc, BTreeMap, Mutex, Path, Result, Session, SessionError, Value, fs, json, lock, new_id, text,
@@ -286,7 +287,7 @@ impl Session {
                 AppendClass::Normal,
             ) {
                 return Err(SessionError::new(
-                    "saved_uncertain",
+                    ErrorCode::SavedUncertain,
                     format!(
                         "file saved, but its session record failed; reload before retrying: {error}"
                     ),
@@ -296,13 +297,13 @@ impl Session {
             let parent_file: File = opened.parent.into();
             parent_file.sync_all().map_err(|e| {
                 SessionError::new(
-                    "saved_uncertain",
+                    ErrorCode::SavedUncertain,
                     format!("file saved, but directory sync failed; reload before retrying: {e}"),
                 )
             })?;
             read_file(&cwd, &path).map_err(|e| {
                 SessionError::new(
-                    "saved_uncertain",
+                    ErrorCode::SavedUncertain,
                     format!("file saved, but reread failed; reload before retrying: {e}"),
                 )
             })

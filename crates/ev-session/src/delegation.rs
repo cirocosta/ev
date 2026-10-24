@@ -1,4 +1,5 @@
 //! Durable local child intent and observations; detaching never cancels a child.
+use crate::ErrorCode;
 use crate::journal::AppendClass;
 mod task;
 
@@ -44,7 +45,7 @@ impl Session {
         lock(&self.manager)
             .as_ref()
             .and_then(ManagerLink::upgrade)
-            .ok_or_else(|| SessionError::new("unavailable", "session manager is shutting down"))
+            .ok_or_else(|| SessionError::unavailable("session manager is shutting down"))
     }
     pub(crate) fn has_delegation_result(owner: &Inner) -> bool {
         owner
@@ -110,7 +111,7 @@ impl Session {
                         .remote_children
                         .as_ref()
                         .ok_or_else(|| {
-                            SessionError::new("unavailable", "remote transport is unavailable")
+                            SessionError::unavailable("remote transport is unavailable")
                         })?
                         .models(text(request, "machine"), cancel)
                         .map(|value| ev_tools::ToolResult::text(value.to_string()));
@@ -122,7 +123,7 @@ impl Session {
                     factory.environment.clone(),
                 )
                 .catalog()
-                .map_err(|e| SessionError::new("unavailable", e.to_string()))?;
+                .map_err(|e| SessionError::unavailable(e.to_string()))?;
                 return Ok(ev_tools::ToolResult::text(catalog.to_string()));
             }
             if !task.is_empty() && !child.is_empty() {
@@ -146,8 +147,7 @@ impl Session {
                         .unwrap_or_default()
                 };
                 if !text(request, "machine").is_empty() && source_machine.trim().is_empty() {
-                    return Err(SessionError::new(
-                        "unavailable",
+                    return Err(SessionError::unavailable(
                         "this machine has no identity for remote delegation",
                     ));
                 }
@@ -218,9 +218,7 @@ impl Session {
                     self.config
                         .remote_children
                         .as_ref()
-                        .ok_or_else(|| {
-                            SessionError::new("unavailable", "remote transport unavailable")
-                        })?
+                        .ok_or_else(|| SessionError::unavailable("remote transport unavailable"))?
                         .stop(&remote_handle(&machine, child), cancel)?;
                     return Ok(delegation_result(child, "interrupted", "stop requested"));
                 }
@@ -350,7 +348,7 @@ impl Session {
                 };
                 let child = match manager.get(&id) {
                     Ok(child) => child,
-                    Err(error) if error.code == "not_found" => {
+                    Err(error) if error.code == ErrorCode::NotFound => {
                         manager.create(&id, cwd, environment, settings, Some(parent.clone()))?
                     }
                     Err(error) => return Err(error),
@@ -559,7 +557,10 @@ impl Session {
                                 &id,
                                 if matches!(
                                     error.code,
-                                    "invalid" | "conflict" | "forbidden" | "closed"
+                                    ErrorCode::Invalid
+                                        | ErrorCode::Conflict
+                                        | ErrorCode::Forbidden
+                                        | ErrorCode::Closed
                                 ) {
                                     "error"
                                 } else {
@@ -568,7 +569,13 @@ impl Session {
                                 &error.to_string(),
                             );
                         }
-                        if matches!(error.code, "invalid" | "conflict" | "forbidden" | "closed") {
+                        if matches!(
+                            error.code,
+                            ErrorCode::Invalid
+                                | ErrorCode::Conflict
+                                | ErrorCode::Forbidden
+                                | ErrorCode::Closed
+                        ) {
                             return;
                         }
                         for _ in 0..(10_u32 * 2_u32.pow(attempts.min(5))) {

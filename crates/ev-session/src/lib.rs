@@ -25,7 +25,7 @@ pub use background::{
 pub use goals::GoalAuditor;
 
 use delegation::ManagerLink;
-pub use error::{Result, SessionError};
+pub use error::{ErrorCode, Result, SessionError};
 use ev_protocol::authority::AuthoritativeState;
 pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 pub use files::{file_version, read_file};
@@ -200,7 +200,7 @@ impl Manager {
         if path.exists() {
             match self.load_locked(&id) {
                 Ok(session) => return Ok(session),
-                Err(error) if error.code == "not_found" && !path.exists() => {}
+                Err(error) if error.code == ErrorCode::NotFound && !path.exists() => {}
                 Err(error) => return Err(error),
             }
         }
@@ -406,7 +406,7 @@ impl Manager {
         for id in ids {
             match self.describe(&id) {
                 Ok(summary) => list.push(summary),
-                Err(e) if e.code == "not_found" || e.code == "closed" => {}
+                Err(e) if e.code == ErrorCode::NotFound || e.code == ErrorCode::Closed => {}
                 Err(e) => return Err(e),
             }
         }
@@ -599,7 +599,7 @@ impl Session {
         let mut owner = lock(&self.inner);
         if after > owner.journal.records.len() as u64 {
             return Err(SessionError::new(
-                "cursor",
+                ErrorCode::Cursor,
                 "the session log is shorter than the client's; attach again",
             ));
         }
@@ -790,9 +790,10 @@ impl Session {
                 if machine.is_empty() {
                     self.forward_decision(&delegated, decision.clone())
                 } else {
-                    let remote = self.config.remote_children.as_ref().ok_or_else(|| {
-                        SessionError::new("unavailable", "remote transport unavailable")
-                    })?;
+                    let remote =
+                        self.config.remote_children.as_ref().ok_or_else(|| {
+                            SessionError::unavailable("remote transport unavailable")
+                        })?;
                     let handle = RemoteHandle {
                         machine,
                         session: delegated.clone(),
@@ -801,7 +802,7 @@ impl Session {
                     remote.decide(&handle, decision.clone(), &self.observer_cancel)
                 }
             }))
-            .map_err(|_| SessionError::new("unavailable", "delegated decision failed internally"))
+            .map_err(|_| SessionError::unavailable("delegated decision failed internally"))
             .and_then(|result| result);
             owner = lock(&self.inner);
             owner.forwarding = false;
@@ -950,7 +951,7 @@ impl Session {
         }
         if !owner.controller.is_empty() && owner.controller != client {
             return Err(SessionError::new(
-                "not_controller",
+                ErrorCode::NotController,
                 "another client controls this session",
             ));
         }
@@ -964,8 +965,7 @@ impl Session {
                 .as_ref()
                 .is_none_or(|w| !w["ready"].as_bool().unwrap_or(false))
         {
-            return Err(SessionError::new(
-                "unavailable",
+            return Err(SessionError::unavailable(
                 "the managed workspace is not ready",
             ));
         }

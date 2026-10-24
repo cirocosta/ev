@@ -301,7 +301,7 @@ fn make_app(
         Arc::new(move |machine| {
             resolver_targets
                 .client(machine, "ev-subagent")
-                .map_err(|e| ev_session::SessionError::new("unavailable", e.to_string()))?
+                .map_err(|e| ev_session::SessionError::unavailable(e.to_string()))?
                 .ok_or_else(|| {
                     ev_session::SessionError::invalid(
                         "remote child target resolves to this machine",
@@ -311,14 +311,14 @@ fn make_app(
         Arc::new(move |cancel| {
             if cancel.load(std::sync::atomic::Ordering::Acquire) {
                 return Err(ev_session::SessionError::new(
-                    "cancelled",
+                    ev_session::ErrorCode::Cancelled,
                     "machine discovery cancelled",
                 ));
             }
             list_targets
                 .machines(false)
                 .map(|machines| json!(machines))
-                .map_err(|e| ev_session::SessionError::new("unavailable", e.to_string()))
+                .map_err(|e| ev_session::SessionError::unavailable(e.to_string()))
         }),
     )));
     let machine_targets = targets.clone();
@@ -378,9 +378,7 @@ fn make_app(
                 Ok(peer_targets
                     .discovery
                     .list(false)
-                    .map_err(|error| {
-                        ev_session::SessionError::new("unavailable", error.to_string())
-                    })?
+                    .map_err(|error| ev_session::SessionError::unavailable(error.to_string()))?
                     .into_iter()
                     .filter(|peer| !peer.self_ && !peer.url.is_empty())
                     .map(|peer| ev_session::MemoryPeer {

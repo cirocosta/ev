@@ -47,8 +47,7 @@ impl GitHub {
             cancel,
         )?;
         if value["incomplete_results"].as_bool() != Some(false) {
-            return Err(SessionError::new(
-                "unavailable",
+            return Err(SessionError::unavailable(
                 "GitHub issue search was incomplete",
             ));
         }
@@ -125,8 +124,7 @@ impl GitHub {
                 return Ok(None);
             }
         }
-        Err(SessionError::new(
-            "unavailable",
+        Err(SessionError::unavailable(
             "GitHub issue listing exceeded its reconciliation limit",
         ))
     }
@@ -196,8 +194,7 @@ impl GitHub {
         let mut output = String::new();
         loop {
             if observation.truncated || output.len() + observation.output.len() > 8 << 20 {
-                return Err(SessionError::new(
-                    "unavailable",
+                return Err(SessionError::unavailable(
                     "GitHub response exceeded its output bound",
                 ));
             }
@@ -209,8 +206,7 @@ impl GitHub {
                 break;
             }
             if cancel.load(std::sync::atomic::Ordering::Acquire) || Instant::now() >= until {
-                return Err(SessionError::new(
-                    "unavailable",
+                return Err(SessionError::unavailable(
                     "GitHub request cancelled or timed out; its mutation outcome may be unknown",
                 ));
             }
@@ -223,8 +219,7 @@ impl GitHub {
     }
 }
 fn request_error() -> SessionError {
-    SessionError::new(
-        "unavailable",
+    SessionError::unavailable(
         "GitHub request failed; check gh authentication on the executing server",
     )
 }

@@ -77,7 +77,7 @@ fn ordinary_repository_move_preserves_identity_and_provenance() {
             .memory_change("editor", id, json!({"edit":{"text":"write elsewhere"}}))
             .unwrap_err()
             .code,
-        "not_found"
+        ev_session::ErrorCode::NotFound
     );
 }
 #[test]
@@ -116,7 +116,7 @@ fn update_and_restore_refuse_duplicate_active_facts() {
             .memory_change("editor", second_id, json!({"edit":{"text":first["text"]}}))
             .unwrap_err()
             .code,
-        "conflict"
+        ev_session::ErrorCode::Conflict
     );
     f.session
         .memory_change("editor", first_id, json!({"edit":{"forgotten":true}}))
@@ -129,7 +129,7 @@ fn update_and_restore_refuse_duplicate_active_facts() {
             .memory_change("editor", first_id, json!({"edit":{"forgotten":false}}))
             .unwrap_err()
             .code,
-        "conflict"
+        ev_session::ErrorCode::Conflict
     );
     assert_eq!(f.session.memory_facts(false).len(), 1);
 }

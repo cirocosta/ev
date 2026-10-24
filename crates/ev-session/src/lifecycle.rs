@@ -1,4 +1,5 @@
 //! Journal-driven creation, independent history branches and resource retirement.
+use crate::ErrorCode;
 use crate::journal::AppendClass;
 use crate::{
     Arc, AuthoritativeState, Duration, HashMap, Inner, Input, Journal, Manager, MutexGuard,
@@ -194,7 +195,7 @@ impl Manager {
                     .provider
                     .provider(&settings.provider, &settings.model, &settings.effort)
             }
-            .map_err(|error| SessionError::new("unavailable", error.to_string()))?;
+            .map_err(|error| SessionError::unavailable(error.to_string()))?;
             events.push(json!({"seq":events.len()+1,"time":now(),"type":"input","input":serde_json::to_value(input)?}));
         }
         validate_history(&events)?;
@@ -496,8 +497,8 @@ impl Manager {
         }
         let loaded = match self.get(id) {
             Ok(session) => Some(session),
-            Err(error) if error.code == "not_found" => return Ok(()),
-            Err(error) if error.code == "closed" => None,
+            Err(error) if error.code == ErrorCode::NotFound => return Ok(()),
+            Err(error) if error.code == ErrorCode::Closed => None,
             Err(error) => return Err(error),
         };
         let _lifecycle = loaded.as_ref().map(|session| lock(&session.lifecycle));
@@ -538,7 +539,7 @@ impl Manager {
                     ));
                 }
                 Ok(_) => {}
-                Err(error) if error.code == "not_found" => {}
+                Err(error) if error.code == ErrorCode::NotFound => {}
                 Err(error) => return Err(error),
             }
         }
@@ -630,9 +631,7 @@ impl Manager {
             let intent: WorkspaceIntent = serde_json::from_value(description["workspace"].clone())?;
             let workspace = workspace
                 .filter(|workspace| workspace["ready"].as_bool() == Some(true))
-                .ok_or_else(|| {
-                    SessionError::new("unavailable", "managed workspace is not ready")
-                })?;
+                .ok_or_else(|| SessionError::unavailable("managed workspace is not ready"))?;
             return self
                 .provisioner()?
                 .verify(&intent, text(workspace, "recipe_key"))
@@ -695,10 +694,7 @@ impl Manager {
         cancellation: &CancellationToken,
     ) -> Result<Arc<Session>> {
         if cancellation.is_cancelled() {
-            return Err(SessionError::new(
-                "unavailable",
-                "project provisioning cancelled",
-            ));
+            return Err(SessionError::unavailable("project provisioning cancelled"));
         }
         let request = ProjectRequest::parse(raw)?;
         let hash = hash_json(&request)?;
@@ -744,10 +740,7 @@ impl Manager {
             let mut owner = lock(&session.inner);
             while owner.saving {
                 if cancellation.is_cancelled() {
-                    return Err(SessionError::new(
-                        "unavailable",
-                        "project provisioning cancelled",
-                    ));
+                    return Err(SessionError::unavailable("project provisioning cancelled"));
                 }
                 owner = session
                     .changed
@@ -777,7 +770,7 @@ impl Manager {
         );
         let defaults = provider
             .defaults()
-            .map_err(|error| SessionError::new("unavailable", error.to_string()))?;
+            .map_err(|error| SessionError::unavailable(error.to_string()))?;
         let name = if requested.provider.is_empty() {
             defaults.provider.clone()
         } else {
@@ -927,7 +920,7 @@ impl Session {
             }
             if !owner.controller.is_empty() && owner.controller != client {
                 return Err(SessionError::new(
-                    "not_controller",
+                    ErrorCode::NotController,
                     "another client controls this session",
                 ));
             }
@@ -995,10 +988,7 @@ impl Session {
         };
         self.changed.notify_all();
         result.map_err(|_| {
-            SessionError::new(
-                "unavailable",
-                "session resource cleanup failed; retry closing",
-            )
+            SessionError::unavailable("session resource cleanup failed; retry closing")
         })
     }
 
@@ -1011,7 +1001,7 @@ impl Session {
         let mut owner = lock(&self.inner);
         if !owner.controller.is_empty() && owner.controller != client {
             return Err(SessionError::new(
-                "not_controller",
+                ErrorCode::NotController,
                 "another client controls this session",
             ));
         }
@@ -1090,7 +1080,7 @@ impl Session {
         }
         if !owner.controller.is_empty() && owner.controller != client {
             return Err(SessionError::new(
-                "not_controller",
+                ErrorCode::NotController,
                 "another client controls this session",
             ));
         }
@@ -1108,7 +1098,7 @@ impl Session {
             )?;
         } else if !owner.controller.is_empty() && owner.controller != client {
             return Err(SessionError::new(
-                "not_controller",
+                ErrorCode::NotController,
                 "another client controls this session",
             ));
         }
@@ -1477,14 +1467,14 @@ fn review_content(review: &Value) -> Value {
 }
 fn store_error(error: ev_store::Error) -> SessionError {
     match error {
-        ev_store::Error::NotFound(message) => SessionError::new("not_found", message),
+        ev_store::Error::NotFound(message) => SessionError::new(ErrorCode::NotFound, message),
         ev_store::Error::Conflict(message) | ev_store::Error::Dirty(message) => {
             SessionError::conflict(message)
         }
         ev_store::Error::Invalid(message) => SessionError::invalid(message),
         ev_store::Error::Json(error) => SessionError::invalid(error.to_string()),
         ev_store::Error::Io(error) => error.into(),
-        ev_store::Error::Cancelled => SessionError::new("unavailable", "operation cancelled"),
+        ev_store::Error::Cancelled => SessionError::unavailable("operation cancelled"),
     }
 }
 
@@ -1495,7 +1485,7 @@ fn run_project<T>(future: impl std::future::Future<Output = ev_store::Result<T>>
     runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(600), future)
             .await
-            .map_err(|_| SessionError::new("unavailable", "managed workspace operation timed out"))?
+            .map_err(|_| SessionError::unavailable("managed workspace operation timed out"))?
             .map_err(store_error)
     })
 }

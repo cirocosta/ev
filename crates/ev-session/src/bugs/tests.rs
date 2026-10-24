@@ -72,10 +72,7 @@ impl BugBackend for Backend {
         lock(&self.publications).push(report.clone());
         *lock(&self.found) = Some("https://github.com/cirocosta/ev/issues/42".into());
         if self.uncertain.load(Ordering::Acquire) {
-            return Err(SessionError::new(
-                "unavailable",
-                "injected lost mutation response",
-            ));
+            return Err(SessionError::unavailable("injected lost mutation response"));
         }
         Ok("https://github.com/cirocosta/ev/issues/42".into())
     }

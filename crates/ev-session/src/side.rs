@@ -78,7 +78,7 @@ impl Session {
                 },
                 |factory| factory.provider(&settings),
             )
-            .map_err(|e| SessionError::new("unavailable", e.to_string()))?;
+            .map_err(|e| SessionError::unavailable(e.to_string()))?;
         let outcome = complete_side(provider.as_ref(), &request, &cancel)?;
         Ok(json!({"text":outcome.message.text,"usage":outcome.usage}))
     }
@@ -118,22 +118,17 @@ fn complete_side(
             .as_ref()
             .is_ok_and(|response| response.message.text.len() > 64 << 10)
     {
-        return Err(SessionError::new(
-            "unavailable",
+        return Err(SessionError::unavailable(
             "side answer exceeds 64 KiB; ask a narrower question",
         ));
     }
-    let outcome = outcome
-        .map_err(|e| SessionError::new("unavailable", format!("side question failed: {e}")))?;
+    let outcome =
+        outcome.map_err(|e| SessionError::unavailable(format!("side question failed: {e}")))?;
     if cancel.load(Ordering::Acquire) {
-        return Err(SessionError::new(
-            "unavailable",
-            "side question was cancelled",
-        ));
+        return Err(SessionError::unavailable("side question was cancelled"));
     }
     if !outcome.message.tool_calls.is_empty() {
-        return Err(SessionError::new(
-            "unavailable",
+        return Err(SessionError::unavailable(
             "side question returned tool calls; ask a narrower question",
         ));
     }
@@ -143,8 +138,7 @@ fn complete_side(
             "commentary" | "partial_answer"
         )
     {
-        return Err(SessionError::new(
-            "unavailable",
+        return Err(SessionError::unavailable(
             "the side question returned no final answer; ask a narrower question",
         ));
     }

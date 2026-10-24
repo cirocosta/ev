@@ -222,7 +222,7 @@ impl Background {
         ];
         for (worker, message) in workers {
             if worker.is_some_and(|worker| worker.join().is_err()) {
-                failure.get_or_insert_with(|| SessionError::new("unavailable", message));
+                failure.get_or_insert_with(|| SessionError::unavailable(message));
             }
         }
         let companions = std::mem::take(&mut *lock(&self.companions));
@@ -261,10 +261,7 @@ impl Background {
     }
     fn check_cancel(&self, cancel: &AtomicBool) -> Result<()> {
         if self.cancelled(cancel) {
-            Err(SessionError::new(
-                "unavailable",
-                "background operation cancelled",
-            ))
+            Err(SessionError::unavailable("background operation cancelled"))
         } else {
             Ok(())
         }
@@ -294,20 +291,18 @@ impl Background {
     fn spend(&self, role: &str) -> Result<()> {
         let (enabled, budget) = self.policy(role)?;
         if !enabled {
-            return Err(SessionError::new(
-                "unavailable",
-                format!("{role} is disabled; enable it in Settings > Defaults"),
-            ));
+            return Err(SessionError::unavailable(format!(
+                "{role} is disabled; enable it in Settings > Defaults"
+            )));
         }
         let now = self.now();
         let mut state = lock(&self.state);
         let runs = state.runs.entry(role.into()).or_default();
         runs.retain(|at| now.signed_duration_since(*at) < ChronoDuration::hours(1));
         if runs.len() >= budget {
-            return Err(SessionError::new(
-                "unavailable",
-                format!("{role} hourly budget is exhausted; try again later or raise its budget"),
-            ));
+            return Err(SessionError::unavailable(format!(
+                "{role} hourly budget is exhausted; try again later or raise its budget"
+            )));
         }
         runs.push(now);
         Ok(())
@@ -440,8 +435,7 @@ impl Background {
     pub fn refresh_label(&self, id: &str, cancel: &AtomicBool) -> Result<Value> {
         let _slot = self.acquire(&self.slot, cancel)?;
         if !self.policy("background")?.0 {
-            return Err(SessionError::new(
-                "unavailable",
+            return Err(SessionError::unavailable(
                 "background is disabled; enable Background in Settings > Defaults",
             ));
         }
@@ -493,10 +487,7 @@ impl Background {
         let mut companion = self.acquire(&companion, cancel)?;
         if companion.broken {
             let recovered = companion.journal.retry()?.ok_or_else(|| {
-                SessionError::new(
-                    "unavailable",
-                    "companion storage failed; restart before retrying",
-                )
+                SessionError::unavailable("companion storage failed; restart before retrying")
             })?;
             companion
                 .state
@@ -519,7 +510,7 @@ impl Background {
             ));
         }
         if !self.policy("background")?.0 {
-            return Err(SessionError::new("unavailable", "background is disabled"));
+            return Err(SessionError::unavailable("background is disabled"));
         }
         let provider = self.background_provider(cancel)?;
         self.spend("background")?;
@@ -617,10 +608,9 @@ impl Background {
                 operation(&local)
             }))
         })
-        .map_err(|_| SessionError::new("unavailable", "background provider panicked"))??;
+        .map_err(|_| SessionError::unavailable("background provider panicked"))??;
         if local.load(Ordering::Acquire) {
-            return Err(SessionError::new(
-                "unavailable",
+            return Err(SessionError::unavailable(
                 "background model call was cancelled or timed out",
             ));
         }
@@ -671,8 +661,7 @@ impl Background {
 impl Companion {
     fn append(&mut self, kind: &str, key: &str, value: Value) -> Result<()> {
         if self.broken {
-            return Err(SessionError::new(
-                "unavailable",
+            return Err(SessionError::unavailable(
                 "companion storage failed; restart the server before retrying",
             ));
         }
@@ -960,14 +949,14 @@ fn clip(text: &str, limit: usize) -> &str {
     reason = "adapts owned errors for Result::map_err"
 )]
 fn provider_error(error: ev_provider::Error) -> SessionError {
-    SessionError::new("unavailable", error.to_string())
+    SessionError::unavailable(error.to_string())
 }
 #[allow(
     clippy::needless_pass_by_value,
     reason = "adapts owned errors for Result::map_err"
 )]
 fn store_error(error: ev_store::Error) -> SessionError {
-    SessionError::new("unavailable", error.to_string())
+    SessionError::unavailable(error.to_string())
 }
 
 /// Shared Decisions quota for goal checks and scheduled completion audits.
@@ -990,10 +979,7 @@ impl AuditBudget {
     fn acquire_when(&self, cancelled: impl Fn() -> bool) -> Result<MutexGuard<'_, ()>> {
         loop {
             if cancelled() {
-                return Err(SessionError::new(
-                    "unavailable",
-                    "completion audit cancelled",
-                ));
+                return Err(SessionError::unavailable("completion audit cancelled"));
             }
             match self.slot.try_lock() {
                 Ok(permit) => return Ok(permit),

@@ -1,3 +1,4 @@
+use crate::ErrorCode;
 use crate::journal::AppendClass;
 use crate::{Arc, BTreeMap, Inner, Result, Session, SessionError, Value, json, lock, text};
 use ev_protocol::{Fact, FactSource, Version};
@@ -116,11 +117,11 @@ impl Session {
             .state
             .memory
             .get(id)
-            .ok_or_else(|| SessionError::new("not_found", "no such session fact"))
+            .ok_or_else(|| SessionError::new(ErrorCode::NotFound, "no such session fact"))
             .and_then(|v| serde_json::from_value(v.clone()).map_err(Into::into))?;
         if old.level != "session" {
             return Err(SessionError::new(
-                "not_found",
+                ErrorCode::NotFound,
                 "the fact moved out of this session; edit it in its current scope",
             ));
         }
@@ -147,7 +148,7 @@ impl Session {
                     })
                 })
                 .ok_or_else(|| {
-                    SessionError::new("not_found", "fact has no version at that time")
+                    SessionError::new(ErrorCode::NotFound, "fact has no version at that time")
                 })?;
             let mut fact = old_version.fact;
             fact.updated = Some(now);
@@ -182,7 +183,7 @@ impl Session {
                 .config
                 .memory
                 .as_ref()
-                .ok_or_else(|| SessionError::new("unavailable", "memory store is disabled"))?;
+                .ok_or_else(|| SessionError::unavailable("memory store is disabled"))?;
             if owner.saving {
                 return Err(SessionError::conflict(
                     "another save is in progress; retry after it finishes",
@@ -193,7 +194,7 @@ impl Session {
             let stored = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 store.receive_move(version.clone())
             }))
-            .map_err(|_| SessionError::new("unavailable", "memory store failed internally"))
+            .map_err(|_| SessionError::unavailable("memory store failed internally"))
             .and_then(|result| result.map_err(store_error));
             owner = lock(&self.inner);
             owner.saving = false;
@@ -401,7 +402,7 @@ impl Session {
                         .state
                         .memory
                         .get(id)
-                        .ok_or_else(|| SessionError::new("not_found", "no such fact"))?
+                        .ok_or_else(|| SessionError::new(ErrorCode::NotFound, "no such fact"))?
                         .clone(),
                 )?;
                 let edit = Edit {
@@ -442,7 +443,7 @@ impl Session {
             .config
             .memory
             .as_ref()
-            .ok_or_else(|| SessionError::new("unavailable", "memory is disabled"))?;
+            .ok_or_else(|| SessionError::unavailable("memory is disabled"))?;
         match action {
             "search" => Ok(json!(
                 store
@@ -467,7 +468,7 @@ impl Session {
                 let fact = store
                     .get(id)
                     .map_err(store_error)?
-                    .ok_or_else(|| SessionError::new("not_found", "no such fact"))?;
+                    .ok_or_else(|| SessionError::new(ErrorCode::NotFound, "no such fact"))?;
                 if fact.level != level || (level == "project" && fact.scope != scope) {
                     return Err(SessionError::invalid("fact does not belong to this scope"));
                 }
@@ -497,16 +498,16 @@ impl Session {
 }
 pub(crate) fn store_error(error: ev_store::Error) -> SessionError {
     match error {
-        ev_store::Error::Conflict(message) => SessionError::new("conflict", message),
-        ev_store::Error::NotFound(message) => SessionError::new("not_found", message),
-        ev_store::Error::Io(error) => SessionError::new("unavailable", error.to_string()),
+        ev_store::Error::Conflict(message) => SessionError::new(ErrorCode::Conflict, message),
+        ev_store::Error::NotFound(message) => SessionError::new(ErrorCode::NotFound, message),
+        ev_store::Error::Io(error) => SessionError::unavailable(error.to_string()),
         ev_store::Error::Invalid(message) | ev_store::Error::Dirty(message) => {
-            SessionError::new("invalid", message)
+            SessionError::new(ErrorCode::Invalid, message)
         }
         ev_store::Error::Json(error) => {
-            SessionError::new("invalid", format!("invalid stored JSON: {error}"))
+            SessionError::new(ErrorCode::Invalid, format!("invalid stored JSON: {error}"))
         }
-        ev_store::Error::Cancelled => SessionError::new("invalid", "operation cancelled"),
+        ev_store::Error::Cancelled => SessionError::new(ErrorCode::Invalid, "operation cancelled"),
     }
 }
 

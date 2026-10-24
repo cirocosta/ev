@@ -1,4 +1,5 @@
 //! Locked append-only JSON journals and crash-tail recovery.
+use crate::ErrorCode;
 use crate::{Result, SessionError};
 use serde_json::Value;
 use std::{
@@ -72,7 +73,7 @@ impl Journal {
         }
         file.try_lock().map_err(|e| {
             SessionError::new(
-                "conflict",
+                ErrorCode::Conflict,
                 format!("session journal already has a writer: {e}"),
             )
         })?;
@@ -105,7 +106,7 @@ impl Journal {
         let file = options.open(path)?;
         file.try_lock().map_err(|e| {
             SessionError::new(
-                "conflict",
+                ErrorCode::Conflict,
                 format!("session journal already has a writer: {e}"),
             )
         })?;
@@ -139,8 +140,7 @@ impl Journal {
     }
     pub fn append(&mut self, event: Value, class: AppendClass) -> Result<()> {
         if self.pending.is_some() {
-            return Err(SessionError::new(
-                "unavailable",
+            return Err(SessionError::unavailable(
                 "session journal needs recovery before another write",
             ));
         }
@@ -149,7 +149,7 @@ impl Journal {
         let limit = class.limit();
         if self.size + bytes.len() as u64 > limit {
             return Err(SessionError::new(
-                "conflict",
+                ErrorCode::Conflict,
                 "the session log reached its size limit; start a new session",
             ));
         }

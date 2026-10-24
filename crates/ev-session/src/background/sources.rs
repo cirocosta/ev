@@ -104,9 +104,7 @@ impl NativeSources {
             let client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
-                .map_err(|_| {
-                    SessionError::new("unavailable", "could not initialize Jira HTTPS client")
-                })?;
+                .map_err(|_| SessionError::unavailable("could not initialize Jira HTTPS client"))?;
             poll_jira(
                 &client,
                 &JiraCredentials {
@@ -181,8 +179,7 @@ async fn jira_page(
     cancel: &AtomicBool,
 ) -> Result<(JiraPage, usize)> {
     if cancel.load(Ordering::Acquire) || Instant::now() >= until {
-        return Err(SessionError::new(
-            "unavailable",
+        return Err(SessionError::unavailable(
             "jira poll cancelled or timed out",
         ));
     }
@@ -194,23 +191,20 @@ async fn jira_page(
         .timeout(until.saturating_duration_since(Instant::now()))
         .send();
     let mut response = tokio::select! {
-        () = cancelled(cancel) => return Err(SessionError::new("unavailable", "jira poll cancelled")),
-        response = request => response.map_err(|_|SessionError::new("unavailable", "jira search failed; check HTTPS connectivity and server credentials"))?,
+        () = cancelled(cancel) => return Err(SessionError::unavailable("jira poll cancelled")),
+        response = request => response.map_err(|_|SessionError::unavailable("jira search failed; check HTTPS connectivity and server credentials"))?,
     };
     if response.status().as_u16() != 200 {
-        return Err(SessionError::new(
-            "unavailable",
-            format!(
-                "jira search returned HTTP {}; check credentials and JQL",
-                response.status().as_u16()
-            ),
-        ));
+        return Err(SessionError::unavailable(format!(
+            "jira search returned HTTP {}; check credentials and JQL",
+            response.status().as_u16()
+        )));
     }
     let mut bytes = Vec::new();
     loop {
         let chunk = tokio::select! {
-            ()=cancelled(cancel)=>return Err(SessionError::new("unavailable", "jira poll cancelled")),
-            chunk=response.chunk()=>chunk.map_err(|_|SessionError::new("unavailable", "jira response could not be read"))?,
+            ()=cancelled(cancel)=>return Err(SessionError::unavailable("jira poll cancelled")),
+            chunk=response.chunk()=>chunk.map_err(|_|SessionError::unavailable("jira response could not be read"))?,
         };
         let Some(chunk) = chunk else {
             break;
@@ -236,8 +230,7 @@ fn command(
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>> {
     let failure = || {
-        SessionError::new(
-            "unavailable",
+        SessionError::unavailable(
             "GitHub poll failed; install gh and authenticate with gh auth login --hostname github.com",
         )
     };
@@ -261,8 +254,7 @@ fn command(
     let mut bytes = Vec::new();
     loop {
         if cancel.load(Ordering::Acquire) || Instant::now() >= until {
-            return Err(SessionError::new(
-                "unavailable",
+            return Err(SessionError::unavailable(
                 "GitHub poll cancelled or timed out",
             ));
         }
@@ -305,10 +297,7 @@ fn read_available(stdout: &mut std::process::ChildStdout, bytes: &mut Vec<u8>) -
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => {
-                return Err(SessionError::new(
-                    "unavailable",
-                    "GitHub output could not be read",
-                ));
+                return Err(SessionError::unavailable("GitHub output could not be read"));
             }
         }
     }

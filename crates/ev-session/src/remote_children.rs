@@ -1,4 +1,5 @@
 //! Outbound remote supervision uses the same client transport as the viewer.
+use crate::ErrorCode;
 use crate::{Result, SessionError, valid_id};
 use ev_client::Client;
 use ev_protocol::{Decision, Event, Input, State};
@@ -118,7 +119,7 @@ impl RemotePool {
             .map_err(|error| remote_error(&error))
         {
             Ok(info) => info,
-            Err(error) if error.code == "unavailable" => {
+            Err(error) if error.code == ErrorCode::Unavailable => {
                 check(cancel)?;
                 let info = self.observe(handle, cancel).map_err(|_| error.clone())?;
                 if info["id"] != description["id"] || info["parent"] != description["parent"] {
@@ -167,7 +168,7 @@ impl RemotePool {
             .map_err(|error| remote_error(&error))
         {
             Ok(()) => Ok(()),
-            Err(error) if error.code == "unavailable" => {
+            Err(error) if error.code == ErrorCode::Unavailable => {
                 self.observe(handle, cancel).map_err(|_| error.clone())?;
                 let cache = self
                     .observations
@@ -192,9 +193,7 @@ impl RemotePool {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state = cache
             .get_mut(&(handle.machine.clone(), handle.session.clone()))
-            .ok_or_else(|| {
-                SessionError::new("unavailable", "remote child observation is unavailable")
-            })?;
+            .ok_or_else(|| SessionError::unavailable("remote child observation is unavailable"))?;
         let task_running = state.ended.is_null()
             && state.task_turn.is_some()
             && state.task_turn == state.state.turn;
@@ -395,8 +394,7 @@ impl RemoteChildren for RemotePool {
         check(cancel)?;
         self.apply(handle, events)?;
         if !complete {
-            return Err(SessionError::new(
-                "unavailable",
+            return Err(SessionError::unavailable(
                 "remote child replay is catching up",
             ));
         }
@@ -432,8 +430,7 @@ impl RemoteChildren for RemotePool {
 }
 fn check(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Acquire) {
-        Err(SessionError::new(
-            "unavailable",
+        Err(SessionError::unavailable(
             "remote child operation cancelled",
         ))
     } else {
@@ -446,11 +443,11 @@ fn task_id(session: &str) -> String {
 }
 fn remote_error(error: &ev_client::Error) -> SessionError {
     let code = match error.code() {
-        Some("not_found") => "not_found",
-        Some("conflict" | "not_controller" | "cursor") => "conflict",
-        Some("unauthorized" | "forbidden") => "forbidden",
-        Some("closed") => "closed",
-        _ => "unavailable",
+        Some("not_found") => ErrorCode::NotFound,
+        Some("conflict" | "not_controller" | "cursor") => ErrorCode::Conflict,
+        Some("unauthorized" | "forbidden") => ErrorCode::Forbidden,
+        Some("closed") => ErrorCode::Closed,
+        _ => ErrorCode::Unavailable,
     };
     SessionError::new(code, format!("remote child: {error}"))
 }
@@ -462,6 +459,36 @@ mod tests {
         io::{Read, Write},
         net::{TcpListener, TcpStream},
     };
+    #[test]
+    fn remote_errors_narrow_known_codes_and_preserve_unknown_fallback() {
+        for (wire, expected) in [
+            ("not_found", ErrorCode::NotFound),
+            ("conflict", ErrorCode::Conflict),
+            ("not_controller", ErrorCode::Conflict),
+            ("cursor", ErrorCode::Conflict),
+            ("unauthorized", ErrorCode::Forbidden),
+            ("forbidden", ErrorCode::Forbidden),
+            ("closed", ErrorCode::Closed),
+            ("future_server_code", ErrorCode::Unavailable),
+            ("", ErrorCode::Unavailable),
+        ] {
+            let incoming = ev_client::Error::Refused {
+                status: 409,
+                code: wire.into(),
+                text: "remote diagnostic".into(),
+            };
+            let error = remote_error(&incoming);
+            assert_eq!(error.code, expected, "{wire}");
+            assert_eq!(error.message, "remote child: remote diagnostic (409)");
+        }
+        let error = remote_error(&ev_client::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "connection lost",
+        )));
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert_eq!(error.message, "remote child: connection lost");
+    }
+
     fn request(stream: &mut TcpStream) -> (String, Value) {
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
@@ -861,7 +888,7 @@ mod tests {
         );
         let cancel = AtomicBool::new(false);
         let partial = pool.observe(&handle, &cancel).unwrap_err();
-        assert_eq!(partial.code, "unavailable");
+        assert_eq!(partial.code, ErrorCode::Unavailable);
         let live = pool.observe(&handle, &cancel).unwrap();
         assert_eq!(live["seq"], 260);
         assert_eq!(live["approval"]["id"], "approval");

@@ -527,7 +527,7 @@ impl crate::GoalAuditor for CaptureAudit {
             while !cancel.load(Ordering::Acquire) {
                 thread::sleep(Duration::from_millis(2));
             }
-            return Err(SessionError::new("unavailable", "cancelled"));
+            return Err(SessionError::unavailable("cancelled"));
         }
         Ok(ev_protocol::Verdict {
             turn: "last".into(),
@@ -1032,7 +1032,7 @@ fn shutdown_cancels_provider_preparation_even_for_a_manual_call() {
                 while !cancel.load(Ordering::Acquire) {
                     thread::sleep(Duration::from_millis(2));
                 }
-                Err::<(), _>(SessionError::new("unavailable", "cancelled preparation"))
+                Err::<(), _>(SessionError::unavailable("cancelled preparation"))
             })
         });
         let until = Instant::now() + Duration::from_secs(1);

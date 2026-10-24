@@ -168,7 +168,7 @@ pub(crate) fn project(app: App, request: Value, environment: Vec<String>) -> Res
                 result=&mut worker=>{
                     let frame=match result {
                         Ok(Ok(session))=>json!({"type":"result","result":session.info()}),
-                        Ok(Err(error))=>json!({"type":"error","message":error.to_string(),"code":error.code}),
+                        Ok(Err(error))=>json!({"type":"error","message":error.to_string(),"code":error.code.as_str()}),
                         Err(_)=>json!({"type":"error","message":"project worker failed","code":"unavailable"}),
                     };
                     if let Ok(bytes)=line(&frame){let _=tokio::time::timeout(WRITE_TIMEOUT,sender.send(Ok(Bytes::from(bytes)))).await;}

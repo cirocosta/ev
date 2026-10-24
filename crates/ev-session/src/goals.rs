@@ -19,8 +19,7 @@ impl Session {
             ));
         }
         if matches!(action.as_str(), "set" | "resume") && !self.goals_available() {
-            return Err(SessionError::new(
-                "unavailable",
+            return Err(SessionError::unavailable(
                 "goals need a completion auditor; enable decisions in Settings > Defaults",
             ));
         }
@@ -226,7 +225,7 @@ impl Session {
             auditor.audit(&events, &goal, cancel)
         } else {
             ev_provider::audit::audit(&self.config.provider, &events, &goal, cancel)
-                .map_err(|e| SessionError::new("unavailable", e.to_string()))
+                .map_err(|e| SessionError::unavailable(e.to_string()))
         };
         let mut owner = lock(&self.inner);
         owner.auditing = false;

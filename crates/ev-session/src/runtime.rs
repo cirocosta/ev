@@ -665,14 +665,13 @@ impl Session {
                     .complete(&summary, cancel, &mut |_| {})
                     .map_err(|e| {
                         usage.add(e.usage());
-                        SessionError::new("unavailable", e.to_string())
+                        SessionError::unavailable(e.to_string())
                     })?
             }
         };
         usage.add(response.usage);
         if response.message.replay.is_none() && response.message.text.trim().is_empty() {
-            return Err(SessionError::new(
-                "unavailable",
+            return Err(SessionError::unavailable(
                 "compaction returned an empty checkpoint",
             ));
         }

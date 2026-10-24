@@ -76,7 +76,7 @@ pub(crate) fn start(app: App) -> tokio::task::JoinHandle<()> {
                             }
                         }
                     }
-                    Err(error) if error.code == "not_found" => {
+                    Err(error) if error.code == ev_session::ErrorCode::NotFound => {
                         children.forget(&id);
                         let _ = app.notifications.set(&format!("session/{id}"), None);
                     }

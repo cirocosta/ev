@@ -1,4 +1,5 @@
 //! Transcript-assisted bug reports with one bounded, cancellable publication owner.
+use crate::ErrorCode;
 use crate::journal::AppendClass;
 mod evidence;
 mod github;
@@ -143,8 +144,7 @@ impl BugService {
         let now = Instant::now();
         let mut queue = lock(&self.shared.queue);
         if queue.stopped {
-            return Err(SessionError::new(
-                "unavailable",
+            return Err(SessionError::unavailable(
                 "bug reporting service is stopped",
             ));
         }
@@ -245,7 +245,7 @@ impl BugService {
         {
             worker
                 .join()
-                .map_err(|_| SessionError::new("unavailable", "bug reporting worker failed"))?;
+                .map_err(|_| SessionError::unavailable("bug reporting worker failed"))?;
         }
         Ok(())
     }
@@ -423,8 +423,7 @@ impl BugBackend for NativeBackend {
                 |factory| factory.provider(settings),
             )
             .map_err(|_| {
-                SessionError::new(
-                    "unavailable",
+                SessionError::unavailable(
                     "bug investigator provider is unavailable; check provider settings",
                 )
             })?;
@@ -443,10 +442,7 @@ impl BugBackend for NativeBackend {
             .complete(&request, cancel, &mut |_| {})
             .map(|response| response.message)
             .map_err(|_| {
-                SessionError::new(
-                    "unavailable",
-                    "bug investigation failed; check provider configuration",
-                )
+                SessionError::unavailable("bug investigation failed; check provider configuration")
             })
     }
 }
@@ -462,12 +458,13 @@ impl Session {
         let result = (|| -> Result<Value> {
             let request = ev_tools::bug::Request::parse(&call.arguments)
                 .map_err(|error| SessionError::invalid(error.to_string()))?;
-            let service = self.config.bugs.as_ref().ok_or_else(|| {
-                SessionError::new("unavailable", "bug reporting is not configured")
-            })?;
+            let service = self
+                .config
+                .bugs
+                .as_ref()
+                .ok_or_else(|| SessionError::unavailable("bug reporting is not configured"))?;
             if cancel.load(Ordering::Acquire) {
-                return Err(SessionError::new(
-                    "unavailable",
+                return Err(SessionError::unavailable(
                     "bug report cancelled before admission",
                 ));
             }
@@ -504,7 +501,10 @@ impl Session {
                     .iter()
                     .find(|report| text(report, "id") == id)
                     .ok_or_else(|| {
-                        SessionError::new("not_found", "report_id was not found in this session")
+                        SessionError::new(
+                            ErrorCode::NotFound,
+                            "report_id was not found in this session",
+                        )
                     })?;
                 status(report)
             };
@@ -653,8 +653,7 @@ impl Session {
         }
         if text(&report, "phase") == "publishing" {
             let Some(url) = backend.find(id, cancel)? else {
-                return Err(SessionError::new(
-                    "unavailable",
+                return Err(SessionError::unavailable(
                     "publication outcome is uncertain; no issue with the report marker was found, so no new issue was created",
                 ));
             };
@@ -670,7 +669,7 @@ impl Session {
         let publication = evidence::publication(&report, &finding, &source, &self.config.build)?;
         check_cancel(cancel)?;
         self.change_bug(json!({"action":"publishing","id":id}))?;
-        let url=backend.publish(&publication,cancel).map_err(|_|SessionError::new("unavailable","publication outcome is uncertain; reconciliation will search the report marker without creating another issue"))?;
+        let url=backend.publish(&publication,cancel).map_err(|_|SessionError::unavailable("publication outcome is uncertain; reconciliation will search the report marker without creating another issue"))?;
         validate_url(&url)?;
         self.change_bug(json!({"action":"submitted","id":id,"url":url}))
     }
@@ -694,8 +693,7 @@ fn status(report: &Value) -> Value {
 }
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Acquire) {
-        Err(SessionError::new(
-            "unavailable",
+        Err(SessionError::unavailable(
             "bug reporting operation cancelled",
         ))
     } else {

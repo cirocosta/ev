@@ -74,10 +74,7 @@ impl Background {
                 .timeout(self.config.memory_sync_timeout)
                 .build()
                 .map_err(|_| {
-                    SessionError::new(
-                        "unavailable",
-                        "could not initialize project memory sync client",
-                    )
+                    SessionError::unavailable("could not initialize project memory sync client")
                 })?;
             for peer in peers {
                 self.check_cancel(cancel)?;
@@ -179,23 +176,23 @@ impl Background {
             )
             .send();
         let mut response = tokio::select! {
-            ()=sync_cancelled(cancel,&self.stopped)=>return Err(SessionError::new("unavailable","memory sync cancelled")),
-            response=request=>response.map_err(|_|SessionError::new("unavailable","memory peer request failed"))?,
+            ()=sync_cancelled(cancel,&self.stopped)=>return Err(SessionError::unavailable("memory sync cancelled")),
+            response=request=>response.map_err(|_|SessionError::unavailable("memory peer request failed"))?,
         };
         if response.status().as_u16() == 404 {
             return Ok(None);
         }
         if response.status().as_u16() != 200 {
-            return Err(SessionError::new(
-                "unavailable",
-                format!("memory peer returned HTTP {}", response.status().as_u16()),
-            ));
+            return Err(SessionError::unavailable(format!(
+                "memory peer returned HTTP {}",
+                response.status().as_u16()
+            )));
         }
         let mut bytes = Vec::new();
         loop {
             let chunk = tokio::select! {
-                ()=sync_cancelled(cancel,&self.stopped)=>return Err(SessionError::new("unavailable","memory sync cancelled")),
-                chunk=response.chunk()=>chunk.map_err(|_|SessionError::new("unavailable","memory peer body could not be read"))?,
+                ()=sync_cancelled(cancel,&self.stopped)=>return Err(SessionError::unavailable("memory sync cancelled")),
+                chunk=response.chunk()=>chunk.map_err(|_|SessionError::unavailable("memory peer body could not be read"))?,
             };
             let Some(chunk) = chunk else {
                 break;

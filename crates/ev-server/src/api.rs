@@ -64,15 +64,20 @@ impl From<std::io::Error> for ServerError {
 }
 impl From<ev_session::SessionError> for ServerError {
     fn from(e: ev_session::SessionError) -> Self {
+        use ev_session::ErrorCode;
         let status = match e.code {
-            "not_found" => StatusCode::NOT_FOUND,
-            "closed" => StatusCode::GONE,
-            "conflict" | "not_controller" | "cursor" | "busy" => StatusCode::CONFLICT,
-            "unavailable" => StatusCode::SERVICE_UNAVAILABLE,
-            "io" | "saved_unrecorded" | "saved_uncertain" => StatusCode::INTERNAL_SERVER_ERROR,
-            _ => StatusCode::BAD_REQUEST,
+            ErrorCode::NotFound => StatusCode::NOT_FOUND,
+            ErrorCode::Closed => StatusCode::GONE,
+            ErrorCode::Conflict | ErrorCode::NotController | ErrorCode::Cursor => {
+                StatusCode::CONFLICT
+            }
+            ErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::SavedUncertain => StatusCode::INTERNAL_SERVER_ERROR,
+            ErrorCode::Cancelled | ErrorCode::Forbidden | ErrorCode::Invalid => {
+                StatusCode::BAD_REQUEST
+            }
         };
-        Self::new(status, e.code, e.message)
+        Self::new(status, e.code.as_str(), e.message)
     }
 }
 impl From<ev_provider::Error> for ServerError {
@@ -1005,6 +1010,57 @@ struct KeySave {
 mod tests {
     use super::*;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn session_errors_preserve_http_status_and_wire_body() {
+        use ev_session::{ErrorCode, SessionError};
+        for (code, wire, status) in [
+            (ErrorCode::Cancelled, "cancelled", 400),
+            (ErrorCode::Closed, "closed", 410),
+            (ErrorCode::Conflict, "conflict", 409),
+            (ErrorCode::Cursor, "cursor", 409),
+            (ErrorCode::Forbidden, "forbidden", 400),
+            (ErrorCode::Invalid, "invalid", 400),
+            (ErrorCode::NotController, "not_controller", 409),
+            (ErrorCode::NotFound, "not_found", 404),
+            (ErrorCode::SavedUncertain, "saved_uncertain", 500),
+            (ErrorCode::Unavailable, "unavailable", 503),
+        ] {
+            let response =
+                ServerError::from(SessionError::new(code, "original diagnostic")).into_response();
+            assert_eq!(response.status().as_u16(), status, "{code:?}");
+            assert_eq!(
+                value(response).await,
+                json!({"code":wire,"error":"original diagnostic"}),
+                "{code:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn project_stream_serializes_session_error_code_as_text() {
+        let (_root, app) = fixture(true);
+        let response = crate::stream::project(app.clone(), json!({}), Vec::new());
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            to_bytes(response.into_body(), 1 << 20),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let frames: Vec<Value> = bytes
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect();
+        assert_eq!(frames[0]["type"], "progress");
+        let error = frames.last().unwrap();
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["code"], "invalid");
+        assert_ne!(error["message"].as_str().unwrap(), "");
+        app.sessions.shutdown().unwrap();
+    }
 
     fn fixture(trusted: bool) -> (tempfile::TempDir, App) {
         let root = tempfile::tempdir().unwrap();

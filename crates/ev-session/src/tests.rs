@@ -152,7 +152,7 @@ fn accepted_input_is_idempotent_and_observer_disconnect_does_not_cancel() {
             .submit("client", self::input("new"))
             .unwrap_err()
             .code,
-        "not_controller"
+        ErrorCode::NotController
     );
     script.release.store(true, Ordering::Release);
     done(&session);
@@ -456,7 +456,7 @@ fn human_save_rejects_stale_version_and_records_context() {
     assert_ne!(saved["version"], original["version"]);
     assert_eq!(
         session.save_file("editor", save).unwrap_err().code,
-        "conflict"
+        ErrorCode::Conflict
     );
     assert!(
         session
