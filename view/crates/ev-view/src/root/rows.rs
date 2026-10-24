@@ -1,5 +1,5 @@
 //! What draws each row of the sidebar: section and project headers,
-//! machines, sessions with their subagents, and the rows that start a
+//! machines, related conversations, and the rows that start a
 //! session or show what was archived.
 
 use gpui::{
@@ -7,6 +7,7 @@ use gpui::{
     px,
 };
 
+use super::ancestry::{self, Gutter, Kind};
 use super::card::{self, Hover};
 use super::listing::{Entry, activity, archived, project_name};
 use super::sidebar::{Archive, At, Group, MINOR_ROW_HEIGHT, ROW_HEIGHT, SIDE_PAD, Side, toggle};
@@ -173,14 +174,14 @@ impl Root {
                 cx.notify();
             }))
             .child(div().min_w_0().truncate().child(project_name(key)))
-            .child(
+            .children(hovered.then(|| {
                 div()
                     .ml_1p5()
                     .flex_none()
                     .text_xs()
                     .text_color(theme::faint())
-                    .child(count.to_string()),
-            )
+                    .child(count.to_string())
+            }))
             .child(div().flex_1())
             .children(
                 (needing > 0 && !open)
@@ -377,10 +378,14 @@ impl Root {
                 unfolded,
                 parent_gone,
             } => match entry(*at) {
-                Some(entry) => {
-                    let now = chrono::Utc::now().fixed_offset();
-                    self.session_row(entry, (*kids, *unfolded), *parent_gone, now, cx)
-                }
+                Some(entry) => self.session_row_with_gutter(
+                    entry,
+                    (*kids, *unfolded),
+                    *parent_gone,
+                    row.gutter.as_ref(),
+                    chrono::Utc::now().fixed_offset(),
+                    cx,
+                ),
                 None => div().into_any_element(),
             },
             Side::Machine(mi) => match machines.get(*mi) {
@@ -433,45 +438,53 @@ impl Root {
             .into_any_element()
     }
 
-    /// A toggle for a session's subagents, after its title; the
-    /// inspector says where the session runs.
-    pub(super) fn subagents(
-        (machine, s): Entry,
-        (children, unfolded): (usize, bool),
+    /// only the current disclosure slot folds; ancestor guides still open the row.
+    fn session_leading(
+        &self,
+        entry: Entry,
+        gutter: Option<&Gutter>,
+        fold: (usize, bool),
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if children == 0 {
-            return None;
-        }
-        let key = (machine.to_string(), s.id.clone());
-        let icon = if unfolded {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
+    ) -> AnyElement {
+        let Some(gutter) = gutter else {
+            let mark = ancestry::visible_mark(attention::mark(entry.0, entry.1, Some(&self.seen)));
+            return attention::dot(mark, Some(&self.spots)).into_any_element();
         };
-        let kids = clickable(gpui::ElementId::Name(
-            format!("kids/{machine}/{}", s.id).into(),
-        ))
-        .ml_2()
-        .flex()
-        .flex_none()
-        .items_center()
-        .px_1()
-        .rounded_sm()
-        .text_xs()
-        .text_color(theme::faint())
-        .hover(|b| b.bg(theme::hover()).text_color(theme::muted()))
-        .on_click(cx.listener(move |root, _, _, cx| {
-            cx.stop_propagation();
-            toggle(&mut root.unfolded, key.clone());
-            cx.notify();
-        }))
-        .child(icons::icon(icon, 11., theme::faint()))
-        .child(div().ml_0p5().child(children.to_string()))
-        .into_any_element();
-        Some(kids)
+        let guides = ancestry::gutter(gutter, fold, &self.spots);
+        if fold.0 == 0 {
+            return guides.into_any_element();
+        }
+        let (machine, s) = entry;
+        let key = (machine.to_string(), s.id.clone());
+        div()
+            .relative()
+            .flex_none()
+            .w(px(gutter.width()))
+            .h(px(ROW_HEIGHT))
+            .child(guides)
+            .child(
+                clickable(gpui::ElementId::Name(
+                    format!("kids/{machine}/{}", s.id).into(),
+                ))
+                .debug_selector(|| format!("kids/{machine}/{}", s.id))
+                .absolute()
+                .left(px(4.5
+                    + f32::from(u8::try_from(gutter.lane()).unwrap_or(0))
+                        * ancestry::STEP
+                    - 8.))
+                .top(px((ROW_HEIGHT - 20.) / 2.))
+                .w(px(16.))
+                .h(px(20.))
+                .on_click(cx.listener(move |root, _, _, cx| {
+                    cx.stop_propagation();
+                    toggle(&mut root.unfolded, key.clone());
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
     }
 
+    #[cfg(test)]
     pub(super) fn session_row(
         &self,
         entry: Entry,
@@ -480,28 +493,36 @@ impl Root {
         now: ev_protocol::Time,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.session_row_with_gutter(entry, fold, parent_gone, None, now, cx)
+    }
+
+    fn session_row_with_gutter(
+        &self,
+        entry: Entry,
+        fold: (usize, bool),
+        parent_gone: bool,
+        gutter: Option<&Gutter>,
+        now: ev_protocol::Time,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (machine, s) = entry;
         // a subagent of an archived session is archived with it.
         let gone = archived(s) || parent_gone;
         let archived_record = archived(s) || s.review.is_some();
-        let selected = self
-            .selected
-            .as_ref()
-            .is_some_and(|(m, id)| m == machine && *id == s.id);
+        let selected = gutter.map_or_else(
+            || {
+                self.selected
+                    .as_ref()
+                    .is_some_and(|(m, id)| m == machine && *id == s.id)
+            },
+            |g| g.selected,
+        );
         let client = self.client(machine);
         let machine = machine.to_string();
         let id = s.id.clone();
-        let untitled = s.display_title().is_empty();
-        let title = if untitled {
-            "No input yet".to_string()
-        } else {
-            s.display_title().to_string()
-        };
-        let kids = Self::subagents(entry, fold, cx);
-        let mark = attention::mark(machine.as_str(), s, Some(&self.seen));
+        let leading = self.session_leading(entry, gutter, fold, cx);
         let key: Key = (machine.clone(), s.id.clone());
         let card = self.shows_card(&key).then(|| self.card(&key, cx)).flatten();
-        let unread = mark == Mark::Unread;
         let armed = self.is_armed(&key, &card::Act::Archive);
         let hover = Hover::Session(key.clone());
         // hover actions are built only for the row under the pointer. a
@@ -518,6 +539,16 @@ impl Root {
         let menu_key = key;
         let stale = self.stale(&machine);
         let voice = self.voice_mark(&s.id, cx);
+        let metadata = pointed.then(|| {
+            session_metadata(
+                entry,
+                fold.0,
+                now,
+                armed,
+                action,
+                crate::layout::Panes::sidebar_width(cx),
+            )
+        });
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
             .debug_selector(|| format!("{machine}/{}", s.id))
             .group("session-row")
@@ -525,9 +556,8 @@ impl Root {
             .relative()
             .flex()
             .px_2()
-            .py_1()
             .items_center()
-            .min_h(px(ROW_HEIGHT))
+            .h(px(ROW_HEIGHT))
             .rounded_md()
             .when(selected, |row| row.bg(theme::selected()))
             .when(!selected, |row| row.hover(|row| row.bg(theme::hover())))
@@ -551,30 +581,11 @@ impl Root {
                     root.focus_composer(cx);
                 }
             }))
-            .child(attention::dot(mark, Some(&self.spots)))
-            .child(
-                div()
-                    .flex_shrink()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .when(gone || untitled, |t| t.text_color(theme::faint()))
-                    .when(unread, |t| t.font_weight(gpui::FontWeight::MEDIUM))
-                    .child(title),
-            )
+            .child(leading)
+            .child(session_title(entry, gone))
             .children(voice)
             .child(div().flex_1())
-            .children(kids)
-            .child(
-                div()
-                    .relative()
-                    .ml_2()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme::faint())
-                    .child(theme::ago(s.updated, now))
-                    .children(action),
-            )
+            .children(metadata)
             .children(card)
             .into_any_element()
     }
@@ -595,17 +606,13 @@ impl Root {
             format!("delete/{}/{}", key.0, key.1).into(),
         ))
         .debug_selector(|| format!("delete/{}/{}", key.0, key.1))
-        .absolute()
-        .right_0()
-        .top_0()
-        .bottom_0()
+        .flex_none()
+        .h(px(20.))
         .px_1()
         .flex()
         .items_center()
         .rounded_sm()
         .bg(theme::hover())
-        .invisible()
-        .group_hover("session-row", gpui::StyleRefinement::visible)
         .on_click(cx.listener(move |root, _, _, cx| {
             cx.stop_propagation();
             root.hide_card(cx);
@@ -627,19 +634,13 @@ impl Root {
             format!("archive/{machine}/{id}").into(),
         ))
         .debug_selector(|| format!("archive/{machine}/{id}"))
-        .absolute()
-        .right_0()
-        .top_0()
-        .bottom_0()
+        .flex_none()
+        .h(px(20.))
         .px_1()
         .flex()
         .items_center()
         .rounded_sm()
         .bg(theme::hover())
-        .when(!armed, |b| {
-            b.invisible()
-                .group_hover("session-row", gpui::StyleRefinement::visible)
-        })
         .on_click(cx.listener(move |root, _, _, cx| {
             cx.stop_propagation();
             root.act(key.clone(), card::Act::Archive, cx);
@@ -647,12 +648,79 @@ impl Root {
         .when(armed, |b| {
             b.text_xs()
                 .text_color(theme::danger())
-                .child("Stop and archive?")
+                .child("Stop & archive?")
         })
         .when(!armed, |b| {
             b.child(icons::icon(Icon::Archive, 12., theme::muted()))
         })
     }
+}
+
+/// hover metadata owns real space only while the row is pointed at.
+fn session_metadata(
+    entry: Entry,
+    descendants: usize,
+    now: ev_protocol::Time,
+    armed: bool,
+    action: Option<gpui::Stateful<Div>>,
+    width: f32,
+) -> Div {
+    let details = !armed && width >= crate::layout::SIDEBAR;
+    let relation = match Kind::of(entry) {
+        Kind::Fork => Some("fork"),
+        Kind::Aside => Some("aside"),
+        Kind::Agent => None,
+    };
+    div()
+        .debug_selector(|| format!("session-meta/{}/{}", entry.0, entry.1.id))
+        .ml_2()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_xs()
+        .text_color(theme::faint())
+        // a confirmation overlays the title rather than overflowing a deep, narrow row.
+        .when(armed, |meta| {
+            meta.absolute()
+                .right_0()
+                .top_0()
+                .bottom_0()
+                .bg(theme::hover())
+                .px_1()
+                .rounded_sm()
+        })
+        .children((descendants > 0 && details).then(|| div().child(descendants.to_string())))
+        .children(relation.filter(|_| details).map(|label| div().child(label)))
+        .children((!armed).then(|| {
+            div()
+                .debug_selector(|| format!("session-age/{}/{}", entry.0, entry.1.id))
+                .when(width <= crate::layout::SIDEBAR, |age| {
+                    age.max_w(px(24.)).truncate()
+                })
+                .child(theme::ago(entry.1.updated, now))
+        }))
+        .children(action)
+}
+
+/// naming and truncation are independent of attention and the guides.
+fn session_title((machine, session): Entry, gone: bool) -> Div {
+    let title = session.display_title();
+    div()
+        .flex_shrink()
+        .min_w_0()
+        .truncate()
+        .text_size(px(13.))
+        .when(gone || title.is_empty(), |t| t.text_color(theme::faint()))
+        .debug_selector(|| format!("session-title/{machine}/{}", session.id))
+        .child(
+            if title.is_empty() {
+                "No input yet"
+            } else {
+                title
+            }
+            .to_string(),
+        )
 }
 
 /// Why the sidebar lists nothing, in red when it went wrong.

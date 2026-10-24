@@ -10,8 +10,9 @@ use ev_client::SessionInfo;
 use gpui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, prelude::*, px};
 
 use super::Root;
+use super::ancestry::{Forest, Gutter};
 use super::empty::Facts;
-use super::listing::{Entry, Keys, Slot, archived, entries, is_child, live_count, nest, newest};
+use super::listing::{Entry, Keys, Slot, archived, entries, live_count, newest};
 use crate::attention::{self, Mark};
 use crate::cards::drag_region;
 use crate::crumbs::Reveal;
@@ -80,30 +81,44 @@ impl Root {
             return;
         };
         let keys = Keys::new(&all);
-        // a nested subagent shows under its parent, in the parent's project.
-        let parent = all.iter().copied().find(|&p| is_child(entry, p));
-        let project = keys.of(parent.unwrap_or(entry).1);
-        // a machine's own list nests only under a parent on that machine.
-        let local = parent.filter(|(m, _)| *m == machine).unwrap_or(entry);
-        let local = Group {
-            machine: Some(machine.to_string()),
-            key: keys.of(local.1),
-        };
-        let project = Group::project(project);
-        let closed = archived(parent.map_or(entry.1, |p| p.1));
-        let parent = parent.map(|(m, s)| (m.to_string(), s.id.clone()));
-        self.unfolded.extend(parent);
-        if closed {
-            self.archives.extend([
-                Archive::Projects(None),
-                Archive::Projects(Some(machine.to_string())),
-                Archive::Sessions(project.clone()),
-                Archive::Sessions(local.clone()),
-            ]);
+        let local: Vec<Entry> = all.iter().copied().filter(|(m, _)| *m == machine).collect();
+        let projects: Vec<Entry> = all
+            .iter()
+            .copied()
+            .filter(|(_, s)| s.routine.is_none())
+            .collect();
+        for (scope, owner) in [(&projects, None), (&local, Some(machine.to_string()))] {
+            if owner.is_none() && entry.1.routine.is_some() {
+                continue;
+            }
+            // ordinary roots need no forest: tab switching is a hot path.
+            let (top, closed) = if super::ancestry::origin(entry).is_none() {
+                (entry, archived(entry.1))
+            } else {
+                let forest = Forest::new(scope, &self.seen, None);
+                let Some(i) = forest.find(entry) else {
+                    continue;
+                };
+                let top = forest.root(i);
+                let mut parent = forest.parents[i];
+                while let Some(p) = parent {
+                    let (m, s) = forest.entries[p];
+                    self.unfolded.insert((m.to_string(), s.id.clone()));
+                    parent = forest.parents[p];
+                }
+                (forest.entries[top], forest.gone[top])
+            };
+            let group = Group {
+                machine: owner.clone(),
+                key: keys.of(top.1),
+            };
+            if closed {
+                self.archives.insert(Archive::Projects(owner));
+                self.archives.insert(Archive::Sessions(group.clone()));
+            }
+            self.opened.insert(group);
         }
         self.projects_folded = false;
-        self.opened.insert(project);
-        self.opened.insert(local);
     }
 
     pub(super) fn sidebar(
@@ -321,7 +336,14 @@ impl Root {
         let indent = INDENT * if machine.is_some() { 2. } else { 1. };
         let list = Archive::Projects(machine.map(str::to_string));
         let shown = self.archives.contains(&list);
-        let (top, children) = nest(all);
+        let forest = all
+            .iter()
+            .any(|&e| super::ancestry::origin(e).is_some())
+            .then(|| Forest::new(all, &self.seen, self.selected.as_ref()));
+        let top = forest.as_ref().map_or_else(
+            || all.to_vec(),
+            |f| f.roots.iter().map(|&i| f.entries[i]).collect(),
+        );
         let mut found = None;
         let (groups, registered) = super::listing::configured_groups(
             &top,
@@ -354,7 +376,9 @@ impl Root {
                 key,
             };
             let open = self.opened.contains(&group);
-            let (needing, running) = self.tally(&members);
+            let (needing, running) = forest
+                .as_ref()
+                .map_or_else(|| self.tally(&members), |f| f.tally(&members));
             out.push(SideRow::new(
                 indent,
                 Side::Project {
@@ -385,7 +409,7 @@ impl Root {
             };
             out.push(SideRow::new(indent + INDENT, new));
             let archive = Archive::Sessions(group);
-            self.session_rows(&members, &children, archive, indent + INDENT, at, out);
+            self.session_rows(&members, forest.as_ref(), archive, indent + INDENT, at, out);
         }
         found
     }
@@ -418,17 +442,19 @@ impl Root {
     pub(super) fn session_rows(
         &self,
         members: &[Entry],
-        children: &[Entry],
+        forest: Option<&Forest>,
         archive: Archive,
         indent: f32,
         at: &Located,
         out: &mut Vec<SideRow>,
     ) {
+        // keep unrelated projects compact even when another project has branches.
+        let forest = forest.filter(|f| members.iter().any(|&entry| f.related(entry)));
         let live = || members.iter().copied().filter(|e| !archived(e.1));
         let mut live_count = 0;
         for entry in live() {
             live_count += 1;
-            self.session_tree(entry, children, indent, at, out);
+            self.family_rows(entry, forest, indent, at, out);
         }
         let gone = members.len() - live_count;
         if gone == 0 {
@@ -449,58 +475,62 @@ impl Root {
         }
         if live_count == 0 || shown {
             for entry in members.iter().copied().filter(|e| archived(e.1)) {
-                self.session_tree(entry, children, indent, at, out);
+                self.family_rows(entry, forest, indent, at, out);
             }
         }
     }
 
-    /// A session's row, followed by its subagents' rows when unfolded.
-    pub(super) fn session_tree(
+    fn family_rows(
         &self,
         entry: Entry,
-        children: &[Entry],
+        forest: Option<&Forest>,
         indent: f32,
         at: &Located,
         out: &mut Vec<SideRow>,
     ) {
-        let mine: Vec<Entry> = children
-            .iter()
-            .copied()
-            .filter(|&c| is_child(c, entry))
-            .collect();
-        // only a session with subagents shows whether it is unfolded;
-        // the set is small, and a lookup by key would copy both strings.
-        let unfolded = !mine.is_empty()
-            && self
-                .unfolded
-                .iter()
-                .any(|(m, id)| m == entry.0 && *id == entry.1.id);
+        let Some(forest) = forest else {
+            self.session_tree(entry, &[], indent, at, out);
+            return;
+        };
+        let Some(root) = forest.find(entry) else {
+            return;
+        };
+        for branch in forest.rows(root, &self.unfolded, &self.seen) {
+            let i = branch.index;
+            self.drawn(branch.gutter.mark);
+            let mut row = SideRow::new(
+                indent,
+                Side::Session {
+                    at: at.of(forest.entries[i]),
+                    kids: branch.descendants,
+                    unfolded: branch.open,
+                    parent_gone: forest.gone[i] && !archived(forest.entries[i].1),
+                },
+            );
+            row.gutter = Some(branch.gutter);
+            out.push(row);
+        }
+    }
+
+    /// Routine runs keep their own listing scope, without project descendants.
+    pub(super) fn session_tree(
+        &self,
+        entry: Entry,
+        _: &[Entry],
+        indent: f32,
+        at: &Located,
+        out: &mut Vec<SideRow>,
+    ) {
         self.drawn(attention::mark(entry.0, entry.1, Some(&self.seen)));
         out.push(SideRow::new(
             indent,
             Side::Session {
                 at: at.of(entry),
-                kids: mine.len(),
-                unfolded,
+                kids: 0,
+                unfolded: false,
                 parent_gone: false,
             },
         ));
-        if unfolded {
-            let gone = archived(entry.1);
-            // subagents line up with the parent's title, past its status dot.
-            for child in mine {
-                self.drawn(attention::mark(child.0, child.1, Some(&self.seen)));
-                out.push(SideRow::new(
-                    indent + ROW_INSET + 14.,
-                    Side::Session {
-                        at: at.of(child),
-                        kids: 0,
-                        unfolded: false,
-                        parent_gone: gone,
-                    },
-                ));
-            }
-        }
     }
 
     /// Draws the sidebar for its own view: the moving dots it draws
@@ -527,9 +557,6 @@ pub(super) const ROW_HEIGHT: f32 = 32.;
 /// show archived or new things.
 pub(super) const MINOR_ROW_HEIGHT: f32 = 28.;
 
-/// Where a row's text starts, past its padding.
-const ROW_INSET: f32 = 8.;
-
 /// How far a group's rows sit in from their header's text.
 pub(super) const INDENT: f32 = 16.;
 
@@ -547,11 +574,16 @@ pub(super) struct SideAnchor {
 pub(super) struct SideRow {
     pub(super) indent: f32,
     pub(super) side: Side,
+    pub(super) gutter: Option<Gutter>,
 }
 
 impl SideRow {
     pub(super) fn new(indent: f32, side: Side) -> Self {
-        Self { indent, side }
+        Self {
+            indent,
+            side,
+            gutter: None,
+        }
     }
 
     /// Matches a reader's place, not mutable counts or lookup indices.
@@ -1100,6 +1132,686 @@ mod ordering_tests {
             sessions[9].updated = fixture::at(-1);
             sessions.reverse();
             assert_eq!(order(root), before);
+        });
+    }
+}
+
+#[cfg(test)]
+mod ancestry_regression_tests {
+    use super::super::fixture;
+    use super::*;
+    use crate::attention::Seen;
+
+    pub(super) fn family() -> Vec<SessionInfo> {
+        let make = |id: &str| {
+            serde_json::from_value::<SessionInfo>(serde_json::json!({
+                "id": id, "cwd": "/tmp/ancestry", "repo": "host/family", "title": id,
+                "status": "idle", "updated": fixture::at(1), "created": fixture::at(10),
+            }))
+            .unwrap()
+        };
+        let root = make("root");
+        let mut child = make("child");
+        child.parent = Some(ev_protocol::Parent {
+            session: "root".into(),
+            machine: "mac".into(),
+            call: "c".into(),
+        });
+        let mut deep = make("deep");
+        deep.parent = Some(ev_protocol::Parent {
+            session: "child".into(),
+            machine: "mac".into(),
+            call: "d".into(),
+        });
+        let mut fork = make("fork");
+        fork.fork = Some(ev_protocol::Fork {
+            session: "root".into(),
+            seq: 3,
+        });
+        let mut aside = make("aside");
+        aside.fork = Some(ev_protocol::Fork {
+            session: "fork".into(),
+            seq: 3,
+        });
+        aside.aside = Some(serde_json::from_value(serde_json::json!({"policy":"fixed", "request_hash":"fixture", "display_cwd":"/tmp/ancestry"})).unwrap());
+        vec![root, child, deep, fork, aside]
+    }
+
+    #[test]
+    fn sidebar_reveals_every_ancestor_and_lists_mixed_descendants() {
+        let mut cx = gpui::TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing(family().into_iter()));
+            root.reveal("mac", "deep");
+            root.reveal("mac", "aside");
+            root
+        });
+        root.update(&mut cx, |root, _| {
+            assert!(root.unfolded.contains(&("mac".into(), "root".into())));
+            assert!(root.unfolded.contains(&("mac".into(), "child".into())));
+            assert!(root.unfolded.contains(&("mac".into(), "fork".into())));
+            let rows = root.side_rows(None).0;
+            let ids = rows
+                .iter()
+                .filter_map(|row| match row.side {
+                    Side::Session { at: (mi, si), .. } => Some(
+                        root.machines.as_ref().unwrap()[mi]
+                            .sessions
+                            .as_ref()
+                            .unwrap()[si]
+                            .id
+                            .as_str(),
+                    ),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(ids.len(), 5);
+            assert_eq!(ids[0], "root");
+            assert!(ids.contains(&"deep"));
+            let indents = rows
+                .iter()
+                .filter_map(|row| matches!(row.side, Side::Session { .. }).then_some(row.indent))
+                .collect::<Vec<_>>();
+            assert!(
+                indents.iter().all(|i| i.to_bits() == indents[0].to_bits()),
+                "row backgrounds share the family inset"
+            );
+        });
+    }
+}
+
+#[cfg(test)]
+mod ancestry_pointer_tests {
+    use super::super::fixture;
+    use super::*;
+    use crate::attention::Seen;
+    use gpui::{Modifiers, TestAppContext};
+
+    #[gpui::test]
+    fn ancestry_titles_indent_like_editor_and_fold_clicks_keep_selection(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut sessions = super::ancestry_regression_tests::family();
+            let mut tail = sessions[2].clone();
+            tail.id = "tail".into();
+            tail.parent.as_mut().unwrap().session = "deep".into();
+            sessions.push(tail);
+            root.machines = Ok(fixture::listing(sessions.into_iter()));
+            root.reveal("mac", "tail");
+            root.reveal("mac", "aside");
+            root.selected = Some(("mac".into(), "deep".into()));
+            root
+        });
+        for width in [200., 380.] {
+            cx.update(|_, cx| {
+                let mut panes = crate::layout::Panes::of(cx);
+                panes.sidebar = width;
+                cx.set_global(panes);
+            });
+            root.update(cx, |_, cx| cx.notify());
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            let titles = [
+                "session-title/mac/root",
+                "session-title/mac/child",
+                "session-title/mac/deep",
+                "session-title/mac/fork",
+                "session-title/mac/aside",
+                "session-title/mac/tail",
+            ]
+            .map(|id| cx.debug_bounds(id).expect("visible title"));
+            for (title, depth) in titles.iter().zip([0., 1., 2., 1., 2., 3.]) {
+                assert_eq!(
+                    title.left(),
+                    titles[0].left() + px(depth * 14.),
+                    "text follows the editor tree's indentation"
+                );
+            }
+            assert!(
+                titles
+                    .iter()
+                    .all(|t| t.size.width > px(0.) && t.right() < px(width)),
+                "width {width}: {titles:?}"
+            );
+            for id in [
+                "mac/root",
+                "mac/child",
+                "mac/deep",
+                "mac/fork",
+                "mac/aside",
+                "mac/tail",
+            ] {
+                assert_eq!(cx.debug_bounds(id).unwrap().size.height, px(ROW_HEIGHT));
+            }
+        }
+        let fold = cx.debug_bounds("kids/mac/child").expect("nested fold");
+        cx.simulate_click(fold.center(), Modifiers::default());
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.selected, Some(("mac".into(), "deep".into())));
+            assert!(!root.unfolded.contains(&("mac".into(), "child".into())));
+            assert!(
+                root.side_rows(None)
+                    .0
+                    .iter()
+                    .filter_map(|r| r.gutter.as_ref())
+                    .all(|g| g.depth < 2 || g.kind == super::super::ancestry::Kind::Aside)
+            );
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        let fold = cx.debug_bounds("kids/mac/child").expect("collapsed fold");
+        cx.simulate_click(fold.center(), Modifiers::default());
+        root.read_with(cx, |root, _| {
+            assert!(root.unfolded.contains(&("mac".into(), "child".into())));
+        });
+    }
+}
+
+#[cfg(test)]
+mod ancestry_archive_tests {
+    use super::super::fixture;
+    use super::*;
+    use crate::attention::Seen;
+
+    #[test]
+    fn provenance_never_adds_forks_or_asides_to_archive_targets() {
+        let mut cx = gpui::TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing(
+                super::ancestry_regression_tests::family().into_iter(),
+            ));
+            root
+        });
+        root.update(&mut cx, |root, _| {
+            let key = ("mac".into(), "root".into());
+            let owned = root
+                .archive_tree(&key)
+                .into_iter()
+                .map(|(k, _)| k.1)
+                .collect::<HashSet<_>>();
+            assert_eq!(
+                owned,
+                HashSet::from(["root".into(), "child".into(), "deep".into()])
+            );
+        });
+    }
+
+    #[test]
+    fn live_fork_of_archived_ownership_stays_in_live_rows_without_duplication() {
+        let mut cx = gpui::TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut sessions = super::ancestry_regression_tests::family();
+            sessions[0].status = "closed".into();
+            sessions[3].fork.as_mut().unwrap().session = "child".into();
+            sessions[4].parent = Some(ev_protocol::Parent {
+                session: "fork".into(),
+                call: "fixture".into(),
+                machine: "mac".into(),
+            });
+            sessions[4].aside = None;
+            sessions[4].fork = None;
+            root.machines = Ok(fixture::listing(sessions.into_iter()));
+            root.reveal("mac", "aside");
+            root
+        });
+        root.update(&mut cx, |root, _| {
+            for archives in [false, true] {
+                if archives {
+                    root.archives
+                        .insert(Archive::Sessions(Group::project("host/family".into())));
+                }
+                let rows = root.side_rows(None).0;
+                let sessions = root.machines.as_ref().unwrap()[0]
+                    .sessions
+                    .as_ref()
+                    .unwrap();
+                let ids = rows
+                    .iter()
+                    .filter_map(|row| match row.side {
+                        Side::Session {
+                            at: (_, si),
+                            parent_gone,
+                            ..
+                        } => Some((sessions[si].id.as_str(), parent_gone)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(ids.iter().filter(|(id, _)| *id == "fork").count(), 1);
+                assert!(ids.contains(&("fork", false)));
+                assert!(ids.contains(&("aside", false)));
+                if !archives {
+                    assert!(!ids.iter().any(|(id, _)| *id == "root"));
+                }
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod ancestry_scope_tests {
+    use super::super::fixture;
+    use super::*;
+    use crate::attention::Seen;
+
+    #[test]
+    fn fork_of_routine_reveals_its_own_project_scope() {
+        let mut cx = gpui::TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut sessions = super::ancestry_regression_tests::family();
+            sessions[0].routine = Some(ev_client::RoutineRun {
+                id: "workflow".into(),
+                name: "Workflow".into(),
+                source: None,
+            });
+            sessions[3].repo = "host/branch".into();
+            sessions[3].cwd = "/tmp/branch".into();
+            root.machines = Ok(fixture::listing(sessions.into_iter()));
+            root.reveal("mac", "fork");
+            root
+        });
+        root.read_with(&cx, |root, _| {
+            assert!(root.opened.contains(&Group::project("host/branch".into())));
+            let rows = root.side_rows(None).0;
+            assert!(
+                rows.iter()
+                    .any(|row| matches!(row.side, Side::Session { at: (0, 3), .. }))
+            );
+        });
+    }
+
+    #[test]
+    fn a_family_in_another_project_does_not_shift_unrelated_titles() {
+        let mut cx = gpui::TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut sessions = super::ancestry_regression_tests::family();
+            sessions[2].parent = None;
+            sessions[2].repo = "host/unrelated".into();
+            root.machines = Ok(fixture::listing(sessions.into_iter()));
+            root.reveal("mac", "deep");
+            root.reveal("mac", "child");
+            root
+        });
+        root.update(&mut cx, |root, _| {
+            let before = root
+                .side_rows(None)
+                .0
+                .into_iter()
+                .find(|row| matches!(row.side, Side::Session { at: (0, 2), .. }))
+                .unwrap();
+            assert!(before.gutter.is_none());
+            for session in root.machines.as_mut().unwrap()[0]
+                .sessions
+                .as_mut()
+                .unwrap()
+            {
+                session.parent = None;
+                session.fork = None;
+                session.aside = None;
+            }
+            let after = root
+                .side_rows(None)
+                .0
+                .into_iter()
+                .find(|row| matches!(row.side, Side::Session { at: (0, 2), .. }))
+                .unwrap();
+            assert_eq!(before, after);
+        });
+    }
+}
+
+#[cfg(test)]
+mod ancestry_status_tests {
+    use super::super::fixture;
+    use super::*;
+    use crate::attention::Seen;
+    use gpui::TestAppContext;
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+    }
+
+    #[gpui::test]
+    fn ancestry_status_halos_follow_the_left_nodes_without_inner_dots(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut sessions = super::ancestry_regression_tests::family();
+            sessions[2].status = "question".into();
+            sessions[3].status = "approval".into();
+            sessions[4].status = "question".into();
+            root.machines = Ok(fixture::listing(sessions.into_iter()));
+            root.reveal("mac", "deep");
+            root.reveal("mac", "aside");
+            root
+        });
+        draw(cx);
+        let titles = [
+            "session-title/mac/deep",
+            "session-title/mac/fork",
+            "session-title/mac/aside",
+        ]
+        .map(|id| cx.debug_bounds(id).expect("pending conversation title"));
+        root.read_with(cx, |root, _| {
+            let spots = root.spots.borrow();
+            assert_eq!(spots.len(), 3, "one halo target per pending conversation");
+            for title in titles {
+                let spot = spots
+                    .iter()
+                    .find(|s| s.bounds.center().y == title.center().y)
+                    .expect("a halo on the same row");
+                assert_eq!(
+                    title.left() - spot.bounds.center().x,
+                    px(15.5),
+                    "the status belongs to the graph node, not a second inner dot"
+                );
+            }
+        });
+        let (halos, sidebar, positions) = root.read_with(cx, |root, _| {
+            (
+                root.halos.clone(),
+                root.sidebar_view.clone(),
+                root.spots
+                    .borrow()
+                    .iter()
+                    .map(|s| s.bounds)
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let renders = sidebar.read_with(cx, |sidebar, _| sidebar.renders);
+        for _ in 0..10 {
+            halos.update(cx, |_, cx| cx.notify());
+        }
+        assert_eq!(
+            sidebar.read_with(cx, |sidebar, _| sidebar.renders),
+            renders,
+            "halo-only frames reuse the sidebar"
+        );
+        root.read_with(cx, |root, _| {
+            assert_eq!(
+                root.spots
+                    .borrow()
+                    .iter()
+                    .map(|s| s.bounds)
+                    .collect::<Vec<_>>(),
+                positions
+            );
+        });
+        let fold = cx.debug_bounds("kids/mac/child").expect("branch fold");
+        cx.simulate_click(fold.center(), gpui::Modifiers::default());
+        draw(cx);
+        root.read_with(cx, |root, _| {
+            assert_eq!(
+                root.spots.borrow().len(),
+                3,
+                "hidden attention moves onto its collapsed ancestor"
+            );
+            assert!(root.breath.is_some(), "pending work keeps the halo clock");
+        });
+        root.update(cx, |root, cx| {
+            for session in root.machines.as_mut().unwrap()[0]
+                .sessions
+                .as_mut()
+                .unwrap()
+            {
+                session.status = "idle".into();
+            }
+            cx.notify();
+        });
+        draw(cx);
+        root.read_with(cx, |root, _| {
+            assert!(
+                root.spots.borrow().is_empty(),
+                "resolved work leaves no stale halo targets"
+            );
+            assert!(root.breath.is_none(), "resolved work stops the halo clock");
+        });
+    }
+}
+
+#[cfg(test)]
+mod minimal_ancestry_tests {
+    use super::super::fixture;
+    use super::*;
+    use crate::attention::Seen;
+    use gpui::{Modifiers, TestAppContext};
+
+    #[gpui::test]
+    fn ancestry_metadata_is_hover_only_and_leading_chevron_keeps_title_space(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut sessions = super::ancestry_regression_tests::family();
+            sessions[0].title =
+                "A long conversation title that should use the available sidebar width".into();
+            root.machines = Ok(fixture::listing(sessions.into_iter()));
+            root.reveal("mac", "deep");
+            root
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert!(
+            cx.debug_bounds("session-meta/mac/root").is_none(),
+            "idle rows carry no timestamp or count"
+        );
+        let title = cx.debug_bounds("session-title/mac/root").expect("title");
+        let fold = cx
+            .debug_bounds("kids/mac/root")
+            .expect("leading branch control");
+        assert!(
+            fold.right() <= title.left(),
+            "the chevron belongs before the title"
+        );
+        let row = cx.debug_bounds("mac/root").unwrap();
+        cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert!(
+            cx.debug_bounds("session-meta/mac/root").is_some(),
+            "hover reveals metadata"
+        );
+        assert!(
+            cx.debug_bounds("session-title/mac/root")
+                .unwrap()
+                .size
+                .width
+                < title.size.width
+        );
+        cx.simulate_mouse_move(gpui::point(px(500.), px(500.)), None, Modifiers::default());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert_eq!(
+            cx.debug_bounds("session-title/mac/root")
+                .unwrap()
+                .size
+                .width,
+            title.size.width,
+            "hidden metadata reserves no width"
+        );
+        root.read_with(cx, |root, _| {
+            assert!(root.hover.is_none());
+        });
+    }
+}
+
+#[cfg(test)]
+mod minimal_confirmation_tests {
+    use super::super::{card, fixture};
+    use super::*;
+    use crate::attention::Seen;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn narrow_deep_row_keeps_armed_archive_control_inside_its_bounds(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::layout::Panes::drag_sidebar_to(200., crate::layout::SIDEBAR, cx));
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut sessions = super::ancestry_regression_tests::family();
+            let mut tail = sessions[2].clone();
+            tail.id = "tail".into();
+            tail.parent.as_mut().unwrap().session = "deep".into();
+            sessions.push(tail);
+            root.machines = Ok(fixture::listing(sessions.into_iter()));
+            root.reveal("mac", "tail");
+            root.armed = Some((("mac".into(), "tail".into()), card::Act::Archive));
+            root
+        });
+        for machine_scope in [false, true] {
+            root.update(cx, |root, cx| {
+                root.projects_folded = machine_scope;
+                root.cluster_folded = !machine_scope;
+                root.opened_machines.insert("mac".into());
+                root.sidebar_list.scroll_to(ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(0.),
+                });
+                cx.notify();
+            });
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            let row = cx.debug_bounds("mac/tail").unwrap();
+            let metadata = cx
+                .debug_bounds("session-meta/mac/tail")
+                .expect("armed confirmation survives without hover");
+            let button = cx
+                .debug_bounds("archive/mac/tail")
+                .expect("fresh confirmation control");
+            assert!(
+                metadata.left() >= row.left() && metadata.right() <= row.right(),
+                "confirmation remains inside a narrow row: {metadata:?} / {row:?}"
+            );
+            assert!(button.left() >= metadata.left() && button.right() <= metadata.right());
+        }
+        root.read_with(cx, |root, _| {
+            assert!(root.selected.is_none());
+            assert!(
+                root.sending.is_empty(),
+                "drawing a confirmation sends no mutation"
+            );
+        });
+    }
+}
+
+#[cfg(test)]
+mod hover_metadata_tests {
+    use super::super::{card, fixture};
+    use super::*;
+    use crate::attention::Seen;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+    }
+
+    #[gpui::test]
+    fn hover_keeps_age_and_archive_separate_in_deep_narrow_rows(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut sessions = super::ancestry_regression_tests::family();
+            let mut tail = sessions[3].clone();
+            tail.id = "tail".into();
+            tail.fork.as_mut().unwrap().session = "deep".into();
+            let mut child = sessions[1].clone();
+            child.id = "leaf".into();
+            child.parent.as_mut().unwrap().session = "tail".into();
+            sessions.extend([tail, child]);
+            root.machines = Ok(fixture::listing(sessions.into_iter()));
+            root.reveal("mac", "tail");
+            root
+        });
+        for width in [380., crate::layout::SIDEBAR, 200.] {
+            for machine_scope in [false, true] {
+                cx.update(|_, cx| {
+                    crate::layout::Panes::drag_sidebar_to(width, crate::layout::SIDEBAR, cx);
+                });
+                root.update(cx, |root, cx| {
+                    root.projects_folded = machine_scope;
+                    root.cluster_folded = !machine_scope;
+                    root.opened_machines.insert("mac".into());
+                    root.sidebar_list.scroll_to(ListOffset {
+                        item_ix: 0,
+                        offset_in_item: px(0.),
+                    });
+                    cx.notify();
+                });
+                draw(cx);
+                let row = cx.debug_bounds("mac/tail").unwrap();
+                let title = cx.debug_bounds("session-title/mac/tail").unwrap();
+                cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+                draw(cx);
+                let metadata = cx.debug_bounds("session-meta/mac/tail").unwrap();
+                let age = cx
+                    .debug_bounds("session-age/mac/tail")
+                    .expect("hovered age");
+                let button = cx.debug_bounds("archive/mac/tail").expect("hovered action");
+                assert!(
+                    age.right() <= button.left(),
+                    "archive must not cover age: {age:?} / {button:?}"
+                );
+                assert!(
+                    metadata.left() >= row.left() && metadata.right() <= row.right(),
+                    "hover controls fit: {metadata:?} / {row:?}"
+                );
+                cx.simulate_mouse_move(button.center(), None, Modifiers::default());
+                draw(cx);
+                assert_eq!(
+                    cx.debug_bounds("archive/mac/tail").unwrap(),
+                    button,
+                    "entering the action keeps its host stable"
+                );
+                root.read_with(cx, |root, _| {
+                    assert_eq!(
+                        root.hover,
+                        Some(card::Hover::Session(("mac".into(), "tail".into())))
+                    );
+                });
+                cx.simulate_mouse_move(gpui::point(px(500.), px(500.)), None, Modifiers::default());
+                draw(cx);
+                assert_eq!(
+                    cx.debug_bounds("session-title/mac/tail")
+                        .unwrap()
+                        .size
+                        .width,
+                    title.size.width,
+                    "leaving returns the metadata's title space"
+                );
+            }
+        }
+        root.read_with(cx, |root, _| {
+            assert!(root.selected.is_none());
+            assert!(root.sending.is_empty());
         });
     }
 }

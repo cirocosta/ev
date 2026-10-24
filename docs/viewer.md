@@ -49,6 +49,23 @@ conversation context but shares the original directory's files.
 See [sessions](sessions.md) for lifecycle and [subagents](subagents-and-routines.md)
 for child delivery and cancellation.
 
+Related sidebar conversations use faint editor-style guides and 14-pixel title
+indentation. A leading chevron folds a branch without selecting it. Idle and
+running rows have no status dot, and unread titles keep their normal weight.
+Approvals, questions, unread work, and failures color the leading glyph; pending
+requests keep the existing breathing halo. A folded branch carries hidden
+attention on its chevron. Quiet agent completions do not become unread notices.
+
+Hover a row to see its timestamp, fork or aside label, descendant count, and
+archive action. Below the default sidebar width, age and actions take priority
+over kind and count. Hidden metadata reserves no title space. The count includes
+all descendants. Beyond three indentation levels, deeper chains share the last
+guide lane instead of consuming more title space. Unrelated projects stay compact.
+
+Guides show provenance, not ownership: archiving an origin does not archive its
+forks. A live independent branch stays accessible when its origin is archived or
+absent. Nested agent execution permissions are unchanged.
+
 ## Search the conversation
 
 Press Cmd-F to search the current conversation, or `/` while the transcript

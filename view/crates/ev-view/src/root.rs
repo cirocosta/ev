@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+mod ancestry;
 mod archive_review;
 mod archives;
 mod card;

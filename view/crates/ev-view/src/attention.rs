@@ -43,6 +43,16 @@ impl Mark {
         matches!(self, Mark::Approval | Mark::Question | Mark::Unread)
     }
 
+    /// the status palette is shared by standalone dots and ancestry nodes.
+    pub fn color(self) -> Option<gpui::Hsla> {
+        Some(match self {
+            Self::Quiet => return None,
+            Self::Unread | Self::Approval | Self::Question => theme::attention().into(),
+            Self::Failed => theme::danger().into(),
+            Self::Running => gpui::Hsla::from(theme::muted()).opacity(0.6),
+        })
+    }
+
     /// Whether the dot moves.
     pub fn moves(self) -> bool {
         matches!(self, Mark::Approval | Mark::Question)
@@ -160,7 +170,10 @@ impl gpui::Element for Dot {
     ) {
         if let Some(spots) = &self.spots {
             let clip = window.content_mask().bounds;
-            spots.borrow_mut().push(Spot { bounds, clip });
+            spots.borrow_mut().push(Spot {
+                bounds: dot_bounds(bounds, window.scale_factor()),
+                clip,
+            });
         }
     }
 
@@ -174,25 +187,41 @@ impl gpui::Element for Dot {
         window: &mut Window,
         _: &mut gpui::App,
     ) {
-        let color: gpui::Hsla = match self.mark {
-            Mark::Quiet => return,
-            Mark::Unread | Mark::Approval | Mark::Question => theme::attention().into(),
-            Mark::Failed => theme::danger().into(),
-            Mark::Running => gpui::Hsla::from(theme::muted()).opacity(0.6),
+        let Some(color) = self.mark.color() else {
+            return;
         };
-        // centered as the slot's flex layout placed it: each offset in
-        // whole device pixels from the rounded slot.
-        let scale = window.scale_factor();
-        let at = |origin: Pixels, room: f32| {
-            px(((f32::from(origin) + (room - DOT) / 2.) * scale).round() / scale)
-        };
-        let dot = Bounds::new(
-            gpui::point(at(bounds.origin.x, SLOT), at(bounds.origin.y, 20.)),
-            gpui::size(px(DOT), px(DOT)),
+        window.paint_quad(node_quad(dot_bounds(bounds, window.scale_factor()), color));
+    }
+}
+
+// both paints use the same snapped geometry that the halo records.
+fn dot_bounds(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let at = |origin: Pixels, room: f32| {
+        px(((f32::from(origin) + (room - DOT) / 2.) * scale).round() / scale)
+    };
+    Bounds::new(
+        gpui::point(at(bounds.origin.x, SLOT), at(bounds.origin.y, 20.)),
+        gpui::size(px(DOT), px(DOT)),
+    )
+}
+
+/// shared circular paint for standalone dots and attention leaves.
+pub fn node_quad(bounds: Bounds<Pixels>, color: gpui::Hsla) -> gpui::PaintQuad {
+    gpui::fill(bounds, color).corner_radii(bounds.size.width / 2.)
+}
+
+impl Spot {
+    fn halo_quad(self, phase: f32) -> gpui::PaintQuad {
+        let color = theme::attention();
+        let diameter = f32::from(self.bounds.size.width);
+        let size = diameter + (HALO - diameter) * phase;
+        let radius = px(size / 2.);
+        let halo = Bounds::new(
+            self.bounds.center() - gpui::point(radius, radius),
+            gpui::size(radius * 2., radius * 2.),
         );
-        let mut quad = gpui::fill(dot, color);
-        quad.corner_radii = px(DOT / 2.).into();
-        window.paint_quad(quad);
+        // the underlying glyph stays visible; never paint a solid center over a chevron.
+        node_quad(halo, theme::fade(color, 0.32 * (1. - phase) + 0.1).into())
     }
 }
 
@@ -240,29 +269,27 @@ impl Render for Halos {
         self.frames += 1;
         self.drawn = Some(cx.background_executor().now());
         let phase = breath(self.start, Instant::now());
-        let spots = self.spots.borrow();
-        div().absolute().inset_0().children(
-            spots
-                .iter()
-                .filter(|s| s.clip.contains(&s.bounds.center()))
-                .map(|spot| {
-                    let center = spot.bounds.center();
-                    let color = theme::attention();
-                    let size = DOT + (HALO - DOT) * phase;
-                    let halo = theme::fade(color, 0.32 * (1. - phase) + 0.1);
-                    let around = |size: f32| {
-                        div()
-                            .absolute()
-                            .left(center.x - px(size / 2.))
-                            .top(center.y - px(size / 2.))
-                            .size(px(size))
-                            .rounded_full()
-                    };
-                    div()
-                        .child(around(size).bg(halo))
-                        .child(around(DOT).bg(color))
-                }),
+        let spots = self.spots.clone();
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                for spot in spots
+                    .borrow()
+                    .iter()
+                    .filter(|s| s.clip.contains(&s.bounds.center()))
+                {
+                    window.with_content_mask(
+                        Some(gpui::ContentMask { bounds: spot.clip }),
+                        |window| {
+                            window.paint_quad(spot.halo_quad(phase));
+                        },
+                    );
+                }
+            },
         )
+        .absolute()
+        .inset_0()
+        .size_full()
     }
 }
 
@@ -764,5 +791,32 @@ mod tests {
         assert_eq!(next(&marked, Some(("m", "c"))).unwrap().1.id, "a");
         assert_eq!(next(&marked, Some(("m", "b"))).unwrap().1.id, "a");
         assert!(next(&marked[1..2], None).is_none());
+    }
+}
+
+#[cfg(test)]
+mod node_tests {
+    use super::*;
+    use gpui::{point, size};
+
+    #[test]
+    fn halo_keeps_the_glyph_center_and_never_covers_it_opaquely() {
+        let bounds = Bounds::new(point(px(20.), px(30.)), size(px(7.), px(7.)));
+        let spot = Spot {
+            bounds,
+            clip: bounds.dilate(px(20.)),
+        };
+        for phase in [0., 0.5, 1.] {
+            let halo = spot.halo_quad(phase);
+            assert_eq!(halo.bounds.center(), bounds.center());
+            assert!(halo.bounds.size.width >= bounds.size.width);
+            assert!(halo.bounds.size.width <= px(HALO));
+            assert_ne!(
+                halo.background,
+                gpui::Background::from(theme::attention()),
+                "the halo must not cover a branch chevron opaquely"
+            );
+            assert_eq!(halo.border_widths.max(), px(0.));
+        }
     }
 }

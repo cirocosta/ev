@@ -814,7 +814,14 @@ fn minimum_width_sidebar_keeps_nested_session_rows_inside_and_apart(cx: &mut Tes
         assert!(row.size.width > gpui::px(0.));
         assert!(row.size.height > gpui::px(0.));
     }
-    assert!(rows[1].left() > rows[0].left(), "children must be nested");
+    assert_eq!(rows[1].left(), rows[0].left(), "rows share a fixed gutter");
+    let depths = root.read_with(cx, |root, _| {
+        root.side
+            .iter()
+            .filter_map(|row| row.gutter.as_ref().map(|g| g.depth))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(depths, [0, 1, 1], "nesting uses bounded gutter depth");
     for pair in rows.windows(2) {
         assert!(pair[0].bottom() <= pair[1].top(), "session rows overlap");
     }

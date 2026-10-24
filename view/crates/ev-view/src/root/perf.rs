@@ -29,6 +29,7 @@ pub const CASES: &[Case] = &[
     // the same over 2000 sessions created in another order than they
     // were last active in: each frame sorts them by creation.
     Case::new("sidebar.two_thousand", 6_000, two_thousand),
+    Case::new("sidebar.ancestry", 6_000, ancestry),
     Case::new("sidebar.first_frame", 80_000, first_frame),
     Case::new("sidebar.scroll", 4_000, scroll),
     // a frame of the halos reuses the sidebar and the session view.
@@ -213,6 +214,35 @@ fn frames(
 
 fn changes(cx: &mut App, unfolded: bool) -> Vec<Sample> {
     let window = open(cx, unfolded);
+    frames(cx, window, |_, _| {})
+}
+
+/// mixed provenance, including a deep chain, through the real virtualized list.
+fn ancestry(cx: &mut App) -> Vec<Sample> {
+    let mut sessions = (0..300).map(super::fixture::session).collect::<Vec<_>>();
+    for i in 0..sessions.len() {
+        sessions[i].status = "idle".into();
+        if i == 0 {
+            continue;
+        }
+        let source = sessions[if i < 100 { i - 1 } else { 0 }].id.clone();
+        if i % 5 == 0 {
+            sessions[i].fork = Some(ev_protocol::Fork {
+                session: source,
+                seq: 3,
+            });
+        } else {
+            sessions[i].parent = Some(ev_protocol::Parent {
+                session: source,
+                call: format!("c{i}"),
+                machine: "mac".into(),
+            });
+        }
+    }
+    let selected = sessions[99].id.clone();
+    let root = root_with(cx, super::fixture::listing(sessions.into_iter()), true);
+    root.update(cx, |root, _| root.selected = Some(("mac".into(), selected)));
+    let window = bench::window(cx, |_, _| root);
     frames(cx, window, |_, _| {})
 }
 
