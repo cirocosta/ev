@@ -1,0 +1,196 @@
+//! Run-local values. `Rc` keeps copies O(1); a run never leaves its thread.
+
+use std::fmt::Write as _;
+use std::rc::Rc;
+
+/// Collections nest at most this deep, so encoding and dropping stay bounded.
+pub const MAX_DEPTH: u32 = 128;
+/// Integers beyond this magnitude keep their exact JSON token.
+pub const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
+
+#[derive(Clone, Debug, Default)]
+pub enum Value {
+    #[default]
+    Null,
+    Bool(bool),
+    Num(f64),
+    /// An exact integer token beyond ±(2^53-1): comparable and forwardable,
+    /// never rounded by arithmetic.
+    Big(Rc<str>),
+    Str(Rc<str>),
+    Arr(Rc<Array>),
+    Obj(Rc<Object>),
+}
+
+#[derive(Debug, Default)]
+pub struct Array {
+    pub depth: u32,
+    pub items: Vec<Value>,
+}
+
+/// Entries sorted by key, without duplicates.
+#[derive(Debug, Default)]
+pub struct Object {
+    pub depth: u32,
+    pub entries: Vec<(Rc<str>, Value)>,
+}
+
+impl Object {
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        // most tool objects are small; a linear scan beats binary search there.
+        if self.entries.len() <= 8 {
+            return self
+                .entries
+                .iter()
+                .find(|(k, _)| &**k == key)
+                .map(|(_, v)| v);
+        }
+        self.entries
+            .binary_search_by(|(k, _)| (**k).cmp(key))
+            .ok()
+            .map(|i| &self.entries[i].1)
+    }
+}
+
+impl Value {
+    pub fn depth(&self) -> u32 {
+        match self {
+            Value::Arr(a) => a.depth,
+            Value::Obj(o) => o.depth,
+            _ => 0,
+        }
+    }
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Value::Null => "null",
+            Value::Bool(_) => "boolean",
+            Value::Num(_) | Value::Big(_) => "number",
+            Value::Str(_) => "string",
+            Value::Arr(_) => "array",
+            Value::Obj(_) => "object",
+        }
+    }
+    pub fn array(items: Vec<Value>) -> Result<Value, String> {
+        let depth = items.iter().map(Value::depth).max().unwrap_or(0) + 1;
+        if depth > MAX_DEPTH {
+            return Err(format!("values nest deeper than {MAX_DEPTH} levels"));
+        }
+        Ok(Value::Arr(Rc::new(Array { depth, items })))
+    }
+    /// Sorts entries and rejects duplicate keys.
+    pub fn object(mut entries: Vec<(Rc<str>, Value)>) -> Result<Value, String> {
+        if !entries.is_sorted_by(|a, b| a.0 < b.0) {
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            if let Some(w) = entries.windows(2).find(|w| w[0].0 == w[1].0) {
+                return Err(format!("duplicate object key {:?}", &*w[0].0));
+            }
+        }
+        let depth = entries.iter().map(|(_, v)| v.depth()).max().unwrap_or(0) + 1;
+        if depth > MAX_DEPTH {
+            return Err(format!("values nest deeper than {MAX_DEPTH} levels"));
+        }
+        Ok(Value::Obj(Rc::new(Object { depth, entries })))
+    }
+    /// Builds an object from entries already sorted without duplicates.
+    pub fn object_sorted(entries: Vec<(Rc<str>, Value)>) -> Result<Value, String> {
+        debug_assert!(entries.is_sorted_by(|a, b| a.0 < b.0));
+        let depth = entries.iter().map(|(_, v)| v.depth()).max().unwrap_or(0) + 1;
+        if depth > MAX_DEPTH {
+            return Err(format!("values nest deeper than {MAX_DEPTH} levels"));
+        }
+        Ok(Value::Obj(Rc::new(Object { depth, entries })))
+    }
+    pub fn str(text: &str) -> Value {
+        Value::Str(Rc::from(text))
+    }
+}
+
+/// Appends compact JSON with sorted keys.
+pub fn encode(value: &Value, out: &mut String) {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(true) => out.push_str("true"),
+        Value::Bool(false) => out.push_str("false"),
+        Value::Num(n) => number(*n, out),
+        Value::Big(token) => out.push_str(token),
+        Value::Str(s) => string(s, out),
+        Value::Arr(a) => {
+            out.push('[');
+            for (i, item) in a.items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                encode(item, out);
+            }
+            out.push(']');
+        }
+        Value::Obj(o) => {
+            out.push('{');
+            for (i, (key, item)) in o.entries.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                string(key, out);
+                out.push(':');
+                encode(item, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+pub fn number(n: f64, out: &mut String) {
+    if n.fract() == 0.0 && n.abs() <= MAX_SAFE {
+        #[expect(clippy::cast_possible_truncation, reason = "integral and in range")]
+        let _ = write!(out, "{}", n as i64);
+    } else if let Some(number) = serde_json::Number::from_f64(n) {
+        let _ = write!(out, "{number}");
+    } else {
+        out.push_str("null");
+    }
+}
+
+pub fn string(s: &str, out: &mut String) {
+    out.push('"');
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let escape = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0..=0x1f => "",
+            _ => continue,
+        };
+        out.push_str(&s[start..i]);
+        if escape.is_empty() {
+            let _ = write!(out, "\\u{b:04x}");
+        } else {
+            out.push_str(escape);
+        }
+        start = i + 1;
+    }
+    out.push_str(&s[start..]);
+    out.push('"');
+}
+
+/// Scalar equality; numbers compare exactly, including preserved tokens.
+#[expect(clippy::float_cmp, reason = "equality is exact by definition")]
+#[expect(clippy::match_same_arms, reason = "each arm compares a different type")]
+pub fn equal(left: &Value, right: &Value) -> Option<bool> {
+    Some(match (left, right) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Num(x), Value::Num(y)) => x == y,
+        (Value::Big(x), Value::Big(y)) => x == y,
+        // a preserved token lies beyond every safe float, but 2^53 itself is a float.
+        (Value::Big(token), Value::Num(n)) | (Value::Num(n), Value::Big(token)) => {
+            n.fract() == 0.0 && format!("{n:.0}") == **token
+        }
+        (Value::Str(x), Value::Str(y)) => x == y,
+        (Value::Arr(_) | Value::Obj(_), _) | (_, Value::Arr(_) | Value::Obj(_)) => return None,
+        _ => false,
+    })
+}

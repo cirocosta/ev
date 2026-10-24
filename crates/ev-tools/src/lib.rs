@@ -1,6 +1,7 @@
 //! Native tools with explicit session directories and resource ownership.
 
 pub mod bug;
+pub mod codemode;
 pub mod decisions;
 pub mod files;
 pub mod integrations;
@@ -289,18 +290,67 @@ impl ToolSet {
             return ToolResult::failure("the turn was interrupted before the tool ran");
         }
         let result = self.run(call, cancelled);
-        let mut result = result.unwrap_or_else(ToolResult::failure);
-        if result.text.len() > MAX_OUTPUT {
-            result.text = cap_at(&result.text, MAX_OUTPUT);
-            if let Some(f) = &mut result.facts
-                && let Some(s) = &mut f.shell
-            {
-                s.truncated = true;
-            }
-        }
-        result
+        cap(result.unwrap_or_else(ToolResult::failure))
     }
 
+    /// Executes like [`ToolSet::execute`], also returning the structured data a
+    /// code-mode program reads: an exact file window, or an uncapped shell
+    /// observation. Presentation text keeps its usual cap.
+    pub fn execute_structured(
+        &self,
+        call: &ToolCall,
+        cancelled: &AtomicBool,
+    ) -> (ToolResult, codemode::Data) {
+        if cancelled.load(Ordering::Acquire) {
+            return (
+                ToolResult::failure("the turn was interrupted before the tool ran"),
+                codemode::Data::FromText,
+            );
+        }
+        let (mut result, data) = match call.name.as_str() {
+            "read_file" => match decode(&call.arguments)
+                .and_then(|a| files::read_window(&self.directory, a, true))
+            {
+                Ok((result, Some(data))) => (result, codemode::Data::Value(data)),
+                Ok((result, None)) => (result, codemode::Data::FromText),
+                Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
+            },
+            _ => (
+                self.run(call, cancelled)
+                    .unwrap_or_else(ToolResult::failure),
+                codemode::Data::FromText,
+            ),
+        };
+        // a capped observation is no longer JSON; the program reads it whole.
+        if matches!(data, codemode::Data::FromText)
+            && !result.failed
+            && result.text.len() > MAX_OUTPUT
+            && matches!(call.name.as_str(), "shell" | "experiment")
+        {
+            let full = std::mem::take(&mut result.text);
+            result.text = cap_at(&full, MAX_OUTPUT);
+            if let Some(s) = result.facts.as_mut().and_then(|f| f.shell.as_mut()) {
+                s.truncated = true;
+            }
+            return (result, codemode::Data::Json(full).bounded());
+        }
+        (cap(result), data.bounded())
+    }
+}
+
+fn cap(mut result: ToolResult) -> ToolResult {
+    if result.text.len() > MAX_OUTPUT {
+        result.text = cap_at(&result.text, MAX_OUTPUT);
+        if let Some(f) = &mut result.facts
+            && let Some(s) = &mut f.shell
+        {
+            s.truncated = true;
+        }
+    }
+    result
+}
+
+impl ToolSet {
     fn run(&self, call: &ToolCall, cancelled: &AtomicBool) -> Result<ToolResult> {
         match call.name.as_str() {
             "read_file" => files::read(&self.directory, decode(&call.arguments)?),
