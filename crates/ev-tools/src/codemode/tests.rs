@@ -1,4 +1,5 @@
 use super::*;
+use std::fmt::Write as _;
 use std::sync::atomic::AtomicBool;
 
 #[derive(Default)]
@@ -80,7 +81,8 @@ fn iteration_forms_preserve_order() {
     assert_eq!(ok(r#"(sort-by s (list "b" "a") s)"#), r#"["a","b"]"#);
     assert!(err(r#"(sort-by s (list "b" 1) s)"#).contains("all numbers or all strings"));
     assert!(err("(filter x (list 1) 1)").contains("booleans"));
-    assert!(err("(map x 1 x)").contains("need an array"));
+    assert!(err("(map x 1 x)").contains("iteration needs an array, not number"));
+    assert!(err(r#"(map x (object "a" 1) x)"#).contains("(keys object)"));
     // nested iteration and accumulator visibility
     assert_eq!(
         ok("(map x (list 1 2) (reduce a 0 y (list 10 20) (+ a (* x y))))"),
@@ -280,7 +282,8 @@ fn syntax_errors_report_positions() {
     assert!(err("1 2").contains("one expression"));
     assert!(err("").contains("empty"));
     assert!(err("(1 2)").contains("form name"));
-    assert!(err("12abc").contains("invalid number"));
+    assert!(err("12abc").contains("must end at a space"));
+    assert!(err(r#"(list "a"b)"#).contains("must end at a space"));
     assert!(err("(if true 1)").contains("(if condition then else)"));
 }
 
@@ -454,6 +457,7 @@ fn grouping_and_object_updates() {
         "[3,-3,1,202855.41]"
     );
     assert!(err("(round 1 1.5)").contains("integer from 0 to 15"));
+    assert_eq!(ok("(round 1e300 15)"), ok("1e300"));
 }
 
 #[test]
@@ -489,4 +493,52 @@ fn the_advertised_example_runs() {
     };
     let out = eval_with(source, &Limits::default(), &mut host).unwrap();
     assert_eq!(out, r#"[["a",1],["b",2]]"#);
+}
+
+#[test]
+fn shared_values_cannot_encode_past_the_limits() {
+    // each level doubles the encoding while memory stays linear.
+    let mut source = String::from("(let x0 (list \"0123456789\" \"0123456789\")");
+    for i in 1..40 {
+        let _ = write!(source, " x{i} (list x{} x{})", i - 1, i - 1);
+    }
+    let last = |body: &str| format!("{source} {body})");
+    assert!(err(&last("x39")).contains("final result exceeds"));
+    assert!(err(&last("(str x39)")).contains("data bytes"));
+    let mut host = Fake::default();
+    let failure = eval_with(
+        &last(r#"(call "t" (object "a" x39))"#),
+        &Limits::default(),
+        &mut host,
+    )
+    .unwrap_err();
+    assert!(failure.message.contains("data bytes"), "{failure}");
+    assert_eq!(host.calls.len(), 0);
+    // concat charges its result before building it.
+    let big = r#"(let s (reduce s "x" i (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24) (concat s s)) (len s))"#;
+    assert!(err(big).contains("data bytes"));
+}
+
+#[test]
+fn scans_count_as_steps() {
+    // a 1 MiB string scanned in a short loop must hit the step limit.
+    let source = r#"(let s (reduce s "xxxxxxxxxxxxxxxx" i (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16) (concat s s))
+        (reduce n 0 a (map i (list 1 2 3 4 5 6 7 8 9 10) i)
+          (reduce m n b (map i (list 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20) i)
+            (if (contains s "y") (+ m 1) m))))"#;
+    assert!(err(source).contains("steps"), "{}", err(source));
+}
+
+#[test]
+fn json_literals_read_as_data() {
+    assert_eq!(
+        ok(r#"{"b":[1,{"c":null}],"a":"x"}"#),
+        r#"{"a":"x","b":[1,{"c":null}]}"#
+    );
+    assert_eq!(
+        ok("(reduce acc {} x [1,2] (assoc acc (str x) x))"),
+        r#"{"1":1,"2":2}"#
+    );
+    assert_eq!(ok("(len [])"), "0");
+    assert!(err("{\"a\":}").contains("invalid JSON literal"));
 }

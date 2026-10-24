@@ -26,6 +26,9 @@ struct Vm<'a> {
     frames: Vec<Frame>,
     budget: Budget,
     calls: u32,
+    /// Steps owed for work proportional to data size, charged at the next
+    /// loop pass or at the end, so one op cannot hide a long scan.
+    work: u64,
     program: &'a Program,
     host: &'a mut dyn Host,
     cancel: &'a AtomicBool,
@@ -55,6 +58,7 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
         frames: Vec::new(),
         budget: Budget::new(limits),
         calls: 0,
+        work: 0,
         program,
         host,
         cancel,
@@ -77,7 +81,7 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
                 continue;
             }
             Op::Loop(target, cost) => {
-                steps += u64::from(cost);
+                steps += u64::from(cost) + std::mem::take(&mut vm.work);
                 if steps >= poll {
                     poll = steps + CANCEL_INTERVAL;
                     if steps > limits.steps {
@@ -136,6 +140,9 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
             }
             Op::Eq => {
                 let n = stack.len();
+                if let Value::Str(s) = &stack[n - 1] {
+                    vm.work += cost(s.len());
+                }
                 let equal = value::equal(&stack[n - 2], &stack[n - 1]).ok_or_else(|| {
                     (
                         "= compares scalars; arrays and objects are not comparable".to_string(),
@@ -176,17 +183,15 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
         }
         pc += 1;
     }
-    if steps > limits.steps {
+    if steps + vm.work > limits.steps {
         return Err((format!("program exceeds {} steps", limits.steps), None));
     }
     let result = pop(&mut vm.stack);
     let mut out = String::new();
-    value::encode(&result, &mut out);
-    if out.len() > limits.output {
+    if value::encode_within(&result, &mut out, limits.output).is_err() {
         return Err((
             format!(
-                "final result is {} bytes, over the {} byte limit; return a smaller summary",
-                out.len(),
+                "final result exceeds the {} byte limit; return a smaller summary, not raw data",
                 limits.output
             ),
             None,
@@ -219,6 +224,28 @@ impl Vm<'_> {
     #[inline(never)]
     #[expect(clippy::too_many_lines, reason = "one match maps every rare op")]
     fn cold(&mut self, op: Op) -> Result<(), String> {
+        if matches!(
+            op,
+            Op::Keys
+                | Op::Json
+                | Op::Str
+                | Op::Concat(_)
+                | Op::Split
+                | Op::Contains
+                | Op::Slice
+                | Op::Assoc
+                | Op::Reverse
+                | Op::Call
+        ) {
+            // these scan or build data; charge their operands.
+            self.work += self
+                .stack
+                .iter()
+                .rev()
+                .take(3)
+                .map(|v| cost(size(v)))
+                .sum::<u64>();
+        }
         let stack = &mut self.stack;
         let budget = &mut self.budget;
         match op {
@@ -294,7 +321,8 @@ impl Vm<'_> {
                     Value::Str(s) => Value::Str(s),
                     other => {
                         let mut out = String::new();
-                        value::encode(&other, &mut out);
+                        value::encode_within(&other, &mut out, budget.room())
+                            .map_err(|()| budget.overflow())?;
                         budget.bytes(out.len())?;
                         budget.values(1)?;
                         Value::Str(Rc::from(out))
@@ -315,9 +343,9 @@ impl Vm<'_> {
                 if sep.is_empty() {
                     return Err("split needs a non-empty separator".into());
                 }
-                let parts: Vec<Value> = text.split(&*sep).map(Value::str).collect();
-                budget.values(parts.len() + 1)?;
+                budget.values(text.matches(&*sep).count() + 2)?;
                 budget.bytes(text.len())?;
+                let parts: Vec<Value> = text.split(&*sep).map(Value::str).collect();
                 stack.push(Value::array(parts)?);
             }
             Op::Contains => {
@@ -412,14 +440,22 @@ impl Vm<'_> {
                 }
                 self.calls += 1;
                 let mut encoded = String::new();
-                value::encode(&arguments, &mut encoded);
+                value::encode_within(&arguments, &mut encoded, budget.room())
+                    .map_err(|()| budget.overflow())?;
                 budget.bytes(encoded.len())?;
                 let reply = self.host.call(&name, &encoded)?;
                 stack.push(envelope(reply, budget)?);
             }
             Op::Start(kind) => {
-                let Value::Arr(items) = pop(stack) else {
-                    return Err("map, filter, reduce, and sort-by need an array".into());
+                let items = match pop(stack) {
+                    Value::Arr(items) => items,
+                    Value::Obj(_) => {
+                        return Err(
+                            "iteration needs an array; for an object, iterate its (keys object)"
+                                .into(),
+                        );
+                    }
+                    other => return Err(format!("iteration needs an array, not {}", other.kind())),
                 };
                 let capacity = if kind == Iter::Reduce {
                     0
@@ -459,6 +495,21 @@ impl Vm<'_> {
             _ => unreachable!("hot ops run in the dispatch loop"),
         }
         Ok(())
+    }
+}
+
+/// One step per 16 bytes or items of data an op scans or builds.
+fn cost(size: usize) -> u64 {
+    (size / 16) as u64
+}
+
+/// The bytes or items an op over this value touches.
+fn size(value: &Value) -> usize {
+    match value {
+        Value::Str(s) | Value::Big(s) => s.len(),
+        Value::Arr(a) => a.items.len(),
+        Value::Obj(o) => o.entries.len(),
+        _ => 0,
     }
 }
 
@@ -572,7 +623,13 @@ fn round(x: f64, decimals: Option<&Value>) -> Result<f64, String> {
         Some(Value::Num(d)) if d.fract() == 0.0 && (0.0..=15.0).contains(d) => {
             #[expect(clippy::cast_possible_truncation, reason = "checked from 0 to 15")]
             let scale = 10f64.powi(*d as i32);
-            (x * scale).round() / scale
+            let scaled = x * scale;
+            // beyond 2^53 a float has no fractional digits left to round.
+            if scaled.abs() >= 9_007_199_254_740_992.0 {
+                x
+            } else {
+                scaled.round() / scale
+            }
         }
         Some(_) => return Err("round decimals must be an integer from 0 to 15".into()),
     };
@@ -584,27 +641,43 @@ fn round(x: f64, decimals: Option<&Value>) -> Result<f64, String> {
 }
 
 fn concat(parts: Vec<Value>, budget: &mut Budget) -> Result<Value, String> {
+    // charge the result before building it.
     if parts.iter().all(|p| matches!(p, Value::Str(_))) {
-        let mut out = String::new();
-        for p in &parts {
-            let Value::Str(s) = p else { unreachable!() };
-            out.push_str(s);
-        }
-        budget.bytes(out.len())?;
+        let size = parts
+            .iter()
+            .map(|p| match p {
+                Value::Str(s) => s.len(),
+                _ => 0,
+            })
+            .sum();
+        budget.bytes(size)?;
         budget.values(1)?;
+        let mut out = String::with_capacity(size);
+        for p in &parts {
+            if let Value::Str(s) = p {
+                out.push_str(s);
+            }
+        }
         return Ok(Value::Str(Rc::from(out)));
     }
     if parts.iter().all(|p| matches!(p, Value::Arr(_))) {
-        let mut out = Vec::new();
+        let size: usize = parts
+            .iter()
+            .map(|p| match p {
+                Value::Arr(a) => a.items.len(),
+                _ => 0,
+            })
+            .sum();
+        budget.values(size + 1)?;
+        let mut out = Vec::with_capacity(size);
         for p in parts {
-            let Value::Arr(a) = p else { unreachable!() };
-            match Rc::try_unwrap(a) {
-                Ok(array) if out.is_empty() => out = array.items,
-                Ok(array) => out.extend(array.items),
-                Err(shared) => out.extend(shared.items.iter().cloned()),
+            if let Value::Arr(a) = p {
+                match Rc::try_unwrap(a) {
+                    Ok(array) => out.extend(array.items),
+                    Err(shared) => out.extend(shared.items.iter().cloned()),
+                }
             }
         }
-        budget.values(out.len() + 1)?;
         return Value::array(out);
     }
     Err("concat needs all strings or all arrays".into())
