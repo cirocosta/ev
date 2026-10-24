@@ -216,9 +216,19 @@ impl Manager {
             if parent_state.state.session["parent"].is_object() {
                 return Err(SessionError::invalid("subagents cannot start subagents"));
             }
-            if parent_state.state.closed {
+            if parent_state.state.closed
+                || (parent_state.state.session["owned_workspace"].is_object()
+                    && (parent_state.closing || parent_state.stopping))
+            {
                 return Err(SessionError::closed());
             }
+            if parent_state.state.session["owned_workspace"].is_object() {
+                description["owned_workspace"] =
+                    parent_state.state.session["owned_workspace"].clone();
+            }
+        }
+        if description["owned_workspace"].is_object() {
+            self.verify_lifecycle_binding(&description, None)?;
         }
         if description.get("instructions").is_none() && !description["workspace"].is_object() {
             let discovery = ev_store::instructions::discover(
@@ -244,6 +254,7 @@ impl Manager {
             }
         }
         if !description["workspace"].is_object()
+            && !description["owned_workspace"].is_object()
             && description.get("repository").is_none()
             && let Ok(output) = std::process::Command::new("git")
                 .args(["-C", &cwd, "config", "--get", "remote.origin.url"])
@@ -1150,6 +1161,7 @@ fn summarize(
     for field in [
         "aside",
         "general",
+        "owned_workspace",
         "fork",
         "workspace",
         "discovery",
@@ -1161,6 +1173,9 @@ fn summarize(
         {
             object.insert(field.into(), value.clone());
         }
+    }
+    if state.session["owned_workspace"].is_object() {
+        object.insert("owned_workspace_retained".into(), json!(state.closed));
     }
     let status = if state.closed {
         "closed"

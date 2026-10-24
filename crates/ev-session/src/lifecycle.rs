@@ -57,14 +57,46 @@ impl Manager {
         environment: Vec<String>,
         settings: Settings,
     ) -> Result<Arc<Session>> {
+        self.create_empty(id, environment, settings, false)
+    }
+
+    pub fn create_blank(
+        &self,
+        id: &str,
+        environment: Vec<String>,
+        settings: Settings,
+    ) -> Result<Arc<Session>> {
+        self.create_empty(id, environment, settings, true)
+    }
+
+    fn create_empty(
+        &self,
+        id: &str,
+        environment: Vec<String>,
+        settings: Settings,
+        owned: bool,
+    ) -> Result<Arc<Session>> {
         validate_id(id)?;
         let _operation = lock(&self.operations);
-        if let Some(existing) = self.existing_lifecycle(id)? {
-            if !existing.info()["general"].as_bool().unwrap_or(false) {
+        let existing = match self.existing_lifecycle(id) {
+            // an interrupted first append can recover to an empty journal. reuse
+            // the allocation only after the journal owner removed that file.
+            Err(error) if owned && error.code == ErrorCode::NotFound && !self.path(id).exists() => {
+                None
+            }
+            result => result?,
+        };
+        if let Some(existing) = existing {
+            let description = lock(&existing.inner).state.session.clone();
+            if !existing.info()["general"].as_bool().unwrap_or(false)
+                || description["owned_workspace"].is_object() != owned
+                || (owned && text(&description["owned_workspace"], "owner") != id)
+            {
                 return Err(SessionError::invalid(
                     "session id belongs to a different creation mode",
                 ));
             }
+            self.verify_lifecycle_binding(&description, None)?;
             return Ok(existing);
         }
         let general = private_directory(&self.config.directory, "general")?;
@@ -78,7 +110,18 @@ impl Manager {
             &self.config.config_directory,
             true,
         );
-        self.create_raw_locked(json!({"id":id,"cwd":cwd,"settings":serde_json::to_value(settings)?,"general":true,"instructions":discovery.instructions,"instruction_sources":discovery.instruction_sources,"skills":skills.catalog}), environment)
+        let mut description = json!({"id":id,"cwd":cwd,"settings":serde_json::to_value(settings)?,"general":true,"instructions":discovery.instructions,"instruction_sources":discovery.instruction_sources,"skills":skills.catalog});
+        if owned {
+            let metadata = fs::symlink_metadata(&cwd)?;
+            description["owned_workspace"] = serde_json::to_value(ev_protocol::OwnedWorkspace {
+                id: id.to_owned(),
+                owner: id.to_owned(),
+                root: cwd.to_string_lossy().into_owned(),
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            })?;
+        }
+        self.create_raw_locked(description, environment)
     }
 
     pub fn fork(&self, source: &str, target: &str, seq: u64) -> Result<Arc<Session>> {
@@ -108,6 +151,10 @@ impl Manager {
         self.branch(source, target, seq, Some(input))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep history branching and publication under one lifecycle operation"
+    )]
     fn branch(
         &self,
         source: &str,
@@ -144,6 +191,15 @@ impl Manager {
             }
             return Ok(existing);
         }
+        if let Some(session) = lock(&self.sessions).get(source).cloned() {
+            let owner = lock(&session.inner);
+            if owner.state.session["owned_workspace"].is_object()
+                && owner.closing
+                && !owner.state.closed
+            {
+                return Err(SessionError::closed());
+            }
+        }
         let source_events = self.capture_lifecycle(source)?;
         let header = &source_events.first().ok_or_else(SessionError::not_found)?["session"];
         if source_events
@@ -173,7 +229,13 @@ impl Manager {
             description["aside"] = json!({"policy_version":1,"policy":ASIDE_POLICY,"request_hash":request_hash,"display_cwd":display_cwd});
             description["cwd"] = json!("");
             if let Some(description) = description.as_object_mut() {
-                for field in ["discovery", "workspace", "skills", "general"] {
+                for field in [
+                    "discovery",
+                    "workspace",
+                    "owned_workspace",
+                    "skills",
+                    "general",
+                ] {
                     description.remove(field);
                 }
             }
@@ -540,6 +602,11 @@ impl Manager {
             }
             owner.state.session.clone()
         };
+        if text(&description["owned_workspace"], "owner") == id {
+            return Err(SessionError::invalid(
+                "owned workspace is retained; owner deletion is unsupported",
+            ));
+        }
         if let Some(parent) = description["parent"].as_object() {
             let parent_id = parent.get("session").and_then(Value::as_str).unwrap_or("");
             match self.capture_lifecycle(parent_id) {
@@ -615,7 +682,8 @@ impl Manager {
             let links = &state.session;
             let cwd = Path::new(text(links, "cwd"));
             let path = text(&description["workspace"], "path");
-            let dependent = text(&links["parent"], "session") == id
+            let dependent = text(&links["owned_workspace"], "owner") == id
+                || text(&links["parent"], "session") == id
                 || text(&links["discovery"], "owner") == id
                 || (!path.is_empty() && cwd.starts_with(path));
             if dependent {
@@ -629,12 +697,40 @@ impl Manager {
         Ok(())
     }
 
-    fn verify_lifecycle_binding(
+    pub(crate) fn verify_lifecycle_binding(
         &self,
         description: &Value,
         workspace: Option<&Value>,
     ) -> Result<()> {
         if description["aside"].is_object() {
+            return Ok(());
+        }
+        if description["owned_workspace"].is_object() {
+            let binding: ev_protocol::OwnedWorkspace =
+                serde_json::from_value(description["owned_workspace"].clone())?;
+            let metadata = fs::symlink_metadata(&binding.root)?;
+            if !metadata.is_dir()
+                || metadata.dev() != binding.device
+                || metadata.ino() != binding.inode
+            {
+                return Err(SessionError::unavailable(
+                    "owned workspace directory changed; restore the recorded binding",
+                ));
+            }
+            if binding.owner != text(description, "id") {
+                let owner = validate_history(&self.capture_lifecycle(&binding.owner)?)?;
+                if owner.session["owned_workspace"] != description["owned_workspace"] {
+                    return Err(SessionError::invalid(
+                        "inherited workspace does not match its owner",
+                    ));
+                }
+            }
+            let cwd = fs::canonicalize(text(description, "cwd"))?;
+            if !cwd.starts_with(fs::canonicalize(&binding.root)?) {
+                return Err(SessionError::invalid(
+                    "cwd is outside the inherited owned workspace",
+                ));
+            }
             return Ok(());
         }
         if description["workspace"].is_object() {
@@ -892,6 +988,23 @@ impl Manager {
 
 impl Session {
     pub(crate) fn close_with_archive(&self, client: &str, keep: Option<bool>) -> Result<()> {
+        let description = {
+            let owner = lock(&self.inner);
+            (!owner.state.closed).then(|| owner.state.session.clone())
+        };
+        if let Some(description) = description
+            && text(&description["owned_workspace"], "owner") == text(&description, "id")
+        {
+            let manager = self.manager()?;
+            let _operation = lock(&manager.operations);
+            manager.check_dependents(text(&description, "id"), &description, true)?;
+            let mut owner = lock(&self.inner);
+            if !owner.closing {
+                self.action(&owner, client)?;
+                owner.closing = true;
+                owner.stopping = true;
+            }
+        }
         let owner = lock(&self.inner);
         let mut owner = self.settle_close(owner, client)?;
         if let Some(keep) = keep {
@@ -1069,11 +1182,14 @@ impl Session {
         let (description, workspace) = {
             let owner = lock(&self.inner);
             (
-                json!({"workspace":owner.state.session["workspace"],"discovery":owner.state.session["discovery"],"cwd":owner.state.session["cwd"],"aside":owner.state.session["aside"]}),
+                json!({"id":owner.state.session["id"],"owned_workspace":owner.state.session["owned_workspace"],"workspace":owner.state.session["workspace"],"discovery":owner.state.session["discovery"],"cwd":owner.state.session["cwd"],"aside":owner.state.session["aside"]}),
                 owner.state.workspace.clone(),
             )
         };
-        if !description["workspace"].is_object() && !description["discovery"].is_object() {
+        if !description["workspace"].is_object()
+            && !description["discovery"].is_object()
+            && !description["owned_workspace"].is_object()
+        {
             return Ok(());
         }
         self.manager()?
@@ -1228,6 +1344,7 @@ fn fork_events(source: &[Value], target: &str, seq: u64) -> Result<Vec<Value>> {
                 | "workspace_base"
                 | "workspace_ready"
                 | "workspace_error"
+                | "attachment"
                 | "close"
                 | "delete"
         ) {
@@ -1726,6 +1843,208 @@ mod tests {
                 .create_general(text(&other.info(), "id"), Vec::new(), settings())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn blank_workspace_is_bound_without_git_retained_and_delete_protected() {
+        let fixture = Fixture::new();
+        let id = new_id();
+        let session = fixture
+            .manager
+            .create_blank(&id, Vec::new(), settings())
+            .unwrap();
+        let binding = session.info()["owned_workspace"].clone();
+        assert_eq!(binding["owner"], id);
+        assert!(fs::read_dir(session.cwd()).unwrap().next().is_none());
+        fs::write(Path::new(&session.cwd()).join("notes.txt"), "keep me").unwrap();
+        let retry = fixture
+            .manager
+            .create_blank(&id, Vec::new(), settings())
+            .unwrap();
+        assert_eq!(retry.info()["owned_workspace"], binding);
+        assert!(
+            fixture
+                .manager
+                .create_general(&id, Vec::new(), settings())
+                .is_err()
+        );
+        session.claim("owner").unwrap();
+        fixture.manager.archive(&id, "owner", false, false).unwrap();
+        assert_eq!(
+            fs::read_to_string(Path::new(&session.cwd()).join("notes.txt")).unwrap(),
+            "keep me"
+        );
+        assert!(
+            fixture
+                .manager
+                .delete(&id)
+                .unwrap_err()
+                .message
+                .contains("retained")
+        );
+        let replay =
+            validate_history(&Journal::snapshot(&fixture.manager.path(&id)).unwrap()).unwrap();
+        assert_eq!(replay.session["owned_workspace"], binding);
+        assert!(replay.closed);
+        assert!(fixture.manager.path(&id).exists());
+    }
+
+    #[test]
+    fn blank_restart_preserves_binding_and_scratch() {
+        let fixture = Fixture::new();
+        let id = new_id();
+        let session = fixture
+            .manager
+            .create_blank(&id, Vec::new(), settings())
+            .unwrap();
+        let binding = session.info()["owned_workspace"].clone();
+        fs::write(Path::new(&session.cwd()).join("scratch"), "retained").unwrap();
+        fixture.manager.shutdown().unwrap();
+        let mut config = (*fixture.manager.config).clone();
+        config.bugs = None;
+        let reopened = Manager::open(config).unwrap();
+        let resumed = reopened.create_blank(&id, Vec::new(), settings()).unwrap();
+        assert_eq!(resumed.info()["owned_workspace"], binding);
+        resumed.executable_workspace().unwrap();
+        assert_eq!(
+            fs::read_to_string(Path::new(&resumed.cwd()).join("scratch")).unwrap(),
+            "retained"
+        );
+        reopened.shutdown().unwrap();
+    }
+
+    #[test]
+    fn blank_forks_and_local_children_inherit_reference_not_ownership() {
+        let fixture = Fixture::new();
+        let id = new_id();
+        let session = fixture
+            .manager
+            .create_blank(&id, Vec::new(), settings())
+            .unwrap();
+        let binding = session.info()["owned_workspace"].clone();
+        record(
+            &session,
+            "attachment",
+            "attachment",
+            json!({"action":"accept","request":{"operation":"op","source":{"id":"source","revision":1,"alias":"api","endpoint":"https://example.com/api.git","default_branch":"main"},"server":"test","branch":"main","destination":"api"}}),
+        );
+        session.executable_workspace().unwrap();
+        let boundary = transcript(&session);
+        let fork_id = new_id();
+        let fork = fixture.manager.fork(&id, &fork_id, boundary).unwrap();
+        assert_eq!(fork.info()["owned_workspace"], binding);
+        assert!(lock(&fork.inner).state.attachment.is_none());
+        assert!(lock(&session.inner).state.attachment.is_some());
+        fork.executable_workspace().unwrap();
+        assert!(
+            fixture
+                .manager
+                .create_blank(&fork_id, Vec::new(), settings())
+                .is_err()
+        );
+        let child = fixture
+            .manager
+            .create(
+                &new_id(),
+                &session.cwd(),
+                Vec::new(),
+                settings(),
+                Some(Parent {
+                    session: id.clone(),
+                    call: "child-call".into(),
+                    ..Parent::default()
+                }),
+            )
+            .unwrap();
+        assert_eq!(child.info()["owned_workspace"], binding);
+        child.executable_workspace().unwrap();
+        session.claim("owner").unwrap();
+        assert!(fixture.manager.archive(&id, "owner", false, false).is_err());
+        fork.claim("owner").unwrap();
+        fork.close("owner").unwrap();
+        child.claim("owner").unwrap();
+        child.close("owner").unwrap();
+        record(
+            &session,
+            "attachment",
+            "attachment",
+            json!({"action":"cancel","operation":"op"}),
+        );
+        record(
+            &session,
+            "attachment",
+            "attachment",
+            json!({"action":"canceled","operation":"op"}),
+        );
+        fixture.manager.archive(&id, "owner", false, false).unwrap();
+        assert!(Path::new(&session.cwd()).is_dir());
+    }
+
+    #[test]
+    fn blank_failed_creation_retains_unpublished_allocation_for_same_id_retry() {
+        let fixture = Fixture::new();
+        let id = new_id();
+        let mut invalid = settings();
+        invalid.permissions = "invalid".into();
+        assert!(
+            fixture
+                .manager
+                .create_blank(&id, Vec::new(), invalid)
+                .is_err()
+        );
+        assert!(!fixture.manager.path(&id).exists());
+        assert!(!lock(&fixture.manager.sessions).contains_key(&id));
+        let root = fixture.manager.config.directory.join("general").join(&id);
+        let inode = fs::metadata(&root).unwrap().ino();
+        fs::write(root.join("retained"), "not discarded").unwrap();
+        fs::write(fixture.manager.path(&id), b"{\"seq\":1").unwrap();
+        let session = fixture
+            .manager
+            .create_blank(&id, Vec::new(), settings())
+            .unwrap();
+        assert_eq!(session.info()["owned_workspace"]["inode"], inode);
+        assert_eq!(
+            fs::read_to_string(root.join("retained")).unwrap(),
+            "not discarded"
+        );
+    }
+
+    #[test]
+    fn blank_binding_rejects_replaced_directory_and_symlink_allocation() {
+        let fixture = Fixture::new();
+        let id = new_id();
+        let session = fixture
+            .manager
+            .create_blank(&id, Vec::new(), settings())
+            .unwrap();
+        let cwd = PathBuf::from(session.cwd());
+        fs::rename(&cwd, cwd.with_extension("retained")).unwrap();
+        fs::create_dir(&cwd).unwrap();
+        assert!(
+            fixture
+                .manager
+                .create_blank(&id, Vec::new(), settings())
+                .is_err()
+        );
+        assert!(session.verify_workspace().is_err());
+        let other = new_id();
+        std::os::unix::fs::symlink(
+            &fixture.root,
+            fixture
+                .manager
+                .config
+                .directory
+                .join("general")
+                .join(&other),
+        )
+        .unwrap();
+        assert!(
+            fixture
+                .manager
+                .create_blank(&other, Vec::new(), settings())
+                .is_err()
+        );
+        assert!(!fixture.manager.path(&other).exists());
     }
 
     #[test]

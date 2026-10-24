@@ -92,6 +92,15 @@ impl Args {
                 return Err(Error::Usage(format!("--{name} must not be empty")));
             }
         }
+        if parsed.flag("blank")
+            && ["cwd", "project", "project-retry", "base"]
+                .iter()
+                .any(|key| parsed.has(key))
+        {
+            return Err(Error::Usage(
+                "--blank cannot specify cwd or project options".into(),
+            ));
+        }
         if !parsed.get("project").is_empty() && parsed.has("cwd") {
             return Err(Error::Usage(
                 "--project and --cwd are mutually exclusive".into(),
@@ -147,7 +156,7 @@ mod tests {
                 .map(|word| (*word).to_owned())
                 .collect::<Vec<_>>(),
             &["status"],
-            &["top-level"],
+            &["top-level", "blank"],
         )
     }
 
@@ -167,6 +176,16 @@ mod tests {
         assert_eq!(args.words, ["first", "second", "--model"]);
         assert_eq!(args.get("status"), "closed");
         assert!(args.flag("top-level"));
+    }
+
+    #[test]
+    fn blank_creation_is_explicit_and_rejects_ambiguous_modes() {
+        assert!(!parse(&[]).unwrap().flag("blank"));
+        assert!(parse(&["--blank"]).unwrap().flag("blank"));
+        assert!(!parse(&["--blank=false"]).unwrap().flag("blank"));
+        assert!(parse(&["--blank", "--cwd", "/tmp"]).is_err());
+        assert!(parse(&["--blank", "--project", "ev"]).is_err());
+        assert!(parse(&["--blank", "--project-retry", "id"]).is_err());
     }
 
     #[test]

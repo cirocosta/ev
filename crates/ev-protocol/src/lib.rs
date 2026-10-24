@@ -14,6 +14,8 @@ mod shells;
 mod state;
 mod steps;
 mod transcript;
+mod workspace;
+pub use workspace::*;
 
 pub use authority::{AuthoritativeState, AuthorityError};
 pub use directory::{DirectoryListing, DirectoryStatus, FileEntry};

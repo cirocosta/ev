@@ -182,8 +182,13 @@ impl App {
         if args.has("project") || args.has("project-retry") {
             return self.create_project(client, args);
         }
-        let cwd = self.cwd(client, args)?;
+        let cwd = if args.flag("blank") {
+            String::new()
+        } else {
+            self.cwd(client, args)?
+        };
         Ok(client.create(&Create {
+            blank: args.flag("blank"),
             id: ev_client::new_input_id(),
             cwd,
             env: self.environment(client),
@@ -232,7 +237,7 @@ impl App {
     }
 
     fn ask(&self, input: &[String]) -> Result<()> {
-        let args = Args::parse(input, &[], &[])?;
+        let args = Args::parse(input, &[], &["blank"])?;
         reject_project(&args, "ask")?;
         let mut prompt = args.words.join(" ");
         if prompt.is_empty() && !std::io::stdin().is_terminal() {
@@ -563,8 +568,13 @@ impl App {
     }
 
     fn interactive(&self, command: &str, input: &[String]) -> Result<()> {
-        let mut args = Args::parse(input, &[], &[])?;
+        let mut args = Args::parse(input, &[], &["blank"])?;
         if command == "resume" {
+            if args.flag("blank") {
+                return Err(Error::Usage(
+                    "--blank creates a new session; it cannot resume".into(),
+                ));
+            }
             reject_project(&args, "resume")?;
         }
         if !std::io::stdin().is_terminal() && (args.has("project") || args.has("project-retry")) {

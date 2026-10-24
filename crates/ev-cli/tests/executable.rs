@@ -499,3 +499,65 @@ fn enabled_annotations_are_recorded_by_the_backend_and_plain_in_cli_answers() {
     assert_eq!(recorded.marks[0].kind, "unsure");
     checked(command(root).arg("stop").output().unwrap());
 }
+
+#[test]
+fn explicit_blank_cli_creates_without_git_and_retains_owned_scratch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("home")).unwrap();
+    fs::create_dir(root.join("codex")).unwrap();
+    private_json(
+        &root.join("home/settings.json"),
+        &json!({"tailscale":false}),
+    );
+    let provider = fixture_provider(root, "blank answer");
+    let client = Client::new(
+        Endpoint::Socket(root.join("state/ev.sock")),
+        "blank-inspector",
+    );
+    let _guard = ServerGuard(client.clone());
+    let mut ask = command(root);
+    ask.env_remove("EV_PROVIDER")
+        .env_remove("EV_MODEL")
+        .env_remove("EV_EFFORT")
+        .stdin(Stdio::null())
+        .args(["--blank", "test prompt"]);
+    let output = checked(bounded(ask));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        "blank answer"
+    );
+    provider.join().unwrap();
+    let sessions = client.list().unwrap();
+    assert_eq!(sessions.len(), 1);
+    let session = &sessions[0];
+    let binding = session.owned_workspace.as_ref().unwrap();
+    assert_eq!(binding.owner, session.id);
+    assert_eq!(binding.root, session.cwd);
+    assert!(!Path::new(&session.cwd).join(".git").exists());
+    let scratch = Path::new(&session.cwd).join("notes.txt");
+    fs::write(&scratch, "keep scratch").unwrap();
+    client.claim(&session.id).unwrap();
+    client.close(&session.id).unwrap();
+    assert_eq!(fs::read_to_string(scratch).unwrap(), "keep scratch");
+    assert!(client.delete_session(&session.id, false, false).is_err());
+    assert!(
+        client
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.id == session.id)
+            .unwrap()
+            .owned_workspace_retained
+    );
+    assert_eq!(
+        client
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.id == session.id)
+            .unwrap()
+            .owned_workspace,
+        session.owned_workspace
+    );
+}

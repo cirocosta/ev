@@ -144,3 +144,27 @@ fn plain_close_posts_without_a_capability_check() {
     assert_eq!(requests.len(), 1);
     assert!(requests[0].0.starts_with("POST /v1/sessions/owner/close "));
 }
+
+#[test]
+fn blank_creation_negotiates_without_fallback_and_checks_binding() {
+    let request = Create {
+        id: "a".repeat(32),
+        blank: true,
+        ..Create::default()
+    };
+    let (client, task) = server(vec![INFO.into()]);
+    assert!(matches!(client.create(&request), Err(Error::Invalid(_))));
+    assert_eq!(task.join().unwrap().len(), 1);
+    let info = r#"{"api":7,"capabilities":["owned-blank-workspaces-v1"]}"#;
+    let reply = serde_json::json!({"id":request.id,"general":true,"cwd":"/server/root","status":"idle","updated":"2026-10-24T00:00:00Z","owned_workspace":{"id":"b".repeat(32),"owner":request.id,"root":"/server/root","device":1,"inode":2}});
+    let (client, task) = server(vec![info.into(), reply.to_string()]);
+    assert!(client.create(&request).unwrap().owned_workspace.is_some());
+    let requests = task.join().unwrap();
+    assert_eq!(requests[1].1["blank"], true);
+    assert_eq!(requests[1].1["cwd"], "");
+    let mut invalid = reply.clone();
+    invalid["owned_workspace"] = serde_json::Value::Null;
+    let (client, task) = server(vec![info.into(), invalid.to_string()]);
+    assert!(matches!(client.create(&request), Err(Error::Decode(_))));
+    task.join().unwrap();
+}

@@ -355,6 +355,7 @@ fn dispatch(
                 "workspace-files",
                 "mcp",
                 "general-sessions",
+                ev_protocol::OWNED_WORKSPACES,
                 "label-refresh",
                 "projects",
                 "project-management",
@@ -527,6 +528,7 @@ fn create(app: &App, client: &str, body: &[u8]) -> Result<Response, ServerError>
             "id",
             "cwd",
             "general",
+            "blank",
             "env",
             "provider",
             "model",
@@ -559,6 +561,18 @@ fn create(app: &App, client: &str, body: &[u8]) -> Result<Response, ServerError>
     } else {
         std::env::vars().map(|(k, v)| format!("{k}={v}")).collect()
     };
+    if request.blank {
+        if request.general || !request.cwd.is_empty() || request.parent.is_some() {
+            return Err(ServerError::invalid(
+                "blank sessions cannot specify general, cwd, or parent",
+            ));
+        }
+        return Ok(json_response(
+            app.sessions
+                .create_blank(&request.id, environment, settings)?
+                .info(),
+        ));
+    }
     if request.general {
         if !request.cwd.is_empty() || request.parent.is_some() {
             return Err(ServerError::invalid(
@@ -912,6 +926,7 @@ struct Create {
     id: String,
     cwd: String,
     general: bool,
+    blank: bool,
     env: Vec<String>,
     provider: String,
     model: String,

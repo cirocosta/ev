@@ -258,6 +258,10 @@ pub struct SessionInfo {
     /// A project-free chat with a server-allocated working directory.
     #[serde(default)]
     pub general: bool,
+    #[serde(default)]
+    pub owned_workspace: Option<ev_protocol::OwnedWorkspace>,
+    #[serde(default)]
+    pub owned_workspace_retained: bool,
     /// The managed workspace the session runs in, from servers with
     /// projects.
     #[serde(default)]
@@ -406,6 +410,8 @@ pub struct Create {
     /// Allocate a persistent directory instead of using an explicit cwd.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub general: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub blank: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub provider: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -820,6 +826,24 @@ impl Client {
 
     /// Starts a session, or answers the one with the same id.
     pub fn create(&self, request: &Create) -> Result<SessionInfo, Error> {
+        if request.blank {
+            if request.general || !request.cwd.is_empty() {
+                return Err(Error::Invalid(
+                    "blank creation cannot specify general or cwd".into(),
+                ));
+            }
+            if !self
+                .info()?
+                .capabilities
+                .iter()
+                .any(|c| c == ev_protocol::OWNED_WORKSPACES)
+            {
+                return Err(Error::Invalid(
+                    "upgrade the executing server for owned blank workspaces; no legacy fallback"
+                        .into(),
+                ));
+            }
+        }
         if request.general {
             if !request.cwd.is_empty() {
                 return Err(Error::Invalid(
@@ -838,6 +862,18 @@ impl Client {
             }
         }
         let info: SessionInfo = self.send(SESSIONS, request)?;
+        if request.blank
+            && (info.id != request.id
+                || !info.general
+                || !std::path::Path::new(&info.cwd).is_absolute()
+                || info.owned_workspace.as_ref().is_none_or(|w| {
+                    w.owner != request.id || w.root != info.cwd || w.id.is_empty() || w.inode == 0
+                }))
+        {
+            return Err(Error::Decode(
+                "blank result has no matching owned binding; retry with the same ID".into(),
+            ));
+        }
         if request.general
             && (!info.general
                 || info.id != request.id

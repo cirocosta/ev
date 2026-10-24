@@ -294,6 +294,8 @@ pub struct Session {
     pub fork: Option<Fork>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceIntent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_workspace: Option<crate::OwnedWorkspace>,
     pub id: String,
     pub cwd: String,
     /// When the session started: the `session` event's time, which the

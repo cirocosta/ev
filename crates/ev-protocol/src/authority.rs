@@ -36,6 +36,7 @@ pub struct AuthoritativeState {
     pub created: Option<Time>,
     pub updated: Option<Time>,
     pub workspace: Option<Value>,
+    pub attachment: Option<crate::AttachmentOperation>,
     pub archive: Option<Value>,
     pub review: Option<Value>,
     pub delete: Option<Value>,
@@ -301,9 +302,20 @@ impl AuthoritativeState {
         wire::check(&e.kind, &raw[key])?;
         match e.kind.as_str() {
             "session" => check_session(payload(raw, "session")?),
+            "attachment" => self.next_attachment(raw).map(|_| ()),
             "message" => check_message(payload(raw, "message")?),
             "workspace_base" | "workspace_ready" | "workspace_error" => {
                 self.check_workspace(raw, e)
+            }
+            "close"
+                if self.attachment.as_ref().is_some_and(|operation| {
+                    !matches!(
+                        operation.phase,
+                        crate::AttachmentPhase::Ready | crate::AttachmentPhase::Canceled
+                    )
+                }) =>
+            {
+                Err("cancel and reconcile the attachment before closing its owner".into())
             }
             "turn.start" if self.view.compaction_paused.is_some() => {
                 Err("compaction recovery awaits new human input".into())
@@ -316,6 +328,9 @@ impl AuthoritativeState {
             "archive" => self.check_archive(payload(raw, "archive")?),
             "archive.review" => self.check_review(payload(raw, "review")?),
             "delete" => {
+                if text(&self.session["owned_workspace"], "owner") == text(&self.session, "id") {
+                    return Err("owned workspace is retained; owner deletion is unsupported".into());
+                }
                 payload(raw, "delete")?;
                 if !self.closed || self.turn.is_some() || !self.queue.is_empty() {
                     return Err("only closed idle sessions can be deleted".into());
@@ -335,6 +350,21 @@ impl AuthoritativeState {
             "bug.report" => self.check_bug(payload(raw, "bug_report")?),
             _ => Ok(()),
         }
+    }
+
+    fn next_attachment(&self, raw: &Value) -> Result<crate::AttachmentOperation> {
+        let binding: crate::OwnedWorkspace =
+            serde_json::from_value(self.session["owned_workspace"].clone())
+                .map_err(|_| "attachment requires an owned workspace")?;
+        if binding.owner != text(&self.session, "id") {
+            return Err(format!(
+                "workspace mutation is owner-only; use session {}",
+                binding.owner
+            ));
+        }
+        let change = serde_json::from_value(raw["attachment"].clone())
+            .map_err(|e| format!("invalid attachment: {e}"))?;
+        crate::attachment_transition(self.attachment.as_ref(), &change, !self.closed)
     }
 
     fn check_workspace(&self, raw: &Value, e: &Event) -> Result<()> {
@@ -545,8 +575,15 @@ impl AuthoritativeState {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep durable event retention in one explicit dispatch"
+    )]
     fn retain(&mut self, raw: &Value, e: &Event) {
         match e.kind.as_str() {
+            "attachment" => {
+                self.attachment = Some(self.next_attachment(raw).expect("admitted attachment"));
+            }
             "session" => {
                 self.session = raw["session"].clone();
                 self.created = Some(e.time);
@@ -784,7 +821,31 @@ fn zero_usage(value: &Value) -> bool {
         })
 }
 
+fn check_owned_workspace(s: &Value) -> Result<()> {
+    if present(s, "owned_workspace") {
+        let binding: crate::OwnedWorkspace =
+            serde_json::from_value(s["owned_workspace"].clone())
+                .map_err(|e| format!("invalid owned workspace: {e}"))?;
+        if !hex(&binding.id, 32)
+            || !hex(&binding.owner, 32)
+            || !clean_absolute(&binding.root)
+            || !clean_absolute(text(s, "cwd"))
+            || !std::path::Path::new(text(s, "cwd")).starts_with(&binding.root)
+            || (binding.owner == text(s, "id") && binding.root != text(s, "cwd"))
+            || binding.inode == 0
+            || present(s, "workspace")
+            || present(s, "discovery")
+            || present(s, "aside")
+            || present(s, "companion")
+        {
+            return Err("owned workspace binding does not match session".into());
+        }
+    }
+    Ok(())
+}
+
 fn check_session(s: &Value) -> Result<()> {
+    check_owned_workspace(s)?;
     let id = text(s, "id");
     if id.is_empty() {
         return Err("missing session".into());

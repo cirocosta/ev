@@ -86,6 +86,9 @@ cargo doc -p ev-client -p ev-protocol --no-deps
 
 ## Create and control a session
 
+For retained project-free roots, see [owned blank workspaces](owned-workspaces.md).
+That guide separates available blank creation from planned attachment routes.
+
 All paths in this table start with `/v1`. Replace `{id}` with a full session ID.
 Session IDs and input IDs contain exactly 32 lowercase hexadecimal characters.
 The Rust client provides `new_input_id()` for these request identities.
