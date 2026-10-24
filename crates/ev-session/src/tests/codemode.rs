@@ -263,3 +263,47 @@ fn restart_closes_the_open_nested_call_before_its_program() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn fork_closes_an_open_nested_call_before_its_program() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    let boundary = {
+        let mut owner = lock(&session.inner);
+        for (kind, key, payload) in [
+            ("turn.start", "turn_start", json!({"id":"turn-one"})),
+            ("message", "message", json!({"role":"user","text":"go"})),
+            (
+                "message",
+                "message",
+                json!({"role":"assistant","tool_calls":[{"id":"outer","name":"codemode","arguments":{"source":"1"}}]}),
+            ),
+            (
+                "codemode.call",
+                "codemode_call",
+                json!({"parent":"outer","call":{"id":"inner","name":"read_file","arguments":{"path":"x"}}}),
+            ),
+            ("message", "message", json!({"role":"user","text":"later"})),
+        ] {
+            session
+                .append(&mut owner, kind, key, payload, AppendClass::Normal)
+                .unwrap();
+        }
+        owner.state.last_seq
+    };
+    let fork = manager.fork(&id, &new_id(), boundary).unwrap();
+    let events = fork.events();
+    let nested = events
+        .iter()
+        .position(|e| text(&e["codemode_result"], "call") == "inner")
+        .unwrap();
+    assert!(text(&events[nested]["codemode_result"], "text").contains("interrupted at fork"));
+    let program = events
+        .iter()
+        .position(|e| text(&e["message"], "tool_call_id") == "outer")
+        .unwrap();
+    assert!(nested < program);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

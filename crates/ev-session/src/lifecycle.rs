@@ -308,7 +308,7 @@ impl Manager {
         let source_dir = self.config.directory.join(format!("{source}.blobs"));
         let mut references = std::collections::BTreeSet::new();
         for event in events {
-            for field in ["input", "message"] {
+            for field in ["input", "message", "codemode_result"] {
                 for attachment in event[field]["attachments"].as_array().into_iter().flatten() {
                     references.insert(text(attachment, "ref").to_owned());
                 }

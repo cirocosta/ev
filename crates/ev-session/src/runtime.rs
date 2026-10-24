@@ -973,11 +973,16 @@ impl Session {
         };
         // a nested call closes before the code-mode call that made it.
         if let Some((call, parent)) = owner.state.open_nested_call() {
+            let text = if interrupted {
+                "the turn was interrupted before a result was recorded; the outcome is unknown, check the state"
+            } else {
+                "the turn ended before a result was recorded; the outcome is unknown, check the state"
+            };
             self.append(
                 owner,
                 "codemode.result",
                 "codemode_result",
-                json!({"parent":parent,"call":call.id,"text":"the turn ended before a result was recorded; the outcome is unknown, check the state","failed":true,"interrupted":true}),
+                json!({"parent":parent,"call":call.id,"text":text,"failed":true,"interrupted":true}),
                 AppendClass::Finalization,
             )?;
         }

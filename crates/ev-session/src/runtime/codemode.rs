@@ -139,9 +139,15 @@ impl Host<'_> {
             })
     }
 
-    fn admit(&self, name: &str) -> std::result::Result<(), String> {
+    fn admit(&mut self, name: &str) -> std::result::Result<(), String> {
         if self.cancel.load(Ordering::Acquire) {
             return Err("cancelled".into());
+        }
+        // ordinary calls verify the workspace before each call; so does each nested one.
+        if let Err(error) = self.session.verify_workspace() {
+            let message = error.to_string();
+            self.fatal = Some(error);
+            return Err(message);
         }
         if self.session.pending_steer() {
             return Err(
