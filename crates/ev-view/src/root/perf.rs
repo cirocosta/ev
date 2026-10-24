@@ -6,9 +6,10 @@ use std::collections::HashSet;
 
 use gpui::{App, AppContext as _, WindowHandle, px};
 
+use super::ancestry::{Forest, top_level};
 use super::card::Hover;
 use super::fixture::{PROJECTS, at, machines, machines_with};
-use super::listing::{Keys, by_project, entries, nest};
+use super::listing::{Keys, by_project, entries};
 use super::sidebar::{Archive, Group};
 use super::{Root, Seen};
 use crate::bench::{self, Case, Sample, Timer};
@@ -30,8 +31,14 @@ pub const CASES: &[Case] = &[
     // were last active in: each frame sorts them by creation.
     Case::new("sidebar.two_thousand", 6_000, two_thousand),
     // the open sidebar over 300 sessions in branches, every one unfolded:
-    // a chain 100 deep, then fans of subagents and forks under it.
+    // a live chain 100 deep, then fans of subagents and forks under it.
     Case::new("sidebar.ancestry", 6_000, ancestry),
+    // two_thousand with about 30% of the sessions in branches.
+    Case::new(
+        "sidebar.ancestry_two_thousand",
+        6_000,
+        ancestry_two_thousand,
+    ),
     Case::new("sidebar.first_frame", 80_000, first_frame),
     Case::new("sidebar.scroll", 4_000, scroll),
     // a frame of the halos reuses the sidebar and the session view.
@@ -115,7 +122,7 @@ fn unfold(root: &mut Root) {
     let keys = Keys::new(&all);
     let mut opened = HashSet::new();
     let mut archives: HashSet<Archive> = [Archive::Projects(None)].into();
-    let (top, _) = nest(&all);
+    let top = top_level(Forest::new(&all, &root.seen).as_ref(), &all);
     for (key, _) in by_project(&top, &keys) {
         let group = Group::project(key);
         archives.insert(Archive::Sessions(group.clone()));
@@ -125,7 +132,7 @@ fn unfold(root: &mut Root) {
         let name = m.server.machine.clone();
         archives.insert(Archive::Projects(Some(name.clone())));
         let mine: Vec<_> = all.iter().copied().filter(|(n, _)| *n == name).collect();
-        let (top, _) = nest(&mine);
+        let top = top_level(Forest::new(&mine, &root.seen).as_ref(), &mine);
         for (key, _) in by_project(&top, &keys).into_iter().take(2) {
             let group = Group {
                 machine: Some(name.clone()),
@@ -249,20 +256,50 @@ fn ancestry(cx: &mut App) -> Vec<Sample> {
         .map(super::fixture::session)
         .collect();
     for i in 1..sessions.len() {
-        let session = sessions[if i < 100 { i - 1 } else { i % 100 }].id.clone();
-        if i % 5 == 0 {
-            sessions[i].fork = Some(ev_protocol::Fork { session, seq: 3 });
-        } else {
-            sessions[i].parent = Some(ev_protocol::Parent {
-                session,
-                machine: "mac".into(),
-                call: format!("c{i}"),
-            });
+        // an archived link would start a new tree: the chain stays live.
+        if i < 100 && sessions[i].status == ev_client::SESSION_CLOSED {
+            sessions[i].status = "idle".into();
         }
+        let origin = sessions[if i < 100 { i - 1 } else { i % 100 }].id.clone();
+        link(&mut sessions[i], origin, i % 5 == 0);
     }
     let root = root_with(cx, super::fixture::listing(sessions.into_iter()), true);
     let window = bench::window(cx, |_, _| root);
     frames(cx, window, |_, _| {})
+}
+
+fn ancestry_two_thousand(cx: &mut App) -> Vec<Sample> {
+    let mut machines = two_thousand_machines();
+    for m in &mut machines {
+        let machine = m.server.machine.clone();
+        let sessions = m.sessions.as_mut().unwrap();
+        for i in (1..sessions.len()).filter(|i| i % 10 < 3) {
+            let origin = sessions[i / 2].id.clone();
+            link(&mut sessions[i], origin, i % 10 == 2);
+            if let Some(parent) = &mut sessions[i].parent {
+                parent.machine.clone_from(&machine);
+            }
+        }
+    }
+    let root = root_with(cx, machines, true);
+    let window = bench::window(cx, |_, _| root);
+    frames(cx, window, |_, _| {})
+}
+
+/// Makes `s` a fork of `origin`, or a subagent it delegated.
+fn link(s: &mut ev_client::SessionInfo, origin: String, fork: bool) {
+    if fork {
+        s.fork = Some(ev_protocol::Fork {
+            session: origin,
+            seq: 3,
+        });
+    } else {
+        s.parent = Some(ev_protocol::Parent {
+            session: origin,
+            machine: "mac".into(),
+            call: format!("c{}", s.id),
+        });
+    }
 }
 
 /// Frames as the reader cycles through 12 tabs, each a session of some
