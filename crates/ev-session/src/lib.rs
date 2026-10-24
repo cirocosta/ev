@@ -503,6 +503,8 @@ pub struct Session {
     lifecycle: Mutex<()>,
     manager: Mutex<Option<ManagerLink>>,
     observer_cancel: Arc<AtomicBool>,
+    /// A child's verified task tree for one turn.
+    peer_tree: Mutex<Option<(String, peers::Tree)>>,
 }
 pub struct Subscription {
     pub replay: Vec<Value>,
@@ -557,6 +559,7 @@ impl Session {
             lifecycle: Mutex::new(()),
             manager: Mutex::new(None),
             observer_cancel: Arc::new(AtomicBool::new(false)),
+            peer_tree: Mutex::new(None),
         })
     }
     pub fn cwd(&self) -> String {

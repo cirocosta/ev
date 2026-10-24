@@ -1,6 +1,7 @@
 //! The native coordination tools of one session. Access within the verified
 //! task tree is direct; anything else needs a person's approval in every
 //! permission mode. Remote machines are reached only through trusted discovery.
+use super::{Tree, machine_name, same_address};
 use crate::{Arc, AtomicBool, ErrorCode, Result, Session, SessionError, Value, json, lock, text};
 use ev_protocol::Parent;
 use ev_protocol::model::{ToolCall, ToolSpec};
@@ -8,7 +9,7 @@ use ev_protocol::peer::{
     self, Evidence, MAX_EVIDENCE_BYTES, Mail, MailSent, PeerAddress, PeerList, PeerPage,
 };
 use ev_tools::ToolResult;
-use ev_tools::sessions::{self as args, EvidenceRef, Scope, Section};
+use ev_tools::sessions::{self as args, Scope, Section};
 use std::fmt::Write as _;
 
 /// Bytes of an instructions page.
@@ -17,20 +18,6 @@ const INSTRUCTION_PAGE: usize = 16 << 10;
 const CONTEXT_ITEM: usize = 4 << 10;
 /// Items `session_attention` shows per kind.
 const ATTENTION_ITEMS: usize = 20;
-
-/// The sessions of this session's task tree. Children cannot start children,
-/// so a tree is one root and its delegations.
-struct Tree {
-    root: PeerAddress,
-    members: Vec<PeerAddress>,
-    verified: bool,
-    note: String,
-}
-impl Tree {
-    fn contains(&self, session: &str) -> bool {
-        self.members.iter().any(|member| member.session == session)
-    }
-}
 
 impl Session {
     pub(crate) fn session_tool(
@@ -74,11 +61,7 @@ impl Session {
     }
 
     fn machine_name(&self) -> String {
-        self.config
-            .machine
-            .as_ref()
-            .map(|machine| machine())
-            .unwrap_or_default()
+        machine_name(&self.config)
     }
 
     /// Whether a route names this server.
@@ -134,12 +117,20 @@ impl Session {
         Ok(page)
     }
 
-    fn tree(&self, cancel: &AtomicBool) -> Tree {
-        let (id, parent, children): (String, Option<Parent>, Vec<PeerAddress>) = {
+    /// The task tree. A root reads its own state; a child's verified tree is
+    /// kept for the rest of its turn, since parents only add edges.
+    pub(super) fn tree(&self, cancel: &AtomicBool) -> Tree {
+        let (id, parent, turn, children): (
+            String,
+            Option<Parent>,
+            Option<String>,
+            Vec<PeerAddress>,
+        ) = {
             let owner = lock(&self.inner);
             (
                 owner.state.view.session.id.clone(),
                 owner.state.view.session.parent.clone(),
+                owner.state.turn.clone(),
                 owner
                     .state
                     .view
@@ -167,6 +158,11 @@ impl Session {
                 note: String::new(),
             };
         };
+        if let Some((cached, tree)) = lock(&self.peer_tree).as_ref()
+            && turn.as_ref() == Some(cached)
+        {
+            return tree.clone();
+        }
         let root = self.normalize(PeerAddress {
             machine: parent.machine.clone(),
             session: parent.session.clone(),
@@ -207,12 +203,16 @@ impl Session {
                 }
             }
         }));
-        Tree {
+        let tree = Tree {
             root,
             members,
             verified: true,
             note: String::new(),
+        };
+        if let Some(turn) = turn {
+            *lock(&self.peer_tree) = Some((turn, tree.clone()));
         }
+        tree
     }
 
     /// A person's decision that the permission mode cannot replace.
@@ -331,7 +331,7 @@ impl Session {
         cancel: &AtomicBool,
     ) -> Result<Value> {
         let target = self.normalize(request.target.address());
-        let related = self.tree(cancel).contains(&target.session);
+        let related = self.tree(cancel).contains(&target);
         if !related {
             self.confirm(
                 call,
@@ -371,11 +371,10 @@ impl Session {
                     .cloned(),
             )
         };
+        let references = self.references(request);
         // a retry reuses the frozen excerpts, even if a source changed since.
         let frozen = match previous {
-            Some(sent)
-                if sent.text == request.text && same_refs(&sent.evidence, &request.evidence) =>
-            {
+            Some(sent) if sent.text == request.text && same_refs(&sent.evidence, &references) => {
                 Some(sent.evidence)
             }
             Some(_) => {
@@ -393,68 +392,61 @@ impl Session {
             .collect();
         let outside: Vec<&PeerAddress> = recipients
             .iter()
-            .filter(|to| to.session != id && !tree.contains(&to.session))
+            .filter(|to| to.session != id && !tree.contains(to))
             .collect();
-        let sources: Vec<&EvidenceRef> = request
-            .evidence
+        // in-tree excerpts are frozen first so the approval shows them; any
+        // source outside the tree is read only after approval.
+        let mut excerpts: Vec<Option<Evidence>> = match frozen {
+            Some(evidence) => evidence.into_iter().map(Some).collect(),
+            None => references
+                .iter()
+                .map(|reference| {
+                    tree.contains(&reference.source)
+                        .then(|| self.freeze(reference, cancel))
+                        .transpose()
+                })
+                .collect::<Result<_>>()?,
+        };
+        let sources: Vec<&Reference> = references
             .iter()
-            .filter(|reference| !tree.contains(&reference.session))
+            .filter(|reference| !tree.contains(&reference.source))
             .collect();
-        // approval precedes any read of a source outside the tree.
         if !outside.is_empty() || !sources.is_empty() {
             self.confirm(
                 call,
-                &send_effect(
-                    &outside,
-                    &sources,
-                    &request.key,
-                    &request.text,
-                    &request.evidence,
-                ),
+                &send_effect(&outside, &sources, &request.key, &request.text, &excerpts),
                 cancel,
             )?;
         }
-        let evidence = match frozen {
-            Some(evidence) => evidence,
-            None => self.freeze(&request.evidence, cancel)?,
-        };
+        for (excerpt, reference) in excerpts.iter_mut().zip(&references) {
+            if excerpt.is_none() {
+                *excerpt = Some(self.freeze(reference, cancel)?);
+            }
+        }
+        let evidence: Vec<Evidence> = excerpts.into_iter().flatten().collect();
+        if evidence.iter().map(|e| e.text.len()).sum::<usize>() > MAX_EVIDENCE_BYTES {
+            return Err(SessionError::invalid(format!(
+                "evidence excerpts exceed {MAX_EVIDENCE_BYTES} bytes; share fewer records"
+            )));
+        }
+        peer::check_evidence(&evidence).map_err(SessionError::invalid)?;
         let deliverable: Vec<PeerAddress> = recipients
             .iter()
             .filter(|to| to.session != id)
             .cloned()
             .collect();
         if !deliverable.is_empty() {
-            let sent = MailSent {
+            // the outbox record precedes every delivery.
+            self.record_sent(&MailSent {
                 turn,
                 call: call.id.clone(),
                 key: request.key.clone(),
                 text: request.text.clone(),
                 evidence: evidence.clone(),
                 to: deliverable,
-            };
-            // the outbox record precedes every delivery.
-            let mut owner = lock(&self.inner);
-            self.append(
-                &mut owner,
-                "mail.sent",
-                "mail_sent",
-                json!(sent),
-                crate::journal::AppendClass::Normal,
-            )?;
+            })?;
         }
-        let mut failed = false;
-        let receipts: Vec<Value> = recipients
-            .iter()
-            .map(|to| {
-                let receipt = if to.session == id {
-                    json!({"recipient":to,"status":"rejected","error":"a session cannot send mail to itself"})
-                } else {
-                    self.deliver_one(&id, request, &evidence, to, cancel)
-                };
-                failed |= receipt["status"] != "accepted";
-                receipt
-            })
-            .collect();
+        let (receipts, failed) = self.deliver_all(&id, request, &evidence, &recipients, cancel);
         let value = json!({
             "receipts":receipts,
             "note":"accepted is a durable receipt, not consumption or completed work; retry unknown outcomes with the same key, text, and evidence",
@@ -462,49 +454,86 @@ impl Session {
         Ok(bounded(value.to_string(), failed))
     }
 
-    fn freeze(&self, references: &[EvidenceRef], cancel: &AtomicBool) -> Result<Vec<Evidence>> {
-        let mut evidence = Vec::new();
-        let mut bytes = 0;
-        for reference in references {
-            let source = self.normalize(PeerAddress {
-                machine: reference.machine.trim().to_owned(),
-                session: reference.session.clone(),
-            });
-            let page = self.peer_page(&source, reference.seq - 1, 1, cancel)?;
-            let record = page
-                .records
-                .into_iter()
-                .next()
-                .filter(|record| record.seq == reference.seq)
-                .ok_or_else(|| {
-                    SessionError::invalid(format!(
-                        "seq {} of session {} is not a public record",
-                        reference.seq, reference.session
-                    ))
-                })?;
-            if record.digest != reference.digest || record.compute_digest() != reference.digest {
-                return Err(SessionError::conflict(format!(
-                    "evidence seq {} of session {} no longer matches its digest; read it again",
-                    reference.seq, reference.session
-                )));
-            }
-            bytes += record.text.len();
-            if bytes > MAX_EVIDENCE_BYTES {
-                return Err(SessionError::invalid(format!(
-                    "evidence excerpts exceed {MAX_EVIDENCE_BYTES} bytes; share fewer records"
-                )));
-            }
-            evidence.push(Evidence {
-                source,
-                seq: record.seq,
-                digest: record.digest,
-                role: record.role,
-                text: record.text,
-                truncated: record.truncated,
-            });
+    /// One outcome per recipient, and whether any was not accepted.
+    fn deliver_all(
+        &self,
+        id: &str,
+        request: &args::SendRequest,
+        evidence: &[Evidence],
+        recipients: &[PeerAddress],
+        cancel: &AtomicBool,
+    ) -> (Vec<Value>, bool) {
+        let mut failed = false;
+        let receipts = recipients
+            .iter()
+            .map(|to| {
+                let receipt = if to.session == id {
+                    json!({"recipient":to,"status":"rejected","error":"a session cannot send mail to itself"})
+                } else {
+                    self.deliver_one(id, request, evidence, to, cancel)
+                };
+                failed |= receipt["status"] != "accepted";
+                receipt
+            })
+            .collect();
+        (receipts, failed)
+    }
+
+    fn references(&self, request: &args::SendRequest) -> Vec<Reference> {
+        request
+            .evidence
+            .iter()
+            .map(|reference| Reference {
+                source: self.normalize(PeerAddress {
+                    machine: reference.machine.trim().to_owned(),
+                    session: reference.session.clone(),
+                }),
+                seq: reference.seq,
+                digest: reference.digest.clone(),
+            })
+            .collect()
+    }
+
+    fn record_sent(&self, sent: &MailSent) -> Result<()> {
+        let mut owner = lock(&self.inner);
+        self.append(
+            &mut owner,
+            "mail.sent",
+            "mail_sent",
+            json!(sent),
+            crate::journal::AppendClass::Normal,
+        )
+    }
+
+    /// Reads one public record and checks it against its digest.
+    fn freeze(&self, reference: &Reference, cancel: &AtomicBool) -> Result<Evidence> {
+        let session = &reference.source.session;
+        let page = self.peer_page(&reference.source, reference.seq - 1, 1, cancel)?;
+        let record = page
+            .records
+            .into_iter()
+            .next()
+            .filter(|record| record.seq == reference.seq)
+            .ok_or_else(|| {
+                SessionError::invalid(format!(
+                    "seq {} of session {session} is not a public record",
+                    reference.seq
+                ))
+            })?;
+        if record.digest != reference.digest || record.compute_digest() != reference.digest {
+            return Err(SessionError::conflict(format!(
+                "evidence seq {} of session {session} no longer matches its digest; read it again",
+                reference.seq
+            )));
         }
-        peer::check_evidence(&evidence).map_err(SessionError::invalid)?;
-        Ok(evidence)
+        Ok(Evidence {
+            source: reference.source.clone(),
+            seq: record.seq,
+            digest: record.digest,
+            role: record.role,
+            text: record.text,
+            truncated: record.truncated,
+        })
     }
 
     fn deliver_one(
@@ -679,11 +708,10 @@ impl Session {
             Section::Messages => {
                 let (provider, model) = settings(&owner.state.session);
                 let conversation = owner.state.conversation(provider, model);
-                // retained records align with the conversation's suffix.
-                let suffix = conversation.len().min(owner.state.message_records.len());
-                let prefix = conversation.len() - suffix;
-                let records =
-                    &owner.state.message_records[owner.state.message_records.len() - suffix..];
+                // a checkpoint or summary precedes the retained messages.
+                let retained = owner.state.conversation_start(provider, model);
+                let records = &owner.state.message_records[retained..];
+                let prefix = conversation.len() - records.len();
                 let start = after.min(conversation.len());
                 let end = (start + request.limit).min(conversation.len());
                 let messages: Vec<Value> = (start..end)
@@ -725,10 +753,17 @@ fn settings(session: &Value) -> (&str, &str) {
     )
 }
 
-fn same_refs(evidence: &[Evidence], references: &[EvidenceRef]) -> bool {
+/// An evidence reference with its route normalized relative to this server.
+struct Reference {
+    source: PeerAddress,
+    seq: u64,
+    digest: String,
+}
+
+fn same_refs(evidence: &[Evidence], references: &[Reference]) -> bool {
     evidence.len() == references.len()
         && evidence.iter().zip(references).all(|(excerpt, reference)| {
-            excerpt.source.session == reference.session
+            same_address(&excerpt.source, &reference.source)
                 && excerpt.seq == reference.seq
                 && excerpt.digest == reference.digest
         })
@@ -744,10 +779,10 @@ fn route_label(machine: &str) -> String {
 
 fn send_effect(
     outside: &[&PeerAddress],
-    sources: &[&EvidenceRef],
+    sources: &[&Reference],
     key: &str,
     body: &str,
-    evidence: &[EvidenceRef],
+    excerpts: &[Option<Evidence>],
 ) -> String {
     let mut effect = String::from("send peer mail outside the verified task tree\n");
     for to in outside {
@@ -761,8 +796,10 @@ fn send_effect(
     for reference in sources {
         let _ = writeln!(
             effect,
-            "read and share a record outside the tree: session {} seq {}",
-            reference.session, reference.seq
+            "read and share a record outside the tree: session {} seq {} on {}",
+            reference.source.session,
+            reference.seq,
+            route_label(&reference.source.machine)
         );
     }
     let _ = writeln!(
@@ -770,11 +807,14 @@ fn send_effect(
         "key: {key}\ntext:\n{}",
         ev_tools::cap_at(body, 2048)
     );
-    for reference in evidence {
+    for excerpt in excerpts.iter().flatten() {
         let _ = writeln!(
             effect,
-            "evidence: session {} seq {} digest {}",
-            reference.session, reference.seq, reference.digest
+            "excerpt from session {} seq {} ({}):\n{}",
+            excerpt.source.session,
+            excerpt.seq,
+            excerpt.role,
+            ev_tools::cap_at(&excerpt.text, 512)
         );
     }
     effect
