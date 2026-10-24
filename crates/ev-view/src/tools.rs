@@ -1239,6 +1239,7 @@ mod tests {
     #[test]
     fn skipped_calls_are_counted_apart_and_read_as_skipped() {
         let ran = ToolCallItem {
+            parent: None,
             time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
             call: call("shell", json!({"action":"run","command":"ls"})),
             mcp: None,
@@ -1341,6 +1342,7 @@ mod tests {
 
     fn mcp_item(operation: &str, arguments: serde_json::Value) -> ToolCallItem {
         ToolCallItem {
+            parent: None,
             time: result("", false).time,
             call: call("mcp__opaque", arguments),
             result: None,
@@ -1934,6 +1936,7 @@ mod tests {
             args["window"] = json!("opaque-window-handle");
             let c = call("computer", args.clone());
             let item = ToolCallItem {
+                parent: None,
                 time: result("", false).time,
                 call: c.clone(),
                 mcp: None,
@@ -2102,6 +2105,7 @@ mod tests {
 
         let time = ran.time;
         let item = |result| ToolCallItem {
+            parent: None,
             time,
             call: shell.clone(),
             result,
