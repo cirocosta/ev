@@ -1,5 +1,6 @@
 //! Native tools with explicit session directories and resource ownership.
 
+pub mod bug;
 pub mod decisions;
 pub mod files;
 pub mod integrations;
