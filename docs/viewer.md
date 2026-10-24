@@ -37,14 +37,17 @@ three levels, deeper conversations stay at the third level.
 
 The control after a title shows how many conversations the branch holds. Click
 it to fold or unfold the branch; the selection does not change. A folded
-conversation shows the most pressing status of its hidden conversations, and
-the waiting count of the project includes them. When you open a conversation,
-the sidebar unfolds the conversations above it.
+conversation shows the most pressing status of its hidden conversations. The
+project header counts the live conversations in its branches, and the
+conversations in them that wait for you. When you open a conversation, the
+sidebar unfolds the conversations above it.
 
 These guides show only where work came from. Archiving a conversation archives
-its subagents, but not its forks or asides. A fork or aside of an archived
-conversation moves to the top level. A conversation whose source is not listed
-also shows at the top level. Each conversation shows once.
+its subagents, but not its forks or asides. Closing an aside archives it. An
+archived fork or aside shows at the top level with the archived conversations,
+not in the branch of its source. A fork or aside of an archived conversation
+also moves to the top level. A conversation whose source is not listed shows at
+the top level too. Each conversation shows once in each list.
 
 ## Arrange the workspace
 
