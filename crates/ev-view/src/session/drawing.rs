@@ -39,7 +39,7 @@ impl SessionView {
             rows_view.update(cx, |session, cx| session.render_row(ix, &rows_view, cx))
         })
         .flex_1()
-        .pb(Pixels::from(24.))
+        .pb(px(super::TRANSCRIPT_BOTTOM_PADDING))
     }
 
     fn render_row(&self, ix: usize, view: &Entity<Self>, cx: &mut App) -> AnyElement {
