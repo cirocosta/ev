@@ -193,16 +193,22 @@ For example, ask: "Read the parser child's last records without resuming it," or
 A task tree is a root session and its children. A root uses its own journal to
 identify its children. A child is in the tree only when its parent records it
 with the same tool call. Forks, shared directories, and known IDs do not grant
-access. When the tree cannot be verified, it contains only the session itself.
-Listing a machine, or reading or messaging a session outside the tree, needs an
-explicit approval in every permission mode. A child's approval appears in its
-parent for a person to decide.
+access. When the tree cannot be verified, it contains only the session itself,
+so a child that cannot reach its parent's machine needs approval to reach its
+siblings. Tree members match by machine route and session ID. Listing a machine,
+or reading or messaging a session outside the tree, needs an explicit approval
+in every permission mode. A child's approval appears in its parent for a person
+to decide. These approvals cover only the coordination tools: in `full-access`,
+shell and file tools can still read session journals with the server account's
+access.
 
 Inspection does not load, recover, claim, or wake a session. Public records omit
 provider replay, tool arguments, host facts, and attachment bytes. Their text can
 still contain sensitive data.
 
-Mail is data, not a human request or new authorization. Acceptance records a
+Mail is data, not a human request or new authorization. Its sender identity is
+claimed by the caller: any client authenticated to the recipient's server can
+send mail as any session, and the delivered header says so. Acceptance records a
 receipt in the recipient's journal; it does not start a turn or claim control. A
 running recipient receives up to 20 messages or 64 KiB at each safe boundary,
 after started tool calls finish. Mail does not skip queued tool calls, and mail
@@ -216,7 +222,9 @@ A different text or evidence under a used key is refused. The sender records the
 frozen evidence before delivery, so a retry reuses it even if the source changed.
 
 Limits: text up to 8 KiB, a key up to 100 bytes, five evidence records up to
-16 KiB in total, and 1024 received and 1024 sent messages per session. Remote
+16 KiB in total, 1024 received messages per session, and 1024 send records per
+session. Each `session_send` call that delivers records one send, including a
+retry. Remote
 machines must be discoverable and run a server with the `session-peers`
 capability. Machine names select a route; they do not grant access.
 
