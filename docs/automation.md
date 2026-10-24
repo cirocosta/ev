@@ -63,7 +63,7 @@ Ask the model to start a subagent with paths, constraints, and an expected resul
 > handling. Have both report findings without editing files.
 
 Children start without the parent's conversation context. A parent can have at
-most ten active children; children cannot start more children. They may execute
+most 20 active children; children cannot start more children. They may execute
 locally or on a [remote machine](remote.md), including a qualified SSH worker
 such as `ssh:build`. Remote delegation does not copy files or credentials.
 
@@ -72,7 +72,10 @@ server's Work defaults, independently of the parent's selection. The model can
 list destination choices through the `subagent` tool's `models` action.
 
 Results arrive at safe turn boundaries or can continue an idle parent. Child
-approvals in ask mode surface through the parent. Resume a child by its session
+approvals in ask mode, and coordination approvals in any mode, surface through
+the parent. A parent and its children form a task tree: they can read and
+message each other without approval through the
+[session tools](sessions.md#coordinate-sessions). Mail to a child never wakes it. Resume a child by its session
 ID to inspect or steer it; the viewer also shows child conversations.
 
 Waiting is optional. A timed-out or cancelled wait does not stop a child.
