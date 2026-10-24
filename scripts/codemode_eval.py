@@ -185,7 +185,10 @@ def main():
     parser.add_argument("--models", default="gpt-6.1-sol,gpt-6-luna")
     parser.add_argument("--tasks", default=",".join(TASKS))
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--first", type=int, default=0, help="first repetition index, which seeds the data")
     parser.add_argument("--effort", default="low")
+    parser.add_argument("--permissions", default="full-access", choices=["full-access", "ask"],
+                        help="ask: ev ask denies every approval, so effects such as shell commands fail")
     parser.add_argument("--root", default="/tmp/evcm", help="short path: it holds server sockets")
     parser.add_argument("--out", required=True)
     parser.add_argument("--run", action="store_true", help="start paid sessions")
@@ -199,7 +202,7 @@ def main():
         name, _, binary = spec.partition("=")
         binary, _, hint = binary.partition(":")
         arms.append((name, binary, hint == "hint"))
-    plan = [(t, m, r, a) for r in range(args.repeat) for t in args.tasks.split(",") for m in args.models.split(",") for a in range(len(arms))]
+    plan = [(t, m, r, a) for r in range(args.first, args.first + args.repeat) for t in args.tasks.split(",") for m in args.models.split(",") for a in range(len(arms))]
     # alternate arms within each cell so drift in provider latency spreads evenly.
     plan.sort(key=lambda p: (p[2], p[0], p[1], (p[3] + p[2]) % len(arms)))
     servers = {}
@@ -220,7 +223,7 @@ def main():
             started = time.monotonic()
             done = subprocess.run(
                 [binary, "ask", "--cwd", str(work), "--provider", "codex", "--model", model,
-                 "--effort", args.effort, "--permissions", "full-access", prompt],
+                 "--effort", args.effort, "--permissions", args.permissions, prompt],
                 env=env, capture_output=True, text=True, timeout=900,
             )
             session = next((w for w in done.stderr.split() if len(w) == 32 and all(c in "0123456789abcdef" for c in w)), "")
