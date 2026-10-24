@@ -7,6 +7,7 @@ const REFERENCES: &str = include_str!("../prompts/references.md");
 const SUBAGENTS: &str = include_str!("../prompts/subagents.md");
 const CHILD: &str = include_str!("../prompts/child.md");
 const MEMORY: &str = include_str!("../prompts/memory.md");
+const CODEMODE: &str = include_str!("../prompts/codemode.md");
 
 pub(crate) fn compose(session: &Value, annotations: bool) -> String {
     let mut result = SYSTEM.trim_end().to_owned();
@@ -24,6 +25,7 @@ pub(crate) fn compose(session: &Value, annotations: bool) -> String {
         section(&mut result, SUBAGENTS);
     }
     if !session["aside"].is_object() {
+        section(&mut result, CODEMODE);
         section(&mut result, MEMORY);
     }
     if let Some(captured) = session["instructions"].as_str() {
@@ -92,6 +94,21 @@ pub(crate) fn compose_claude(session: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn code_mode_guidance_reaches_only_native_tool_loops() {
+        let native = compose(&json!({"cwd":"/project"}), false);
+        assert!(native.contains("Code mode:"));
+        assert!(
+            compose(&json!({"cwd":"/project","parent":{"session":"p"}}), false)
+                .contains("Code mode:")
+        );
+        assert!(
+            !compose(&json!({"cwd":"/project","aside":{"policy":"x"}}), false)
+                .contains("Code mode:")
+        );
+        assert!(!compose_claude(&json!({"cwd":"/project"})).contains("codemode"));
+    }
 
     #[test]
     fn child_policy_does_not_offer_children_or_user_questions() {
