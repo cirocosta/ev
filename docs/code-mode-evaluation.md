@@ -84,6 +84,25 @@ deterministic data, checking each answer exactly:
 | `logs` | 6,000 log lines | The two services with the most errors. |
 | `small` | 24 rows | Ids with a score above 90. |
 
+### Final build
+
+These runs used the branch's final build (system prompt section, search data,
+whole-file program reads, `sum`, and the lenient reader), unprompted, with two
+data seeds per task, against the `control` runs below:
+
+| Mode | Model | Control correct | Final correct | Control median | Final median | Input tokens, control / final |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Full access | gpt-6.1-sol | 8/8 | 8/8 | 10.0 s | 7.7 s | 108,444 / 117,799 |
+| Full access | gpt-6-luna | 8/8 | 8/8 | 6.3 s | 5.8 s | 288,240 / 148,590 |
+| Ask | gpt-6.1-sol | 2/8 | 8/8 | 9.0 s | 9.1 s | 336,508 / 127,988 |
+| Ask | gpt-6-luna | 0/8 | 7/8 | 4.7 s | 7.0 s | 114,234 / 442,908 |
+
+In ask mode, control's fast sessions mostly gave up after a declined shell
+command; the code-mode sessions kept working through read-only programs. The
+sections below record how the build got there.
+
+### Earlier builds
+
 Arms: `control` is the main build without code mode; `codemode` is this change;
 `hinted` adds "Prefer the codemode tool" to the prompt. Each model ran each task
 twice per arm, 2026-10-24, on the Codex adapter. Control ran once; the code-mode
@@ -135,6 +154,13 @@ failed `prompted` sessions also gave up after a declined shell command without
 trying a program. The first ask-mode run found that `glob_files` gave programs
 `null` data, so a model listed 24 file names by hand; search tools now return
 matches as data, and object literals accept expressions such as `{"path": f}`.
+
+A no-tool experiment then asked each model to write programs for six tasks.
+gpt-6-luna's Lisp compiled 1 of 12 times and gpt-6.1-sol's 11 of 12; most luna
+failures were Clojure-style `{"k" v}` maps. After the reader accepted those and a
+few other harmless shorthands, the same outputs compiled 8 of 12 and 12 of 12
+times. A JavaScript-like rendering of the same spec parsed comparably, but luna
+reached for methods outside it, so the Lisp stayed.
 
 Failed programs showed where the language met models. Their fixes are in this
 change: flat multi-binding `let`, closing forms at the end of the source,
