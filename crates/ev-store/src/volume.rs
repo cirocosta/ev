@@ -1,0 +1,723 @@
+//! Volumes: directories with handles. A volume starts empty or from an
+//! imported tar stream. Before publication, callers may copy other volumes
+//! into it, which is how a session composes its inputs; copies share file
+//! extents with their sources where the filesystem allows. The store knows
+//! nothing about sessions or Git; callers describe provenance with labels.
+//!
+//! Layout below the store root, after Concourse's baggageclaim:
+//!
+//! ```text
+//! init/<handle>/{volume.json,data/}   being created
+//! live/<handle>/{volume.json,data/}   published
+//! dead/<handle>/{volume.json,data/}   being destroyed
+//! locks/<handle>                      exclusive to create or destroy, shared to read
+//! ```
+//!
+//! One rename from `init` to `live` publishes a volume, so a reader never sees
+//! partial data under `live`.
+
+use crate::{Error, Result, fs, invalid, random_id, valid_hex};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs::{self as stdfs, File},
+    io::{self, Read, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Component, Path, PathBuf},
+};
+
+const METADATA: &str = "volume.json";
+
+/// How file data was copied into the volume. `Reflink` shares extents with the
+/// source until either side writes; `Copy` duplicated every byte.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Copy {
+    #[default]
+    None,
+    Reflink,
+    Copy,
+}
+
+/// A published volume as recorded in its metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Volume {
+    pub handle: String,
+    #[serde(default)]
+    pub copy: Copy,
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    pub created: String,
+    /// Where the data lives; derived from the store root, never stored.
+    #[serde(skip)]
+    pub path: PathBuf,
+}
+
+/// What to create. Staging a live handle again with the same labels returns
+/// the existing volume, so callers can retry with a recorded handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spec {
+    pub handle: String,
+    pub labels: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Volumes {
+    root: PathBuf,
+}
+
+impl Volumes {
+    pub fn open(root: impl AsRef<Path>) -> Result<Self> {
+        let root = root.as_ref();
+        if !root.is_absolute() {
+            return Err(invalid("volume store root must be absolute"));
+        }
+        fs::private_dir(root)?;
+        let root = stdfs::canonicalize(root)?;
+        for name in ["init", "live", "dead", "locks"] {
+            fs::private_dir(&root.join(name))?;
+        }
+        Ok(Self { root })
+    }
+
+    /// Discard interrupted creations and destructions whose locks are free.
+    /// Run once when the owner starts; an entry that cannot be removed stays
+    /// for the next start and never blocks other volumes.
+    pub fn recover(&self) -> Result<()> {
+        for state in ["init", "dead"] {
+            for entry in stdfs::read_dir(self.root.join(state))? {
+                let entry = entry?;
+                let Some(handle) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if check_handle(&handle).is_ok()
+                    && let Ok(Some(_lock)) = self.try_lock_now(&handle)
+                {
+                    let _ = remove_tree(&entry.path());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn new_handle() -> Result<String> {
+        random_id(16)
+    }
+
+    /// Where a live volume's data is.
+    pub fn path(&self, handle: &str) -> PathBuf {
+        self.root.join("live").join(handle).join("data")
+    }
+
+    pub fn get(&self, handle: &str) -> Result<Option<Volume>> {
+        check_handle(handle)?;
+        Self::read(&self.root.join("live").join(handle))
+    }
+
+    pub fn list(&self) -> Result<Vec<Volume>> {
+        let mut volumes = Vec::new();
+        for entry in stdfs::read_dir(self.root.join("live"))? {
+            let entry = entry?;
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|h| check_handle(h).is_ok())
+                && let Some(volume) = Self::read(&entry.path())?
+            {
+                volumes.push(volume);
+            }
+        }
+        volumes.sort_by(|a, b| a.created.cmp(&b.created).then(a.handle.cmp(&b.handle)));
+        Ok(volumes)
+    }
+
+    /// Create an empty volume, or return the live one with the same spec.
+    pub fn create(&self, spec: &Spec) -> Result<Volume> {
+        match self.stage(spec)? {
+            Stage::Live(volume) => Ok(volume),
+            Stage::Staged(staged) => staged.publish(),
+        }
+    }
+
+    /// Create a volume from a tar stream such as [`Volumes::export`] writes.
+    /// Importing a handle that is already live with the same labels returns
+    /// it without reading the stream, so a retried copy is a no-op.
+    pub fn import(&self, spec: &Spec, archive: impl Read) -> Result<Volume> {
+        match self.stage(spec)? {
+            Stage::Live(volume) => Ok(volume),
+            Stage::Staged(staged) => {
+                unpack(archive, &staged.data())?;
+                staged.publish()
+            }
+        }
+    }
+
+    /// Prepare an empty volume without publishing it.
+    pub fn stage(&self, spec: &Spec) -> Result<Stage> {
+        check_handle(&spec.handle)?;
+        let lock = self.lock(&spec.handle, false)?;
+        if let Some(volume) = self.get(&spec.handle)? {
+            if volume.labels != spec.labels {
+                return Err(Error::Conflict(
+                    "volume handle belongs to a different spec".into(),
+                ));
+            }
+            return Ok(Stage::Live(volume));
+        }
+        let init = self.root.join("init").join(&spec.handle);
+        // the lock is ours, so an existing entry is an abandoned attempt.
+        remove_tree(&init)?;
+        fs::private_dir(&init)?;
+        make_dir(&init.join("data"), 0o700)?;
+        Ok(Stage::Staged(Staged {
+            store: self.clone(),
+            init,
+            volume: Volume {
+                handle: spec.handle.clone(),
+                copy: Copy::None,
+                labels: spec.labels.clone(),
+                created: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                path: self.path(&spec.handle),
+            },
+            copier: Copier::default(),
+            _lock: lock,
+        }))
+    }
+
+    /// Hold a live volume for reading: a shared lock keeps it from being
+    /// destroyed while the caller checks it and copies or exports it.
+    pub fn reader(&self, handle: &str) -> Result<Reader> {
+        let lock = self.lock(handle, true)?;
+        let volume = self
+            .get(handle)?
+            .ok_or_else(|| Error::NotFound(format!("volume {handle} not found")))?;
+        Ok(Reader {
+            volume,
+            _lock: lock,
+        })
+    }
+
+    /// Hold a volume exclusively, or `None` while another holds it, so a new
+    /// writer cannot start during a copy or an export.
+    pub fn hold(&self, handle: &str) -> Result<Option<File>> {
+        self.try_lock(handle)
+    }
+
+    /// Write the volume's files as a tar stream that [`Volumes::import`]
+    /// accepts. A failure never ends the stream with a valid trailer.
+    pub fn export(&self, reader: &Reader, out: impl Write) -> Result<()> {
+        let failed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mut builder = tar::Builder::new(Fused {
+            inner: out,
+            failed: failed.clone(),
+        });
+        builder.follow_symlinks(false);
+        builder.mode(tar::HeaderMode::Deterministic);
+        if let Err(error) = append_tree(&mut builder, &reader.volume.path, Path::new("")) {
+            // dropping the builder writes a trailer; refuse it.
+            failed.set(true);
+            return Err(error);
+        }
+        builder.into_inner()?.flush()?;
+        Ok(())
+    }
+
+    /// Remove a volume. A volume being read is in use; the caller retries
+    /// rather than waiting behind a slow reader.
+    pub fn destroy(&self, handle: &str) -> Result<()> {
+        self.retire(handle)?.remove()
+    }
+
+    /// Take a volume out of `live` so nothing can use it, leaving the slower
+    /// removal of its data to [`Retired::remove`]; a crash between the two
+    /// leaves an entry that recovery removes.
+    pub fn retire(&self, handle: &str) -> Result<Retired> {
+        let Some(_lock) = self.try_lock(handle)? else {
+            return Err(Error::Conflict(
+                "the volume is being copied or exported; retry".into(),
+            ));
+        };
+        if self.get(handle)?.is_none() {
+            return Err(Error::NotFound("volume not found".into()));
+        }
+        let dead = self.root.join("dead").join(handle);
+        stdfs::rename(self.root.join("live").join(handle), &dead)?;
+        fs::sync(&self.root.join("live"))?;
+        Ok(Retired(dead))
+    }
+
+    fn read(directory: &Path) -> Result<Option<Volume>> {
+        match fs::read(&directory.join(METADATA), 1 << 20) {
+            Ok(bytes) => {
+                let mut volume: Volume = serde_json::from_slice(&bytes)?;
+                volume.path = directory.join("data");
+                Ok(Some(volume))
+            }
+            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn lock_file(&self, handle: &str) -> Result<File> {
+        check_handle(handle)?;
+        fs::open_file(
+            &self.root.join("locks").join(handle),
+            fs::OpenMode::ReadWriteCreate,
+        )
+    }
+
+    fn lock(&self, handle: &str, shared: bool) -> Result<File> {
+        let file = self.lock_file(handle)?;
+        if shared {
+            file.lock_shared()?;
+        } else {
+            file.lock()?;
+        }
+        Ok(file)
+    }
+
+    /// An exclusive lock, or `None` if readers keep it for a moment. The
+    /// moment matters: a child process forked while a reader held its lock
+    /// keeps the lock until it execs.
+    fn try_lock(&self, handle: &str) -> Result<Option<File>> {
+        let file = self.lock_file(handle)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(file)),
+                Err(stdfs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(stdfs::TryLockError::WouldBlock) => return Ok(None),
+                Err(stdfs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
+    }
+
+    /// An exclusive lock only if it is free now, for recovery at startup.
+    fn try_lock_now(&self, handle: &str) -> Result<Option<File>> {
+        let file = self.lock_file(handle)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(stdfs::TryLockError::WouldBlock) => Ok(None),
+            Err(stdfs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+}
+
+pub enum Stage {
+    /// The handle was already published with the same spec.
+    Live(Volume),
+    Staged(Staged),
+}
+
+/// A live volume under a shared lock.
+pub struct Reader {
+    volume: Volume,
+    _lock: File,
+}
+
+impl Reader {
+    pub fn volume(&self) -> &Volume {
+        &self.volume
+    }
+
+    /// `from` as a directory of this volume, without traversing links.
+    pub fn directory(&self, from: &Path) -> Result<PathBuf> {
+        let path = beneath(&self.volume.path, from)?;
+        if !stdfs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            return Err(invalid(format!(
+                "{} is not a directory of volume {}",
+                from.display(),
+                self.volume.handle
+            )));
+        }
+        Ok(path)
+    }
+}
+
+/// A volume out of `live` whose data is not yet removed.
+pub struct Retired(PathBuf);
+
+impl Retired {
+    pub fn remove(self) -> Result<()> {
+        remove_tree(&self.0)
+    }
+}
+
+/// A volume being created. Dropping it without publishing discards its data.
+pub struct Staged {
+    store: Volumes,
+    init: PathBuf,
+    volume: Volume,
+    copier: Copier,
+    _lock: File,
+}
+
+impl Staged {
+    pub fn data(&self) -> PathBuf {
+        self.init.join("data")
+    }
+
+    pub fn volume(&self) -> &Volume {
+        &self.volume
+    }
+
+    /// Copy `from` of a held volume to `to` in this volume. An empty `to`
+    /// fills the staged root, which must still be empty; otherwise `to` must
+    /// not exist yet. Callers make sure nothing writes to the source; the copy
+    /// stops between files once `cancelled` says so.
+    pub fn copy_in(
+        &mut self,
+        source: &Reader,
+        from: &Path,
+        to: &Path,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let source = source.directory(from)?;
+        let destination = if to.as_os_str().is_empty() {
+            let data = self.data();
+            if stdfs::read_dir(&data)?.next().is_some() {
+                return Err(Error::Conflict("the volume root is not empty".into()));
+            }
+            stdfs::remove_dir(&data)?;
+            data
+        } else {
+            let destination = beneath(&self.data(), to)?;
+            if present(&destination)? {
+                return Err(Error::Conflict(format!("{} already exists", to.display())));
+            }
+            destination
+        };
+        self.copier.tree(&source, &destination, cancelled)
+    }
+
+    pub fn publish(mut self) -> Result<Volume> {
+        self.volume.copy = self.copier.result();
+        let data = self.data();
+        fs::replace(
+            &self.init.join(METADATA),
+            &serde_json::to_vec_pretty(&self.volume)?,
+        )?;
+        sync_all(&data)?;
+        let live = self.store.root.join("live").join(&self.volume.handle);
+        stdfs::rename(&self.init, &live)?;
+        fs::sync(&self.store.root.join("live"))?;
+        fs::sync(&self.store.root.join("init"))?;
+        Ok(self.volume.clone())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = remove_tree(&self.init);
+    }
+}
+
+/// Remove a tree even when its contents made directories read-only.
+fn remove_tree(path: &Path) -> Result<()> {
+    fn writable(path: &Path) -> io::Result<()> {
+        let metadata = stdfs::symlink_metadata(path)?;
+        if metadata.is_dir() {
+            if metadata.mode() & 0o700 != 0o700 {
+                stdfs::set_permissions(
+                    path,
+                    stdfs::Permissions::from_mode(metadata.mode() | 0o700),
+                )?;
+            }
+            for entry in stdfs::read_dir(path)? {
+                writable(&entry?.path())?;
+            }
+        }
+        Ok(())
+    }
+    match writable(path).and_then(|()| stdfs::remove_dir_all(path)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn check_handle(handle: &str) -> Result<()> {
+    if valid_hex(handle, 32) || valid_hex(handle, 64) {
+        Ok(())
+    } else {
+        Err(invalid("invalid volume handle"))
+    }
+}
+
+/// A relative path made of plain components, none of them a link, below
+/// `root`. The final component may be absent.
+fn beneath(root: &Path, relative: &Path) -> Result<PathBuf> {
+    let mut path = root.to_path_buf();
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            return Err(invalid("volume paths are relative, without . or .."));
+        };
+        if stdfs::symlink_metadata(&path)?.file_type().is_symlink() {
+            return Err(invalid("volume paths cannot traverse links"));
+        }
+        path.push(part);
+    }
+    if present(&path)? && stdfs::symlink_metadata(&path)?.file_type().is_symlink() {
+        return Err(invalid("volume paths cannot traverse links"));
+    }
+    Ok(path)
+}
+
+fn present(path: &Path) -> Result<bool> {
+    match stdfs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn make_dir(path: &Path, mode: u32) -> Result<()> {
+    stdfs::DirBuilder::new().mode(mode).create(path)?;
+    Ok(())
+}
+
+/// Flush staged data before publication. One syncfs covers the whole tree on
+/// Linux; elsewhere every file and directory is synced.
+fn sync_all(path: &Path) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        rustix::fs::syncfs(File::open(path)?).map_err(io::Error::from)?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        sync_tree(path)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sync_tree(path: &Path) -> Result<()> {
+    let metadata = stdfs::symlink_metadata(path)?;
+    if metadata.is_dir() {
+        for entry in stdfs::read_dir(path)? {
+            sync_tree(&entry?.path())?;
+        }
+        fs::sync(path)
+    } else if metadata.is_file() {
+        File::open(path)?.sync_all()?;
+        Ok(())
+    } else {
+        Ok(())
+    }
+}
+
+/// Copies trees, sharing file extents where the filesystem supports it.
+#[derive(Default)]
+struct Copier {
+    /// Set once cloning fails, so later files skip the attempt.
+    no_reflink: bool,
+    cloned: bool,
+    copied: bool,
+}
+
+impl Copier {
+    fn result(&self) -> Copy {
+        match (self.cloned, self.copied) {
+            (_, true) => Copy::Copy,
+            (true, false) => Copy::Reflink,
+            (false, false) => Copy::None,
+        }
+    }
+
+    fn tree(
+        &mut self,
+        source: &Path,
+        destination: &Path,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let mode = stdfs::symlink_metadata(source)?.mode() & 0o7777;
+        make_dir(destination, 0o700)?;
+        for entry in stdfs::read_dir(source)? {
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let entry = entry?;
+            let from = entry.path();
+            let to = destination.join(entry.file_name());
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                self.tree(&from, &to, cancelled)?;
+            } else if kind.is_symlink() {
+                std::os::unix::fs::symlink(stdfs::read_link(&from)?, &to)?;
+            } else if kind.is_file() {
+                self.file(&from, &to)?;
+            }
+            // sockets, fifos and devices are runtime state, not volume data.
+        }
+        stdfs::set_permissions(destination, stdfs::Permissions::from_mode(mode | 0o700))?;
+        Ok(())
+    }
+
+    fn file(&mut self, source: &Path, destination: &Path) -> Result<()> {
+        let mut from = stdfs::OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+            .open(source)?;
+        let mode = from.metadata()?.mode() & 0o7777;
+        let mut to = stdfs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(destination)?;
+        #[cfg(target_os = "linux")]
+        if !self.no_reflink {
+            if rustix::fs::ioctl_ficlone(&to, &from).is_ok() {
+                self.cloned = true;
+                to.set_permissions(stdfs::Permissions::from_mode(mode))?;
+                return Ok(());
+            }
+            self.no_reflink = true;
+        }
+        self.copied = true;
+        io::copy(&mut from, &mut to)?;
+        to.set_permissions(stdfs::Permissions::from_mode(mode))?;
+        Ok(())
+    }
+}
+
+fn append_tree<W: Write>(builder: &mut tar::Builder<W>, source: &Path, name: &Path) -> Result<()> {
+    let mut entries = stdfs::read_dir(source)?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by_key(stdfs::DirEntry::file_name);
+    for entry in entries {
+        let from = entry.path();
+        let kind = entry.file_type()?;
+        let path = name.join(entry.file_name());
+        if kind.is_dir() {
+            builder.append_dir(&path, &from)?;
+            append_tree(builder, &from, &path)?;
+        } else if kind.is_file() || kind.is_symlink() {
+            builder.append_path_with_name(&from, &path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses writes once the export failed, so a dropped builder cannot finish
+/// a partial archive with a valid trailer.
+struct Fused<W> {
+    inner: W,
+    failed: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl<W: Write> Write for Fused<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.failed.get() {
+            return Err(io::Error::other("the export failed"));
+        }
+        self.inner.write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.failed.get() {
+            return Err(io::Error::other("the export failed"));
+        }
+        self.inner.flush()
+    }
+}
+
+/// Unpack a tar stream into an empty directory. Only regular files,
+/// directories and links that resolve inside the volume are accepted;
+/// ownership, setuid bits and extended attributes are dropped.
+fn unpack(archive: impl Read, destination: &Path) -> Result<()> {
+    let mut archive = tar::Archive::new(archive);
+    archive.set_preserve_permissions(false);
+    archive.set_preserve_ownerships(false);
+    archive.set_unpack_xattrs(false);
+    archive.set_overwrite(false);
+    archive.set_mask(0o7022);
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if !matches!(
+            entry.header().entry_type(),
+            tar::EntryType::Regular | tar::EntryType::Directory | tar::EntryType::Symlink
+        ) {
+            return Err(invalid(
+                "volume archives contain only files, directories and links",
+            ));
+        }
+        if !entry.unpack_in(destination)? {
+            return Err(invalid("volume archive entry escapes the volume"));
+        }
+    }
+    // a stream that fails after the trailer still fails the import.
+    io::copy(&mut archive.into_inner(), &mut io::sink())?;
+    check_links(destination, Path::new(""))
+}
+
+/// Every link below `directory` resolves inside `root`, whether or not its
+/// target exists yet.
+fn check_links(root: &Path, directory: &Path) -> Result<()> {
+    for entry in stdfs::read_dir(root.join(directory))? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let relative = directory.join(entry.file_name());
+        if kind.is_dir() {
+            check_links(root, &relative)?;
+        } else if kind.is_symlink() && !resolves_inside(root, &relative) {
+            return Err(invalid("volume archive links must stay inside the volume"));
+        }
+    }
+    Ok(())
+}
+
+/// Follow the link at `link` (relative to `root`) one component at a time,
+/// through other links, and say whether it never leaves `root`.
+fn resolves_inside(root: &Path, link: &Path) -> bool {
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    /// Queue a relative target's components ahead of what remains.
+    fn queue(pending: &mut VecDeque<OsString>, target: &Path) -> bool {
+        if target.is_absolute() {
+            return false;
+        }
+        for component in target.components().rev() {
+            pending.push_front(component.as_os_str().to_owned());
+        }
+        true
+    }
+    let mut stack: Vec<OsString> = link
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+        .map(|c| c.as_os_str().to_owned())
+        .collect();
+    let mut pending = VecDeque::new();
+    match stdfs::read_link(root.join(link)) {
+        Ok(target) if queue(&mut pending, &target) => {}
+        _ => return false,
+    }
+    let mut hops = 0;
+    while let Some(part) = pending.pop_front() {
+        match Path::new(&part).components().next() {
+            Some(Component::CurDir) => {}
+            Some(Component::ParentDir) => {
+                if stack.pop().is_none() {
+                    return false;
+                }
+            }
+            Some(Component::Normal(name)) => {
+                stack.push(name.to_owned());
+                let here = stack.iter().fold(root.to_path_buf(), |p, c| p.join(c));
+                if let Ok(next) = stdfs::read_link(&here) {
+                    hops += 1;
+                    stack.pop();
+                    if hops > 40 || !queue(&mut pending, &next) {
+                        return false;
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests;
