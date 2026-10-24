@@ -46,6 +46,39 @@ exists. Specify `--remote` when you need to select a particular host.
 For a graphical client, use `ev view .` to create a session for a directory or
 `ev view open SESSION_ID` to open an existing session. See [Viewer](viewer.md).
 
+## Read the terminal transcript
+
+The interactive client uses compact scrollback: `>` marks your messages, assistant
+prose shares the same content edge, and `$` introduces a shell command. Other tool
+calls show a short action summary rather than their complete argument JSON. Tool
+results use a thin `│` guide; failed results also have an explicit `! failed`
+label. A separate line above the draft shows streaming text or current activity.
+
+Large messages and results have bounded previews with a truncation notice.
+Reconnecting replays a bounded recent transcript, not the entire session. These
+presentation limits do not remove recorded messages or tool results.
+
+Interactive terminals use restrained cyan input/action accents, muted metadata and
+guides, and amber failure labels. Color is disabled when `NO_COLOR` is present,
+`TERM=dumb`, or output is not a terminal. Interactive draft
+and status redraws still use ANSI cursor controls; `NO_COLOR` is not a switch to
+line-oriented input. Recorded control characters other than newlines and tabs
+are escaped for display, so tool-supplied ANSI sequences do not execute as
+terminal styling or cursor commands. Non-terminal transcript output omits redraw
+controls. For scripted prompts, use [`ev ask`](#send-one-prompt-from-a-script).
+
+For detailed inspection outside the compact transcript, use the installed viewer:
+
+```sh
+ev view dump --full --live SESSION_ID
+```
+
+This prints visible multiline text without the terminal preview clipping. It is
+not a raw journal export: private replay, reasoning, and recalled facts are
+excluded, and attachments are counted rather than exported. Visible text is not
+redacted; review it before sharing. The [viewer](viewer.md) also provides recorded
+call and result inspection.
+
 ## Send, queue, and interrupt
 
 | Key | Action |

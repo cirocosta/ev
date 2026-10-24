@@ -156,9 +156,159 @@ fn piece(character: char) -> String {
     }
 }
 
+// retain the hard-ended logical lines so resize accounting includes wide glyphs.
+#[derive(Clone, Debug)]
+pub(super) struct Footprint {
+    columns: usize,
+    status: String,
+    draft: String,
+    cursor: usize,
+}
+
+impl Footprint {
+    pub fn rows_above_cursor(self, columns: usize) -> usize {
+        let columns = columns.max(1);
+        if columns == self.columns {
+            return 1;
+        }
+        let (status_row, _) = reflow(&self.status, columns, usize::MAX);
+        let (draft_row, cursor_row) = reflow(&self.draft, columns, self.cursor);
+        status_row + 1 + cursor_row.min(draft_row)
+    }
+}
+
+// wide characters move as a unit when they do not fit the remaining cells.
+fn reflow(text: &str, columns: usize, cursor: usize) -> (usize, usize) {
+    use unicode_width::UnicodeWidthChar as _;
+    let (mut row, mut col, mut cells, mut cursor_row) = (0, 0, 0, 0);
+    for ch in text.chars() {
+        let width = ch.width().unwrap_or(0).min(columns);
+        if col + width > columns {
+            row += 1;
+            col = 0;
+        }
+        if cells <= cursor {
+            cursor_row = row;
+        }
+        col += width;
+        cells += width;
+    }
+    (row, cursor_row)
+}
+
+pub(super) struct Layout {
+    pub status: String,
+    pub prompt: String,
+    pub draft: String,
+    pub after: usize,
+}
+
+fn fit(text: &str, budget: usize) -> String {
+    use unicode_width::UnicodeWidthChar as _;
+    let mut used = 0;
+    text.chars()
+        .take_while(|ch| {
+            used += ch.width().unwrap_or(0);
+            used <= budget
+        })
+        .collect()
+}
+
+impl Layout {
+    pub fn new(draft: &Draft, prompt: &str, status: &str, columns: usize) -> Self {
+        use unicode_width::UnicodeWidthStr as _;
+        // leave the last column untouched, including for the margin and prompt.
+        let budget = columns.saturating_sub(1);
+        let short = if prompt.starts_with("approve") {
+            "y/N> "
+        } else if prompt.starts_with("answer") {
+            "?> "
+        } else {
+            "> "
+        };
+        let prompt = fit(
+            if prompt.width() <= budget {
+                prompt
+            } else {
+                short
+            },
+            budget,
+        );
+        let (visible, after) = draft.display(columns.saturating_sub(prompt.width()));
+        let status = super::display_text(status).replace(['\n', '\t'], " ");
+        Self {
+            status: fit(&format!("  {status}"), budget).trim_end().to_owned(),
+            prompt,
+            draft: visible,
+            after,
+        }
+    }
+
+    pub fn footprint(&self, columns: usize) -> Footprint {
+        use unicode_width::UnicodeWidthStr as _;
+        let draft = self.prompt.width() + self.draft.width();
+        Footprint {
+            columns,
+            status: self.status.clone(),
+            draft: format!("{}{}", self.prompt, self.draft),
+            cursor: draft - self.after,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn composer_lines_fit_even_at_degenerate_widths() {
+        use unicode_width::UnicodeWidthStr as _;
+        let mut draft = Draft::default();
+        draft.set("hello 界 world\nnext");
+        for columns in [0, 1, 2, 10, 14, 80] {
+            for prompt in ["> ", "answer> ", "approve [y/N]> "] {
+                let layout = Layout::new(&draft, prompt, "long status 界", columns);
+                assert!(layout.status.width() <= columns.saturating_sub(1));
+                assert!(layout.prompt.width() + layout.draft.width() <= columns.saturating_sub(1));
+                assert!(layout.after <= layout.draft.width());
+            }
+        }
+    }
+
+    #[test]
+    fn footprint_tracks_reflowed_status_and_cursor_in_middle_of_draft() {
+        let footprint = Footprint {
+            columns: 80,
+            status: "s".repeat(70),
+            draft: "d".repeat(60),
+            cursor: 35,
+        };
+        assert_eq!(footprint.clone().rows_above_cursor(80), 1);
+        assert_eq!(footprint.clone().rows_above_cursor(10), 10);
+        assert_eq!(footprint.rows_above_cursor(100), 1);
+        let empty = Footprint {
+            columns: 80,
+            status: String::new(),
+            draft: String::new(),
+            cursor: 0,
+        };
+        assert_eq!(empty.rows_above_cursor(1), 1);
+        let boundary = Footprint {
+            columns: 80,
+            status: "s".repeat(20),
+            draft: "d".repeat(20),
+            cursor: 20,
+        };
+        assert_eq!(boundary.rows_above_cursor(10), 3);
+        // six wide glyphs take three five-column rows, not ceil(12 / 5).
+        let wide = Footprint {
+            columns: 80,
+            status: "界".repeat(6),
+            draft: "draft".into(),
+            cursor: 5,
+        };
+        assert_eq!(wide.rows_above_cursor(5), 3);
+    }
+
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
     }
