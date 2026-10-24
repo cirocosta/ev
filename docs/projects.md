@@ -4,7 +4,9 @@ A project creates an independent Git workspace for each task. Use projects when
 sessions must edit separate files and Git state. Tools still run with the
 executing server account's access; a workspace is not an OS sandbox.
 
-For work in an existing checkout, use `ev --cwd /absolute/path` instead.
+For work in an existing checkout, use `ev --cwd /absolute/path` instead. To
+start a session from one or more repositories next to a scratch directory, use
+[volumes](volumes.md): each project is also a resource that `--input` names.
 See [sessions](sessions.md) for ordinary conversations and resuming work.
 
 ## Configure a project

@@ -134,8 +134,11 @@ Tools use the server account's access. A managed project workspace is a separate
 working directory, not an operating-system sandbox.
 
 Managed projects record workspace intent and the selected commit before
-materialization. Recovery uses that recorded binding. Forking conversation history
-does not imply an independent filesystem. Subagents have explicit parent ownership;
+materialization. Recovery uses that recorded binding. A volume session records
+its resolved inputs before the server composes its volume, and runs only after
+the volume is published; see [volumes](volumes.md). The volume store in
+`ev-store` knows handles, copies, and labels, not sessions or Git. Forking
+conversation history does not imply an independent filesystem. Subagents have explicit parent ownership;
 background companions keep separate tool-free conversations with bounded budgets.
 Read [projects](projects.md) and [automation](automation.md) for their workflows.
 

@@ -199,6 +199,7 @@ and its route modules. Public request types and client methods live in
 [ev-client](../crates/ev-client/src/lib.rs) and [ev-protocol](../crates/ev-protocol/src/lib.rs).
 
 For feature behavior and prerequisites, read [tools](tools.md), [voice](voice.md),
-[projects](projects.md), [automation](automation.md), and [remote machines](remote.md).
+[projects](projects.md), [volumes](volumes.md), [automation](automation.md), and
+[remote machines](remote.md).
 For state ownership, read [architecture](architecture.md); for connection or
 execution failures, read [troubleshooting](troubleshooting.md).
