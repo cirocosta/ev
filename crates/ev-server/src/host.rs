@@ -142,7 +142,7 @@ fn local_host_name() -> Option<String> {
                 .then_some(name);
             }
             Ok(None) if started.elapsed() < Duration::from_secs(1) => {
-                std::thread::sleep(Duration::from_millis(10))
+                std::thread::sleep(Duration::from_millis(10));
             }
             _ => {
                 let _ = child.kill();
