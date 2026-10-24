@@ -584,7 +584,13 @@ enum Framing {
 
 fn read_line(reader: &mut impl BufRead) -> io::Result<String> {
     let mut line = String::new();
-    let n = reader.take((16 << 10) + 1).read_line(&mut line)?;
+    read_line_into(reader, &mut line)?;
+    Ok(line)
+}
+
+fn read_line_into(reader: &mut impl BufRead, line: &mut String) -> io::Result<()> {
+    line.clear();
+    let n = reader.take((16 << 10) + 1).read_line(line)?;
     if line.len() > 16 << 10 {
         return Err(invalid("HTTP metadata line exceeds 16 KiB"));
     }
@@ -592,7 +598,7 @@ fn read_line(reader: &mut impl BufRead) -> io::Result<String> {
         return Err(incomplete("connection closed before the response ended"));
     }
     line.truncate(line.trim_end_matches(['\r', '\n']).len());
-    Ok(line)
+    Ok(())
 }
 
 fn read_status(reader: &mut impl BufRead) -> io::Result<u16> {
@@ -624,8 +630,9 @@ fn read_headers(reader: &mut impl BufRead) -> io::Result<Headers> {
         close: false,
         gzip: false,
     };
+    let mut line = String::new();
     loop {
-        let line = read_line(reader)?;
+        read_line_into(reader, &mut line)?;
         if line.is_empty() {
             return Ok(headers);
         }
@@ -657,6 +664,7 @@ struct Chunked<R> {
     inner: R,
     left: u64,
     done: bool,
+    metadata: String,
 }
 
 impl<R: BufRead> Chunked<R> {
@@ -665,16 +673,22 @@ impl<R: BufRead> Chunked<R> {
             inner,
             left: 0,
             done: false,
+            metadata: String::new(),
         }
     }
 
     fn next_chunk(&mut self) -> io::Result<()> {
-        let line = read_line(&mut self.inner)?;
-        let size = line.split(';').next().unwrap_or_default().trim();
+        read_line_into(&mut self.inner, &mut self.metadata)?;
+        let size = self.metadata.split(';').next().unwrap_or_default().trim();
         self.left = u64::from_str_radix(size, 16).map_err(|_| invalid("bad chunk size"))?;
         if self.left == 0 {
             // a trailer section ends with an empty line.
-            while !read_line(&mut self.inner)?.is_empty() {}
+            loop {
+                read_line_into(&mut self.inner, &mut self.metadata)?;
+                if self.metadata.is_empty() {
+                    break;
+                }
+            }
             self.done = true;
         }
         Ok(())
@@ -702,7 +716,8 @@ impl<R: BufRead> Read for Chunked<R> {
         self.left -= n as u64;
         if self.left == 0 {
             // each chunk ends with CRLF.
-            if !read_line(&mut self.inner)?.is_empty() {
+            read_line_into(&mut self.inner, &mut self.metadata)?;
+            if !self.metadata.is_empty() {
                 return Err(invalid("bad chunk delimiter"));
             }
         }
