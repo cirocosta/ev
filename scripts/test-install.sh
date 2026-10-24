@@ -28,7 +28,7 @@ case "$1" in
     run) printf '%s\n' fixture-bundle ;;
     build)
         case " $* " in
-            *' -p ev-view '*) output="$CARGO_TARGET_DIR/dist/ev-view" ;;
+            *' -p ev-view '*) output="$CARGO_TARGET_DIR/release/ev-view" ;;
             *' -p ev-validate '*) output="$CARGO_TARGET_DIR/release/ev-validate" ;;
             *' -p ev-cli '*) output="$CARGO_TARGET_DIR/release/ev" ;;
             *) echo 'unexpected fixture Cargo package' >&2; exit 91 ;;
@@ -48,7 +48,7 @@ cat > "$work/commands/install" <<'EOF'
 set -eu
 if [ "${INSTALL_TEST_FAIL_VIEW_COPY-}" = 1 ] && [ "$#" = 4 ]; then
     case "$3" in
-        */dist/ev-view) printf partial > "$4"; exit 97 ;;
+        */release/ev-view) printf partial > "$4"; exit 97 ;;
     esac
 fi
 exec "$INSTALL_TEST_REAL_INSTALL" "$@"
