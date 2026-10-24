@@ -290,6 +290,7 @@ impl Session {
                     .map_err(|e| ev_provider::Error::Protocol(e.to_string()))
             })),
             single_attempt: false,
+            max_output_tokens: None,
         }
     }
     #[expect(

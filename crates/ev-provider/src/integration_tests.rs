@@ -398,12 +398,82 @@ fn failed_completion_preserves_consumed_tokens_for_budget_accounting() {
     .with_test_endpoint(&address)
     .unwrap();
     let error = provider
-        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .complete(
+            &Request {
+                max_output_tokens: Some(4096),
+                ..Request::default()
+            },
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
         .unwrap_err();
     assert_eq!(error.usage().input_tokens, 20);
     assert_eq!(error.usage().output_tokens, 5);
     assert!(matches!(error.cause(), Error::Protocol(_)));
-    handle.join().unwrap();
+    let requests = handle.join().unwrap();
+    let request = &requests[0];
+    let split = request
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    let body: Value = serde_json::from_slice(&request[split..]).unwrap();
+    assert_eq!(body["max_output_tokens"], 4096);
+}
+
+#[test]
+fn scoped_output_caps_reach_chat_wire_and_invalid_values_fail_locally() {
+    let (address, server, _) = server(vec![(200, finish())]);
+    let provider = chat(address);
+    let mut request = Request::default();
+    assert!(
+        provider
+            .body(&request)
+            .unwrap()
+            .get("max_completion_tokens")
+            .is_none()
+    );
+    request.max_output_tokens = Some(4096);
+    provider
+        .complete(&request, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    let requests = server.join().unwrap();
+    let split = requests[0]
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    let wire: Value = serde_json::from_slice(&requests[0][split..]).unwrap();
+    assert_eq!(wire["max_completion_tokens"], 4096);
+    assert!(wire.get("max_tokens").is_none());
+    let temp = Scratch::new();
+    let codex = codex::Codex::new(codex::Config {
+        model: "m".into(),
+        effort: "low".into(),
+        home: temp.0.join("ev"),
+        codex_home: temp.0.clone(),
+        version: "fixture".into(),
+    })
+    .unwrap();
+    assert!(
+        codex
+            .body(&Request::default())
+            .unwrap()
+            .get("max_output_tokens")
+            .is_none()
+    );
+    for invalid in [0, 1, 15, u32::MAX] {
+        request.max_output_tokens = Some(invalid);
+        assert!(matches!(
+            provider.complete(&request, &AtomicBool::new(false), &mut |_| {}),
+            Err(Error::Protocol(_))
+        ));
+        // no auth exists: local validation must precede all credential reads.
+        assert!(matches!(
+            codex.complete(&request, &AtomicBool::new(false), &mut |_| {}),
+            Err(Error::Protocol(_))
+        ));
+    }
 }
 
 #[test]

@@ -37,6 +37,21 @@ pub struct Request {
     pub tools: Vec<ToolSpec>,
     pub blobs: Option<Arc<dyn BlobReader>>,
     pub single_attempt: bool,
+    /// Includes reasoning tokens. None preserves the provider's normal limit.
+    pub max_output_tokens: Option<u32>,
+}
+impl Request {
+    fn output_limit(&self) -> Result<Option<u32>, Error> {
+        if self
+            .max_output_tokens
+            .is_some_and(|limit| !(16..=2_147_483_647).contains(&limit))
+        {
+            return Err(Error::Protocol(
+                "output token limit must be between 16 and 2147483647".into(),
+            ));
+        }
+        Ok(self.max_output_tokens)
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Progress {

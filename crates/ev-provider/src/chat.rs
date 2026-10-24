@@ -64,6 +64,7 @@ impl Chat {
         })
     }
     pub fn body(&self, request: &Request) -> Result<Value, Error> {
+        let output_limit = request.output_limit()?;
         let mut messages = Vec::new();
         if !request.instructions.is_empty() {
             messages.push(json!({"role":"system","content":request.instructions}));
@@ -109,9 +110,11 @@ impl Chat {
             messages.push(projected);
         }
         let tools:Vec<_>=request.tools.iter().map(|t|json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.parameters}})).collect();
-        Ok(
-            json!({"model":self.config.model,"messages":messages,"tools":tools,"stream":true,"stream_options":{"include_usage":true}}),
-        )
+        let mut body = json!({"model":self.config.model,"messages":messages,"tools":tools,"stream":true,"stream_options":{"include_usage":true}});
+        if let Some(limit) = output_limit {
+            body["max_completion_tokens"] = json!(limit);
+        }
+        Ok(body)
     }
     async fn execute(
         &self,

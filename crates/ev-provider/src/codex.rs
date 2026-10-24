@@ -219,6 +219,7 @@ impl Provider for Codex {
     }
 }
 fn body(model: &str, effort: &str, request: &Request) -> Result<Value, Error> {
+    let output_limit = request.output_limit()?;
     let mut input = Vec::new();
     let mut images = Budget::new(request);
     for message in images::messages(request) {
@@ -266,6 +267,9 @@ fn body(model: &str, effort: &str, request: &Request) -> Result<Value, Error> {
     let mut body = json!({"model":model,"prompt_cache_key":if request.cache_key.is_empty(){&request.session}else{&request.cache_key},"instructions":if request.instructions.is_empty(){"You are a helpful coding assistant."}else{&request.instructions},"input":input,"tools":tools,"store":false,"stream":true,"parallel_tool_calls":true,"include":["reasoning.encrypted_content"]});
     if !effort.is_empty() && effort != "auto" {
         body["reasoning"] = json!({"effort":effort,"summary":"auto"});
+    }
+    if let Some(limit) = output_limit {
+        body["max_output_tokens"] = json!(limit);
     }
     Ok(body)
 }
