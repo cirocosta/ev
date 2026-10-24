@@ -191,8 +191,12 @@ approvals before they call these routes; an authenticated client is trusted.
 `next_after` and `has_more` continue a page; the cursor also passes events that
 have no public record. A record's `digest` is a SHA-256 of its public projection,
 not a checkout revision. The mail `id` must equal `mail_id(from, key, to)` from
-`ev_protocol::peer`. A repeated envelope is a no-op; a different text or evidence
-under the same identity returns `409 / conflict`. A closed recipient returns
+`ev_protocol::peer`. The server does not authenticate `from`: an authenticated
+client can claim any sender session, and the recipient's header says that the
+identity is claimed. Machine routes accept only letters, digits, and `-._:@`.
+A repeated envelope is a no-op; a different text or evidence
+under the same identity returns `409 / conflict`. A busy recipient journal
+returns `503 / unavailable`; retry the same envelope. A closed recipient returns
 `410 / closed`. Mail never starts a turn: a running turn delivers it at its next
 safe boundary as a user message with a `mail` field and attributed text.
 
