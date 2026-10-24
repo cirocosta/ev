@@ -4,7 +4,11 @@
 
 use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, RecvTimeoutError},
+};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -450,14 +454,26 @@ fn not_found(err: &Error) -> bool {
     matches!(err, Error::Refused { status: 404, .. })
 }
 
-/// Follows one machine's notifications, until the window stops
-/// listening or the server says it keeps none.
-pub fn notifications(client: Client) -> Receiver<NotifySignal> {
+/// The notification producer's lifetime, retained by its owning feed.
+#[derive(Default)]
+pub struct NotificationFollow(Arc<AtomicBool>);
+
+impl Drop for NotificationFollow {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// Follows one machine's notifications until its owner drops the follow.
+/// Retain the lifetime handle alongside the task delivering the receiver.
+pub fn notifications(client: Client) -> (Receiver<NotifySignal>, NotificationFollow) {
     let (tx, rx) = async_channel::unbounded();
+    let follow = NotificationFollow::default();
+    let stop = Arc::clone(&follow.0);
     thread::spawn(move || {
-        let _ = client.follow_notifications(|signal| send(&tx, signal));
+        let _ = client.follow_notifications_until(&stop, |signal| send(&tx, signal));
     });
-    rx
+    (rx, follow)
 }
 
 /// Follows the voice of the local server. A server without voice, or
