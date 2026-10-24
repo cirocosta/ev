@@ -30,11 +30,13 @@ fn render_mode(t: &Transcript, full: bool) -> String {
     let (root, skills) = t.skills();
     render_skills(&mut out, root, skills);
     let mut number = 0;
-    for entry in &t.entries {
+    for (index, entry) in t.entries.iter().enumerate() {
         match entry {
             Entry::Turn(turn) => {
                 number += 1;
-                render_turn(&mut out, number, turn, full);
+                render_turn(&mut out, number, turn, full, |item| {
+                    t.parent(index, item).is_some()
+                });
             }
             Entry::Setup(setup) => render_setup(&mut out, setup),
             Entry::Note(note) => {
@@ -66,7 +68,14 @@ fn render_setup(out: &mut String, setup: &ev_protocol::Setup) {
     }
 }
 
-fn render_turn(out: &mut String, number: usize, turn: &Turn, full: bool) {
+/// `nested` says whether a tool item ran inside a code-mode program.
+fn render_turn(
+    out: &mut String,
+    number: usize,
+    turn: &Turn,
+    full: bool,
+    nested: impl Fn(usize) -> bool,
+) {
     let status = turn
         .end
         .as_ref()
@@ -78,7 +87,7 @@ fn render_turn(out: &mut String, number: usize, turn: &Turn, full: bool) {
         turn.duration(chrono::Utc::now().fixed_offset())
             .num_seconds(),
     );
-    for item in &turn.items {
+    for (index, item) in turn.items.iter().enumerate() {
         match item {
             Item::User {
                 text, attachments, ..
@@ -92,7 +101,9 @@ fn render_turn(out: &mut String, number: usize, turn: &Turn, full: bool) {
                 let mark = if *interrupted { " (interrupted)" } else { "" };
                 let _ = writeln!(out, "ev{mark}: {}", visible_text(text, full));
             }
-            Item::Tool(tool) => render_tool(out, tool, full),
+            Item::Tool(tool) => {
+                render_tool(out, tool, full, if nested(index) { "    " } else { "  " });
+            }
             Item::Memory { recall, .. } => {
                 let _ = writeln!(out, "  recalled {} facts", recall.facts.len());
             }
@@ -122,7 +133,7 @@ fn render_turn(out: &mut String, number: usize, turn: &Turn, full: bool) {
     out.push('\n');
 }
 
-fn render_tool(out: &mut String, tool: &ev_protocol::ToolCallItem, full: bool) {
+fn render_tool(out: &mut String, tool: &ev_protocol::ToolCallItem, full: bool, indent: &str) {
     let result = tool.result.as_ref().map_or("no result".to_string(), |r| {
         let mark = if r.failed { "failed: " } else { "" };
         format!(
@@ -131,8 +142,8 @@ fn render_tool(out: &mut String, tool: &ev_protocol::ToolCallItem, full: bool) {
             visible_text(&r.text, full)
         )
     });
-    let _ = writeln!(out, "  {} {}", tool.call.name, tool.call.arguments);
-    let _ = writeln!(out, "    = {result}");
+    let _ = writeln!(out, "{indent}{} {}", tool.call.name, tool.call.arguments);
+    let _ = writeln!(out, "{indent}  = {result}");
     if let Some(result) = &tool.result {
         render_attachments(
             out,
@@ -378,6 +389,36 @@ mod full_dump_tests {
             }));
         }
         (t, text)
+    }
+
+    #[test]
+    fn nested_program_calls_indent_under_their_program() {
+        let events = [
+            json!({"type":"session", "session":{"id":"s", "cwd":""}}),
+            json!({"type":"turn.start", "turn_start":{"id":"t"}}),
+            json!({"type":"message", "message":{"role":"assistant", "tool_calls":[
+                {"id":"p","name":"codemode","arguments":{"source":"(len [])"}}]}}),
+            json!({"type":"codemode.call", "codemode_call":{"parent":"p",
+                "call":{"id":"n","name":"read_file","arguments":{"path":"x"}}}}),
+            json!({"type":"codemode.result", "codemode_result":{"parent":"p","call":"n","text":"1: a"}}),
+            json!({"type":"message", "message":{"role":"tool", "tool_call_id":"p", "text":"0"}}),
+            json!({"type":"turn.end", "turn_end":{"id":"t","status":"done"}}),
+        ];
+        let mut t = Transcript::default();
+        for (i, mut value) in events.into_iter().enumerate() {
+            value["seq"] = json!(i + 1);
+            value["time"] = json!("2026-06-01T12:00:00Z");
+            t.push_owned(Box::new(serde_json::from_value(value).unwrap()));
+        }
+        let dump = render(&t);
+        assert!(
+            dump.contains("\n  codemode {\"source\":\"(len [])\"}\n    = 0\n"),
+            "{dump}"
+        );
+        assert!(
+            dump.contains("\n    read_file {\"path\":\"x\"}\n      = 1: a\n"),
+            "{dump}"
+        );
     }
 
     #[test]

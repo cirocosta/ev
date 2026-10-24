@@ -157,6 +157,17 @@ pub(super) fn block(symbol: &str, text: &str) -> String {
         .join("\n")
 }
 
+/// Indents what a code-mode program's nested call printed under its program.
+pub(super) fn nested(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    text.split('\n')
+        .map(|line| format!("  {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub(super) fn output(text: &str, failed: bool) -> String {
     let body = text
         .split('\n')
@@ -185,6 +196,11 @@ pub(super) fn action_at(call: &ToolCall, width: usize) -> String {
         && let Some(command) = args["command"].as_str()
     {
         return block("$", &preview(command, width.saturating_sub(2), 4));
+    }
+    if call.name == ev_protocol::CODEMODE_TOOL
+        && let Some(source) = args["source"].as_str()
+    {
+        return block("λ", &preview(source, width.saturating_sub(2), 6));
     }
     let detail = ["path", "query", "pattern", "url", "command", "id"]
         .iter()
@@ -366,6 +382,20 @@ mod tests {
     fn output_has_a_thin_guide_and_only_failures_need_a_label() {
         assert_eq!(output("a\n\nb", false), "  │ a\n  │ \n  │ b");
         assert_eq!(output("oops", true), "! failed\n  │ oops");
+    }
+    #[test]
+    fn programs_show_their_source_and_nested_calls_indent() {
+        let call = ToolCall {
+            name: "codemode".into(),
+            arguments: serde_json::json!({"source":"(let a 1\n  (+ a 1))"}),
+            ..ToolCall::default()
+        };
+        assert_eq!(action(&call), "λ (let a 1\n    (+ a 1))");
+        assert_eq!(
+            nested("· read_file · x\n  │ ok"),
+            "  · read_file · x\n    │ ok"
+        );
+        assert_eq!(nested(""), "");
     }
     #[test]
     fn actions_are_readable_without_dumping_arguments() {

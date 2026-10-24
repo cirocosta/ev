@@ -269,6 +269,7 @@ pub fn activity_tally<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
             "machines" => ("machine lookup", "machine lookups"),
             "glob_files" | "grep_files" => ("search", "searches"),
             "subagent" => ("subagent", "subagents"),
+            "codemode" => ("program", "programs"),
             "skill" => ("skill", "skills"),
             "memory" => ("memory action", "memory actions"),
             "browser" => ("browser action", "browser actions"),
