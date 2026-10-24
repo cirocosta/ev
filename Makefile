@@ -5,7 +5,10 @@ BINDIR ?= $(HOME)/.cargo/bin
 CARGO_TARGET_DIR ?= target
 INSTALL_VIEW ?= view-install
 INSTALL_VALIDATE ?=
-VIEW_BIN := $(CARGO_TARGET_DIR)/dist/ev-view
+# release rebuilds the viewer in about 30s; dist trades minutes per build
+# for slightly faster frames, so packaging opts into it.
+VIEW_PROFILE ?= release
+VIEW_BIN = $(CARGO_TARGET_DIR)/$(if $(filter dev test,$(VIEW_PROFILE)),debug,$(VIEW_PROFILE))/ev-view
 VALIDATE_BIN := $(CARGO_TARGET_DIR)/release/ev-validate
 
 # the GUI is optional; the CLI and validation service build on a headless host.
@@ -58,7 +61,7 @@ validate-install: validate
 	install -m 0755 "$(VALIDATE_BIN)" "$(BINDIR)/ev-validate"
 
 view:
-	cargo build --profile dist -p ev-view
+	cargo build --profile $(VIEW_PROFILE) -p ev-view
 
 view-run:
 	cargo run --release -p ev-view
@@ -100,6 +103,7 @@ view-perf-baseline:
 
 MACOS_VERSION ?= 0.1.0
 MACOS_BUILD ?= 1
+macos-app: VIEW_PROFILE = dist
 macos-app: view
 	MACOS_VERSION="$(MACOS_VERSION)" MACOS_BUILD="$(MACOS_BUILD)" VIEW_BIN="$(VIEW_BIN)" WORKER_ARTIFACTS="$(WORKER_ARTIFACTS)" packaging/macos/bundle.sh
 

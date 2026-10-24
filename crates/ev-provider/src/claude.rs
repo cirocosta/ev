@@ -27,12 +27,14 @@ pub trait Host {
 pub struct Claude {
     pub executable: String,
     pub model: String,
+    pub effort: String,
 }
 impl Default for Claude {
     fn default() -> Self {
         Self {
             executable: "claude".into(),
-            model: "default".into(),
+            model: "claude-sonnet-5-5".into(),
+            effort: "low".into(),
         }
     }
 }
@@ -56,6 +58,9 @@ impl Signals {
         }
     }
 }
+pub(crate) fn is_alias(model: &str) -> bool {
+    ["default", "opus", "sonnet", "haiku", "fable"].contains(&model)
+}
 impl Claude {
     fn start(
         &self,
@@ -63,6 +68,25 @@ impl Claude {
         cwd: &Path,
         environment: &BTreeMap<String, String>,
     ) -> Result<Process, Error> {
+        // versioned IDs end in a numeric version or date, never a rolling alias.
+        let version = self.model.rsplit('-').next().unwrap_or_default();
+        if !self.model.starts_with("claude-")
+            || version.is_empty()
+            || !version.bytes().all(|c| c.is_ascii_digit())
+            || self
+                .model
+                .split('-')
+                .any(|part| ["default", "latest"].contains(&part))
+        {
+            return Err(Error::Protocol(
+                "select an exact Claude model ID, such as claude-sonnet-5-5".into(),
+            ));
+        }
+        if !["low", "medium", "high", "xhigh", "max"].contains(&self.effort.as_str()) {
+            return Err(Error::Protocol(
+                "select explicit Claude effort: low, medium, high, xhigh, or max".into(),
+            ));
+        }
         let mut command = Command::new(&self.executable);
         command.args([
             "--print",
@@ -85,9 +109,7 @@ impl Claude {
             "{\"mcpServers\":{}}",
             "--no-session-persistence",
         ]);
-        if !self.model.is_empty() && self.model != "default" {
-            command.args(["--model", &self.model]);
-        }
+        command.args(["--model", &self.model, "--effort", &self.effort]);
         if !request.instructions.is_empty() {
             command.args(["--append-system-prompt", &request.instructions]);
         }

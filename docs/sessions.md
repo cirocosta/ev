@@ -187,5 +187,6 @@ For a managed checkout, a dirty workspace can require an explicit choice.
 changes. Inspect the checkout before choosing discard. See [Projects](projects.md).
 
 `ev stop` shuts down the local backend. `ev restart` replaces it only when active
-work permits. Neither command selects a remote backend. Prefer detaching when
-you want work to continue; see [Configuration](configuration.md) for daemon paths.
+work permits, unless you pass `--force`. Neither command selects a remote
+backend. Prefer detaching when you want work to continue; see
+[Configuration](configuration.md) for daemon paths.

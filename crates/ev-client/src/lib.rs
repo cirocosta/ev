@@ -204,7 +204,8 @@ pub const SESSION_CLOSED: &str = "closed";
 pub const LABEL_BLOCKED: &str = "blocked";
 
 /// The folded archive workspace disposition.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct Archive {
     pub keep_workspace: bool,
     pub complete: bool,
@@ -449,9 +450,25 @@ pub struct Provider {
     pub name: String,
     #[serde(default)]
     pub models: Vec<String>,
+    /// Connection-specific choices; absent on older servers.
+    #[serde(default)]
+    pub efforts: Option<Vec<String>>,
 }
 
 impl Models {
+    pub fn efforts_of(&self, provider: &str) -> &[String] {
+        let provider = if provider.is_empty() {
+            "codex"
+        } else {
+            provider
+        };
+        self.providers
+            .iter()
+            .find(|p| p.name == provider)
+            .and_then(|p| p.efforts.as_deref())
+            .unwrap_or(&self.efforts)
+    }
+
     /// The models of `provider` (Codex for a historical empty name),
     /// or `models` from a server that lists no providers.
     pub fn of(&self, provider: &str) -> &[String] {
@@ -1613,10 +1630,28 @@ mod tests {
     }
 
     #[test]
+    fn effort_choices_follow_connection_with_legacy_fallback() {
+        let models: Models = serde_json::from_value(serde_json::json!({
+            "efforts": ["minimal", "low", "medium", "high"],
+            "providers": [
+                {"name":"codex"},
+                {"name":"my-claude", "efforts":["low", "medium", "high"]},
+                {"name":"no-effort", "efforts":[]}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(models.efforts_of("my-claude"), ["low", "medium", "high"]);
+        assert_eq!(models.efforts_of(""), ["minimal", "low", "medium", "high"]);
+        assert_eq!(models.efforts_of("unknown"), models.efforts);
+        assert_eq!(models.efforts_of("no-effort"), [] as [String; 0]);
+    }
+
+    #[test]
     fn models_follow_the_sessions_provider() {
         let provider = |name: &str, models: &[&str]| Provider {
             name: name.into(),
             models: models.iter().map(ToString::to_string).collect(),
+            ..Default::default()
         };
         let mut models = Models {
             models: vec!["a".into()],
@@ -2252,6 +2287,28 @@ mod tests {
             }
             let session: SessionInfo = serde_json::from_value(raw).unwrap();
             assert_eq!(session.archive, serde_json::from_value(archive).unwrap());
+        }
+    }
+
+    #[test]
+    fn decodes_archive_with_missing_fields() {
+        for (archive, keep_workspace, complete) in [
+            (serde_json::json!({"complete": true}), false, true),
+            (serde_json::json!({"keep_workspace": true}), true, false),
+        ] {
+            let session: SessionInfo = serde_json::from_value(serde_json::json!({
+                "id": "a", "cwd": "/w", "status": "closed",
+                "updated": "2026-10-19T10:00:00Z",
+                "archive": archive
+            }))
+            .unwrap();
+            assert_eq!(
+                session.archive,
+                Some(Archive {
+                    keep_workspace,
+                    complete
+                })
+            );
         }
     }
 

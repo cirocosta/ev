@@ -98,7 +98,7 @@ The Rust client provides `new_input_id()` for these request identities.
 | Method and path | Request or result |
 | --- | --- |
 | `GET /info` | API version, build, capabilities, and defaults. |
-| `GET /models` | Available providers, models, and reasoning efforts. |
+| `GET /models` | Available providers, models, and reasoning efforts. Each provider may supply its own `efforts`; fall back to top-level `efforts` when absent. |
 | `GET /sessions` | Session summaries; supports `ETag` and `If-None-Match`. |
 | `POST /sessions` | `{"id":"...","cwd":"/absolute/server/path","permissions":"ask"}`; returns a summary. |
 | `GET /sessions/{id}/events?after=0` | Observe durable replay and live frames. Add `claim=1` to take control. |

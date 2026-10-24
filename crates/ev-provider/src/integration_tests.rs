@@ -263,7 +263,7 @@ fn script(temp: &Scratch, body: &str) -> claude::Claude {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     claude::Claude {
         executable: path.to_string_lossy().into_owned(),
-        model: "default".into(),
+        ..Default::default()
     }
 }
 #[test]
@@ -812,5 +812,74 @@ fn codex_compaction_cancellation_interrupts_headers_stream_and_backoff() {
         assert!(started.elapsed() < Duration::from_secs(2));
         drop(provider);
         handle.join().unwrap();
+    }
+}
+
+#[test]
+fn claude_passes_explicit_model_and_effort() {
+    let temp = Scratch::new();
+    let mut provider = script(
+        &temp,
+        r#"
+printf '%s\n' "$@" > args
+printf '%s\n' '{"type":"result","subtype":"success"}'
+"#,
+    );
+    for (model, effort) in [
+        ("claude-sonnet-5-5", "low"),
+        ("claude-opus-5-5", "medium"),
+        ("claude-haiku-5-5", "high"),
+        ("claude-3-5-sonnet-20241022", "low"),
+        ("claude-custom-1", "medium"),
+    ] {
+        provider.model = model.into();
+        provider.effort = effort.into();
+        provider
+            .run(
+                &Request::default(),
+                &temp.0,
+                &BTreeMap::new(),
+                &AtomicBool::new(false),
+                &mut ClaudeHost::default(),
+            )
+            .unwrap();
+        let args = fs::read_to_string(temp.0.join("args")).unwrap();
+        assert!(args.contains(&format!("--model\n{model}\n")), "{args}");
+        assert!(args.contains(&format!("--effort\n{effort}\n")), "{args}");
+    }
+}
+
+#[test]
+fn claude_rejects_implicit_model_or_effort_before_spawning() {
+    for (model, effort) in [
+        ("default", "low"),
+        ("sonnet", "low"),
+        ("opus", "low"),
+        ("haiku", "low"),
+        ("fable", "low"),
+        ("", "low"),
+        ("claude-3-5-sonnet-latest", "low"),
+        ("claude-sonnet-5-5-latest", "low"),
+        ("claude-default-1", "low"),
+        ("claude-sonnet-5-5", ""),
+        ("claude-sonnet-5-5", "minimal"),
+    ] {
+        let provider = claude::Claude {
+            executable: "/not/a/claude/executable".into(),
+            model: model.into(),
+            effort: effort.into(),
+        };
+        let error = provider
+            .run(
+                &Request::default(),
+                std::path::Path::new("/"),
+                &BTreeMap::new(),
+                &AtomicBool::new(false),
+                &mut ClaudeHost::default(),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("select"), "{model}/{effort}: {error}");
+        assert!(!error.contains("install claude"), "{error}");
     }
 }

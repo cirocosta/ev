@@ -104,7 +104,10 @@ This builds the viewer in release mode with its `perf` feature and compares
 cases against [perf-baseline.json](../perf-baseline.json). It measures frame
 work, allocations, and available CPU counters. Read the emitted verification
 status; headless tests do not measure real font shaping or desktop frame timing.
-`make view` uses the separate `dist` profile with fat LTO and one codegen unit.
+`make view` and `make install` build the viewer with the `release` profile.
+`make macos-app` uses the separate `dist` profile with fat LTO and one codegen
+unit. It renders frames 3-10% faster but takes minutes to build. Set
+`VIEW_PROFILE=dist` to install that build.
 
 Use `perf::animate` for viewer animations so instrumentation can account for them.
 Keep blocking I/O and repeated full-history scans out of rendering. Allocation

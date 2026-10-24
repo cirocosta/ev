@@ -12,6 +12,8 @@ use gpui::{
     div, prelude::*, px,
 };
 
+const TRANSCRIPT_BOTTOM_PADDING: f32 = 24.;
+
 use crate::composer::Picker;
 use crate::crumbs::{Reveal, Trail};
 use crate::editor::Editor;
@@ -388,13 +390,30 @@ impl SessionView {
     ) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         let at_tail = Rc::new(Cell::new(true));
-        let tail = at_tail.clone();
         let search_follow = Rc::new(Cell::new(false));
-        let paused = search_follow.clone();
-        list.set_scroll_handler(move |e, _, _| {
-            if !paused.get() {
-                tail.set(e.visible_range.end >= e.count);
-            }
+        let view = cx.weak_entity();
+        list.set_scroll_handler(move |_, _, cx| {
+            // gpui holds the list's mutable borrow here. inspect the updated
+            // position after dispatch, not the event's old visible row range.
+            let view = view.clone();
+            cx.defer(move |cx| {
+                _ = view.update(cx, |view, _| {
+                    if !view.search_follow.get() {
+                        let bottom = view
+                            .rows
+                            .len()
+                            .checked_sub(1)
+                            .and_then(|ix| view.list.bounds_for_item(ix));
+                        view.at_tail.set(
+                            view.rows.is_empty()
+                                || bottom.is_some_and(|bounds| {
+                                    bounds.bottom() + px(TRANSCRIPT_BOTTOM_PADDING)
+                                        <= view.list.viewport_bounds().bottom() + px(0.5)
+                                }),
+                        );
+                    }
+                });
+            });
         });
         let editor = cx.new(|cx| Editor::new(PLACEHOLDER, cx).composer().with_images());
         let asking = Asking::new(cx);

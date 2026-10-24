@@ -399,7 +399,7 @@ impl SessionView {
         let (model, effort) = self.picked();
         let choices = commands::Choices {
             models: self.models.of(self.picked_provider()),
-            efforts: &self.models.efforts,
+            efforts: self.models.efforts_of(self.picked_provider()),
             model: &model,
             effort: &effort,
             goal: self.goal_status(),
@@ -573,7 +573,9 @@ impl SessionView {
                 self.notice = Some("No turn is running".into());
             }
             (Command::Stop, _) => self.interrupt_draft(draft, cx),
-            (Command::Model, Some(value)) => self.pick(Picker::Model, value, cx),
+            (Command::Model, Some(value)) => {
+                self.pick_model(self.picked_provider().to_string(), value, cx);
+            }
             (Command::Effort, Some(value)) => self.pick(Picker::Effort, value, cx),
             (Command::Fold, _) => self.fold_all(true, cx),
             (Command::Unfold, _) => self.fold_all(false, cx),
@@ -746,6 +748,15 @@ impl SessionView {
 
     /// Stages both parts of a model choice for this session, not machine defaults.
     pub fn pick_model(&mut self, provider: String, model: String, cx: &mut Context<Self>) {
+        let effort = self.picked().1;
+        let efforts = self.models.efforts_of(&provider);
+        if !efforts.is_empty() && !efforts.contains(&effort) {
+            self.choice.effort = efforts
+                .iter()
+                .find(|effort| effort.as_str() == "low")
+                .unwrap_or(&efforts[0])
+                .clone();
+        }
         self.choice.provider = provider;
         self.pick(Picker::Model, model, cx);
         self.suggest(cx);
@@ -910,7 +921,7 @@ impl SessionView {
                 effort: &effort,
                 provider: self.picked_provider(),
                 models: &self.models,
-                efforts: &self.models.efforts,
+                efforts: self.models.efforts_of(self.picked_provider()),
                 open: self.picker,
                 view,
             },
@@ -1049,6 +1060,7 @@ mod tests {
                 .map(|name| ev_client::Provider {
                     name: name.into(),
                     models: vec!["shared".into()],
+                    ..Default::default()
                 })
                 .collect();
             view.open_picker(Some(Picker::Model), cx);
@@ -1154,6 +1166,7 @@ mod tests {
                 .map(|(provider, model)| ev_client::Provider {
                     name: provider.into(),
                     models: vec![model.into()],
+                    ..Default::default()
                 })
                 .collect();
             view.set_box("/model ", cx);
@@ -1190,6 +1203,7 @@ mod tests {
             view.models.providers = vec![ev_client::Provider {
                 name: "custom".into(),
                 models: vec!["custom-model".into()],
+                ..Default::default()
             }];
             assert_eq!(
                 view.picked_provider(),
@@ -1212,6 +1226,32 @@ mod tests {
             assert_eq!(view.change(), ev_protocol::Change::default());
             assert_eq!(view.transcript.state.session.settings.provider, "codex");
             assert_eq!(view.transcript.state.session.settings.model, "shared");
+            view.models.providers.push(ev_client::Provider {
+                name: "claude".into(),
+                models: vec!["claude-sonnet-5-5".into()],
+                efforts: Some(vec!["low".into(), "medium".into(), "high".into()]),
+            });
+            for (source, expected) in [("", "low"), ("minimal", "low"), ("high", "high")] {
+                view.choice.effort.clear();
+                view.transcript.state.session.settings.effort = source.into();
+                view.pick_model("claude".into(), "claude-sonnet-5-5".into(), cx);
+                assert_eq!(view.picked().1, expected);
+                assert_eq!(
+                    view.change().effort,
+                    if source == expected { "" } else { expected }
+                );
+                view.choice.effort.clear();
+                view.command(Command::Model, Some("claude-sonnet-5-5".into()), cx);
+                assert_eq!(
+                    view.picked().1,
+                    expected,
+                    "slash model choice with {source:?} effort"
+                );
+                assert_eq!(
+                    view.change().effort,
+                    if source == expected { "" } else { expected }
+                );
+            }
             view
         });
     }

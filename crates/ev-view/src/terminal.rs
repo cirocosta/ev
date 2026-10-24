@@ -7,7 +7,10 @@ use gpui::{
     prelude::*, px,
 };
 
-use crate::{selection, theme};
+use crate::{
+    icons::{self, Icon},
+    selection, theme,
+};
 
 const TAIL_BYTES: usize = 16 * 1024;
 const PREVIEW_BYTES: usize = 1600;
@@ -149,7 +152,7 @@ impl Terminal {
             seen: 0,
             revision: 0,
             tail: Tail::default(),
-            collapsed: false,
+            collapsed: true,
             expanded: false,
             menu_open: false,
             copy,
@@ -347,6 +350,14 @@ impl Render for Terminal {
                                 Action::Collapse,
                                 cx,
                             ))
+                            .child(
+                                div()
+                                    .debug_selector(|| "terminal-icon".into())
+                                    .flex()
+                                    .items_center()
+                                    .mr_1p5()
+                                    .child(icons::icon(Icon::Terminal, 13., theme::faint())),
+                            )
                             .child(
                                 div()
                                     .text_size(px(12.))

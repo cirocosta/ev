@@ -37,6 +37,38 @@ fn narrow_terminal_keeps_controls_inside_its_surface(cx: &mut gpui::TestAppConte
     }
 }
 
+#[gpui::test]
+fn terminal_starts_collapsed_and_preserves_choice_on_sync(cx: &mut gpui::TestAppContext) {
+    let (view, cx) =
+        cx.add_window_view(|_, _| Terminal::new("demo".into(), Rc::new(|_| {}), Rc::new(|_| {})));
+    cx.update(|window, cx| window.draw(cx).clear());
+    view.read_with(cx, |view, _| assert!(view.collapsed));
+    assert!(cx.debug_bounds("terminal-output").is_none());
+    assert!(cx.debug_bounds("terminal-icon").is_some());
+    let toggle = cx.debug_bounds("collapse-terminal").unwrap();
+    cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+    let mut process = ShellProcess {
+        origin: (0, 0),
+        id: "p1".into(),
+        observations: vec![observation("output")],
+        revision: 1,
+    };
+    view.update(cx, |view, cx| {
+        view.sync(&process, cx);
+        assert!(!view.collapsed);
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert!(cx.debug_bounds("terminal-output").is_some());
+    view.update(cx, |view, cx| view.act(Action::Collapse, cx));
+    process.observations.push(observation("more output"));
+    process.revision += 1;
+    view.update(cx, |view, cx| {
+        view.sync(&process, cx);
+        assert!(view.collapsed);
+        assert_eq!(view.tail.text, "outputmore output");
+    });
+}
+
 #[test]
 fn partial_chunks_preserve_exact_newlines() {
     let mut tail = Tail::default();
@@ -140,7 +172,10 @@ fn suffix_sync_preserves_preview_and_callbacks(cx: &mut gpui::TestAppContext) {
         observations: vec![observation(&"line\n".repeat(100))],
         revision: 1,
     };
-    view.update(cx, |view, cx| view.sync(&process, cx));
+    view.update(cx, |view, cx| {
+        view.sync(&process, cx);
+        view.act(Action::Collapse, cx);
+    });
     cx.update(|window, cx| window.draw(cx).clear());
     let command_bounds = cx.debug_bounds("terminal-command").unwrap();
     let output_bounds = cx.debug_bounds("terminal-output").unwrap();
@@ -207,7 +242,10 @@ fn long_output_expands_in_feed_without_a_scroll_viewport(cx: &mut gpui::TestAppC
         observations: vec![observation(&"line\n".repeat(60))],
         revision: 1,
     };
-    view.update(cx, |view, cx| view.sync(&process, cx));
+    view.update(cx, |view, cx| {
+        view.sync(&process, cx);
+        view.act(Action::Collapse, cx);
+    });
     cx.update(|window, cx| window.draw(cx).clear());
     let preview_height = cx.debug_bounds("terminal-output").unwrap().size.height;
     let expand = cx.debug_bounds("expand-terminal").unwrap();

@@ -286,3 +286,46 @@ fn failed_svg_and_svg_source_are_not_expansion_targets(cx: &mut TestAppContext) 
         assert_eq!(view.folds.sources.len(), 1);
     });
 }
+
+#[gpui::test]
+fn feed_wheel_yields_within_last_row_and_resumes_only_at_bottom(cx: &mut TestAppContext) {
+    let text = "a long answer on its own line\n".repeat(200);
+    let (view, cx) = session(cx, &text);
+    view.read_with(cx, |view, _| view.keep_tail());
+    draw(cx);
+    draw(cx);
+    let wheel = |cx: &mut VisualTestContext, delta| {
+        let at = point(px(500.), px(250.));
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        draw(cx);
+    };
+    wheel(cx, 40.);
+    view.read_with(cx, |view, _| {
+        assert!(
+            !view.at_tail.get(),
+            "scrolling up within the last row pauses following"
+        );
+        let before = view.list.logical_scroll_top();
+        view.keep_tail();
+        let after = view.list.logical_scroll_top();
+        assert_eq!(before.item_ix, after.item_ix);
+        assert_eq!(before.offset_in_item, after.offset_in_item);
+    });
+    wheel(cx, -10.);
+    view.read_with(cx, |view, _| {
+        assert!(
+            !view.at_tail.get(),
+            "a partial downward scroll must not resume following"
+        );
+    });
+    wheel(cx, -10000.);
+    view.read_with(cx, |view, _| {
+        assert!(view.at_tail.get(), "reaching the bottom resumes following");
+    });
+}

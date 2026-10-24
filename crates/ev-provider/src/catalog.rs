@@ -29,9 +29,9 @@ pub fn builtin(adapter: &str) -> Vec<Model> {
             model("gpt-6.1-sol", 500_000, None),
             model("gpt-6-luna", 272_000, None),
         ],
-        "claude" => ["default", "opus", "sonnet", "fable"]
+        "claude" => ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"]
             .into_iter()
-            .map(|id| model(id, 0, None))
+            .map(|id| model(id, 1_000_000, Some(true)))
             .collect(),
         "router" => {
             let mut models: Vec<_> = [

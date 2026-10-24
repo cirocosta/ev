@@ -1267,6 +1267,7 @@ fn hosted_claude_consumes_steering_in_one_turn_with_captured_native_policy() {
     fs::create_dir(&root).unwrap();
     let executable = root.join("claude-fixture");
     fs::write(&executable,r#"#!/bin/sh
+printf '%s\n' "$@" >> "$EV_FIXTURE_LOG.args"
 IFS= read -r initialize
 printf '%s\n' '{"type":"control_response","response":{"request_id":"ev-initialize","subtype":"success"}}'
 IFS= read -r request
@@ -1296,9 +1297,9 @@ printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":3,"o
             ],
             Settings {
                 provider: "claude".into(),
-                model: "default".into(),
+                model: "claude-sonnet-5-5".into(),
+                effort: "medium".into(),
                 permissions: "full-access".into(),
-                ..Default::default()
             },
             None,
         )
@@ -1349,6 +1350,9 @@ printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":3,"o
             .unwrap()
             .contains("the skill tool")
     );
+    let args = fs::read_to_string(root.join("requests.args")).unwrap();
+    assert_eq!(args.matches("--model\nclaude-sonnet-5-5\n").count(), 2);
+    assert_eq!(args.matches("--effort\nmedium\n").count(), 2);
     let requests = fs::read_to_string(root.join("requests")).unwrap();
     assert_eq!(requests.lines().count(), 2);
     let second: Value = serde_json::from_str(requests.lines().nth(1).unwrap()).unwrap();
