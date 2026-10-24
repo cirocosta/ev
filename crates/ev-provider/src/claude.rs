@@ -147,6 +147,8 @@ impl Claude {
                     initialized: false,
                     seen: HashSet::new(),
                     approved: HashMap::new(),
+                    proposed: HashMap::new(),
+                    denied: HashMap::new(),
                     streamed: HashMap::new(),
                     message_id: String::new(),
                     blocks: HashMap::new(),
