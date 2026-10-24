@@ -51,7 +51,8 @@ Native sessions offer `codemode` for chained calls and large intermediate data.
 Its nested calls use the same permissions and approvals; see [Code mode](code-mode.md).
 
 The runtime also supplies session-aware tools for questions, delegation,
-memory, bug reports, and decisions when their prerequisites are available.
+[session coordination](sessions.md#coordinate-sessions), memory, bug reports,
+and decisions when their prerequisites are available.
 A tool's presence does not mean an external service is configured.
 
 ## Instructions

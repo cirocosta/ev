@@ -173,6 +173,53 @@ compaction support use a text summary instead. After a failure, inspect the
 error before continuing: Continue retries compaction if the context is still
 above its threshold.
 
+## Coordinate sessions
+
+Native sessions can inspect and message other sessions through six tools. Hosted
+Claude sessions do not receive these tools.
+
+| Tool | Purpose |
+| --- | --- |
+| `session_self` | Session ID, machine, parent, workspace, permissions, offered tools, and child limit. |
+| `session_list` | The verified task tree by default; `scope` `machine` lists one machine. |
+| `session_read` | Bounded public records after a sequence, each with a `seq` and `digest`. |
+| `session_send` | One message to 1 to 20 explicit sessions, with optional evidence excerpts. |
+| `session_attention` | Undelivered mail, children, shell processes, and a relayed approval. |
+| `session_context` | The latest captured instructions and tools, and the current conversation. |
+
+For example, ask: "Read the parser child's last records without resuming it," or
+"Send the new contract to both children with the test result as evidence."
+
+A task tree is a root session and its children. A root uses its own journal to
+identify its children. A child is in the tree only when its parent records it
+with the same tool call. Forks, shared directories, and known IDs do not grant
+access. When the tree cannot be verified, it contains only the session itself.
+Listing a machine, or reading or messaging a session outside the tree, needs an
+explicit approval in every permission mode. A child's approval appears in its
+parent for a person to decide.
+
+Inspection does not load, recover, claim, or wake a session. Public records omit
+provider replay, tool arguments, host facts, and attachment bytes. Their text can
+still contain sensitive data.
+
+Mail is data, not a human request or new authorization. Acceptance records a
+receipt in the recipient's journal; it does not start a turn or claim control. A
+running recipient receives up to 20 messages or 64 KiB at each safe boundary,
+after started tool calls finish. Mail does not skip queued tool calls, and mail
+that arrives after a final answer extends that turn. An idle session keeps its
+mail until other work starts a turn. The terminal marks delivered mail with `~`.
+
+Each recipient gets an `accepted`, `rejected`, or `unknown` outcome. `accepted` is
+a durable receipt, not proof that the model read it or did the work. To retry,
+send the same key, text, and evidence; an accepted recipient reports `duplicate`.
+A different text or evidence under a used key is refused. The sender records the
+frozen evidence before delivery, so a retry reuses it even if the source changed.
+
+Limits: text up to 8 KiB, a key up to 100 bytes, five evidence records up to
+16 KiB in total, and 1024 received and 1024 sent messages per session. Remote
+machines must be discoverable and run a server with the `session-peers`
+capability. Machine names select a route; they do not grant access.
+
 ## Archive or stop
 
 Archiving retains the session journal:

@@ -175,6 +175,27 @@ reports `Signal::Reset` when its cursor must restart. It also reports unreadable
 persisted events. Applications that require raw-record admission can use
 `follow_raw`; inspect its public documentation for cancellation and cursor rules.
 
+## Inspect and message sessions passively
+
+Servers with the `session-peers` capability serve routes that never load,
+recover, claim, or wake a session. They need `X-Ev-Client` and the usual
+transport authentication. Native session tools apply task-tree policy and
+approvals before they call these routes; an authenticated client is trusted.
+
+| Method and path | Request or result |
+| --- | --- |
+| `GET /peers?after=0&limit=10` | `PeerList`: summaries in session ID order; `after` is a listing offset; `limit` is 1 to 20. |
+| `GET /peers/{id}?after=0&limit=10` | `PeerPage`: a summary with recent delegation edges, and public records after the sequence `after`. `limit` 0 returns the summary only. |
+| `POST /peers/{id}/mail` | A `Mail` envelope for that recipient; returns `{"id":"...","duplicate":true}` on a repeated delivery. |
+
+`next_after` and `has_more` continue a page; the cursor also passes events that
+have no public record. A record's `digest` is a SHA-256 of its public projection,
+not a checkout revision. The mail `id` must equal `mail_id(from, key, to)` from
+`ev_protocol::peer`. A repeated envelope is a no-op; a different text or evidence
+under the same identity returns `409 / conflict`. A closed recipient returns
+`410 / closed`. Mail never starts a turn: a running turn delivers it at its next
+safe boundary as a user message with a `mail` field and attributed text.
+
 ## Errors and retry ambiguity
 
 API errors contain `{"error":"explanation","code":"machine_readable_code"}`.
