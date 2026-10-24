@@ -235,6 +235,63 @@ mod tests {
     }
 
     #[gpui::test]
+    fn background_tab_eviction_preserves_archive_review(cx: &mut gpui::TestAppContext) {
+        for working in [false, true] {
+            let (_, rx) = async_channel::bounded(1);
+            let root = cx.new(|cx| {
+                Root::with_feed(
+                    None,
+                    rx,
+                    crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                    cx,
+                )
+            });
+            let key = |id| (String::from("mac"), super::super::fixture::session(id).id);
+            let (source, review) = root.update(cx, |root, cx| {
+                root.machines = Ok(super::super::fixture::listing(
+                    (5..30).map(super::super::fixture::session),
+                ));
+                for id in 5..17 {
+                    root.select_tab(&key(id), cx);
+                }
+                root.select_tab(&key(5), cx);
+                assert_eq!(root.tabs.len(), super::super::tabs::MAX_TABS);
+                let review =
+                    cx.new(|cx| crate::archive_review::Review::new("Chat", "Summary", None, 1, cx));
+                review.update(cx, |review, cx| {
+                    review.summary.update(cx, |editor, cx| {
+                        editor.set_text("unsaved review", cx);
+                    });
+                    if working {
+                        review.submit(cx);
+                    }
+                });
+                root.archive_review = Some(review.clone());
+                root.archive_review_key = Some(key(5));
+                (root.retained[&key(5)].clone(), review)
+            });
+            source.update(cx, |_, cx| {
+                cx.emit(crate::session::CompanionCreated {
+                    session: crate::session::OpenSession {
+                        machine: "mac".into(),
+                        session: key(20).1,
+                    },
+                    dock: false,
+                });
+            });
+            cx.run_until_parked();
+            root.update(cx, |root, cx| {
+                assert_eq!(root.tabs.len(), super::super::tabs::MAX_TABS);
+                assert!(root.tabs.contains(&key(20)));
+                assert_eq!(root.archive_review.as_ref(), Some(&review));
+                assert_eq!(root.archive_review_key, Some(key(5)));
+                assert_eq!(review.read(cx).summary.read(cx).text(), "unsaved review");
+                assert_eq!(review.read(cx).working(), working);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn archive_regression_review_drafts_and_inflight_requests_block_quit(
         cx: &mut gpui::TestAppContext,
     ) {
