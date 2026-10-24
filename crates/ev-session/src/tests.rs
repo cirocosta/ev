@@ -1,3 +1,5 @@
+mod codemode;
+
 use super::*;
 use crate::journal::AppendClass;
 use ev_protocol::model::{Message, ToolCall, Usage};

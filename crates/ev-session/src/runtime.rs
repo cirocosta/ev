@@ -1,4 +1,5 @@
 use crate::journal::AppendClass;
+mod codemode;
 mod hosted;
 
 use crate::{
@@ -283,6 +284,9 @@ impl Session {
         } else {
             tools.map_or_else(Vec::new, ev_tools::ToolSet::specs)
         };
+        if tools.is_some() && !session["aside"].is_object() {
+            specs.push(ev_tools::codemode::spec());
+        }
         if tools.is_some() && !session["aside"].is_object() && !session["parent"].is_object() {
             specs.push(question_spec());
             specs.push(crate::delegation::subagent_spec());
@@ -726,6 +730,10 @@ impl Session {
             AppendClass::Normal,
         )
     }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "batching, steering, and dispatch share one ordered call loop"
+    )]
     fn calls(
         self: &Arc<Self>,
         tools: &Arc<ev_tools::ToolSet>,
@@ -796,6 +804,11 @@ impl Session {
             }
             let call = &calls[first];
             self.verify_workspace()?;
+            if call.name == ev_tools::codemode::TOOL {
+                self.codemode(tools, call, offered, settings, cancel)?;
+                first += 1;
+                continue;
+            }
             let result = if call.name == "ask" {
                 self.ask(call, cancel)?
             } else if call.name == "report_bug" {
@@ -958,6 +971,16 @@ impl Session {
         let Some(id) = owner.state.turn.clone() else {
             return Ok(());
         };
+        // a nested call closes before the code-mode call that made it.
+        if let Some((call, parent)) = owner.state.open_nested_call() {
+            self.append(
+                owner,
+                "codemode.result",
+                "codemode_result",
+                json!({"parent":parent,"call":call.id,"text":"the turn ended before a result was recorded; the outcome is unknown, check the state","failed":true,"interrupted":true}),
+                AppendClass::Finalization,
+            )?;
+        }
         for call in owner.state.open_calls() {
             let mut result_text: String = if interrupted {
                 "the turn was interrupted before a result was recorded; the outcome is unknown, check the state".into()
