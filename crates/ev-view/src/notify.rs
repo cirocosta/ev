@@ -344,7 +344,12 @@ impl Inbox {
     /// How many notifications the reader has not read; quiet ones count
     /// only in the center.
     pub fn unread(&self) -> usize {
-        self.all().filter(|(_, n)| !n.read && !n.quiet()).count()
+        self.feeds
+            .iter()
+            .flat_map(|feed| &feed.items.list)
+            .chain(&self.local)
+            .filter(|notification| !notification.read && !notification.quiet())
+            .count()
     }
 
     fn client(&self, machine: &str) -> Option<Client> {
@@ -651,6 +656,53 @@ pub(crate) mod tests {
             "updated": format!("2026-10-19T09:{minute:02}:00Z"),
         }))
         .unwrap()
+    }
+
+    #[gpui::test]
+    fn unread_counts_machine_slots_and_local_feedback(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        let inbox = cx.new(|_| Inbox::new());
+        inbox.update(cx, |inbox, cx| {
+            assert_eq!(inbox.unread(), 0);
+            let mut normal = note("session/normal", "x", 1);
+            normal.level = "normal".into();
+            let mut quiet = note("session/quiet", "x", 1);
+            quiet.level = "quiet".into();
+            let mut read = note("session/read", "x", 1);
+            read.read = true;
+            inbox.insert(
+                "mac",
+                crate::bench_client(),
+                vec![note("session/shared", "x", 1), normal, quiet, read],
+            );
+            inbox.insert(
+                "xps",
+                crate::bench_client(),
+                vec![note("session/shared", "x", 1)],
+            );
+            assert_eq!(inbox.unread(), 3, "machine slots have separate identities");
+            inbox.report("failed", "Save blocked", "Save first".into(), cx);
+            inbox.report("info", "Nothing needs you", String::new(), cx);
+            assert_eq!(
+                inbox.unread(),
+                4,
+                "quiet local feedback stays out of the bell"
+            );
+            inbox.apply("mac", NotifySignal::Remove("session/shared".into()), cx);
+            assert_eq!(inbox.unread(), 3);
+            inbox.apply("xps", NotifySignal::Snapshot(Vec::new()), cx);
+            assert_eq!(inbox.unread(), 2);
+            let local = inbox
+                .local
+                .iter()
+                .find(|note| note.kind == "failed")
+                .unwrap();
+            let key = (String::new(), local.id.clone());
+            inbox.read(&[key], cx);
+            assert_eq!(inbox.unread(), 1);
+            inbox.apply("mac", NotifySignal::Snapshot(Vec::new()), cx);
+            assert_eq!(inbox.unread(), 0);
+        });
     }
 
     #[gpui::test]
