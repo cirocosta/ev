@@ -68,7 +68,16 @@ impl Claude {
         cwd: &Path,
         environment: &BTreeMap<String, String>,
     ) -> Result<Process, Error> {
-        if !self.model.starts_with("claude-") || !self.model.chars().any(|c| c.is_ascii_digit()) {
+        // versioned IDs end in a numeric version or date, never a rolling alias.
+        let version = self.model.rsplit('-').next().unwrap_or_default();
+        if !self.model.starts_with("claude-")
+            || version.is_empty()
+            || !version.bytes().all(|c| c.is_ascii_digit())
+            || self
+                .model
+                .split('-')
+                .any(|part| ["default", "latest"].contains(&part))
+        {
             return Err(Error::Protocol(
                 "select an exact Claude model ID, such as claude-sonnet-5-5".into(),
             ));

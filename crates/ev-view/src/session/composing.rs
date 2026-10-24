@@ -572,7 +572,9 @@ impl SessionView {
                 self.notice = Some("No turn is running".into());
             }
             (Command::Stop, _) => self.interrupt_draft(draft, cx),
-            (Command::Model, Some(value)) => self.pick(Picker::Model, value, cx),
+            (Command::Model, Some(value)) => {
+                self.pick_model(self.picked_provider().to_string(), value, cx);
+            }
             (Command::Effort, Some(value)) => self.pick(Picker::Effort, value, cx),
             (Command::Fold, _) => self.fold_all(true, cx),
             (Command::Unfold, _) => self.fold_all(false, cx),
@@ -1233,6 +1235,17 @@ mod tests {
                 view.transcript.state.session.settings.effort = source.into();
                 view.pick_model("claude".into(), "claude-sonnet-5-5".into(), cx);
                 assert_eq!(view.picked().1, expected);
+                assert_eq!(
+                    view.change().effort,
+                    if source == expected { "" } else { expected }
+                );
+                view.choice.effort.clear();
+                view.command(Command::Model, Some("claude-sonnet-5-5".into()), cx);
+                assert_eq!(
+                    view.picked().1,
+                    expected,
+                    "slash model choice with {source:?} effort"
+                );
                 assert_eq!(
                     view.change().effort,
                     if source == expected { "" } else { expected }

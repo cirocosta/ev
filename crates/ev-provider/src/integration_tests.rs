@@ -825,19 +825,28 @@ printf '%s\n' "$@" > args
 printf '%s\n' '{"type":"result","subtype":"success"}'
 "#,
     );
-    provider.model = "claude-sonnet-5-5".into();
-    provider
-        .run(
-            &Request::default(),
-            &temp.0,
-            &BTreeMap::new(),
-            &AtomicBool::new(false),
-            &mut ClaudeHost::default(),
-        )
-        .unwrap();
-    let args = fs::read_to_string(temp.0.join("args")).unwrap();
-    assert!(args.contains("--model\nclaude-sonnet-5-5\n"), "{args}");
-    assert!(args.contains("--effort\nlow\n"), "{args}");
+    for (model, effort) in [
+        ("claude-sonnet-5-5", "low"),
+        ("claude-opus-5-5", "medium"),
+        ("claude-haiku-5-5", "high"),
+        ("claude-3-5-sonnet-20241022", "low"),
+        ("claude-custom-1", "medium"),
+    ] {
+        provider.model = model.into();
+        provider.effort = effort.into();
+        provider
+            .run(
+                &Request::default(),
+                &temp.0,
+                &BTreeMap::new(),
+                &AtomicBool::new(false),
+                &mut ClaudeHost::default(),
+            )
+            .unwrap();
+        let args = fs::read_to_string(temp.0.join("args")).unwrap();
+        assert!(args.contains(&format!("--model\n{model}\n")), "{args}");
+        assert!(args.contains(&format!("--effort\n{effort}\n")), "{args}");
+    }
 }
 
 #[test]
@@ -849,6 +858,9 @@ fn claude_rejects_implicit_model_or_effort_before_spawning() {
         ("haiku", "low"),
         ("fable", "low"),
         ("", "low"),
+        ("claude-3-5-sonnet-latest", "low"),
+        ("claude-sonnet-5-5-latest", "low"),
+        ("claude-default-1", "low"),
         ("claude-sonnet-5-5", ""),
         ("claude-sonnet-5-5", "minimal"),
     ] {
