@@ -19,6 +19,7 @@ mod stream;
 mod targets;
 mod transport;
 mod voice;
+mod volumes;
 
 use std::collections::BTreeMap;
 use std::future::Future;

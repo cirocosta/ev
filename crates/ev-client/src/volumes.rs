@@ -1,0 +1,180 @@
+//! Volumes: sessions created from inputs, the volumes they keep as outputs,
+//! and copies of volumes between servers.
+use std::io::BufRead;
+use std::ops::ControlFlow;
+use std::time::Duration;
+
+use ev_protocol::{VolumeInfo, VolumeInput};
+use serde::{Deserialize, Serialize};
+
+use crate::projects::read_stream;
+use crate::{Client, Error, HEAD_TIMEOUT, SILENCE, SessionInfo, answer, encode, escape, http};
+
+/// A volume session request. Its identity is `id` with `inputs`: resending
+/// them resumes the recorded session, whatever `settings` say then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VolumeSessionCreate {
+    pub id: String,
+    pub inputs: Vec<VolumeInput>,
+    pub settings: ev_protocol::Settings,
+}
+
+const VOLUME_SESSIONS: &str = "/v1/volume-sessions";
+const PULL: &str = "/v1/volumes/pull";
+/// How long pulling inputs and composing a volume may take.
+const ATTEMPT: Duration = Duration::from_secs(600);
+/// How long a server may take to copy a volume from another.
+const COPY: Duration = Duration::from_secs(3600);
+
+impl Client {
+    pub fn volumes(&self) -> Result<Vec<VolumeInfo>, Error> {
+        #[derive(Deserialize)]
+        struct Listing {
+            volumes: Vec<VolumeInfo>,
+        }
+        Ok(self.get_json::<Listing>("/v1/volumes")?.volumes)
+    }
+
+    pub fn volume(&self, handle: &str) -> Result<VolumeInfo, Error> {
+        self.get_json(&format!("/v1/volumes/{}", escape(handle)))
+    }
+
+    /// Removes a volume that no session owns or works in.
+    pub fn remove_volume(&self, handle: &str) -> Result<(), Error> {
+        let path = format!("/v1/volumes/{}", escape(handle));
+        let response = http::request(
+            &self.endpoint,
+            "DELETE",
+            &path,
+            &self.id,
+            None,
+            (HEAD_TIMEOUT, HEAD_TIMEOUT),
+        )?;
+        answer(response, &path).map(drop)
+    }
+
+    /// The volume as a tar stream.
+    pub fn export_volume(&self, handle: &str) -> Result<Box<dyn BufRead + Send>, Error> {
+        let path = format!("/v1/volumes/{}/stream", escape(handle));
+        let response = http::get(&self.endpoint, &path, &self.id, HEAD_TIMEOUT, SILENCE)?;
+        if response.status != 200 {
+            answer(response, &path)?;
+            return Err(Error::Decode(format!("{path}: missing archive")));
+        }
+        Ok(response.body)
+    }
+
+    /// Asks this server to copy `handle` from `machine`, streaming it
+    /// between the two servers. The copy keeps the handle, so repeating a
+    /// pull whose answer was lost returns the same volume.
+    pub fn pull_volume(
+        &self,
+        machine: &str,
+        handle: &str,
+        mut progress: impl FnMut(Option<&str>) -> ControlFlow<()>,
+    ) -> Result<VolumeInfo, Error> {
+        #[derive(Serialize)]
+        struct Pull<'a> {
+            machine: &'a str,
+            volume: &'a str,
+        }
+        let request = encode(&Pull {
+            machine,
+            volume: handle,
+        })?;
+        let body = self.post_stream(PULL, &request, COPY)?;
+        read_stream(
+            body,
+            handle,
+            &mut progress,
+            |volume: Option<VolumeInfo>, handle| {
+                volume
+                    .filter(|volume| volume.handle == handle)
+                    .ok_or_else(|| Error::Decode("invalid pulled volume".into()))
+            },
+        )
+    }
+
+    /// The request for a session with `inputs` and the server's defaults.
+    pub fn volume_session_request(
+        &self,
+        inputs: Vec<VolumeInput>,
+    ) -> Result<VolumeSessionCreate, Error> {
+        let info = self.info()?;
+        if !info.capabilities.iter().any(|c| c == "volumes") {
+            return Err(Error::Invalid(
+                "upgrade the executing server for volume sessions".into(),
+            ));
+        }
+        Ok(VolumeSessionCreate {
+            id: crate::new_input_id(),
+            inputs,
+            settings: info.defaults,
+        })
+    }
+
+    /// One attempt. A lost answer does not prove failure: resend the same
+    /// request, which resumes the recorded session.
+    pub fn create_volume_session(
+        &self,
+        request: &VolumeSessionCreate,
+        mut progress: impl FnMut(Option<&str>) -> ControlFlow<()>,
+    ) -> Result<SessionInfo, Error> {
+        let body = self.post_stream(VOLUME_SESSIONS, &encode(request)?, ATTEMPT)?;
+        read_stream(body, &request.id, &mut progress, ready)
+    }
+}
+
+fn ready(info: Option<Box<SessionInfo>>, id: &str) -> Result<SessionInfo, Error> {
+    info.filter(|info| {
+        info.id == id
+            && info.volume.is_some()
+            && info.provisioning.as_ref().is_some_and(|p| p.ready)
+    })
+    .map(|info| *info)
+    .ok_or_else(|| Error::Decode("invalid volume session result".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inputs_parse_resources_and_volume_paths() {
+        let input = VolumeInput::parse("api=app@abc").unwrap();
+        assert_eq!(
+            (input.resource.as_str(), input.commit.as_str()),
+            ("app", "abc")
+        );
+        let input = VolumeInput::parse(".=app").unwrap();
+        assert_eq!((input.name.as_str(), input.commit.as_str()), (".", ""));
+        let input = VolumeInput::parse("docs=volume:ab12/site/docs/").unwrap();
+        assert_eq!(
+            (input.volume.as_str(), input.path.as_str()),
+            ("ab12", "site/docs")
+        );
+        for bad in ["api", "=app", "api=", "api=volume:"] {
+            assert!(VolumeInput::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_volume_session_result_must_be_the_ready_session() {
+        let frame = |id: &str, ready: bool| {
+            format!(
+                "{{\"type\":\"result\",\"result\":{{\"id\":\"{id}\",\"cwd\":\"/v\",\"status\":\"idle\",\"updated\":\"2026-10-24T00:00:00Z\",\"volume\":{{\"handle\":\"h\"}},\"provisioning\":{{\"ready\":{ready}}}}}}}\n"
+            )
+        };
+        let run = |raw: String, id: &str| {
+            read_stream(
+                raw.as_bytes(),
+                id,
+                &mut |_| ControlFlow::Continue(()),
+                ready,
+            )
+        };
+        assert!(run(frame("a", true), "a").is_ok());
+        assert!(run(frame("a", false), "a").is_err());
+        assert!(run(frame("a", true), "b").is_err());
+    }
+}

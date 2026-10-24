@@ -202,6 +202,12 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
         let id = fields[2].to_owned();
         return crate::stream::events(app, id, after, claim).await;
     }
+    if method == Method::GET
+        && let ["v1", "volumes", handle, "stream"] = fields.as_slice()
+    {
+        require_client(&client)?;
+        return crate::volumes::export(app, (*handle).to_owned()).await;
+    }
     let limit = if path.ends_with("/blobs") {
         20 << 20
     } else if path.ends_with("/file") {
@@ -251,25 +257,19 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
                 "env",
             ],
         )?;
-        let supplied = request
-            .as_object_mut()
-            .and_then(|object| object.remove("env"));
-        let environment = if app.trusted {
-            supplied.map_or_else(
-                || {
-                    Ok(std::env::vars()
-                        .map(|(k, v)| format!("{k}={v}"))
-                        .collect::<Vec<_>>())
-                },
-                |env| {
-                    serde_json::from_value(env)
-                        .map_err(|_| ServerError::invalid("env must be an array of strings"))
-                },
-            )?
-        } else {
-            std::env::vars().map(|(k, v)| format!("{k}={v}")).collect()
-        };
+        let environment = request_environment(&app, &mut request)?;
         return Ok(crate::stream::project(app, request, environment));
+    }
+    if method == Method::POST && path == "/v1/volume-sessions" {
+        require_client(&client)?;
+        if bytes.len() > 64 << 10 {
+            return Err(ServerError::invalid(
+                "volume session request must be at most 64 KiB",
+            ));
+        }
+        let mut request: Value = decode(&bytes, &["id", "inputs", "settings", "env"])?;
+        let environment = request_environment(&app, &mut request)?;
+        return Ok(crate::stream::volumes(app, request, environment));
     }
     let response = tokio::task::spawn_blocking(move || {
         dispatch(&app, &method, &path, &query, &head.headers, &client, &bytes)
@@ -277,6 +277,19 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
     .await
     .map_err(|e| ServerError::internal(e.to_string()))??;
     Ok(response)
+}
+
+/// A trusted caller may supply the session environment; others get the
+/// server's.
+fn request_environment(app: &App, request: &mut Value) -> Result<Vec<String>, ServerError> {
+    let supplied = request
+        .as_object_mut()
+        .and_then(|object| object.remove("env"));
+    match supplied {
+        Some(env) if app.trusted => serde_json::from_value(env)
+            .map_err(|_| ServerError::invalid("env must be an array of strings")),
+        _ => Ok(std::env::vars().map(|(k, v)| format!("{k}={v}")).collect()),
+    }
 }
 
 fn authenticate(
@@ -342,6 +355,20 @@ fn dispatch(
 ) -> Result<Response, ServerError> {
     let fields: Vec<_> = path.trim_matches('/').split('/').collect();
     match (method.as_str(), fields.as_slice()) {
+        ("GET", ["v1", "volumes"]) => crate::volumes::list(app),
+        ("POST", ["v1", "volumes", "pull"]) => {
+            require_client(client)?;
+            require_trusted(app)?;
+            crate::volumes::pull(app.clone(), body)
+        }
+        ("GET", ["v1", "volumes", handle]) => Ok(json_response(json!(crate::volumes::describe(
+            &app.sessions.get_volume(handle)?
+        )))),
+        ("DELETE", ["v1", "volumes", handle]) => {
+            require_client(client)?;
+            app.sessions.destroy_volume(handle)?;
+            Ok(done())
+        }
         ("GET", ["v1", "info"]) => {
             let defaults = app.providers.defaults()?;
             let snapshot = app.providers.read()?;
@@ -355,6 +382,7 @@ fn dispatch(
                 "workspace-files",
                 "mcp",
                 "general-sessions",
+                "volumes",
                 "label-refresh",
                 "projects",
                 "project-management",
@@ -1059,6 +1087,75 @@ mod tests {
         assert_eq!(error["type"], "error");
         assert_eq!(error["code"], "invalid");
         assert_ne!(error["message"].as_str().unwrap(), "");
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn volume_outputs_stream_out_and_back_in() {
+        let (root, app) = fixture(true);
+        let id = "0123456789abcdef0123456789abcdef";
+        let body = json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"m","permissions":"ask"}}).to_string();
+        let response = request(app.clone(), "POST", "/v1/volume-sessions", &body).await;
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let result: Value =
+            serde_json::from_slice(bytes.split(|b| *b == b'\n').rev().nth(1).unwrap()).unwrap();
+        assert_eq!(result["type"], "result", "{result}");
+        let session = &result["result"];
+        assert_eq!(session["provisioning"]["ready"], true);
+        let handle = session["volume"]["handle"].as_str().unwrap().to_owned();
+        let cwd = std::path::PathBuf::from(session["cwd"].as_str().unwrap());
+        std::fs::write(cwd.join("notes.md"), "kept\n").unwrap();
+
+        let stream = format!("/v1/volumes/{handle}/stream");
+        let open = request(app.clone(), "GET", &stream, "").await;
+        assert_eq!(open.status(), StatusCode::CONFLICT);
+        let response = request(app.clone(), "DELETE", &format!("/v1/volumes/{handle}"), "").await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        request(app.clone(), "POST", &format!("/v1/sessions/{id}/claim"), "").await;
+        let closed = request(
+            app.clone(),
+            "POST",
+            &format!("/v1/sessions/{id}/close"),
+            "{}",
+        )
+        .await;
+        assert_eq!(closed.status(), StatusCode::OK, "{}", value(closed).await);
+
+        let response = request(app.clone(), "GET", &stream, "").await;
+        assert_eq!(response.headers()["Content-Type"], "application/x-tar");
+        let archive = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        // another store takes the stream under the same handle.
+        let copy = ev_store::volume::Volumes::open(root.path().join("copy")).unwrap();
+        let spec = ev_store::volume::Spec {
+            handle: "e".repeat(32),
+            labels: std::collections::BTreeMap::new(),
+        };
+        let imported = copy.import(&spec, archive.as_ref()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(imported.path.join("notes.md")).unwrap(),
+            "kept\n"
+        );
+        let shown =
+            value(request(app.clone(), "GET", &format!("/v1/volumes/{handle}"), "").await).await;
+        assert_eq!(shown["labels"]["session"], id);
+        assert_eq!(shown["copy_mode"], "none");
+        let pull = json!({"machine":"elsewhere","volume":handle}).to_string();
+        // a network caller cannot make this server reach other machines.
+        let (_other, untrusted) = fixture(false);
+        let request_pull = Request::builder()
+            .method("POST")
+            .uri("/v1/volumes/pull")
+            .header("X-Ev-Client", "test")
+            .header("Authorization", "Bearer secret")
+            .body(Body::from(pull))
+            .unwrap();
+        let refused = crate::router(untrusted)
+            .oneshot(request_pull)
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        let listed = value(request(app.clone(), "GET", "/v1/volumes", "").await).await;
+        assert_eq!(listed["volumes"].as_array().unwrap().len(), 1);
         app.sessions.shutdown().unwrap();
     }
 
