@@ -29,7 +29,7 @@ impl Cache {
             state.system.refresh_memory();
             state.health = Some((
                 Instant::now(),
-                json!({"load1":System::load_average().one,"mem_total":state.system.total_memory(),"mem_available":state.system.available_memory(),"uptime":System::uptime()}),
+                json!({"load1":System::load_average().one,"mem_total":state.system.total_memory(),"mem_available":available_memory(&state.system),"uptime":System::uptime()}),
             ));
         }
         if state
@@ -66,6 +66,35 @@ impl Cache {
         report
     }
 }
+#[cfg(not(target_os = "macos"))]
+fn available_memory(system: &System) -> u64 {
+    system.available_memory()
+}
+#[cfg(target_os = "macos")]
+fn available_memory(system: &System) -> u64 {
+    use std::sync::OnceLock;
+    use sysctl::{Ctl, CtlType, CtlValue, Sysctl};
+
+    // compressed pages can make sysinfo's page-count estimate saturate to zero.
+    // the kernel pressure percentage also drives macOS's memory-pressure tools.
+    static LEVEL: OnceLock<Option<Ctl>> = OnceLock::new();
+    let level = LEVEL
+        .get_or_init(|| Ctl::new_with_type("kern.memorystatus_level", CtlType::Uint, "IU").ok())
+        .as_ref()
+        .and_then(|ctl| ctl.value().ok())
+        .and_then(|value| match value {
+            CtlValue::Uint(level) => Some(level),
+            _ => None,
+        });
+    available_from_level(system.total_memory(), level).unwrap_or_else(|| system.available_memory())
+}
+#[cfg(any(target_os = "macos", test))]
+fn available_from_level(total: u64, level: Option<u32>) -> Option<u64> {
+    let level = level.filter(|level| *level <= 100)?;
+    let percent = u64::from(level);
+    Some(total / 100 * percent + total % 100 * percent / 100)
+}
+
 pub(crate) fn memory_name(hostname: &str) -> String {
     #[cfg(target_os = "macos")]
     let name = local_host_name().unwrap_or_else(|| hostname.to_owned());
@@ -305,5 +334,22 @@ mod tests {
     fn memory_identity_uses_stable_short_lowercase_host_label() {
         assert_eq!(normalize_machine("Ciros-Air.local"), "ciros-air");
         assert_eq!(normalize_machine("XPS.example.net"), "xps");
+    }
+    #[test]
+    fn darwin_available_estimate_validates_percentage_and_never_overflows() {
+        assert_eq!(available_from_level(8 << 30, Some(32)), Some(2_748_779_069));
+        assert_eq!(available_from_level(8 << 30, Some(0)), Some(0));
+        assert_eq!(
+            available_from_level(8 << 30, Some(100)),
+            Some(8_589_934_592)
+        );
+        assert_eq!(available_from_level(u64::MAX, Some(100)), Some(u64::MAX));
+        for level in 0..=100_u32 {
+            let expected = u64::try_from(u128::from(u64::MAX) * u128::from(level) / 100).unwrap();
+            assert_eq!(available_from_level(u64::MAX, Some(level)), Some(expected));
+        }
+        assert_eq!(available_from_level(8 << 30, Some(101)), None);
+        assert_eq!(available_from_level(8 << 30, Some(u32::MAX)), None);
+        assert_eq!(available_from_level(8 << 30, None), None);
     }
 }
