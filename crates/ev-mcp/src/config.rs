@@ -16,6 +16,15 @@ use std::{
     time::Duration,
 };
 
+pub(crate) struct LockGuard {
+    pub(crate) file: File,
+}
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.file);
+    }
+}
+
 const LIMIT: usize = 1 << 20;
 #[expect(
     clippy::trivially_copy_pass_by_ref,
@@ -34,8 +43,8 @@ pub struct OAuthConfig {
     pub client_secret_env: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub issuer: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub redirect_uri: String,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -225,7 +234,7 @@ impl Config {
         }
         Ok(merged.into_values().collect())
     }
-    fn lock(&self) -> Result<File> {
+    fn lock(&self) -> Result<LockGuard> {
         if self.profile_dir.as_os_str().is_empty() {
             return Err(err(
                 "MCP profile storage unavailable; configure an execution-host profile directory",
@@ -241,8 +250,20 @@ impl Config {
         if !lock.metadata()?.is_file() {
             return Err(err("MCP lock must be a regular file"));
         }
-        lock.lock_exclusive()?;
-        Ok(lock)
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            match lock.try_lock_exclusive() {
+                Ok(()) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(err("MCP configuration lock timed out"));
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(LockGuard { file: lock })
     }
     fn mutate(&self, change: impl FnOnce(&mut ConfigFile) -> Result<()>) -> Result<()> {
         let _lock = self.lock()?;
@@ -552,9 +573,9 @@ fn validate_oauth(server: &Server) -> Result<()> {
         if server.transport != "http" || !server.bearer_env.is_empty() {
             return Err(err("OAuth requires HTTP without bearer_env"));
         }
-        if oauth.scopes.len() > 64
-            || oauth
-                .scopes
+        let scopes = oauth.scopes.as_deref().unwrap_or_default();
+        if scopes.len() > 64
+            || scopes
                 .iter()
                 .any(|s| s.is_empty() || s.len() > 256 || s.contains([' ', '\r', '\n', '\0']))
         {
@@ -859,6 +880,32 @@ mod tests {
         )
         .unwrap();
         assert!(config.list().is_err());
+    }
+    #[test]
+    fn explicit_empty_oauth_scopes_do_not_become_advertised_defaults() {
+        let oauth: OAuthConfig = serde_json::from_value(serde_json::json!({"scopes":[]})).unwrap();
+        assert_eq!(oauth.scopes, Some(Vec::new()));
+        assert_eq!(
+            serde_json::to_value(&oauth).unwrap()["scopes"],
+            serde_json::json!([])
+        );
+        let default: OAuthConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(default.scopes.is_none());
+    }
+    #[test]
+    fn configuration_guard_unlocks_even_if_a_fork_retained_the_file_description() {
+        let (_dir, config) = fixture();
+        let guard = config.lock().unwrap();
+        let inherited = guard.file.try_clone().unwrap();
+        drop(guard);
+        let independent = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(config.profile_dir.join("mcp.lock"))
+            .unwrap();
+        independent.try_lock_exclusive().unwrap();
+        FileExt::unlock(&independent).unwrap();
+        drop(inherited);
     }
     #[test]
     fn go_compatible_fingerprint_omits_zeros_and_escapes_html() {

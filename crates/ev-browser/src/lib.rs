@@ -2,6 +2,7 @@
 mod request;
 mod runtime;
 pub use request::Request;
+use std::fmt::Write as _;
 use std::{
     collections::BTreeMap,
     fmt,
@@ -12,12 +13,35 @@ use std::{
     },
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureKind {
+    Local,
+    Transport,
+    Deadline,
+    Cleanup,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionOutcome {
+    Unchanged,
+    Unknown,
+    Completed,
+}
 #[derive(Debug)]
 pub struct Error {
     pub message: String,
-    pub uncertain: bool,
-    pub transport: bool,
-    pub completed: bool,
+    pub kind: FailureKind,
+    pub outcome: ActionOutcome,
+}
+impl Error {
+    pub fn is_transport(&self) -> bool {
+        matches!(
+            self.kind,
+            FailureKind::Transport | FailureKind::Deadline | FailureKind::Cleanup
+        )
+    }
+    pub fn is_completed(&self) -> bool {
+        self.outcome == ActionOutcome::Completed
+    }
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -34,21 +58,33 @@ pub type Result<T> = std::result::Result<T, Error>;
 fn err(message: impl Into<String>) -> Error {
     Error {
         message: message.into(),
-        uncertain: false,
-        transport: false,
-        completed: false,
+        kind: FailureKind::Local,
+        outcome: ActionOutcome::Unchanged,
     }
 }
 fn transport(message: impl Into<String>) -> Error {
     Error {
         message: message.into(),
-        uncertain: true,
-        transport: true,
-        completed: false,
+        kind: FailureKind::Transport,
+        outcome: ActionOutcome::Unknown,
+    }
+}
+fn cleanup(message: impl Into<String>) -> Error {
+    Error {
+        message: message.into(),
+        kind: FailureKind::Cleanup,
+        outcome: ActionOutcome::Unknown,
+    }
+}
+fn deadline(message: impl Into<String>) -> Error {
+    Error {
+        message: message.into(),
+        kind: FailureKind::Deadline,
+        outcome: ActionOutcome::Unknown,
     }
 }
 fn completed(mut error: Error) -> Error {
-    error.completed = true;
+    error.outcome = ActionOutcome::Completed;
     error
 }
 fn check_cancel(cancel: &AtomicBool, closed: &AtomicBool) -> Result<()> {
@@ -73,6 +109,7 @@ pub struct Observation {
 struct Owner {
     runtime: Option<runtime::Runtime>,
     next_ref: u64,
+    cleanup_problem: Option<String>,
 }
 /// Creation and unused close allocate no browser resources or background work.
 pub struct Browser {
@@ -87,6 +124,7 @@ impl Browser {
             owner: Mutex::new(Owner {
                 runtime: None,
                 next_ref: 0,
+                cleanup_problem: None,
             }),
             closed: AtomicBool::new(false),
         }
@@ -107,18 +145,13 @@ impl Browser {
         };
         check_cancel(cancel, &self.closed)?;
         if request.action == "close" {
-            owner.runtime.take();
+            retire(&mut owner)?;
             return Ok(Observation {
                 text: "browser closed".into(),
                 ..Observation::default()
             });
         }
-        if owner.runtime.is_none() {
-            if !matches!(request.action.as_str(), "open" | "tab_new") {
-                return Err(err("no browser is open; use browser action=open first"));
-            }
-            owner.runtime = Some(runtime::Runtime::start(&self.config, cancel, &self.closed)?);
-        }
+        self.ensure_runtime(&mut owner, &request.action, cancel)?;
         let mut runtime = owner.runtime.take().expect("started runtime");
         let result = runtime.execute(&request, &mut owner.next_ref, cancel, &self.closed);
         match result {
@@ -134,7 +167,12 @@ impl Browser {
                                 "Action completed, but its follow-up observation failed. Do not repeat the completed action; request a new snapshot or open a fresh page. Details: {error}\n{}",
                                 observation.text
                             );
-                            if error.transport {
+                            if error.is_transport() {
+                                owner.runtime = Some(runtime);
+                                if let Err(cleanup) = retire(&mut owner) {
+                                    let _ = write!(observation.text, "\n{cleanup}");
+                                }
+                                observation.text = bounded(&observation.text);
                                 return Ok(observation);
                             }
                         }
@@ -145,22 +183,24 @@ impl Browser {
                 Ok(observation)
             }
             Err(mut error) => {
-                if error.completed {
-                    if !error.transport {
-                        owner.runtime = Some(runtime);
-                    }
+                owner.runtime = Some(runtime);
+                if error.is_transport()
+                    && let Err(cleanup) = retire(&mut owner)
+                {
+                    error.message = format!("{error}; {cleanup}");
+                    error.kind = FailureKind::Cleanup;
+                }
+                if error.is_completed() {
                     return Ok(Observation {
-                        text: format!(
+                        text: bounded(&format!(
                             "Action completed, but its follow-up observation failed. Do not repeat the completed action; request a new snapshot or open a fresh page. Details: {error}"
-                        ),
+                        )),
                         ..Observation::default()
                     });
                 }
-                if !error.transport {
-                    owner.runtime = Some(runtime);
-                }
+
                 if request.effect().is_some() {
-                    error.uncertain = true;
+                    error.outcome = ActionOutcome::Unknown;
                     error.message = format!(
                         "browser action failed; its outcome may be unknown. Inspect the page before repeating a mutation: {}",
                         error.message
@@ -170,17 +210,63 @@ impl Browser {
             }
         }
     }
-    pub fn close(&self) {
-        self.closed.store(true, Ordering::Release);
-        if let Ok(mut owner) = self.owner.lock() {
-            owner.runtime.take();
+    fn ensure_runtime(&self, owner: &mut Owner, action: &str, cancel: &AtomicBool) -> Result<()> {
+        if let Some(problem) = &owner.cleanup_problem {
+            return Err(cleanup(problem.clone()));
         }
+        if owner.runtime.is_none() {
+            if !matches!(action, "open" | "tab_new") {
+                return Err(err("no browser is open; use browser action=open first"));
+            }
+            match runtime::Runtime::start(&self.config, cancel, &self.closed) {
+                Ok(runtime) => owner.runtime = Some(runtime),
+                Err(failure) => {
+                    let runtime::StartupFailure {
+                        error,
+                        owner: failed_owner,
+                    } = failure;
+                    if let Some(runtime) = failed_owner {
+                        owner.runtime = Some(*runtime);
+                    }
+                    if error.kind == FailureKind::Cleanup {
+                        owner.cleanup_problem = Some(error.message.clone());
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn try_close(&self) -> Result<()> {
+        self.closed.store(true, Ordering::Release);
+        let mut owner = self
+            .owner
+            .lock()
+            .map_err(|_| cleanup("browser owner failed during cleanup"))?;
+        retire(&mut owner)
+    }
+    pub fn close(&self) {
+        let _ = self.try_close();
     }
 }
 impl Drop for Browser {
     fn drop(&mut self) {
         self.close();
     }
+}
+fn retire(owner: &mut Owner) -> Result<()> {
+    if let Some(mut runtime) = owner.runtime.take() {
+        if let Err(error) = runtime.stop() {
+            owner.cleanup_problem = Some(error.message.clone());
+            owner.runtime = Some(runtime);
+            return Err(error);
+        }
+        owner.cleanup_problem = None;
+    }
+    owner
+        .cleanup_problem
+        .as_ref()
+        .map_or(Ok(()), |problem| Err(cleanup(problem.clone())))
 }
 fn bounded(text: &str) -> String {
     if text.len() <= 32 << 10 {
@@ -279,7 +365,7 @@ mod tests {
                 &cancel,
             )
             .unwrap();
-        assert!(opened.text.contains("Name"));
+        assert!(opened.text.contains("Name"), "{}", opened.text);
         browser
             .execute(
                 Request::parse(&json!({"action":"fill","selector":"#name","text":"Ada"})).unwrap(),

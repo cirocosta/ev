@@ -67,6 +67,7 @@ const INPUT_SELECT_JS: &str = r"function(value) {
 struct Tab {
     id: String,
     target: String,
+    title: String,
     session: String,
     url: String,
     refs: BTreeMap<String, u64>,
@@ -79,31 +80,58 @@ struct Tab {
     loading: bool,
     within: u64,
 }
+pub(crate) struct StartupFailure {
+    pub error: crate::Error,
+    pub owner: Option<Box<Runtime>>,
+}
+impl From<crate::Error> for StartupFailure {
+    fn from(error: crate::Error) -> Self {
+        Self { error, owner: None }
+    }
+}
+impl From<std::io::Error> for StartupFailure {
+    fn from(error: std::io::Error) -> Self {
+        crate::Error::from(error).into()
+    }
+}
+#[derive(Clone, Copy)]
+enum CleanupState {
+    Active,
+    Signaled(std::result::Result<(), nix::errno::Errno>),
+    Reaped(std::result::Result<(), nix::errno::Errno>),
+    Done,
+}
 pub(crate) struct Runtime {
     child: Child,
-    _profile: tempfile::TempDir,
+    profile: tempfile::TempDir,
     socket: Option<Cdp>,
     diagnostics: Option<Diagnostics>,
-    stopped: bool,
+    cleanup: CleanupState,
     deadline: Instant,
-    _profile_lock: File,
+    profile_lock: File,
     next: u64,
     tabs: Vec<Tab>,
     active: usize,
     next_tab: u64,
     guarded: BTreeMap<String, String>,
+    closing: BTreeSet<String>,
     width: u32,
     height: u32,
 }
 impl Runtime {
-    pub fn start(config: &Config, cancel: &AtomicBool, closed: &AtomicBool) -> Result<Self> {
+    pub fn start(
+        config: &Config,
+        cancel: &AtomicBool,
+        closed: &AtomicBool,
+    ) -> std::result::Result<Self, StartupFailure> {
         check_cancel(cancel, closed)?;
         let binary = chrome_binary(&config.environment)?;
         sweep_profiles();
         let (profile, profile_lock) = private_profile()?;
-        let (child_input, parent_output) = cdp_channel().map_err(|e| err(e.to_string()))?;
-        let (parent_input, child_output) = cdp_channel().map_err(|e| err(e.to_string()))?;
-
+        let mut marker = &profile_lock;
+        marker.write_all(b"pending")?;
+        let (parent_output, child_input) = channel()?;
+        let (parent_input, child_output) = channel()?;
         let mut command = Command::new(binary);
         command
             .current_dir(&config.directory)
@@ -121,12 +149,17 @@ impl Runtime {
                 "--disable-component-update",
                 "--disable-features=MediaRouter",
                 "--window-size=1280,720",
+                "--mute-audio",
             ])
             .arg(format!("--user-data-dir={}", profile.path().display()))
-            .arg("about:blank")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        #[cfg(target_os = "macos")]
+        command.arg("--use-mock-keychain");
+        #[cfg(target_os = "linux")]
+        command.arg("--password-store=basic");
+        command.arg("about:blank");
         #[cfg(unix)]
         command.process_group(0);
         command
@@ -141,57 +174,80 @@ impl Runtime {
                 },
             ])
             .map_err(|_| err("browser descriptor setup failed"))?;
-        let cdp = Cdp::new(File::from(parent_input), File::from(parent_output))?;
+        let cdp = Cdp::new(parent_input, parent_output)?;
         let child = command
             .spawn()
             .map_err(|e| err(format!("start Chrome: {e}")))?;
         let mut runtime = Self {
             child,
-            _profile: profile,
+            profile,
             socket: Some(cdp),
             diagnostics: None,
-            stopped: false,
+            cleanup: CleanupState::Active,
             deadline: Instant::now() + Duration::from_secs(10),
-            _profile_lock: profile_lock,
+            profile_lock,
             next: 0,
             tabs: Vec::new(),
             active: 0,
             next_tab: 0,
             guarded: BTreeMap::new(),
+            closing: BTreeSet::new(),
             width: 1280,
             height: 720,
         };
+        runtime.profile.disable_cleanup(true);
         drop(command);
-        runtime.diagnostics = Some(Diagnostics::new(
-            runtime.child.stderr.take().expect("piped Chrome stderr"),
-        )?);
         let initialized: Result<()> = (|| {
-            runtime.call(
-                None,
-                "Browser.setDownloadBehavior",
-                json!({"behavior":"deny"}),
-                cancel,
-                closed,
-            )?;
-            runtime.call(None,"Target.setAutoAttach",json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true,"filter":[{"type":"page"}]}),cancel,closed)?;
-            runtime.sync_tabs(cancel, closed)?;
-            if runtime.tabs.is_empty() {
-                runtime.new_tab("about:blank", cancel, closed)?;
-            }
-            runtime.attach(0, cancel, closed)?;
-            Ok(())
+            runtime.publish_group()?;
+            runtime.diagnostics = Some(Diagnostics::new(
+                runtime.child.stderr.take().expect("piped Chrome stderr"),
+            )?);
+            runtime.initialize(cancel, closed)
         })();
         if let Err(mut error) = initialized {
-            runtime.stop();
+            if let Err(cleanup) = runtime.stop() {
+                error.kind = crate::FailureKind::Cleanup;
+                error.message = format!("{error}; {cleanup}");
+            }
             let diagnostic = runtime
                 .diagnostics
                 .as_ref()
                 .map(Diagnostics::text)
                 .unwrap_or_default();
             error.message = format!("start Chrome: {}; {}", error.message, diagnostic.trim());
-            return Err(error);
+            if error.kind == crate::FailureKind::Cleanup {
+                return Err(StartupFailure {
+                    error,
+                    owner: Some(Box::new(runtime)),
+                });
+            }
+            return Err(error.into());
         }
         Ok(runtime)
+    }
+    fn publish_group(&self) -> Result<()> {
+        let marker = self.child.id().to_string();
+        std::os::unix::fs::FileExt::write_all_at(&self.profile_lock, marker.as_bytes(), 0)?;
+        self.profile_lock.set_len(
+            u64::try_from(marker.len()).map_err(|_| err("Chrome marker exceeds platform limit"))?,
+        )?;
+        Ok(())
+    }
+    fn initialize(&mut self, cancel: &AtomicBool, closed: &AtomicBool) -> Result<()> {
+        self.call(
+            None,
+            "Browser.setDownloadBehavior",
+            json!({"behavior":"deny"}),
+            cancel,
+            closed,
+        )?;
+        self.call(None,"Target.setAutoAttach",json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true,"filter":[{"type":"page"}]}),cancel,closed)?;
+        self.sync_tabs(cancel, closed)?;
+        if self.tabs.is_empty() {
+            self.new_tab("about:blank", cancel, closed)?;
+        }
+        self.attach(0, cancel, closed)?;
+        Ok(())
     }
     fn call(
         &mut self,
@@ -220,6 +276,9 @@ impl Runtime {
         closed: &AtomicBool,
     ) -> Result<Value> {
         let deadline = deadline.min(self.deadline);
+        let abandonable = method == "Runtime.evaluate"
+            && params["throwOnSideEffect"].as_bool() == Some(true)
+            && deadline < self.deadline;
         check_cancel(cancel, closed)?;
         self.next += 1;
         let id = self.next;
@@ -241,7 +300,15 @@ impl Runtime {
                 .socket
                 .as_mut()
                 .ok_or_else(|| transport("browser connection closed"))?
-                .read(deadline, cancel, closed)?;
+                .read(deadline, cancel, closed)
+                .map_err(|mut error| {
+                    if abandonable && error.kind == crate::FailureKind::Deadline {
+                        error.kind = crate::FailureKind::Local;
+                        error.outcome = crate::ActionOutcome::Unchanged;
+                        error.message = "browser wait condition timed out".into();
+                    }
+                    error
+                })?;
             let value: Value = serde_json::from_slice(&frame)
                 .map_err(|_| transport("invalid Chrome debugger response"))?;
             if value.get("id").and_then(Value::as_u64) == Some(id) {
@@ -397,6 +464,13 @@ impl Runtime {
             .filter(|t| t["type"].as_str() == Some("page"))
             .filter_map(|t| t["targetId"].as_str())
             .collect::<Vec<_>>();
+        self.closing
+            .retain(|target| current.contains(&target.as_str()));
+        let current = current
+            .into_iter()
+            .filter(|target| !self.closing.contains(*target))
+            .collect::<Vec<_>>();
+        let active = self.tabs.get(self.active).map(|tab| tab.target.clone());
         self.tabs
             .retain(|tab| current.contains(&tab.target.as_str()));
         for target in targets {
@@ -406,13 +480,19 @@ impl Runtime {
             let Some(id) = target["targetId"].as_str() else {
                 continue;
             };
-            if self.tabs.iter().any(|t| t.target == id) {
+            if self.closing.contains(id) {
+                continue;
+            }
+            if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.target == id) {
+                tab.title = target["title"].as_str().unwrap_or("").into();
+                tab.url = target["url"].as_str().unwrap_or("").into();
                 continue;
             }
             self.next_tab += 1;
             self.tabs.push(Tab {
                 id: format!("tab{}", self.next_tab),
                 target: id.into(),
+                title: target["title"].as_str().unwrap_or("").into(),
                 session: String::new(),
                 url: target["url"].as_str().unwrap_or("").into(),
                 refs: BTreeMap::new(),
@@ -426,9 +506,9 @@ impl Runtime {
                 within: 0,
             });
         }
-        if self.active >= self.tabs.len() {
-            self.active = 0;
-        }
+        self.active = active
+            .and_then(|target| self.tabs.iter().position(|tab| tab.target == target))
+            .unwrap_or(self.tabs.len());
         Ok(())
     }
     fn attach(&mut self, index: usize, cancel: &AtomicBool, closed: &AtomicBool) -> Result<()> {
@@ -449,18 +529,73 @@ impl Runtime {
                     .to_string()
             };
             self.tabs[index].session.clone_from(&session);
-            for method in [
-                "Page.enable",
-                "Runtime.enable",
-                "DOM.enable",
-                "Accessibility.enable",
-            ] {
-                self.call(Some(&session), method, json!({}), cancel, closed)?;
+            let setup: Result<()> = (|| {
+                for method in [
+                    "Page.enable",
+                    "Runtime.enable",
+                    "DOM.enable",
+                    "Accessibility.enable",
+                ] {
+                    self.call(Some(&session), method, json!({}), cancel, closed)?;
+                }
+                self.call(
+                    Some(&session),
+                    "Page.setLifecycleEventsEnabled",
+                    json!({"enabled":true}),
+                    cancel,
+                    closed,
+                )?;
+                self.call(Some(&session),"Emulation.setDeviceMetricsOverride",json!({"width":self.width,"height":self.height,"deviceScaleFactor":1,"mobile":false}),cancel,closed)?;
+                let tree = self.call(
+                    Some(&session),
+                    "Page.getFrameTree",
+                    json!({}),
+                    cancel,
+                    closed,
+                )?;
+                let frame = &tree["frameTree"]["frame"];
+                let tab = &mut self.tabs[index];
+                tab.frame = frame["id"].as_str().unwrap_or("").into();
+                tab.loader = frame["loaderId"].as_str().unwrap_or("").into();
+                if let Some(url) = frame["url"].as_str() {
+                    tab.url = url.into();
+                }
+                Ok(())
+            })();
+            if let Err(error) = setup {
+                return Err(self.rollback_attachment(index, error));
             }
-            self.call(Some(&session),"Emulation.setDeviceMetricsOverride",json!({"width":self.width,"height":self.height,"deviceScaleFactor":1,"mobile":false}),cancel,closed)?;
         }
         self.active = index;
         Ok(())
+    }
+    fn rollback_attachment(&mut self, index: usize, mut error: crate::Error) -> crate::Error {
+        let session = std::mem::take(&mut self.tabs[index].session);
+        self.guarded.remove(&self.tabs[index].target);
+        let tab = &mut self.tabs[index];
+        tab.refs.clear();
+        tab.frame.clear();
+        tab.loader.clear();
+        tab.loaded.clear();
+        tab.loading = false;
+        tab.epoch += 1;
+        let deadline = self.deadline;
+        self.deadline = Instant::now() + Duration::from_secs(2);
+        let off = AtomicBool::new(false);
+        let cleanup = self.call(
+            None,
+            "Target.detachFromTarget",
+            json!({"sessionId":session}),
+            &off,
+            &off,
+        );
+        self.deadline = deadline;
+        if let Err(cleanup) = cleanup {
+            error.kind = crate::FailureKind::Transport;
+            error.outcome = crate::ActionOutcome::Unknown;
+            error.message = format!("{error}; detach partially configured browser tab: {cleanup}");
+        }
+        error
     }
     fn session(&self) -> Result<String> {
         self.tabs
@@ -470,6 +605,10 @@ impl Runtime {
             .ok_or_else(|| err("no tab is active; use tabs and tab_switch or tab_new"))
     }
     fn new_tab(&mut self, url: &str, cancel: &AtomicBool, closed: &AtomicBool) -> Result<String> {
+        self.sync_tabs(cancel, closed)?;
+        if self.tabs.len() >= 32 {
+            return Err(err("browser has too many tabs; close unused tabs first"));
+        }
         // initialize every new page at blank before navigation to apply viewport and listeners.
         let target = self.call(
             None,
@@ -536,7 +675,7 @@ impl Runtime {
                 return Err(err("navigation acknowledged; page readiness timed out"));
             }
             if let Err(error) = self.evaluate("0", true, deadline, cancel, closed)
-                && error.transport
+                && error.is_transport()
             {
                 return Err(error);
             }
@@ -556,7 +695,7 @@ impl Runtime {
                 {
                     return Ok(());
                 }
-                Err(e) if e.transport => return Err(e),
+                Err(e) if e.is_transport() => return Err(e),
                 _ => (),
             }
             if Instant::now() >= deadline {
@@ -694,58 +833,7 @@ impl Runtime {
         let nodes = result["nodes"]
             .as_array()
             .ok_or_else(|| err("Chrome omitted accessibility tree"))?;
-        let tab = &mut self.tabs[self.active];
-        let mut text = format!("Page: {}\n", tab.url);
-        let mut stable = tab
-            .refs
-            .iter()
-            .map(|(reference, id)| (*id, reference.clone()))
-            .collect::<BTreeMap<_, _>>();
-        for node in nodes {
-            if node["ignored"].as_bool() == Some(true) {
-                continue;
-            }
-            let role = node["role"]["value"].as_str().unwrap_or("");
-            if role.is_empty() || role == "InlineTextBox" || interactive && !interactive_role(role)
-            {
-                continue;
-            }
-            let backend = node["backendDOMNodeId"].as_u64();
-            let reference = backend.map(|backend| {
-                if let Some(reference) = stable.get(&backend) {
-                    reference.clone()
-                } else {
-                    *next_ref = next_ref.saturating_add(1);
-                    let reference = format!("e{next_ref}");
-                    stable.insert(backend, reference.clone());
-                    reference
-                }
-            });
-            let mut line = format!("- {role}");
-            for (key, prefix) in [("name", " "), ("value", " value=")] {
-                if let Some(value) = node[key]["value"].as_str().filter(|v| !v.is_empty()) {
-                    line.push_str(prefix);
-                    line.push_str(&serde_json::to_string(value).unwrap_or_default());
-                }
-            }
-            if let Some(reference) = &reference {
-                line.push_str(" [ref=");
-                line.push_str(reference);
-                line.push(']');
-            }
-            line.push('\n');
-            if text.len() + line.len() > (32 << 10) - 90 {
-                text.push_str(
-                    "[observation truncated; scope the next snapshot/read with selector]\n",
-                );
-                break;
-            }
-            text.push_str(&line);
-            if let (Some(reference), Some(backend)) = (reference, backend) {
-                tab.refs.insert(reference, backend);
-            }
-        }
-        Ok(text)
+        render_snapshot(&mut self.tabs[self.active], nodes, interactive, next_ref)
     }
     pub fn execute(
         &mut self,
@@ -770,20 +858,7 @@ impl Runtime {
                 cancel,
                 closed,
             )?,
-            "read" => {
-                let selector = if request.selector.is_empty() {
-                    "body"
-                } else {
-                    &request.selector
-                };
-                let value = self.on_node(selector,
-                    "function(limit){if(!this.isConnected)throw new Error('element detached');return String(this.innerText??this.textContent??'').slice(0,limit);}",
-                    vec![json!(32 << 10)], cancel, closed)?;
-                value
-                    .as_str()
-                    .ok_or_else(|| err("page text unavailable"))?
-                    .into()
-            }
+            "read" => self.read_text(&request.selector, cancel, closed)?,
             "console" | "errors" => self.logs(request.action == "errors", cancel, closed)?,
             "screenshot" => return self.screenshot(cancel, closed),
             "viewport" => self.viewport(request, cancel, closed)?,
@@ -824,6 +899,30 @@ impl Runtime {
             ..Observation::default()
         })
     }
+    fn read_text(
+        &mut self,
+        selector: &str,
+        cancel: &AtomicBool,
+        closed: &AtomicBool,
+    ) -> Result<String> {
+        let epoch = self
+            .tabs
+            .get(self.active)
+            .ok_or_else(|| err("no active tab"))?
+            .epoch;
+        let value = if selector.is_empty() {
+            self.evaluate("String(document.body?.innerText??document.documentElement?.textContent??'').slice(0,32768)",true,Instant::now()+Duration::from_secs(10),cancel,closed)?
+        } else {
+            self.on_node(selector,"function(limit){if(!this.isConnected)throw new Error('element detached');return String(this.innerText??this.textContent??'').slice(0,limit);}",vec![json!(32<<10)],cancel,closed)?
+        };
+        if self.tabs[self.active].epoch != epoch {
+            return Err(err("page navigated during read; request a fresh read"));
+        }
+        value
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| err("page text unavailable"))
+    }
     fn tab_action(
         &mut self,
         request: &Request,
@@ -843,9 +942,10 @@ impl Runtime {
                     .enumerate()
                     .map(|(index, tab)| {
                         format!(
-                            "{} {} {}",
+                            "{} {} {} {}",
                             if index == self.active { "*" } else { " " },
                             tab.id,
+                            tab.title,
                             tab.url
                         )
                     })
@@ -870,11 +970,18 @@ impl Runtime {
                 Ok(format!("Switched to {}", request.tab))
             }
             "tab_close" => {
+                self.sync_tabs(cancel, closed)?;
+                if self.tabs.len() == 1 {
+                    return Err(err(
+                        "cannot close the last tab; use close to stop the browser",
+                    ));
+                }
                 let index = self
                     .tabs
                     .iter()
                     .position(|t| t.id == request.tab)
                     .ok_or_else(|| err("unknown tab id; use tabs"))?;
+                let active = self.tabs.get(self.active).map(|tab| tab.target.clone());
                 let result = self.call(
                     None,
                     "Target.closeTarget",
@@ -885,10 +992,14 @@ impl Runtime {
                 if result["success"].as_bool() != Some(true) {
                     return Err(err("Chrome refused to close tab"));
                 }
+                self.closing.insert(self.tabs[index].target.clone());
                 self.tabs.remove(index);
-                self.active = 0;
+                self.active = active
+                    .and_then(|target| self.tabs.iter().position(|tab| tab.target == target))
+                    .unwrap_or(0);
                 if !self.tabs.is_empty() {
-                    self.attach(0, cancel, closed).map_err(crate::completed)?;
+                    self.attach(self.active, cancel, closed)
+                        .map_err(crate::completed)?;
                 }
                 Ok(format!("Closed {}", request.tab))
             }
@@ -918,9 +1029,7 @@ impl Runtime {
         if image.len() > 8 << 20 {
             return Err(err("browser screenshot exceeds 8 MiB"));
         }
-        if !image.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return Err(err("Chrome screenshot is not a PNG image"));
-        }
+        validate_png(&image, self.width, self.height)?;
         Ok(Observation {
             text: "Browser viewport screenshot".into(),
             image,
@@ -1023,7 +1132,7 @@ impl Runtime {
                 return Err(err("history action acknowledged; page readiness timed out"));
             }
             if let Err(error) = self.evaluate("0", true, deadline, cancel, closed)
-                && error.transport
+                && error.is_transport()
             {
                 return Err(error);
             }
@@ -1108,7 +1217,7 @@ impl Runtime {
         let session = self.session()?;
         let result=self.call(Some(&session),"Runtime.evaluate",json!({"expression":"new Promise(done=>{requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)));setTimeout(()=>done(true),200);})","returnByValue":true,"awaitPromise":true}),cancel,closed);
         if let Err(error) = result
-            && error.transport
+            && error.is_transport()
         {
             return Err(error);
         }
@@ -1162,7 +1271,7 @@ impl Runtime {
                 {
                     return Ok(());
                 }
-                Err(error) if error.transport => return Err(error),
+                Err(error) if error.is_transport() => return Err(error),
                 _ => (),
             }
             thread::sleep(Duration::from_millis(50));
@@ -1170,43 +1279,98 @@ impl Runtime {
     }
 }
 impl Runtime {
-    fn stop(&mut self) {
-        if self.stopped {
-            return;
-        }
-        self.stopped = true;
-        self.socket.take();
-        #[cfg(unix)]
-        if let Ok(id) = i32::try_from(self.child.id()) {
-            let _ = nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(id),
-                nix::sys::signal::Signal::SIGTERM,
-            );
-        }
-        let deadline = Instant::now() + Duration::from_millis(250);
-        while Instant::now() < deadline {
-            if self.child.try_wait().ok().flatten().is_some() {
-                break;
+    pub(crate) fn stop(&mut self) -> Result<()> {
+        let group = nix::unistd::Pid::from_raw(
+            i32::try_from(self.child.id())
+                .map_err(|_| crate::cleanup("Chrome process id exceeds platform limit"))?,
+        );
+        match self.cleanup {
+            CleanupState::Done => return Ok(()),
+            CleanupState::Active => {
+                self.socket.take();
+                thread::sleep(Duration::from_millis(50));
+                // the unreaped leader anchors this group id until the final signal.
+                self.cleanup = CleanupState::Signaled(nix::sys::signal::killpg(
+                    group,
+                    nix::sys::signal::Signal::SIGKILL,
+                ));
             }
-            thread::sleep(Duration::from_millis(10));
+            CleanupState::Signaled(Err(_)) => {
+                self.cleanup = CleanupState::Signaled(nix::sys::signal::killpg(
+                    group,
+                    nix::sys::signal::Signal::SIGKILL,
+                ));
+            }
+            CleanupState::Signaled(Ok(())) | CleanupState::Reaped(_) => (),
         }
-        #[cfg(unix)]
-        if let Ok(id) = i32::try_from(self.child.id()) {
-            let _ = nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(id),
-                nix::sys::signal::Signal::SIGKILL,
-            );
+        if let CleanupState::Signaled(signal) = self.cleanup {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match self.child.try_wait() {
+                    Ok(Some(_)) => {
+                        self.cleanup = CleanupState::Reaped(signal);
+                        break;
+                    }
+                    Ok(None) if Instant::now() < deadline => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Ok(None) => {
+                        return Err(crate::cleanup(format!(
+                            "Chrome cleanup unconfirmed; profile retained at {}",
+                            self.profile.path().display()
+                        )));
+                    }
+                    Err(error) => {
+                        return Err(crate::cleanup(format!(
+                            "reap Chrome; profile retained at {}: {error}",
+                            self.profile.path().display()
+                        )));
+                    }
+                }
+            }
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let CleanupState::Reaped(signal) = self.cleanup {
+            group_stop_error(signal, || nix::sys::signal::killpg(group, None)).map_err(
+                |error| {
+                    crate::cleanup(format!(
+                        "stop Chrome group; profile retained at {}: {error}",
+                        self.profile.path().display()
+                    ))
+                },
+            )?;
+        }
         if let Some(diagnostics) = &mut self.diagnostics {
             diagnostics.stop();
         }
+        match fs::remove_dir_all(self.profile.path()) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => {
+                return Err(crate::cleanup(format!(
+                    "remove Chrome profile {}: {error}",
+                    self.profile.path().display()
+                )));
+            }
+        }
+        FileExt::unlock(&self.profile_lock)
+            .map_err(|error| crate::cleanup(format!("unlock Chrome profile: {error}")))?;
+        self.cleanup = CleanupState::Done;
+        Ok(())
     }
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
-        self.stop();
+        let _ = self.stop();
+    }
+}
+fn group_stop_error(
+    signal: std::result::Result<(), nix::errno::Errno>,
+    probe: impl FnOnce() -> std::result::Result<(), nix::errno::Errno>,
+) -> std::result::Result<(), nix::errno::Errno> {
+    match signal {
+        Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+        Err(nix::errno::Errno::EPERM) if probe() == Err(nix::errno::Errno::ESRCH) => Ok(()),
+        Err(error) => Err(error),
     }
 }
 fn bounded_log(log: &mut VecDeque<String>, mut line: String) {
@@ -1238,6 +1402,85 @@ fn js_value(mut result: Value) -> Result<Value> {
         .ok_or_else(|| {
             err("page operation returned no value; inspect the element and try a new snapshot")
         })
+}
+fn render_snapshot(
+    tab: &mut Tab,
+    nodes: &[Value],
+    interactive: bool,
+    next_ref: &mut u64,
+) -> Result<String> {
+    let mut text = crate::bounded(&format!("Page: {}\n", tab.url));
+    let mut stable = tab
+        .refs
+        .iter()
+        .map(|(reference, id)| (*id, reference.clone()))
+        .collect::<BTreeMap<_, _>>();
+    for node in nodes {
+        if node["ignored"].as_bool() == Some(true) {
+            continue;
+        }
+        let role = node["role"]["value"].as_str().unwrap_or("");
+        if role.is_empty() || role == "InlineTextBox" || interactive && !interactive_role(role) {
+            continue;
+        }
+        let backend = node["backendDOMNodeId"].as_u64().filter(|id| *id != 0);
+        if backend.is_some_and(|id| !stable.contains_key(&id)) && *next_ref == u64::MAX {
+            return Err(err("browser reference ids exhausted; start a new session"));
+        }
+        let new_reference = backend.is_some_and(|id| !stable.contains_key(&id));
+        let reference = backend.map(|backend| {
+            stable
+                .get(&backend)
+                .cloned()
+                .unwrap_or_else(|| format!("e{}", *next_ref + 1))
+        });
+        let mut line = format!("- {role}");
+        for (key, prefix) in [("name", " "), ("value", " value=")] {
+            if let Some(value) = node[key]["value"].as_str().filter(|v| !v.is_empty()) {
+                line.push_str(prefix);
+                line.push_str(&serde_json::to_string(value).unwrap_or_default());
+            }
+        }
+        if let Some(reference) = &reference {
+            line.push_str(" [ref=");
+            line.push_str(reference);
+            line.push(']');
+        }
+        line.push('\n');
+        if text.len() + line.len() > (32 << 10) - 90 {
+            text.push_str("[observation truncated; scope the next snapshot/read with selector]\n");
+            break;
+        }
+        text.push_str(&line);
+        if new_reference {
+            *next_ref += 1;
+        }
+        if let (Some(reference), Some(backend)) = (reference, backend) {
+            stable.insert(backend, reference.clone());
+            tab.refs.insert(reference, backend);
+        }
+    }
+    Ok(text)
+}
+fn validate_png(data: &[u8], width: u32, height: u32) -> Result<()> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
+    let header = decoder
+        .read_header_info()
+        .map_err(|error| err(format!("invalid PNG screenshot: {error}")))?;
+    let (w, h) = (header.width, header.height);
+    if w == 0
+        || h == 0
+        || w > width.saturating_mul(4)
+        || h > height.saturating_mul(4)
+        || w > 16_384
+        || h > 16_384
+        || u64::from(w) * u64::from(h) > 64 << 20
+    {
+        return Err(err(
+            "browser screenshot dimensions exceed the bounded viewport; use a smaller viewport",
+        ));
+    }
+    Ok(())
 }
 fn interactive_role(role: &str) -> bool {
     matches!(
@@ -1309,15 +1552,19 @@ fn executable(path: &std::path::Path) -> bool {
     })
 }
 
-// use private channels with close-on-exec on both supported platforms.
-fn cdp_channel() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
-    let (first, second) = std::os::unix::net::UnixStream::pair()?;
-    Ok((first.into(), second.into()))
+fn channel() -> Result<(File, std::os::fd::OwnedFd)> {
+    let (parent, child) = std::os::unix::net::UnixStream::pair()?;
+    Ok((
+        File::from(std::os::fd::OwnedFd::from(parent)),
+        std::os::fd::OwnedFd::from(child),
+    ))
 }
 
 struct Cdp {
     input: BufReader<File>,
     output: File,
+    frame: Vec<u8>,
+    oversized: bool,
 }
 impl Cdp {
     fn new(input: File, output: File) -> Result<Self> {
@@ -1328,6 +1575,8 @@ impl Cdp {
         Ok(Self {
             input: BufReader::with_capacity(64 << 10, input),
             output,
+            frame: Vec::new(),
+            oversized: false,
         })
     }
     fn send(
@@ -1354,7 +1603,7 @@ impl Cdp {
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
                     ) =>
                 {
-                    thread::sleep(Duration::from_millis(5));
+                    wait_fd(&self.output, nix::poll::PollFlags::POLLOUT)?;
                 }
                 Err(_) => return Err(transport("browser debugger write failed")),
             }
@@ -1367,39 +1616,38 @@ impl Cdp {
         cancel: &AtomicBool,
         closed: &AtomicBool,
     ) -> Result<Vec<u8>> {
-        let mut frame = Vec::new();
-        let mut oversized = false;
         loop {
             check_cancel(cancel, closed)?;
             if Instant::now() >= deadline {
-                return Err(transport("browser debugger request timed out"));
+                return Err(crate::deadline("browser debugger request timed out"));
             }
             match self.input.fill_buf() {
                 Ok([]) => return Err(transport("browser debugger connection closed")),
                 Ok(bytes) => {
                     let end = bytes.iter().position(|b| *b == 0);
                     let n = end.map_or(bytes.len(), |n| n + 1);
-                    if !oversized {
+                    if !self.oversized {
                         let part = if end.is_some() {
                             &bytes[..n - 1]
                         } else {
                             &bytes[..n]
                         };
-                        if frame.len() + part.len() > 16 << 20 {
-                            oversized = true;
-                            frame.clear();
+                        if self.frame.len() + part.len() > 16 << 20 {
+                            self.oversized = true;
+                            self.frame.clear();
                         } else {
-                            frame.extend_from_slice(part);
+                            self.frame.extend_from_slice(part);
                         }
                     }
                     self.input.consume(n);
                     if end.is_some() {
-                        if oversized {
+                        if self.oversized {
+                            self.oversized = false;
                             return Err(err(
                                 "browser reply exceeds 16 MiB; scope the snapshot or use a smaller viewport",
                             ));
                         }
-                        return Ok(frame);
+                        return Ok(std::mem::take(&mut self.frame));
                     }
                 }
                 Err(e)
@@ -1408,11 +1656,19 @@ impl Cdp {
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
                     ) =>
                 {
-                    thread::sleep(Duration::from_millis(5));
+                    wait_fd(self.input.get_ref(), nix::poll::PollFlags::POLLIN)?;
                 }
                 Err(_) => return Err(transport("browser debugger read failed")),
             }
         }
+    }
+}
+fn wait_fd(file: &File, interest: nix::poll::PollFlags) -> Result<()> {
+    use std::os::fd::AsFd;
+    let mut fds = [nix::poll::PollFd::new(file.as_fd(), interest)];
+    match nix::poll::poll(&mut fds, 20u16) {
+        Ok(_) | Err(nix::errno::Errno::EINTR) => Ok(()),
+        Err(error) => Err(transport(format!("browser pipe readiness: {error}"))),
     }
 }
 fn private_profile() -> Result<(tempfile::TempDir, File)> {
@@ -1439,6 +1695,12 @@ fn private_profile_in(root: &std::path::Path) -> Result<(tempfile::TempDir, File
 fn sweep_profiles() {
     sweep_profiles_in(&std::env::temp_dir());
 }
+struct ProfileLease<'a>(&'a File);
+impl Drop for ProfileLease<'_> {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(self.0);
+    }
+}
 fn sweep_profiles_in(root: &std::path::Path) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
@@ -1462,6 +1724,23 @@ fn sweep_profiles_in(root: &std::path::Path) {
             continue;
         };
         if lock.try_lock_exclusive().is_ok() {
+            let _lease = ProfileLease(&lock);
+            let mut marker = String::new();
+            let file = &lock;
+            if file.take(64).read_to_string(&mut marker).is_err() {
+                continue;
+            }
+            if !marker.is_empty() {
+                let Ok(group) = marker.parse::<i32>() else {
+                    continue;
+                };
+                if group <= 0
+                    || nix::sys::signal::killpg(nix::unistd::Pid::from_raw(group), None)
+                        != Err(nix::errno::Errno::ESRCH)
+                {
+                    continue;
+                }
+            }
             let _ = fs::remove_dir_all(path);
         }
     }
@@ -1472,11 +1751,11 @@ mod tests {
     use super::*;
     use std::sync::{Arc, atomic::Ordering};
     fn pipes() -> (Cdp, Cdp) {
-        let (a, b) = cdp_channel().unwrap();
-        let (c, d) = cdp_channel().unwrap();
+        let (a, b) = channel().unwrap();
+        let (c, d) = channel().unwrap();
         (
-            Cdp::new(File::from(a), File::from(d)).unwrap(),
-            Cdp::new(File::from(c), File::from(b)).unwrap(),
+            Cdp::new(a, File::from(d)).unwrap(),
+            Cdp::new(c, File::from(b)).unwrap(),
         )
     }
     fn runtime(cdp: Cdp) -> Runtime {
@@ -1491,16 +1770,17 @@ mod tests {
             .process_group(0);
         Runtime {
             child: command.spawn().unwrap(),
-            _profile: profile,
-            _profile_lock: lock,
+            profile,
+            profile_lock: lock,
             socket: Some(cdp),
             diagnostics: None,
-            stopped: false,
+            cleanup: CleanupState::Active,
             deadline: Instant::now() + Duration::from_secs(45),
             next: 0,
             tabs: vec![Tab {
                 id: "tab1".into(),
                 target: "t1".into(),
+                title: String::new(),
                 session: "s1".into(),
                 url: "http://localhost/one".into(),
                 refs: BTreeMap::new(),
@@ -1516,6 +1796,7 @@ mod tests {
             active: 0,
             next_tab: 1,
             guarded: BTreeMap::new(),
+            closing: BTreeSet::new(),
             width: 1280,
             height: 720,
         }
@@ -1628,7 +1909,7 @@ mod tests {
                     &AtomicBool::new(false)
                 )
                 .unwrap_err()
-                .transport
+                .is_transport()
         );
         assert!(started.elapsed() < Duration::from_secs(1));
         thread.join().unwrap();
@@ -1645,7 +1926,12 @@ mod tests {
         });
         let off = AtomicBool::new(false);
         let deadline = Instant::now() + Duration::from_secs(5);
-        assert!(!parent.read(deadline, &off, &off).unwrap_err().transport);
+        assert!(
+            !parent
+                .read(deadline, &off, &off)
+                .unwrap_err()
+                .is_transport()
+        );
         assert_eq!(parent.read(deadline, &off, &off).unwrap(), b"{}");
         fixture.join().unwrap();
     }
@@ -1689,12 +1975,355 @@ mod tests {
         fixture.join().unwrap();
     }
     #[test]
+    fn local_predicate_timeout_keeps_partial_framing_and_late_replies_safe() {
+        let (parent, mut peer) = pipes();
+        let fixture = thread::spawn(move || {
+            let off = AtomicBool::new(false);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let predicate: Value =
+                serde_json::from_slice(&peer.read(deadline, &off, &off).unwrap()).unwrap();
+            assert_eq!(predicate["params"]["throwOnSideEffect"], true);
+            let response =
+                json!({"id":predicate["id"],"result":{"result":{"value":true}}}).to_string();
+            let split = response.len() / 2;
+            peer.output
+                .write_all(&response.as_bytes()[..split])
+                .unwrap();
+            thread::sleep(Duration::from_millis(80));
+            peer.output
+                .write_all(&response.as_bytes()[split..])
+                .unwrap();
+            peer.output.write_all(&[0]).unwrap();
+            respond(&mut peer, &json!({"marker":"after"}));
+        });
+        let mut runtime = runtime(parent);
+        let off = AtomicBool::new(false);
+        let request =
+            Request::parse(&json!({"action":"wait","selector":"#absent","timeout_ms":30})).unwrap();
+        let error = runtime.wait(&request, &off, &off).unwrap_err();
+        assert!(
+            !error.is_transport(),
+            "a local read-only timeout must preserve the page: {error}"
+        );
+        assert_eq!(
+            runtime
+                .call(None, "Test.after", json!({}), &off, &off)
+                .unwrap()["marker"],
+            "after"
+        );
+        fixture.join().unwrap();
+    }
+    #[test]
+    fn tab_setup_subscribes_to_lifecycle_and_rolls_back_before_retry() {
+        let (parent, mut peer) = pipes();
+        let fixture = thread::spawn(move || {
+            let off = AtomicBool::new(false);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            assert_eq!(
+                respond(&mut peer, &json!({"sessionId":"partial"}))["method"],
+                "Target.attachToTarget"
+            );
+            let enable: Value =
+                serde_json::from_slice(&peer.read(deadline, &off, &off).unwrap()).unwrap();
+            peer.send(
+                &json!({"id":enable["id"],"error":{"code":-32000,"message":"setup failed"}})
+                    .to_string(),
+                deadline,
+                &off,
+                &off,
+            )
+            .unwrap();
+            assert_eq!(
+                respond(&mut peer, &json!({}))["method"],
+                "Target.detachFromTarget"
+            );
+            assert_eq!(
+                respond(&mut peer, &json!({"sessionId":"ready"}))["method"],
+                "Target.attachToTarget"
+            );
+            for method in [
+                "Page.enable",
+                "Runtime.enable",
+                "DOM.enable",
+                "Accessibility.enable",
+                "Page.setLifecycleEventsEnabled",
+                "Emulation.setDeviceMetricsOverride",
+            ] {
+                let request = respond(&mut peer, &json!({}));
+                assert_eq!(request["method"], method);
+                if method == "Page.setLifecycleEventsEnabled" {
+                    assert_eq!(request["params"]["enabled"], true);
+                }
+            }
+            assert_eq!(
+                respond(
+                    &mut peer,
+                    &json!({"frameTree":{"frame":{"id":"main","loaderId":"initial","url":"http://localhost/ready"}}})
+                )["method"],
+                "Page.getFrameTree"
+            );
+        });
+        let mut runtime = runtime(parent);
+        runtime.tabs[0].session.clear();
+        let off = AtomicBool::new(false);
+        assert!(runtime.attach(0, &off, &off).is_err());
+        assert_eq!(runtime.tabs[0].session, "");
+        runtime.attach(0, &off, &off).unwrap();
+        assert_eq!(runtime.tabs[0].session, "ready");
+        assert_eq!(runtime.tabs[0].frame, "main");
+        fixture.join().unwrap();
+    }
+    #[test]
+    fn snapshots_budget_only_printed_refs_and_never_reuse_exhausted_ids() {
+        let (parent, _peer) = pipes();
+        let mut runtime = runtime(parent);
+        let tab = &mut runtime.tabs[0];
+        let nodes = json!([{ "role":{"value":"button"},"name":{"value":"Small"},"backendDOMNodeId":1 },{ "role":{"value":"button"},"name":{"value":"界".repeat(32<<10)},"backendDOMNodeId":2 }]);
+        let mut next = 0;
+        let text = render_snapshot(tab, nodes.as_array().unwrap(), false, &mut next).unwrap();
+        assert_eq!(next, 1);
+        assert_eq!(tab.refs.len(), 1);
+        assert!(text.len() <= 32 << 10);
+        tab.url = "界".repeat(32 << 10);
+        let text = render_snapshot(tab, &[], false, &mut next).unwrap();
+        assert!(text.len() <= 32 << 10);
+        tab.url.clear();
+        tab.refs.clear();
+        next = u64::MAX;
+        assert!(render_snapshot(tab, &nodes.as_array().unwrap()[..1], false, &mut next).is_err());
+        assert_eq!(next, u64::MAX);
+        assert_eq!(tab.refs.len(), 0);
+    }
+    #[test]
+    fn png_screenshots_validate_dimensions_before_blob_admission() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 2, 3);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[0; 18]).unwrap();
+        }
+        validate_png(&bytes, 2, 3).unwrap();
+        assert!(validate_png(&bytes, 0, 3).is_err());
+        assert!(validate_png(&bytes, 1, 0).is_err());
+        assert!(validate_png(b"\x89PNG\r\n\x1a\n", 1280, 720).is_err());
+    }
+    #[test]
+    fn chrome_launch_uses_private_cwd_environment_and_key_storage_and_reaps_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("chrome-fixture");
+        let args = dir.path().join("args");
+        let cwd = dir.path().join("cwd");
+        let env = dir.path().join("environment");
+        let pid = dir.path().join("pid");
+        fs::write(&executable,format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\npwd > '{}'\nprintf '%s' \"$SESSION_MARKER\" > '{}'\nprintf '%s' \"$$\" > '{}'\nprintf 'startup fixture error' >&2\nexit 7\n",args.display(),cwd.display(),env.display(),pid.display())).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = Config {
+            directory: dir.path().into(),
+            environment: BTreeMap::from([
+                (
+                    "EV_BROWSER_CHROME".into(),
+                    executable.to_string_lossy().into_owned(),
+                ),
+                ("SESSION_MARKER".into(), "captured".into()),
+            ]),
+        };
+        let off = AtomicBool::new(false);
+        let Err(failure) = Runtime::start(&config, &off, &off) else {
+            panic!("fixture must fail");
+        };
+        let error = failure.error;
+        assert!(error.message.contains("startup fixture error"));
+        assert_eq!(fs::read_to_string(env).unwrap(), "captured");
+        assert_eq!(
+            fs::read_to_string(cwd).unwrap().trim(),
+            dir.path().canonicalize().unwrap().to_str().unwrap()
+        );
+        let args = fs::read_to_string(args).unwrap();
+        assert!(args.lines().any(|arg| arg == "--remote-debugging-pipe"));
+        assert!(args.lines().any(|arg| arg == "--mute-audio"));
+        assert!(!args.contains("--no-sandbox"));
+        #[cfg(target_os = "macos")]
+        assert!(args.lines().any(|arg| arg == "--use-mock-keychain"));
+        #[cfg(target_os = "linux")]
+        assert!(args.lines().any(|arg| arg == "--password-store=basic"));
+        let profile = args
+            .lines()
+            .find_map(|arg| arg.strip_prefix("--user-data-dir="))
+            .unwrap();
+        assert!(!std::path::Path::new(profile).exists());
+        let pid = fs::read_to_string(pid).unwrap().parse::<i32>().unwrap();
+        assert!(nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err());
+    }
+    #[test]
+    fn failed_startup_preserves_cleanup_owner_for_explicit_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("chrome-fixture");
+        let record = dir.path().join("profile-path");
+        fs::write(
+            &executable,
+            format!(
+                r#"#!/bin/sh
+for arg in "$@"; do
+    case "$arg" in --user-data-dir=*) profile=${{arg#--user-data-dir=}} ;; esac
+done
+case "$profile" in */ev-chrome-*) /bin/rm -rf -- "$profile" ;; *) exit 9 ;; esac
+printf '%s' "$profile" > '{}'
+printf 'blocked cleanup' > "$profile"
+printf 'startup fixture failure' >&2
+exit 7
+"#,
+                record.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let browser = crate::Browser::new(Config {
+            directory: dir.path().into(),
+            environment: BTreeMap::from([(
+                "EV_BROWSER_CHROME".into(),
+                executable.to_string_lossy().into_owned(),
+            )]),
+        });
+        let off = AtomicBool::new(false);
+        let request = Request::parse(&json!({"action":"open","url":"http://localhost"})).unwrap();
+        let error = browser.execute(request, &off).unwrap_err();
+        assert_eq!(error.kind, crate::FailureKind::Cleanup);
+        assert!(browser.owner.lock().unwrap().runtime.is_some());
+        let profile = PathBuf::from(fs::read_to_string(record).unwrap());
+        assert!(profile.is_file());
+        fs::remove_file(profile).unwrap();
+        browser
+            .execute(Request::parse(&json!({"action":"close"})).unwrap(), &off)
+            .unwrap();
+        assert!(browser.owner.lock().unwrap().runtime.is_none());
+        browser.try_close().unwrap();
+    }
+    #[test]
+    fn failed_profile_cleanup_blocks_new_generation_and_explicit_close_can_retry() {
+        let (parent, _peer) = pipes();
+        let runtime = runtime(parent);
+        let profile = runtime.profile.path().to_path_buf();
+        fs::remove_dir_all(&profile).unwrap();
+        fs::write(&profile, b"replacement file").unwrap();
+        let browser = crate::Browser {
+            config: Config {
+                directory: std::env::temp_dir(),
+                environment: BTreeMap::from([(
+                    "EV_BROWSER_CHROME".into(),
+                    "/not-a-browser".into(),
+                )]),
+            },
+            owner: Mutex::new(crate::Owner {
+                runtime: Some(runtime),
+                next_ref: 0,
+                cleanup_problem: None,
+            }),
+            closed: AtomicBool::new(false),
+        };
+        let off = AtomicBool::new(false);
+        let close = Request::parse(&json!({"action":"close"})).unwrap();
+        assert_eq!(
+            browser.execute(close.clone(), &off).unwrap_err().kind,
+            crate::FailureKind::Cleanup
+        );
+        let open = Request::parse(&json!({"action":"open","url":"http://localhost"})).unwrap();
+        let error = browser.execute(open, &off).unwrap_err();
+        assert_eq!(error.kind, crate::FailureKind::Cleanup);
+        assert!(error.message.contains("remove Chrome profile"));
+        fs::remove_file(&profile).unwrap();
+        browser.execute(close, &off).unwrap();
+        assert!(browser.owner.lock().unwrap().runtime.is_none());
+        browser.try_close().unwrap();
+    }
+    #[test]
+    fn uncertain_group_signal_is_accepted_only_after_reaping_and_absence_probe() {
+        use nix::errno::Errno;
+        assert_eq!(
+            group_stop_error(Err(Errno::EPERM), || Err(Errno::ESRCH)),
+            Ok(())
+        );
+        assert_eq!(
+            group_stop_error(Err(Errno::EPERM), || Ok(())),
+            Err(Errno::EPERM)
+        );
+        assert_eq!(
+            group_stop_error(Err(Errno::EPERM), || Err(Errno::EPERM)),
+            Err(Errno::EPERM)
+        );
+        assert_eq!(
+            group_stop_error(Err(Errno::EINVAL), || Err(Errno::ESRCH)),
+            Err(Errno::EINVAL)
+        );
+        group_stop_error(Err(Errno::ESRCH), || panic!("absent group needs no probe")).unwrap();
+    }
+    #[test]
+    fn acknowledged_closed_targets_are_not_rediscovered_while_chrome_still_lists_them() {
+        let (parent, mut peer) = pipes();
+        let targets = json!({"targetInfos":[{"type":"page","targetId":"t1","title":"One","url":"http://localhost/one"},{"type":"page","targetId":"t2","title":"Two","url":"http://localhost/two"}]});
+        let fixture = thread::spawn(move || {
+            assert_eq!(respond(&mut peer, &targets)["method"], "Target.getTargets");
+            assert_eq!(respond(&mut peer, &targets)["method"], "Target.getTargets");
+            assert_eq!(
+                respond(&mut peer, &json!({"success":true}))["method"],
+                "Target.closeTarget"
+            );
+            assert_eq!(respond(&mut peer, &targets)["method"], "Target.getTargets");
+            assert_eq!(respond(&mut peer, &targets)["method"], "Target.getTargets");
+        });
+        let mut runtime = runtime(parent);
+        let off = AtomicBool::new(false);
+        runtime.sync_tabs(&off, &off).unwrap();
+        assert_eq!(runtime.tabs.len(), 2);
+        runtime
+            .tab_action(
+                &Request::parse(&json!({"action":"tab_close","tab":"tab2"})).unwrap(),
+                &off,
+                &off,
+            )
+            .unwrap();
+        runtime.sync_tabs(&off, &off).unwrap();
+        assert_eq!(runtime.tabs.len(), 1);
+        assert_eq!(runtime.tabs[0].id, "tab1");
+        let error = runtime
+            .tab_action(
+                &Request::parse(&json!({"action":"tab_close","tab":"tab1"})).unwrap(),
+                &off,
+                &off,
+            )
+            .unwrap_err();
+        assert!(error.message.contains("cannot close the last tab"));
+        fixture.join().unwrap();
+    }
+    #[test]
+    fn default_page_read_supports_documents_without_html_body() {
+        let (parent, mut peer) = pipes();
+        let fixture = thread::spawn(move || {
+            let request = respond(&mut peer, &json!({"result":{"value":"SVG diagram text"}}));
+            assert_eq!(request["method"], "Runtime.evaluate");
+            assert!(
+                request["params"]["expression"]
+                    .as_str()
+                    .unwrap()
+                    .contains("document.documentElement")
+            );
+        });
+        let mut runtime = runtime(parent);
+        let off = AtomicBool::new(false);
+        assert_eq!(
+            runtime.read_text("", &off, &off).unwrap(),
+            "SVG diagram text"
+        );
+        fixture.join().unwrap();
+    }
+    #[test]
     fn page_exceptions_are_distinct_from_transport_failures() {
         let error = js_value(
             json!({"exceptionDetails":{"text":"failed","exception":{"description":"bad node"}}}),
         )
         .unwrap_err();
-        assert!(!error.transport);
+        assert!(!error.is_transport());
         assert!(error.to_string().contains("bad node"));
     }
 }
@@ -1716,6 +2345,28 @@ mod profile_tests {
         // concurrent subprocess forks can briefly inherit the open file description.
         FileExt::unlock(&lock).unwrap();
         drop(lock);
+        sweep_profiles_in(root.path());
+        assert!(!profile.path().exists());
+    }
+    #[test]
+    fn stale_sweep_keeps_a_live_group_when_its_owner_descriptor_is_lost() {
+        let root = tempfile::tempdir().unwrap();
+        let (profile, lock) = private_profile_in(root.path()).unwrap();
+        let mut command = Command::new("/bin/sleep");
+        command.arg("30").process_group(0);
+        let mut child = command.spawn().unwrap();
+        let mut marker = &lock;
+        write!(marker, "{}", child.id()).unwrap();
+        FileExt::unlock(&lock).unwrap();
+        drop(lock);
+        sweep_profiles_in(root.path());
+        assert!(profile.path().exists());
+        nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap()),
+            nix::sys::signal::Signal::SIGKILL,
+        )
+        .unwrap();
+        child.wait().unwrap();
         sweep_profiles_in(root.path());
         assert!(!profile.path().exists());
     }
@@ -1762,6 +2413,9 @@ impl Diagnostics {
                         if let Ok(mut text) = captured.lock() {
                             let keep = n.min(4096usize.saturating_sub(text.len()));
                             text.extend_from_slice(&bytes[..keep]);
+                        }
+                        if stopping.load(Ordering::Acquire) {
+                            break;
                         }
                     }
                     Err(e)

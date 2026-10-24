@@ -1,6 +1,5 @@
 use crate::{
-    Config, Entry, MAX_ARGUMENTS, MAX_MESSAGE, Result, check_cancel, err, oauth::Auth,
-    transport::Connection,
+    Config, Entry, MAX_ARGUMENTS, MAX_MESSAGE, Result, check_cancel, err, transport::Connection,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -46,7 +45,6 @@ struct Peer {
     failure: Option<String>,
     last: Option<String>,
     tools: Option<BTreeMap<String, ToolDefinition>>,
-    login_id: Option<String>,
 }
 
 /// One native turn owns this manager. Creation performs no disk or network work.
@@ -97,7 +95,6 @@ impl Manager {
                             failure: None,
                             last: None,
                             tools: None,
-                            login_id: None,
                         },
                     );
                 }
@@ -120,41 +117,19 @@ impl Manager {
             .get_mut(name)
             .ok_or_else(|| err("MCP server unavailable or not trusted"))?;
         self.config.revalidate(&peer.entry)?;
-        let mut headers = peer.entry.server.headers(&self.environment)?;
-        if peer.entry.server.oauth.is_some() {
-            let credentials = Auth {
-                config: self.config.clone(),
-                environment: self.environment.clone(),
-            }
-            .credentials(&peer.entry, peer.login_id.as_deref(), cancel)?;
-            if peer
-                .login_id
-                .as_ref()
-                .is_some_and(|id| *id != credentials.login_id)
-            {
-                return Err(err("MCP login changed"));
-            }
-            peer.login_id = Some(credentials.login_id);
-            headers.insert(
-                reqwest::header::AUTHORIZATION,
-                format!("Bearer {}", credentials.token)
-                    .parse()
-                    .map_err(|_| err("invalid MCP OAuth credential"))?,
-            );
-        }
         if !peer.attempted {
             peer.attempted = true;
             match Connection::connect(
+                &self.config,
                 &peer.entry,
                 &self.config.workspace,
                 &self.environment,
-                headers.clone(),
                 cancel,
             ) {
                 Ok(connection) => peer.connection = Some(connection),
-                Err(_) => {
+                Err(error) => {
                     peer.failure = Some(format!(
-                        "MCP server {name}: connection failed; inspect configuration and reselect the tool"
+                        "MCP server {name}: {error}; inspect configuration and reselect the tool"
                     ));
                 }
             }
@@ -166,18 +141,23 @@ impl Manager {
             .connection
             .as_mut()
             .ok_or_else(|| err("MCP connection unavailable"))?;
-        connection.set_headers(headers)?;
+        connection.pending_notifications(cancel)?;
         if peer.tools.is_none() || connection.dirty {
-            peer.tools = Some(catalog(connection, &peer.entry, cancel)?);
             connection.dirty = false;
+            peer.tools = Some(catalog(connection, &peer.entry, cancel)?);
         }
         peer.last = None;
         Ok(())
     }
     pub fn search(&mut self, query: &str, cancel: &AtomicBool) -> Result<Vec<Match>> {
+        check_cancel(cancel)?;
         self.load()?;
         let mut documents = Vec::new();
         for name in self.peers.keys().cloned().collect::<Vec<_>>() {
+            // an explicit search refreshes HTTP catalogs without a background GET stream.
+            if self.peers[&name].entry.transport == "http" {
+                self.peers.get_mut(&name).expect("known peer").tools = None;
+            }
             if let Err(error) = self.ready(&name, cancel) {
                 self.peers.get_mut(&name).expect("known peer").last = Some(error.to_string());
                 check_cancel(cancel)?;
@@ -202,6 +182,7 @@ impl Manager {
         remote: &str,
         cancel: &AtomicBool,
     ) -> Result<ToolDefinition> {
+        check_cancel(cancel)?;
         self.load()?;
         self.ready(server, cancel)?;
         let peer = &self.peers[server];
@@ -313,6 +294,7 @@ impl Manager {
             .collect()
     }
     pub fn probe(&mut self, cancel: &AtomicBool) -> Result<Vec<Health>> {
+        check_cancel(cancel)?;
         self.load()?;
         for name in self.peers.keys().cloned().collect::<Vec<_>>() {
             if let Err(error) = self.ready(&name, cancel) {
@@ -636,6 +618,54 @@ done
         assert!(manager.call(&spec.name, &json!({}), &cancel).is_err());
         manager.close();
         assert!(manager.lookup(&spec.name).is_none());
+    }
+    #[test]
+    fn catalog_notifications_during_listing_remain_dirty_for_the_next_selection() {
+        let (dir, config) = fixture();
+        let script = dir.path().join("changed.sh");
+        fs::write(&script,r#"
+count=0
+while IFS= read -r line; do
+    id=${line#*\"id\":}; id=${id%%,*}
+    case "$line" in
+        *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}\n' "$id" ;;
+        *'"method":"tools/list"'*)
+            count=$((count+1))
+            if [ "$count" = 1 ]; then
+                printf '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'
+                name=before
+            else name=after; fi
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"%s","description":"Catalog entry","inputSchema":{"type":"object"}}]}}\n' "$id" "$name" ;;
+    esac
+done
+"#).unwrap();
+        config
+            .save(
+                "local",
+                crate::Server {
+                    transport: "stdio".into(),
+                    command: "/bin/sh".into(),
+                    args: vec![script.to_string_lossy().into_owned()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut manager = Manager::new(config, BTreeMap::new());
+        let off = AtomicBool::new(false);
+        assert_eq!(
+            manager.search("before", &off).unwrap()[0].remote_name,
+            "before"
+        );
+        assert!(manager.select("local", "after", &off).is_ok());
+        manager.close();
+    }
+    #[test]
+    fn cancelled_empty_catalog_does_not_load_or_connect() {
+        let (_dir, config) = fixture();
+        let mut manager = Manager::new(config, BTreeMap::new());
+        assert!(manager.search("", &AtomicBool::new(true)).is_err());
+        assert!(!manager.loaded);
+        assert!(manager.health().is_empty());
     }
     #[test]
     fn untrusted_project_never_starts_process() {

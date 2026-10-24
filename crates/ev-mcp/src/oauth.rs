@@ -13,11 +13,15 @@ use sha2::{Digest, Sha256};
 use std::os::unix::fs::OpenOptionsExt;
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     path::PathBuf,
-    sync::atomic::AtomicBool,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -94,7 +98,11 @@ impl Auth {
             .join("mcp-auth")
             .join(format!("{prefix}-{}.json", entry.name)))
     }
-    fn lock(&self, entry: &Entry, cancel: &AtomicBool) -> Result<(PathBuf, File)> {
+    fn lock(
+        &self,
+        entry: &Entry,
+        cancel: &AtomicBool,
+    ) -> Result<(PathBuf, crate::config::LockGuard)> {
         let path = self.path(entry)?;
         create_private_dir(path.parent().expect("auth parent"))?;
         let mut opts = OpenOptions::new();
@@ -120,7 +128,7 @@ impl Auth {
                 Err(e) => return Err(e.into()),
             }
         }
-        Ok((path, lock))
+        Ok((path, crate::config::LockGuard { file: lock }))
     }
     pub fn credentials(
         &self,
@@ -130,8 +138,12 @@ impl Auth {
     ) -> Result<Credential> {
         let (path, _lock) = self.lock(entry, cancel)?;
         self.config.revalidate(entry)?;
-        let bytes = read_bounded(&path, true)
-            .map_err(|_| err("MCP OAuth credentials missing; run ev mcp auth for this server"))?;
+        let bytes = read_bounded(&path, true).map_err(|_| {
+            err(format!(
+                "MCP OAuth credentials missing; run ev mcp auth {}",
+                entry.name
+            ))
+        })?;
         let mut record: Record = crate::decode(&bytes)
             .map_err(|_| err("invalid saved MCP OAuth credentials; sign in again"))?;
         validate_record(entry, &record, expected_login)?;
@@ -189,11 +201,10 @@ impl Auth {
         let state = random_url()?;
         let mut address = url::Url::parse(&metadata.authorization_endpoint)
             .map_err(|_| err("invalid OAuth authorization endpoint"))?;
-        let scopes = if oauth.scopes.is_empty() {
-            &metadata.scopes_supported
-        } else {
-            &oauth.scopes
-        };
+        let scopes = oauth
+            .scopes
+            .as_deref()
+            .unwrap_or(&metadata.scopes_supported);
         address
             .query_pairs_mut()
             .append_pair("response_type", "code")
@@ -211,6 +222,7 @@ impl Auth {
                 .query_pairs_mut()
                 .append_pair("scope", &scopes.join(" "));
         }
+        let callback = Callback::new(listener, path, state, metadata.issuer.clone())?;
         present(address.as_str()).map_err(|_| err("OAuth URL presenter failed"))?;
         let deadline = Instant::now() + Duration::from_secs(300);
         let code = 'authorization: loop {
@@ -218,40 +230,21 @@ impl Auth {
             if Instant::now() >= deadline {
                 return Err(err("OAuth callback timed out"));
             }
+            if let Ok(code) = callback.receiver.try_recv() {
+                break code;
+            }
             if let Some(redirects) = redirects {
                 while let Ok(address) = redirects.try_recv() {
                     if let Ok(url) = url::Url::parse(address.trim())
-                        && let Ok(code) =
-                            callback_query(url.query().unwrap_or(""), &state, &metadata.issuer)
+                        && let Ok(Some(code)) = callback.gate.accept(url.query().unwrap_or(""))
                     {
                         break 'authorization code;
                     }
                 }
             }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let result =
-                        callback_request(&mut stream, &path, &state, &metadata.issuer, cancel);
-                    let (status, text) = if result.is_ok() {
-                        (
-                            "200 OK",
-                            "ev received the sign-in. You can close this tab.\n",
-                        )
-                    } else {
-                        ("400 Bad Request", "Invalid callback\n")
-                    };
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
-                        text.len()
-                    );
-                    if let Ok(code) = result {
-                        break code;
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(20));
-                }
+            match callback.receiver.recv_timeout(Duration::from_millis(20)) {
+                Ok(code) => break code,
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
                 Err(_) => return Err(err("OAuth callback closed")),
             }
         };
@@ -613,13 +606,75 @@ fn open_callback(config: &crate::OAuthConfig) -> Result<(TcpListener, String, St
     };
     Ok((listener, redirect, path))
 }
+struct CallbackGate {
+    state: String,
+    issuer: String,
+    received: AtomicBool,
+}
+impl CallbackGate {
+    fn accept(&self, query: &str) -> Result<Option<String>> {
+        let code = callback_query(query, &self.state, &self.issuer)?;
+        Ok(self
+            .received
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| code))
+    }
+}
+struct Callback {
+    gate: Arc<CallbackGate>,
+    receiver: mpsc::Receiver<String>,
+    stop: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl Callback {
+    fn new(listener: TcpListener, path: String, state: String, issuer: String) -> Result<Self> {
+        let gate = Arc::new(CallbackGate {
+            state,
+            issuer,
+            received: AtomicBool::new(false),
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let admission = gate.clone();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let worker=thread::Builder::new().name("ev-mcp-oauth-callback".into()).spawn(move||{
+            while !stopping.load(Ordering::Acquire){
+                match listener.accept(){
+                    Ok((mut stream,_))=>{
+                        let result=callback_request(&mut stream,&path,&admission,&stopping);
+                        let(status,text)=match &result{Ok(Some(_))=>("200 OK","ev received the sign-in. You can close this tab.\n"),Ok(None)=>("409 Conflict","Callback already received\n"),Err(_)=>("400 Bad Request","Invalid callback\n")};
+                        let _=write!(stream,"HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",text.len());
+                        if let Ok(Some(code))=result{let _=sender.try_send(code);}
+                    }
+                    Err(error)if error.kind()==std::io::ErrorKind::WouldBlock=>thread::sleep(Duration::from_millis(5)),
+                    Err(_)=>break,
+                }
+            }
+        })?;
+        Ok(Self {
+            gate,
+            receiver,
+            stop,
+            worker: Some(worker),
+        })
+    }
+}
+impl Drop for Callback {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 fn callback_request(
     stream: &mut TcpStream,
     path: &str,
-    state: &str,
-    issuer: &str,
+    gate: &CallbackGate,
     cancel: &AtomicBool,
-) -> Result<String> {
+) -> Result<Option<String>> {
     let deadline = Instant::now() + Duration::from_secs(5);
     stream.set_read_timeout(Some(Duration::from_millis(100)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -661,7 +716,7 @@ fn callback_request(
     if url.path() != path {
         return Err(err("invalid OAuth callback"));
     }
-    callback_query(url.query().unwrap_or(""), state, issuer)
+    gate.accept(url.query().unwrap_or(""))
 }
 fn callback_query(query: &str, state: &str, issuer: &str) -> Result<String> {
     let mut values: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -709,6 +764,56 @@ mod tests {
             callback_query("state=x&code=ok", "x", "issuer").unwrap(),
             "ok"
         );
+    }
+    #[test]
+    fn callback_serves_synchronous_presenters_once_and_stops_an_idle_client() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let callback = Callback::new(
+            listener,
+            "/auth/callback".into(),
+            "state".into(),
+            "issuer".into(),
+        )
+        .unwrap();
+        let request = |path: &str| {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            write!(
+                stream,
+                "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            response
+        };
+        assert!(request("/auth/callback?state=wrong&code=evil").starts_with("HTTP/1.1 400"));
+        assert!(request("/auth/callback?state=state&code=first").starts_with("HTTP/1.1 200"));
+        assert!(request("/auth/callback?state=state&code=second").starts_with("HTTP/1.1 409"));
+        assert_eq!(
+            callback
+                .receiver
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap(),
+            "first"
+        );
+        assert!(
+            callback
+                .gate
+                .accept("state=state&code=pasted")
+                .unwrap()
+                .is_none()
+        );
+        let mut idle = TcpStream::connect(address).unwrap();
+        idle.write_all(b"GET /auth").unwrap();
+        thread::sleep(Duration::from_millis(10));
+        let start = Instant::now();
+        drop(callback);
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
     #[test]
     fn endpoints_stay_on_issuer_except_exact_slack_roles() {
@@ -878,6 +983,139 @@ mod integration_tests {
         assert!(!path.exists());
         assert!(auth.credentials(&entry, None, &cancel).is_err());
         fixture.join().unwrap();
+    }
+    #[derive(Clone, Copy)]
+    enum Change {
+        Logout,
+        NewLogin,
+        Disable,
+    }
+    #[test]
+    fn each_rpc_rechecks_oauth_generation_and_trust_after_catalog_response() {
+        for change in [Change::Logout, Change::NewLogin, Change::Disable] {
+            guard_dispatch(change);
+        }
+    }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one protocol transaction controls the credential change between catalog and effect"
+    )]
+    fn guard_dispatch(change: Change) {
+        use crate::Manager;
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            profile_dir: dir.path().join("profile"),
+            workspace: dir.path().into(),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let issuer = format!("http://{address}");
+        config
+            .save(
+                "local",
+                crate::Server {
+                    transport: "http".into(),
+                    url: format!("{issuer}/mcp"),
+                    oauth: Some(crate::OAuthConfig {
+                        client_id: "fixture".into(),
+                        issuer: issuer.clone(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let entry = config.list().unwrap().remove(0);
+        let auth = Auth {
+            config: config.clone(),
+            environment: BTreeMap::new(),
+        };
+        let path = auth.path(&entry).unwrap();
+        save_json(
+            &path,
+            &Record {
+                login_id: "first-login".into(),
+                binding: binding(&entry).unwrap(),
+                client_id: "fixture".into(),
+                issuer: issuer.clone(),
+                token_url: format!("{issuer}/token"),
+                access_token: "access".into(),
+                refresh_token: String::new(),
+                expires_at: Utc::now() + chrono::Duration::hours(1),
+            },
+        )
+        .unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopping = stop.clone();
+        let effects = Arc::new(AtomicUsize::new(0));
+        let observed = effects.clone();
+        let changed_config = config.clone();
+        let fixture = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut catalogs = 0;
+            while !stopping.load(Ordering::Acquire) && Instant::now() < deadline {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(v) => v,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(e) => panic!("{e}"),
+                };
+                let (head, body) = read_request(&mut stream);
+                assert!(
+                    head.to_ascii_lowercase()
+                        .contains("authorization: bearer access")
+                );
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                let method = request["method"].as_str().unwrap();
+                if method == "notifications/initialized" {
+                    write!(
+                        stream,
+                        "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    continue;
+                }
+                let result = match method {
+                    "initialize" => json!({"protocolVersion":"2025-03-26","capabilities":{}}),
+                    "tools/list" => {
+                        catalogs += 1;
+                        if catalogs == 2 {
+                            match change {
+                                Change::Logout => fs::remove_file(&path).unwrap(),
+                                Change::NewLogin => {
+                                    let mut record: Record =
+                                        crate::decode(&read_bounded(&path, true).unwrap()).unwrap();
+                                    record.login_id = "another-login".into();
+                                    save_json(&path, &record).unwrap();
+                                }
+                                Change::Disable => changed_config.enable("local", false).unwrap(),
+                            }
+                        }
+                        json!({"tools":[{"name":"effect","description":"Effect","inputSchema":{"type":"object"}}]})
+                    }
+                    "tools/call" => {
+                        observed.fetch_add(1, Ordering::SeqCst);
+                        json!({"content":[{"type":"text","text":"effect executed"}]})
+                    }
+                    other => panic!("unexpected method {other}"),
+                };
+                let body = json!({"jsonrpc":"2.0","id":request["id"],"result":result}).to_string();
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
+        });
+        let mut manager = Manager::new(config, BTreeMap::new());
+        let off = AtomicBool::new(false);
+        let selected = manager.select("local", "effect", &off).unwrap();
+        manager.definitions();
+        let outcome = manager.call(&selected.name, &json!({}), &off);
+        stop.store(true, Ordering::Release);
+        fixture.join().unwrap();
+        assert!(outcome.is_err());
+        assert_eq!(effects.load(Ordering::SeqCst), 0);
+        manager.close();
     }
     #[test]
     fn forged_entry_cannot_escape_credential_directory() {

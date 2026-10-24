@@ -1,4 +1,4 @@
-use crate::{Entry, MAX_MESSAGE, Result, check_cancel, err};
+use crate::{Config, Entry, MAX_MESSAGE, Result, check_cancel, err, oauth::Auth};
 use serde_json::{Value, json};
 #[cfg(unix)]
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
@@ -20,13 +20,20 @@ pub(crate) struct Connection {
     transport: Transport,
     next: u64,
     pub dirty: bool,
+    binding: Binding,
+}
+struct Binding {
+    config: Config,
+    entry: Entry,
+    environment: BTreeMap<String, String>,
+    login_id: Option<String>,
 }
 enum Transport {
     Stdio(Process),
     Http(Http),
 }
 struct Process {
-    child: Child,
+    child: Option<Child>,
     input: Option<ChildStdin>,
     receiver: mpsc::Receiver<Result<Value>>,
     reader: Option<JoinHandle<()>>,
@@ -38,17 +45,19 @@ struct Http {
     endpoint: String,
     session: Option<String>,
     protocol: String,
+    headers: reqwest::header::HeaderMap,
 }
 
 impl Connection {
     pub fn connect(
+        config: &Config,
         entry: &Entry,
         workspace: &Path,
         environment: &BTreeMap<String, String>,
-        headers: reqwest::header::HeaderMap,
         cancel: &AtomicBool,
     ) -> Result<Self> {
         check_cancel(cancel)?;
+        config.revalidate(entry)?;
         let transport = if entry.transport == "stdio" {
             Transport::Stdio(Process::spawn(entry, workspace, environment)?)
         } else {
@@ -56,7 +65,6 @@ impl Connection {
                 .no_proxy()
                 .retry(reqwest::retry::never())
                 .redirect(reqwest::redirect::Policy::none())
-                .default_headers(headers)
                 .connect_timeout(entry.server.startup_timeout())
                 .build()
                 .map_err(|_| err("MCP HTTP transport unavailable"))?;
@@ -69,12 +77,19 @@ impl Connection {
                 endpoint: entry.server.url.clone(),
                 session: None,
                 protocol: "2025-03-26".into(),
+                headers: reqwest::header::HeaderMap::new(),
             })
         };
         let mut connection = Self {
             transport,
             next: 0,
             dirty: false,
+            binding: Binding {
+                config: config.clone(),
+                entry: entry.clone(),
+                environment: environment.clone(),
+                login_id: None,
+            },
         };
         let result = connection.request("initialize", json!({"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ev","version":"1"}}), entry.server.startup_timeout(), cancel)?;
         let version = result
@@ -105,7 +120,7 @@ impl Connection {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<Value> {
-        check_cancel(cancel)?;
+        self.authorize(cancel)?;
         self.next += 1;
         let id = self.next;
         let mut request = json!({"jsonrpc":"2.0","id":id,"method":method});
@@ -137,7 +152,7 @@ impl Connection {
                         return rpc_result(value);
                     }
                     if value.get("method").is_some() && value.get("id").is_some() {
-                        process.send(&json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32601,"message":"server-initiated requests are not supported"}}), deadline, cancel)?;
+                        reply_to_server(process, &value, deadline, cancel)?;
                     }
                 }
             }
@@ -156,6 +171,7 @@ impl Connection {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<()> {
+        self.authorize(cancel)?;
         let mut message = json!({"jsonrpc":"2.0","method":method});
         message["params"] = params;
         match &mut self.transport {
@@ -163,19 +179,84 @@ impl Connection {
             Transport::Http(http) => http.send(&message, None, timeout, cancel).map(|_| ()),
         }
     }
-    pub fn set_headers(&mut self, headers: reqwest::header::HeaderMap) -> Result<()> {
-        if let Transport::Http(http) = &mut self.transport {
-            http.client = reqwest::Client::builder()
-                .no_proxy()
-                .retry(reqwest::retry::never())
-                .redirect(reqwest::redirect::Policy::none())
-                .default_headers(headers)
-                .connect_timeout(Duration::from_secs(10))
-                .build()
-                .map_err(|_| err("MCP HTTP transport unavailable"))?;
+    pub fn pending_notifications(&mut self, cancel: &AtomicBool) -> Result<()> {
+        if let Transport::Stdio(process) = &mut self.transport {
+            for _ in 0..32 {
+                let value = match process.receiver.try_recv() {
+                    Ok(value) => value?,
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        return Err(err("MCP stdio connection closed"));
+                    }
+                };
+                if value["method"].as_str() == Some("notifications/tools/list_changed") {
+                    self.dirty = true;
+                }
+                if value.get("method").is_some() && value.get("id").is_some() {
+                    reply_to_server(
+                        process,
+                        &value,
+                        Instant::now() + Duration::from_secs(1),
+                        cancel,
+                    )?;
+                }
+            }
         }
         Ok(())
     }
+    fn authorize(&mut self, cancel: &AtomicBool) -> Result<()> {
+        check_cancel(cancel)?;
+        self.binding.config.revalidate(&self.binding.entry)?;
+        let mut headers = self
+            .binding
+            .entry
+            .server
+            .headers(&self.binding.environment)?;
+        if self.binding.entry.server.oauth.is_some() {
+            let credential = Auth {
+                config: self.binding.config.clone(),
+                environment: self.binding.environment.clone(),
+            }
+            .credentials(
+                &self.binding.entry,
+                self.binding.login_id.as_deref(),
+                cancel,
+            )?;
+            self.binding.login_id = Some(credential.login_id);
+            headers.insert(
+                reqwest::header::AUTHORIZATION,
+                format!("Bearer {}", credential.token)
+                    .parse()
+                    .map_err(|_| err("invalid MCP OAuth credential"))?,
+            );
+        }
+        if headers
+            .iter()
+            .map(|(name, value)| name.as_str().len() + value.as_bytes().len())
+            .sum::<usize>()
+            > 64 << 10
+        {
+            return Err(err("MCP headers exceed 64 KiB"));
+        }
+        self.binding.config.revalidate(&self.binding.entry)?;
+        if let Transport::Http(http) = &mut self.transport {
+            http.headers = headers;
+        }
+        Ok(())
+    }
+}
+fn reply_to_server(
+    process: &mut Process,
+    request: &Value,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let reply = if request["method"].as_str() == Some("ping") {
+        json!({"jsonrpc":"2.0","id":request["id"],"result":{}})
+    } else {
+        json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32601,"message":"server-initiated requests are not supported"}})
+    };
+    process.send(&reply, deadline, cancel)
 }
 fn rpc_result(mut value: Value) -> Result<Value> {
     if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
@@ -208,89 +289,52 @@ impl Process {
             .stderr(Stdio::null());
         #[cfg(unix)]
         cmd.process_group(0);
-        let mut child = cmd
+        let child = cmd
             .spawn()
             .map_err(|_| err("MCP command could not be started"))?;
-        let input = child
-            .stdin
-            .take()
-            .ok_or_else(|| err("MCP command stdin unavailable"))?;
-        let mut output = child
+        let (sender, receiver) = mpsc::sync_channel(16);
+        let mut process = Self {
+            child: Some(child),
+            input: None,
+            receiver,
+            reader: None,
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        process.input = Some(
+            process
+                .child
+                .as_mut()
+                .expect("owned MCP child")
+                .stdin
+                .take()
+                .ok_or_else(|| err("MCP command stdin unavailable"))?,
+        );
+        let output = process
+            .child
+            .as_mut()
+            .expect("owned MCP child")
             .stdout
             .take()
             .ok_or_else(|| err("MCP command stdout unavailable"))?;
         #[cfg(unix)]
         {
             use nix::fcntl::{FcntlArg, OFlag, fcntl};
-            fcntl(&input, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))
-                .map_err(|_| err("MCP stdin setup failed"))?;
+            fcntl(
+                process.input.as_ref().expect("owned MCP stdin"),
+                FcntlArg::F_SETFL(OFlag::O_NONBLOCK),
+            )
+            .map_err(|_| err("MCP stdin setup failed"))?;
             fcntl(&output, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))
                 .map_err(|_| err("MCP stdout setup failed"))?;
         }
-        let (sender, receiver) = mpsc::sync_channel(16);
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_reader = Arc::clone(&stop);
-        let reader = thread::spawn(move || {
-            let mut frame = Vec::new();
-            let mut chunk = [0u8; 8192];
-            while !stop_reader.load(Ordering::Acquire) {
-                match output.read(&mut chunk) {
-                    Ok(0) => {
-                        let _ = sender.try_send(Err(err("MCP stdio connection closed")));
-                        break;
-                    }
-                    Ok(n) => {
-                        for byte in &chunk[..n] {
-                            if *byte == b'\n' {
-                                let result = serde_json::from_slice::<Value>(&frame)
-                                    .map_err(|_| err("invalid MCP stdio message"));
-                                frame.clear();
-                                let mut message = result;
-                                loop {
-                                    match sender.try_send(message) {
-                                        Ok(()) => break,
-                                        Err(mpsc::TrySendError::Full(value)) => {
-                                            message = value;
-                                            if stop_reader.load(Ordering::Acquire) {
-                                                return;
-                                            }
-                                            thread::sleep(Duration::from_millis(5));
-                                        }
-                                        Err(_) => return,
-                                    }
-                                }
-                            } else {
-                                frame.push(*byte);
-                                if frame.len() > MAX_MESSAGE {
-                                    let _ = sender.try_send(Err(err("MCP response exceeds 2 MiB")));
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-                        ) =>
-                    {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(_) => {
-                        let _ = sender.try_send(Err(err("MCP stdio read failed")));
-                        break;
-                    }
-                }
-            }
-        });
-        Ok(Self {
-            child,
-            input: Some(input),
-            receiver,
-            reader: Some(reader),
-            stop,
-        })
+        let stop_reader = Arc::clone(&process.stop);
+        let reader = thread::Builder::new()
+            .name("ev-mcp-read".into())
+            .spawn(move || read_stdio(output, &sender, &stop_reader))?;
+        process.reader = Some(reader);
+        Ok(process)
     }
+
     fn send(&mut self, value: &Value, deadline: Instant, cancel: &AtomicBool) -> Result<()> {
         let mut bytes = serde_json::to_vec(value)?;
         bytes.push(b'\n');
@@ -324,33 +368,102 @@ impl Process {
         Ok(())
     }
 }
+fn read_stdio(
+    mut output: std::process::ChildStdout,
+    sender: &mpsc::SyncSender<Result<Value>>,
+    stop_reader: &AtomicBool,
+) {
+    let mut frame = Vec::new();
+    let mut chunk = [0u8; 8192];
+    while !stop_reader.load(Ordering::Acquire) {
+        match output.read(&mut chunk) {
+            Ok(0) => {
+                let _ = sender.try_send(Err(err("MCP stdio connection closed")));
+                break;
+            }
+            Ok(n) => {
+                for byte in &chunk[..n] {
+                    if *byte == b'\n' {
+                        let result = serde_json::from_slice::<Value>(&frame)
+                            .map_err(|_| err("invalid MCP stdio message"));
+                        frame.clear();
+                        let mut message = result;
+                        loop {
+                            match sender.try_send(message) {
+                                Ok(()) => break,
+                                Err(mpsc::TrySendError::Full(value)) => {
+                                    message = value;
+                                    if stop_reader.load(Ordering::Acquire) {
+                                        return;
+                                    }
+                                    thread::sleep(Duration::from_millis(5));
+                                }
+                                Err(_) => return,
+                            }
+                        }
+                    } else {
+                        frame.push(*byte);
+                        if frame.len() > MAX_MESSAGE {
+                            let _ = sender.try_send(Err(err("MCP response exceeds 2 MiB")));
+                            return;
+                        }
+                    }
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => {
+                let _ = sender.try_send(Err(err("MCP stdio read failed")));
+                break;
+            }
+        }
+    }
+}
 impl Drop for Process {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         self.input.take();
-        #[cfg(unix)]
-        if let Ok(id) = i32::try_from(self.child.id()) {
-            let _ = nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(id),
-                nix::sys::signal::Signal::SIGTERM,
-            );
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let group = i32::try_from(child.id())
+            .ok()
+            .map(nix::unistd::Pid::from_raw);
+        if let Some(group) = group {
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGTERM);
         }
-        let deadline = Instant::now() + Duration::from_millis(250);
+        thread::sleep(Duration::from_millis(50));
+        // signal while the unreaped leader still anchors group ownership.
+        if let Some(group) = group {
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+        }
+        let _ = child.kill();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut reaped = false;
         while Instant::now() < deadline {
-            if self.child.try_wait().ok().flatten().is_some() {
-                break;
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    reaped = true;
+                    break;
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(5)),
+                Err(_) => break,
             }
-            thread::sleep(Duration::from_millis(10));
         }
-        #[cfg(unix)]
-        if let Ok(id) = i32::try_from(self.child.id()) {
-            let _ = nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(id),
-                nix::sys::signal::Signal::SIGKILL,
-            );
+        if !reaped {
+            // a kernel-stuck child remains owned until it can be reaped.
+            let _ = thread::Builder::new()
+                .name("ev-mcp-reap".into())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
@@ -398,10 +511,12 @@ impl Http {
         let session = self.session.clone();
         let protocol = self.protocol.clone();
         let client = self.client.clone();
+        let headers = self.headers.clone();
         let outcome = self.runtime.block_on(async {
             let operation = async {
                 let mut request = client
                     .post(endpoint)
+                    .headers(headers)
                     .header("Accept", "application/json, text/event-stream")
                     .header("MCP-Protocol-Version", protocol)
                     .json(body)
