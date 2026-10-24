@@ -202,6 +202,7 @@ pub const LABEL_BLOCKED: &str = "blocked";
 /// The folded archive workspace disposition.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Archive {
+    #[serde(default)]
     pub keep_workspace: bool,
     pub complete: bool,
 }
@@ -2212,6 +2213,23 @@ mod tests {
             let session: SessionInfo = serde_json::from_value(raw).unwrap();
             assert_eq!(session.archive, serde_json::from_value(archive).unwrap());
         }
+    }
+
+    #[test]
+    fn decodes_archive_without_keep_workspace() {
+        let session: SessionInfo = serde_json::from_value(serde_json::json!({
+            "id": "a", "cwd": "/w", "status": "closed",
+            "updated": "2026-10-19T10:00:00Z",
+            "archive": {"complete": true}
+        }))
+        .unwrap();
+        assert_eq!(
+            session.archive,
+            Some(Archive {
+                keep_workspace: false,
+                complete: true
+            })
+        );
     }
 
     #[test]
