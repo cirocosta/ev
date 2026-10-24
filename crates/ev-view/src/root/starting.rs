@@ -329,7 +329,7 @@ impl Render for Starting {
             .overflow_hidden()
             .border_t_1()
             .border_color(theme::border())
-            .px_6()
+            .px(px(theme::READING_INSET))
             .pt_8()
             .flex()
             .justify_center()
@@ -1034,7 +1034,10 @@ mod tests {
             cx.run_until_parked();
             for selector in ["setup-status-column", "setup-composer-column"] {
                 let bounds = cx.debug_bounds(selector).unwrap();
-                assert_eq!(bounds.size.width, px(theme::MEASURE.min(width - 48.)));
+                assert_eq!(
+                    bounds.size.width,
+                    px(theme::MEASURE.min(width - 2. * theme::READING_INSET))
+                );
                 assert_eq!(bounds.center().x, px(width / 2.));
             }
         }

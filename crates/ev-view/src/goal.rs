@@ -149,7 +149,7 @@ pub fn line(goal: &Goal, running: bool, history: bool, view: &Entity<SessionView
     if history {
         body = body.child(verdicts(&goal.audits));
     }
-    let frame = div().px_6().pt_2().pb_1().flex();
+    let frame = div().px(px(theme::READING_INSET)).pt_2().pb_1().flex();
     frame.justify_center().child(body)
 }
 

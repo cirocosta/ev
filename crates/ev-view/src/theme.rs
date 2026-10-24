@@ -265,6 +265,9 @@ pub const MEASURE: f32 = 860.;
 /// the conversation and its controls share a shorter reading measure.
 pub const READING_MEASURE: f32 = 720.;
 
+/// horizontal breathing room shared by the conversation and its controls.
+pub const READING_INSET: f32 = 48.;
+
 /// activity labels sit below prose without shrinking their click targets.
 pub const ACTIVITY_TEXT: f32 = 12.;
 
