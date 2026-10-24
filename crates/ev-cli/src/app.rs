@@ -34,18 +34,9 @@ pub fn run(input: &[String]) -> Result<()> {
         paths: Paths::find()?,
         id: ev_client::new_client_id().replacen("ev-view-", "ev-cli-", 1),
     };
-    let (command, rest) = match input.split_first() {
-        Some((command, rest))
-            if [
-                "ask", "resume", "sessions", "projects", "mcp", "machines", "view", "close",
-                "serve", "stop", "restart", "remote", "dictate", "validate",
-            ]
-            .contains(&command.as_str()) =>
-        {
-            (command.as_str(), rest)
-        }
-        _ => ("", input),
-    };
+    let (command, rest) = input
+        .split_first()
+        .map_or(("", input), |(command, rest)| (command.as_str(), rest));
     match command {
         "serve" => app.serve(rest),
         "stop" | "restart" => {
@@ -69,8 +60,8 @@ pub fn run(input: &[String]) -> Result<()> {
         "machines" => app.machines(rest),
         "mcp" => app.mcp(rest),
         "close" => app.close(rest),
-        "resume" | "" => app.interactive(command, rest),
-        _ => unreachable!(),
+        "resume" => app.interactive(command, rest),
+        _ => app.interactive("", input),
     }
 }
 

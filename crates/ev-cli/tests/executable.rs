@@ -167,56 +167,71 @@ fn fixture_provider(root: &Path, answer: &str) -> std::thread::JoinHandle<()> {
 
 #[test]
 fn scratch_cli_starts_server_runs_streamed_turn_and_stops_without_losing_session() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    fs::create_dir(root.join("home")).unwrap();
-    fs::create_dir(root.join("codex")).unwrap();
-    private_json(
-        &root.join("home/settings.json"),
-        &json!({"tailscale":false}),
-    );
-    let provider = fixture_provider(root, "fixture answer");
-    let client = Client::new(
-        Endpoint::Socket(root.join("state/ev.sock")),
-        "test-inspector",
-    );
-    let _guard = ServerGuard(client.clone());
-    let mut ask = command(root);
-    ask.args([
-        "ask",
-        "--provider",
-        "fixture",
-        "--model",
-        "fixture-model",
-        "test prompt",
-    ]);
-    let answer = checked(bounded(ask));
-    assert_eq!(
-        String::from_utf8(answer.stdout).unwrap().trim(),
-        "fixture answer"
-    );
-    provider.join().unwrap();
-    let sessions = client.list().unwrap();
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].status, "idle");
-    let listed = checked(
-        command(root)
-            .args(["sessions", "--status", "idle", "--top-level"])
-            .output()
-            .unwrap(),
-    );
-    assert!(String::from_utf8_lossy(&listed.stdout).contains(&sessions[0].id));
-    checked(command(root).arg("stop").output().unwrap());
-    assert!(
-        root.join("state/sessions")
-            .read_dir()
-            .unwrap()
-            .next()
-            .is_some()
-    );
-    assert!(!root.join("state/ev.sock").exists());
+    for input in [
+        &[
+            "ask",
+            "--provider",
+            "fixture",
+            "--model",
+            "fixture-model",
+            "test prompt",
+        ][..],
+        &["test", "prompt"][..],
+        &[
+            "--provider",
+            "fixture",
+            "--model",
+            "fixture-model",
+            "test prompt",
+        ][..],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("home")).unwrap();
+        fs::create_dir(root.join("codex")).unwrap();
+        private_json(
+            &root.join("home/settings.json"),
+            &json!({"tailscale":false}),
+        );
+        let provider = fixture_provider(root, "fixture answer");
+        let client = Client::new(
+            Endpoint::Socket(root.join("state/ev.sock")),
+            "test-inspector",
+        );
+        let _guard = ServerGuard(client.clone());
+        let mut ask = command(root);
+        ask.env_remove("EV_PROVIDER")
+            .env_remove("EV_MODEL")
+            .env_remove("EV_EFFORT")
+            .stdin(Stdio::null())
+            .args(input);
+        let answer = checked(bounded(ask));
+        assert_eq!(
+            String::from_utf8(answer.stdout).unwrap().trim(),
+            "fixture answer"
+        );
+        provider.join().unwrap();
+        let sessions = client.list().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].status, "idle");
+        let listed = checked(
+            command(root)
+                .args(["sessions", "--status", "idle", "--top-level"])
+                .output()
+                .unwrap(),
+        );
+        assert!(String::from_utf8_lossy(&listed.stdout).contains(&sessions[0].id));
+        checked(command(root).arg("stop").output().unwrap());
+        assert!(
+            root.join("state/sessions")
+                .read_dir()
+                .unwrap()
+                .next()
+                .is_some()
+        );
+        assert!(!root.join("state/ev.sock").exists());
+    }
 }
-
 #[test]
 fn desktop_sdk_roundtrips_files_memory_catalog_routines_and_session_metadata() {
     use ev_client::Create;
