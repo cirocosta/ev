@@ -1,4 +1,6 @@
 use super::*;
+
+mod chat_handoff;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::{
@@ -29,6 +31,8 @@ impl Drop for Scratch {
     }
 }
 fn read_request(stream: &mut TcpStream) -> Vec<u8> {
+    // accepted sockets can inherit the listener's nonblocking mode on macOS.
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();

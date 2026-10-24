@@ -1,0 +1,411 @@
+//! Loopback oracles for the chat accumulator's terminal handoff.
+use super::*;
+use std::{collections::VecDeque, thread::JoinHandle};
+
+struct Fixture {
+    url: String,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<Vec<Vec<u8>>>>,
+}
+impl Fixture {
+    fn new(responses: Vec<(u16, String)>) -> Self {
+        Self::with_content_type(responses, "text/event-stream")
+    }
+    fn with_content_type(responses: Vec<(u16, String)>, content_type: &'static str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/chat", listener.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let worker = std::thread::spawn(move || {
+            let mut responses = VecDeque::from(responses);
+            let mut requests = Vec::new();
+            let until = Instant::now() + Duration::from_secs(15);
+            while !stopped.load(Ordering::Acquire) && Instant::now() < until {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        requests.push(read_request(&mut stream));
+                        // an incorrect extra retry must be detectable, not hit a closed listener.
+                        let (status, body) =
+                            responses.pop_front().unwrap_or_else(|| (200, finish()));
+                        write!(stream, "HTTP/1.1 {status} fixture\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(e) => panic!("fixture accept: {e}"),
+                }
+            }
+            requests
+        });
+        Self {
+            url,
+            stop,
+            worker: Some(worker),
+        }
+    }
+    fn finish(mut self) -> Vec<Vec<u8>> {
+        self.stop.store(true, Ordering::Release);
+        self.worker.take().unwrap().join().unwrap()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+#[allow(clippy::needless_pass_by_value)] // fixture builders accept inline JSON values.
+fn delta(value: Value, finish: Value) -> String {
+    event(json!({"choices":[{"index":0,"delta":value,"finish_reason":finish}]}))
+}
+fn tokens() -> Usage {
+    Usage {
+        input_tokens: 17,
+        output_tokens: 9,
+        cached_input_tokens: 4,
+        reasoning_tokens: 3,
+        cost_usd: 0.25,
+    }
+}
+fn metered() -> String {
+    event(
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":null}],"usage":{
+        "prompt_tokens":17,"completion_tokens":9,"prompt_tokens_details":{"cached_tokens":4},
+        "completion_tokens_details":{"reasoning_tokens":3},"cost":0.25}}),
+    )
+}
+#[allow(clippy::needless_pass_by_value)] // fixture builders accept inline JSON values.
+fn fault(code: Value) -> String {
+    event(json!({"error":{"code":code,"message":"failed fixture-key"}}))
+}
+fn run(
+    responses: Vec<(u16, String)>,
+    single_attempt: bool,
+) -> (Result<Response, Error>, Vec<Progress>, Vec<Vec<u8>>) {
+    let fixture = Fixture::new(responses);
+    let provider = chat(fixture.url.clone());
+    let mut progress = Vec::new();
+    let result = provider.complete(
+        &Request {
+            single_attempt,
+            ..Request::default()
+        },
+        &AtomicBool::new(false),
+        &mut |p| progress.push(p),
+    );
+    (result, progress, fixture.finish())
+}
+#[test]
+fn retries_preserve_wire_key_lookup_usage_and_callback_order() {
+    let fixture = Fixture::new(vec![
+        (503, json!({"error":{"message":"busy"}}).to_string()),
+        (
+            200,
+            metered() + &delta(json!({"reasoning_content":"thinking"}), Value::Null) + &finish(),
+        ),
+    ]);
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&lookups);
+    let mut config = chat::Config::new(
+        "fixture".into(),
+        "m".into(),
+        fixture.url.clone(),
+        Arc::new(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+            Ok("fixture-key".into())
+        }),
+    );
+    config.headers.insert("X-Fixture".into(), "handoff".into());
+    let provider = chat::Chat::new(config).unwrap();
+    let mut progress = Vec::new();
+    let request = Request {
+        instructions: "instructions".into(),
+        messages: vec![Message {
+            role: "user".into(),
+            text: "question".into(),
+            ..Message::default()
+        }],
+        max_output_tokens: Some(128),
+        ..Request::default()
+    };
+    let expected_body = provider.body(&request).unwrap();
+    let result = provider.complete(&request, &AtomicBool::new(false), &mut |p| progress.push(p));
+    let requests = fixture.finish();
+    let response = result.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
+    let split = requests[0]
+        .windows(4)
+        .position(|b| b == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&requests[0][split..]).unwrap(),
+        expected_body
+    );
+    let head = String::from_utf8_lossy(&requests[0][..split]).to_ascii_lowercase();
+    assert!(head.contains("authorization: bearer fixture-key\r\n"));
+    assert!(head.contains("x-fixture: handoff\r\n"));
+    assert_eq!(lookups.load(Ordering::Relaxed), 1);
+    assert_eq!(response.message.text, "answer");
+    assert_eq!(response.usage, tokens());
+    assert_eq!(response.stats.retries, 1);
+    assert!(response.stats.retry_wait > Duration::ZERO);
+    assert_eq!(
+        progress,
+        vec![Progress::Thinking, Progress::Text("answer".into())]
+    );
+}
+#[test]
+fn exhaustion_and_single_attempt_keep_last_attempt_usage() {
+    for (single_attempt, attempts) in [(false, 5), (true, 1)] {
+        let body = metered() + &fault(json!(503));
+        let (result, progress, requests) = run(vec![(200, body); attempts], single_attempt);
+        let error = result.unwrap_err();
+        assert_eq!(requests.len(), attempts);
+        assert_eq!(progress, vec![]);
+        assert_eq!(error.usage(), tokens());
+        assert!(
+            matches!(error.cause(), Error::Provider { status: 0, code, message, .. }
+            if code == "503" && message == "failed [redacted]")
+        );
+    }
+}
+#[test]
+fn preoutput_read_and_overload_retries_reset_usage() {
+    for body in [metered(), metered() + &fault(json!("server_is_overloaded"))] {
+        let (result, progress, requests) = run(vec![(200, body), (200, finish())], false);
+        let response = result.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(response.stats.retries, 1);
+        assert_eq!(response.usage, Usage::default());
+        assert_eq!(progress, vec![Progress::Text("answer".into())]);
+    }
+    let body = delta(json!({}), json!("stop")) + &metered() + &fault(json!(503));
+    let (result, _, requests) = run(vec![(200, body), (200, finish())], false);
+    assert_eq!(requests.len(), 2);
+    assert_eq!(result.unwrap().usage, Usage::default());
+}
+#[test]
+fn each_output_form_fences_retries_and_preserves_partial_usage() {
+    for (output, expected) in [
+        (
+            json!({"content":"text"}),
+            vec![Progress::Text("text".into())],
+        ),
+        (json!({"refusal":"no"}), vec![Progress::Text("no".into())]),
+        (json!({"reasoning":"hidden"}), vec![Progress::Thinking]),
+        (
+            json!({"reasoning_content":"detail"}),
+            vec![Progress::Thinking],
+        ),
+        (
+            json!({"tool_calls":[{"index":0,"id":"call","function":{"name":"read","arguments":"{"}}]}),
+            vec![],
+        ),
+    ] {
+        for code in [json!(503), json!("context_length_exceeded")] {
+            let body = metered() + &delta(output.clone(), Value::Null) + &fault(code.clone());
+            let (result, progress, requests) = run(vec![(200, body)], false);
+            let error = result.unwrap_err();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(progress, expected);
+            assert_eq!(error.usage(), tokens());
+            if code.is_string() {
+                assert!(matches!(error.cause(), Error::Protocol(message)
+                    if message == "chat completion failed after output: failed [redacted]"));
+            } else {
+                assert!(
+                    matches!(error.cause(), Error::Provider { status: 0, code, message, .. }
+                    if code == "503" && message == "failed [redacted]")
+                );
+            }
+        }
+    }
+    let body = metered() + &delta(json!({"tool_calls":[{"index":128}]}), Value::Null);
+    let (result, progress, requests) = run(vec![(200, body)], false);
+    let error = result.unwrap_err();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(error.usage(), tokens());
+    assert_eq!(progress, vec![]);
+    assert!(
+        matches!(error.cause(), Error::Protocol(message) if message == "invalid chat tool index")
+    );
+}
+#[test]
+fn terminal_errors_keep_cause_usage_and_default_wrapping() {
+    for usage in [String::new(), metered()] {
+        for (tail, kind) in [
+            (String::new(), "transport"),
+            (
+                delta(json!({}), json!("length")) + "data: [DONE]\n\n",
+                "protocol",
+            ),
+            (fault(json!("fixture-key")), "provider"),
+            (fault(json!("context_length_exceeded")), "context"),
+            (
+                delta(
+                    json!({"tool_calls":[{"index":0,"id":"c","function":{"name":"t","arguments":"[]"}}]}),
+                    json!("tool_calls"),
+                ) + "data: [DONE]\n\n",
+                "protocol",
+            ),
+        ] {
+            let (result, _, requests) = run(vec![(200, usage.clone() + &tail)], true);
+            let error = result.unwrap_err();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(
+                error.usage(),
+                if usage.is_empty() {
+                    Usage::default()
+                } else {
+                    tokens()
+                }
+            );
+            assert_eq!(matches!(error, Error::Partial { .. }), !usage.is_empty());
+            assert!(
+                match error.cause() {
+                    Error::Transport(_) => kind == "transport",
+                    Error::Protocol(_) => kind == "protocol",
+                    Error::Provider { code, message, .. } =>
+                        kind == "provider" && code == "[redacted]" && message == "failed [redacted]",
+                    Error::ContextLimit(message) =>
+                        kind == "context" && message == "failed [redacted]",
+                    _ => false,
+                },
+                "{error:?}"
+            );
+        }
+    }
+    let (result, _, requests) = run(
+        vec![(
+            401,
+            json!({"error":{"code":"fixture-key","message":"bad fixture-key"}}).to_string(),
+        )],
+        false,
+    );
+    let error = result.unwrap_err();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        matches!(error, Error::Provider { status: 401, code, message, .. }
+        if code == "[redacted]" && message == "bad [redacted]; check the API key in provider settings")
+    );
+}
+#[test]
+fn one_callback_is_reborrowed_after_failure_success_and_retry() {
+    let fixture = Fixture::new(vec![
+        (200, delta(json!({"reasoning":"first"}), Value::Null)),
+        (200, finish()),
+        (503, "{}".into()),
+        (
+            200,
+            delta(
+                json!({"reasoning_content":"next","content":"last"}),
+                json!("stop"),
+            ) + "data: [DONE]\n\n",
+        ),
+    ]);
+    let provider = chat(fixture.url.clone());
+    let mut progress = Vec::new();
+    let mut callback = |p| progress.push(p);
+    let first = provider.complete(&Request::default(), &AtomicBool::new(false), &mut callback);
+    let second = provider.complete(&Request::default(), &AtomicBool::new(false), &mut callback);
+    let third = provider.complete(&Request::default(), &AtomicBool::new(false), &mut callback);
+    let requests = fixture.finish();
+    assert!(first.is_err());
+    assert_eq!(second.unwrap().message.text, "answer");
+    assert_eq!(third.unwrap().stats.retries, 1);
+    assert_eq!(requests.len(), 4);
+    assert_eq!(
+        progress,
+        vec![
+            Progress::Thinking,
+            Progress::Text("answer".into()),
+            Progress::Thinking,
+            Progress::Text("last".into())
+        ]
+    );
+}
+#[test]
+fn cancellation_before_dispatch_does_not_read_key_or_send_request() {
+    let fixture = Fixture::new(vec![]);
+    let provider = chat::Chat::new(chat::Config::new(
+        "fixture".into(),
+        "m".into(),
+        fixture.url.clone(),
+        Arc::new(|| panic!("cancelled preflight read credentials")),
+    ))
+    .unwrap();
+    let result = provider.complete(&Request::default(), &AtomicBool::new(true), &mut |_| {});
+    assert_eq!(fixture.finish(), Vec::<Vec<u8>>::new());
+    assert!(matches!(result, Err(Error::Cancelled)));
+}
+#[test]
+fn callback_cancellation_during_incomplete_sse_retains_usage() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = format!("http://{}/chat", listener.local_addr().unwrap());
+    let (release, wait) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(e) => panic!("fixture accept: {e}"),
+            }
+        };
+        let request = read_request(&mut stream);
+        let body = metered() + &delta(json!({"content":"cancel here"}), Value::Null);
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len() + 1).unwrap();
+        stream.flush().unwrap();
+        // keep the incomplete body open until the caller has observed cancellation.
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        request
+    });
+    let provider = chat(address);
+    let cancel = AtomicBool::new(false);
+    let mut progress = Vec::new();
+    let result = provider.complete(&Request::default(), &cancel, &mut |p| {
+        progress.push(p);
+        cancel.store(true, Ordering::Release);
+    });
+    release.send(()).unwrap();
+    worker.join().unwrap();
+    let error = result.unwrap_err();
+    assert_eq!(error.usage(), tokens());
+    assert!(matches!(error, Error::Partial { .. }));
+    assert!(matches!(error.cause(), Error::Cancelled));
+    assert_eq!(progress, vec![Progress::Text("cancel here".into())]);
+}
+#[test]
+fn cancellation_of_an_already_pending_retry_wait_is_bare() {
+    let runtime = crate::runtime().unwrap();
+    runtime.block_on(async {
+        let cancel = AtomicBool::new(false);
+        let mut wait = Box::pin(crate::wait_retry(Duration::from_secs(10), &cancel));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        cancel.store(true, Ordering::Release);
+        assert!(matches!(wait.await, Err(Error::Cancelled)));
+    });
+}
+
+#[test]
+fn wrong_content_type_does_not_finalize_or_retry() {
+    let fixture = Fixture::with_content_type(vec![(200, finish())], "application/json");
+    let provider = chat(fixture.url.clone());
+    let mut progress = Vec::new();
+    let result = provider.complete(&Request::default(), &AtomicBool::new(false), &mut |p| {
+        progress.push(p);
+    });
+    assert_eq!(fixture.finish().len(), 1);
+    assert_eq!(progress, vec![]);
+    assert!(
+        matches!(result, Err(Error::Protocol(message)) if message == "chat provider did not return an event stream")
+    );
+}

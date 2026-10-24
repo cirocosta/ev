@@ -666,6 +666,30 @@ mod tests {
         }
     }
     #[test]
+    fn terminal_conversion_remains_fallible_and_releases_callback() {
+        let mut progress = Vec::new();
+        let mut callback = |p| progress.push(p);
+        let state = Stream::new("fixture", "m", &mut callback, Instant::now());
+        assert!(
+            matches!(state.into_response(), Err(Error::Protocol(message))
+            if message == "chat stream has no DONE marker")
+        );
+        // synthetic terminal corruption: normal DONE admission rejects these arguments.
+        let mut state = Stream::new("fixture", "m", &mut callback, Instant::now());
+        state.done = true;
+        state.calls.insert(
+            0,
+            Call {
+                id: "call".into(),
+                name: "tool".into(),
+                arguments: "{".into(),
+            },
+        );
+        assert!(matches!(state.into_response(), Err(Error::Json(_))));
+        callback(Progress::Text("reused".into()));
+        assert_eq!(progress, vec![Progress::Text("reused".into())]);
+    }
+    #[test]
     fn malformed_terminal_contracts_are_rejected() {
         for events in [
             vec![chunk(json!({}), json!("length"))],
