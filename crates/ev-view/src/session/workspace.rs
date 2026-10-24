@@ -164,6 +164,14 @@ fn can_mutate(session: &str, inspection: &WorkspaceInspection) -> bool {
     !inspection.retained && inspection.workspace.owner == session
 }
 
+fn can_resume(operation: &AttachmentOperation) -> bool {
+    operation.retryable
+        || matches!(
+            operation.phase,
+            AttachmentPhase::Accepted | AttachmentPhase::Provisioning
+        )
+}
+
 fn operation_label(operation: &AttachmentOperation) -> String {
     match operation.phase {
         AttachmentPhase::Ready => match (&operation.commit, &operation.instance) {
@@ -328,7 +336,7 @@ impl Render for Workspace {
                         ),
                 );
                 if self.mutable() {
-                    if op.retryable || op.phase == AttachmentPhase::Accepted {
+                    if can_resume(op) {
                         let id = op.request.operation.clone();
                         panel = panel.child(
                             link_button("workspace-retry")
@@ -488,7 +496,14 @@ mod tests {
             op.phase = phase;
             assert!(operation_label(&op).contains("not ready"));
         }
+        op.phase = AttachmentPhase::Provisioning;
+        assert!(!op.retryable);
+        assert!(
+            can_resume(&op),
+            "interrupted provisioning needs explicit same-ID resume"
+        );
         op.phase = AttachmentPhase::Ready;
+        assert!(!can_resume(&op));
         assert!(operation_label(&op).contains("Ready: commit pinned"));
         op.instance = None;
         assert!(operation_label(&op).starts_with("Invalid ready response"));
