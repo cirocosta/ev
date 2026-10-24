@@ -1,0 +1,578 @@
+//! Executes bytecode with run-local state. Errors carry the failing op.
+
+use super::compile::{Iter, Op};
+use super::value::{self, Array, Value};
+use super::{Budget, Host, Program, json};
+use std::cmp::Ordering as Order;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+type Fail = (String, Option<usize>);
+
+/// Steps between cancellation polls and step-limit checks.
+const CANCEL_INTERVAL: u64 = 1024;
+
+struct Frame {
+    kind: Iter,
+    items: Rc<Array>,
+    next: usize,
+    out: Vec<Value>,
+    keys: Vec<Value>,
+}
+
+/// Run-local state; rare ops live in [`Vm::cold`], away from the hot loop.
+struct Vm<'a> {
+    stack: Vec<Value>,
+    frames: Vec<Frame>,
+    budget: Budget,
+    calls: u32,
+    program: &'a Program,
+    host: &'a mut dyn Host,
+    cancel: &'a AtomicBool,
+}
+
+/// Drops a value without calling drop glue for variants that own nothing.
+#[inline(always)]
+fn release(value: Value) {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Num(_) => std::mem::forget(value),
+        owned => drop(owned),
+    }
+}
+
+#[inline(always)]
+fn put(slot: &mut Value, value: Value) {
+    release(std::mem::replace(slot, value));
+}
+
+pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Result<String, Fail> {
+    let limits = &program.limits;
+    let consts: Vec<Value> = program.consts.iter().map(super::Const::value).collect();
+    let mut locals = vec![Value::Null; program.slots];
+    let mut vm = Vm {
+        stack: Vec::with_capacity(16),
+        frames: Vec::new(),
+        budget: Budget::new(limits),
+        calls: 0,
+        program,
+        host,
+        cancel,
+    };
+    // loops charge their passes at back edges; other code runs at most once.
+    let mut steps: u64 = 0;
+    let mut poll: u64 = CANCEL_INTERVAL;
+    let mut pc = 0;
+    let ops = &program.ops[..];
+    while let Some(&op) = ops.get(pc) {
+        let stack = &mut vm.stack;
+        match op {
+            Op::Const(i) => stack.push(consts[i as usize].clone()),
+            Op::Load(slot) => stack.push(locals[slot as usize].clone()),
+            Op::Store(slot) => put(&mut locals[slot as usize], pop(stack)),
+            Op::Clear(slot) => put(&mut locals[slot as usize], Value::Null),
+            Op::Pop => release(pop(stack)),
+            Op::Jump(target) => {
+                pc = target as usize;
+                continue;
+            }
+            Op::Loop(target, cost) => {
+                steps += u64::from(cost);
+                if steps >= poll {
+                    poll = steps + CANCEL_INTERVAL;
+                    if steps > limits.steps {
+                        return Err((format!("program exceeds {} steps", limits.steps), Some(pc)));
+                    }
+                    if cancel.load(Ordering::Acquire) {
+                        return Err(("cancelled".into(), Some(pc)));
+                    }
+                }
+                pc = target as usize;
+                continue;
+            }
+            Op::BranchFalse(target) | Op::BranchTrue(target) => {
+                let Some(Value::Bool(b)) = stack.pop() else {
+                    return Err(("conditions must be booleans".into(), Some(pc)));
+                };
+                if b == matches!(op, Op::BranchTrue(_)) {
+                    pc = target as usize;
+                    continue;
+                }
+            }
+            Op::Bool => {
+                if !matches!(stack.last(), Some(Value::Bool(_))) {
+                    return Err(("and/or operands must be booleans".into(), Some(pc)));
+                }
+            }
+            Op::Add | Op::Sub | Op::Mul | Op::Div => {
+                let n = stack.len();
+                let (Value::Num(x), Value::Num(y)) = (&stack[n - 2], &stack[n - 1]) else {
+                    return Err((arithmetic_error(&stack[n - 2], &stack[n - 1]), Some(pc)));
+                };
+                let result = match op {
+                    Op::Add => x + y,
+                    Op::Sub => x - y,
+                    Op::Mul => x * y,
+                    _ if *y == 0.0 => return Err(("division by zero".into(), Some(pc))),
+                    _ => x / y,
+                };
+                if !result.is_finite() {
+                    return Err(("arithmetic result is not finite".into(), Some(pc)));
+                }
+                release(pop(stack));
+                stack[n - 2] = Value::Num(result);
+            }
+            Op::Lt | Op::Gt | Op::Le | Op::Ge => {
+                let n = stack.len();
+                let order = compare(&stack[n - 2], &stack[n - 1]).map_err(|e| (e, Some(pc)))?;
+                let b = match op {
+                    Op::Lt => order == Order::Less,
+                    Op::Gt => order == Order::Greater,
+                    Op::Le => order != Order::Greater,
+                    _ => order != Order::Less,
+                };
+                release(pop(stack));
+                put(&mut stack[n - 2], Value::Bool(b));
+            }
+            Op::Eq => {
+                let n = stack.len();
+                let equal = value::equal(&stack[n - 2], &stack[n - 1]).ok_or_else(|| {
+                    (
+                        "= compares scalars; arrays and objects are not comparable".to_string(),
+                        Some(pc),
+                    )
+                })?;
+                release(pop(stack));
+                put(&mut stack[n - 2], Value::Bool(equal));
+            }
+            Op::Not => match stack.last_mut() {
+                Some(Value::Bool(b)) => *b = !*b,
+                _ => return Err(("not needs a boolean".into(), Some(pc))),
+            },
+            Op::Get(n) => {
+                let base = stack.len() - n as usize - 1;
+                let mut current = &stack[base];
+                for key in &stack[base + 1..] {
+                    current = get(current, key).map_err(|e| (e, Some(pc)))?;
+                }
+                let found = current.clone();
+                for v in stack.drain(base + 1..) {
+                    release(v);
+                }
+                put(&mut stack[base], found);
+            }
+            Op::Next(slot, target) => {
+                let frame = vm.frames.last_mut().expect("compiled iteration");
+                if let Some(item) = frame.items.items.get(frame.next) {
+                    put(&mut locals[slot as usize], item.clone());
+                    frame.next += 1;
+                } else {
+                    pc = target as usize;
+                    continue;
+                }
+            }
+            Op::Collect => vm.collect().map_err(|e| (e, Some(pc)))?,
+            op => vm.cold(op).map_err(|e| (e, Some(pc)))?,
+        }
+        pc += 1;
+    }
+    if steps > limits.steps {
+        return Err((format!("program exceeds {} steps", limits.steps), None));
+    }
+    let result = pop(&mut vm.stack);
+    let mut out = String::new();
+    value::encode(&result, &mut out);
+    if out.len() > limits.output {
+        return Err((
+            format!(
+                "final result is {} bytes, over the {} byte limit; return a smaller summary",
+                out.len(),
+                limits.output
+            ),
+            None,
+        ));
+    }
+    Ok(out)
+}
+
+impl Vm<'_> {
+    #[inline]
+    fn collect(&mut self) -> Result<(), String> {
+        let v = pop(&mut self.stack);
+        let frame = self.frames.last_mut().expect("compiled iteration");
+        match frame.kind {
+            Iter::Map => frame.out.push(v),
+            Iter::Filter => match v {
+                Value::Bool(true) => frame.out.push(frame.items.items[frame.next - 1].clone()),
+                Value::Bool(false) => {}
+                _ => return Err("filter predicates must return booleans".into()),
+            },
+            Iter::Sort => {
+                frame.out.push(frame.items.items[frame.next - 1].clone());
+                frame.keys.push(v);
+            }
+            Iter::Reduce => unreachable!("reduce stores its accumulator"),
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    #[expect(clippy::too_many_lines, reason = "one match maps every rare op")]
+    fn cold(&mut self, op: Op) -> Result<(), String> {
+        let stack = &mut self.stack;
+        let budget = &mut self.budget;
+        match op {
+            Op::List(n) => {
+                let items = stack.split_off(stack.len() - n as usize);
+                budget.values(items.len() + 1)?;
+                stack.push(Value::array(items)?);
+            }
+            Op::Object(n) => {
+                let pairs = stack.split_off(stack.len() - 2 * n as usize);
+                budget.values(pairs.len() / 2 + 1)?;
+                let mut entries = Vec::with_capacity(n as usize);
+                let mut pairs = pairs.into_iter();
+                while let (Some(key), Some(item)) = (pairs.next(), pairs.next()) {
+                    let Value::Str(key) = key else {
+                        return Err(format!("object keys must be strings, not {}", key.kind()));
+                    };
+                    entries.push((key, item));
+                }
+                stack.push(Value::object(entries)?);
+            }
+            Op::Has => {
+                let key = pop(stack);
+                let container = pop(stack);
+                let found = match (&container, &key) {
+                    (Value::Obj(o), Value::Str(k)) => o.get(k).is_some(),
+                    (Value::Arr(a), Value::Num(i)) => index(*i, a.items.len()).is_some(),
+                    _ => {
+                        return Err(format!(
+                            "has needs an object and string key, or an array and index; got {} and {}",
+                            container.kind(),
+                            key.kind()
+                        ));
+                    }
+                };
+                stack.push(Value::Bool(found));
+            }
+            Op::Len => {
+                let n = match pop(stack) {
+                    Value::Arr(a) => a.items.len(),
+                    Value::Obj(o) => o.entries.len(),
+                    Value::Str(s) => s.len(),
+                    other => {
+                        return Err(format!(
+                            "len needs an array, object, or string, not {}",
+                            other.kind()
+                        ));
+                    }
+                };
+                stack.push(Value::Num(count(n)));
+            }
+            Op::Keys => {
+                let Value::Obj(o) = pop(stack) else {
+                    return Err("keys needs an object".into());
+                };
+                budget.values(o.entries.len() + 1)?;
+                let keys = o
+                    .entries
+                    .iter()
+                    .map(|(k, _)| Value::Str(k.clone()))
+                    .collect();
+                stack.push(Value::array(keys)?);
+            }
+            Op::Json => {
+                let Value::Str(text) = pop(stack) else {
+                    return Err("json needs a string".into());
+                };
+                stack.push(json::parse(&text, budget)?);
+            }
+            Op::Str => {
+                let v = pop(stack);
+                let s = match v {
+                    Value::Str(s) => Value::Str(s),
+                    other => {
+                        let mut out = String::new();
+                        value::encode(&other, &mut out);
+                        budget.bytes(out.len())?;
+                        budget.values(1)?;
+                        Value::Str(Rc::from(out))
+                    }
+                };
+                stack.push(s);
+            }
+            Op::Concat(n) => {
+                let parts = stack.split_off(stack.len() - n as usize);
+                stack.push(concat(parts, budget)?);
+            }
+            Op::Split => {
+                let sep = pop(stack);
+                let text = pop(stack);
+                let (Value::Str(text), Value::Str(sep)) = (text, sep) else {
+                    return Err("split needs a string and a string separator".into());
+                };
+                if sep.is_empty() {
+                    return Err("split needs a non-empty separator".into());
+                }
+                let parts: Vec<Value> = text.split(&*sep).map(Value::str).collect();
+                budget.values(parts.len() + 1)?;
+                budget.bytes(text.len())?;
+                stack.push(Value::array(parts)?);
+            }
+            Op::Contains => {
+                let needle = pop(stack);
+                let haystack = pop(stack);
+                let found = match (&haystack, &needle) {
+                    (Value::Str(h), Value::Str(n)) => h.contains(&**n),
+                    (Value::Arr(a), _) => a
+                        .items
+                        .iter()
+                        .any(|item| value::equal(item, &needle) == Some(true)),
+                    _ => {
+                        return Err(
+                            "contains needs a string and string, or an array and value".into()
+                        );
+                    }
+                };
+                stack.push(Value::Bool(found));
+            }
+            Op::Slice => {
+                let end = pop(stack);
+                let start = pop(stack);
+                let v = pop(stack);
+                stack.push(slice(&v, &start, &end, budget)?);
+            }
+            Op::Call => {
+                let arguments = pop(stack);
+                let name = pop(stack);
+                let Value::Str(name) = name else {
+                    return Err("call needs a tool name string".into());
+                };
+                if !matches!(arguments, Value::Obj(_)) {
+                    return Err("call needs an argument object".into());
+                }
+                let limit = self.program.limits.calls;
+                if self.calls >= limit {
+                    return Err(format!("program exceeds {limit} tool calls"));
+                }
+                if self.cancel.load(Ordering::Acquire) {
+                    return Err("cancelled".into());
+                }
+                self.calls += 1;
+                let mut encoded = String::new();
+                value::encode(&arguments, &mut encoded);
+                budget.bytes(encoded.len())?;
+                let reply = self.host.call(&name, &encoded)?;
+                stack.push(envelope(reply, budget)?);
+            }
+            Op::Start(kind) => {
+                let Value::Arr(items) = pop(stack) else {
+                    return Err("map, filter, reduce, and sort-by need an array".into());
+                };
+                let capacity = if kind == Iter::Reduce {
+                    0
+                } else {
+                    items.items.len()
+                };
+                self.frames.push(Frame {
+                    kind,
+                    items,
+                    next: 0,
+                    out: Vec::with_capacity(capacity),
+                    keys: Vec::with_capacity(if kind == Iter::Sort { capacity } else { 0 }),
+                });
+            }
+            Op::End => {
+                let frame = self.frames.pop().expect("compiled iteration");
+                let out = match frame.kind {
+                    Iter::Reduce => None,
+                    Iter::Sort => Some(sort(frame.out, &frame.keys)?),
+                    Iter::Map | Iter::Filter => Some(frame.out),
+                };
+                if let Some(out) = out {
+                    budget.values(out.len() + 1)?;
+                    stack.push(Value::array(out)?);
+                }
+            }
+            _ => unreachable!("hot ops run in the dispatch loop"),
+        }
+        Ok(())
+    }
+}
+
+#[inline(always)]
+fn pop(stack: &mut Vec<Value>) -> Value {
+    stack.pop().expect("compiled stack effects balance")
+}
+
+/// Collection sizes stay far below 2^53 under the value limit.
+#[expect(clippy::cast_precision_loss, reason = "bounded by the value limit")]
+fn count(n: usize) -> f64 {
+    n as f64
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "checked integral and non-negative"
+)]
+fn index(i: f64, len: usize) -> Option<usize> {
+    (i.fract() == 0.0 && i >= 0.0 && i < count(len)).then_some(i as usize)
+}
+
+fn get<'a>(container: &'a Value, key: &Value) -> Result<&'a Value, String> {
+    match (container, key) {
+        (Value::Obj(o), Value::Str(k)) => o.get(k).ok_or_else(|| {
+            let mut known: Vec<&str> = o.entries.iter().take(12).map(|(k, _)| &**k).collect();
+            if o.entries.len() > 12 {
+                known.push("...");
+            }
+            format!("missing key {:?}; keys are {}", &**k, known.join(", "))
+        }),
+        (Value::Arr(a), Value::Num(i)) => index(*i, a.items.len())
+            .map(|i| &a.items[i])
+            .ok_or_else(|| format!("index {i} is outside an array of {}", a.items.len())),
+        _ => Err(format!(
+            "get needs an object and string key, or an array and index; got {} and {}",
+            container.kind(),
+            key.kind()
+        )),
+    }
+}
+
+fn arithmetic_error(a: &Value, b: &Value) -> String {
+    if matches!(a, Value::Big(_)) || matches!(b, Value::Big(_)) {
+        return "integers beyond 2^53 keep exact tokens and do not support arithmetic".into();
+    }
+    format!(
+        "arithmetic needs numbers, got {} and {}",
+        a.kind(),
+        b.kind()
+    )
+}
+
+fn compare(a: &Value, b: &Value) -> Result<Order, String> {
+    match (a, b) {
+        (Value::Num(x), Value::Num(y)) => Ok(x.partial_cmp(y).expect("finite numbers")),
+        (Value::Str(x), Value::Str(y)) => Ok(x.cmp(y)),
+        (Value::Big(_), _) | (_, Value::Big(_)) => {
+            Err("integers beyond 2^53 keep exact tokens and cannot be ordered".into())
+        }
+        _ => Err(format!(
+            "ordering needs two numbers or two strings, got {} and {}",
+            a.kind(),
+            b.kind()
+        )),
+    }
+}
+
+fn sort(items: Vec<Value>, keys: &[Value]) -> Result<Vec<Value>, String> {
+    let numbers = keys.iter().all(|k| matches!(k, Value::Num(_)));
+    if !numbers && !keys.iter().all(|k| matches!(k, Value::Str(_))) {
+        return Err("sort-by keys must be all numbers or all strings".into());
+    }
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by(|&i, &j| compare(&keys[i], &keys[j]).expect("uniform keys"));
+    let mut slots: Vec<Option<Value>> = items.into_iter().map(Some).collect();
+    Ok(order
+        .into_iter()
+        .map(|i| slots[i].take().expect("a permutation"))
+        .collect())
+}
+
+fn concat(parts: Vec<Value>, budget: &mut Budget) -> Result<Value, String> {
+    if parts.iter().all(|p| matches!(p, Value::Str(_))) {
+        let mut out = String::new();
+        for p in &parts {
+            let Value::Str(s) = p else { unreachable!() };
+            out.push_str(s);
+        }
+        budget.bytes(out.len())?;
+        budget.values(1)?;
+        return Ok(Value::Str(Rc::from(out)));
+    }
+    if parts.iter().all(|p| matches!(p, Value::Arr(_))) {
+        let mut out = Vec::new();
+        for p in parts {
+            let Value::Arr(a) = p else { unreachable!() };
+            match Rc::try_unwrap(a) {
+                Ok(array) if out.is_empty() => out = array.items,
+                Ok(array) => out.extend(array.items),
+                Err(shared) => out.extend(shared.items.iter().cloned()),
+            }
+        }
+        budget.values(out.len() + 1)?;
+        return Value::array(out);
+    }
+    Err("concat needs all strings or all arrays".into())
+}
+
+fn slice(v: &Value, start: &Value, end: &Value, budget: &mut Budget) -> Result<Value, String> {
+    let (Value::Num(s), Value::Num(e)) = (start, end) else {
+        return Err("slice needs numeric start and end".into());
+    };
+    let len = match v {
+        Value::Arr(a) => a.items.len(),
+        Value::Str(s) => s.len(),
+        _ => return Err("slice needs an array or string".into()),
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "checked integral and non-negative"
+    )]
+    let bound = |n: f64| (n.fract() == 0.0 && n >= 0.0).then_some(n.min(count(len)) as usize);
+    let (Some(s), Some(e)) = (bound(*s), bound(*e)) else {
+        return Err("slice bounds must be non-negative integers".into());
+    };
+    let e = e.max(s);
+    match v {
+        Value::Arr(a) => {
+            budget.values(e - s + 1)?;
+            Value::array(a.items[s..e].to_vec())
+        }
+        Value::Str(text) => {
+            let part = text
+                .get(s..e)
+                .ok_or("slice bounds must fall on UTF-8 character boundaries")?;
+            budget.bytes(part.len())?;
+            budget.values(1)?;
+            Ok(Value::str(part))
+        }
+        _ => unreachable!("checked above"),
+    }
+}
+
+fn envelope(reply: super::Reply, budget: &mut Budget) -> Result<Value, String> {
+    budget.bytes(reply.text.len())?;
+    let data = match &reply.data {
+        super::Data::Value(data) => json::from_serde(data, budget)?,
+        super::Data::Json(text) => {
+            budget.bytes(text.len())?;
+            json::parse_counted(text, budget)?
+        }
+        super::Data::FromText
+            if matches!(
+                reply.text.trim_start().as_bytes().first(),
+                Some(b'{' | b'[')
+            ) =>
+        {
+            // text that is not JSON simply has no data; exhausting the budget still stops.
+            let mut attempt = budget.clone();
+            match json::parse_counted(&reply.text, &mut attempt) {
+                Ok(v) => {
+                    *budget = attempt;
+                    v
+                }
+                Err(_) if attempt.exhausted() => return Err(attempt.exhaustion()),
+                Err(_) => Value::Null,
+            }
+        }
+        super::Data::FromText => Value::Null,
+    };
+    budget.values(3)?;
+    Value::object(vec![
+        (Rc::from("data"), data),
+        (Rc::from("text"), Value::Str(Rc::from(reply.text))),
+    ])
+}

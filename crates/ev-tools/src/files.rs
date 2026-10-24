@@ -62,6 +62,15 @@ pub(crate) fn read_text_limit(path: &Path, limit: u64) -> Result<String> {
 }
 
 pub(crate) fn read(directory: &Path, a: ReadArgs) -> Result<ToolResult> {
+    read_window(directory, a, false).map(|(result, _)| result)
+}
+
+/// Also returns the exact, unnumbered window for code mode when `data` is set.
+pub(crate) fn read_window(
+    directory: &Path,
+    a: ReadArgs,
+    data: bool,
+) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let path = resolve(directory, a.path);
     let text = read_text(&path).map_err(|original| {
         if fs::metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
@@ -85,6 +94,7 @@ pub(crate) fn read(directory: &Path, a: ReadArgs) -> Result<ToolResult> {
         end: 0,
     };
     let mut output = String::new();
+    let mut window = "";
     if start > total {
         output = format!("[the file has {total} lines]");
     } else {
@@ -92,6 +102,9 @@ pub(crate) fn read(directory: &Path, a: ReadArgs) -> Result<ToolResult> {
         facts.end = end;
         let skip = usize::try_from(start - 1).expect("bounded file line index");
         let count = usize::try_from(end - start + 1).expect("bounded page length");
+        if data {
+            window = line_window(&text, skip, count);
+        }
         for (offset, line) in text
             .split_terminator('\n')
             .skip(skip)
@@ -109,14 +122,39 @@ pub(crate) fn read(directory: &Path, a: ReadArgs) -> Result<ToolResult> {
             );
         }
     }
-    Ok(ToolResult {
-        text: output,
-        facts: Some(Facts {
-            read: Some(facts),
-            ..Facts::default()
-        }),
-        ..ToolResult::default()
-    })
+    let data = data.then(|| {
+        serde_json::json!({
+            "path": facts.path,
+            "content": window,
+            "start_line": start,
+            "end_line": facts.end,
+            "total_lines": total,
+            "truncated": facts.end < total,
+        })
+    });
+    Ok((
+        ToolResult {
+            text: output,
+            facts: Some(Facts {
+                read: Some(facts),
+                ..Facts::default()
+            }),
+            ..ToolResult::default()
+        },
+        data,
+    ))
+}
+
+/// The bytes of `count` lines after `skip`, with their original endings.
+fn line_window(text: &str, skip: usize, count: usize) -> &str {
+    let mut ends = text.match_indices('\n').map(|(i, _)| i + 1);
+    let start = if skip == 0 {
+        0
+    } else {
+        ends.nth(skip - 1).unwrap_or(text.len())
+    };
+    let end = ends.nth(count - 1).unwrap_or(text.len());
+    &text[start..end]
 }
 
 pub(crate) fn write(directory: &Path, a: WriteArgs) -> Result<ToolResult> {

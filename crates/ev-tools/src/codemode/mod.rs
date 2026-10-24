@@ -1,0 +1,263 @@
+//! Code mode: one bounded Lisp expression that composes native tools and
+//! reduces their data locally, so intermediate results skip the model.
+//!
+//! Programs compile to immutable stack bytecode. Each run owns its stack,
+//! locals, iteration frames, and counters. Limits bound logical work; they are
+//! not a heap or CPU sandbox, and tools keep the server account's access.
+
+mod compile;
+mod json;
+mod value;
+mod vm;
+
+#[cfg(test)]
+mod tests;
+
+pub use value::Value;
+
+use compile::{Const, Op};
+use ev_protocol::model::ToolSpec;
+use serde_json::json;
+use std::fmt;
+
+pub use ev_protocol::{CODEMODE_FORBIDDEN as FORBIDDEN, CODEMODE_TOOL as TOOL};
+
+#[derive(Debug, Clone)]
+pub struct Limits {
+    pub source: usize,
+    pub depth: u32,
+    pub instructions: usize,
+    pub steps: u64,
+    pub values: u64,
+    pub bytes: u64,
+    pub calls: u32,
+    pub output: usize,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            source: 64 << 10,
+            depth: 128,
+            instructions: 32 << 10,
+            steps: 1_000_000,
+            values: 100_000,
+            bytes: 8 << 20,
+            calls: 32,
+            output: 64 << 10,
+        }
+    }
+}
+
+/// Logical work spent by one run.
+#[derive(Clone)]
+pub(crate) struct Budget {
+    values: u64,
+    bytes: u64,
+    max_values: u64,
+    max_bytes: u64,
+}
+impl Budget {
+    fn new(limits: &Limits) -> Self {
+        Self {
+            values: 0,
+            bytes: 0,
+            max_values: limits.values,
+            max_bytes: limits.bytes,
+        }
+    }
+    fn unlimited() -> Self {
+        Self {
+            values: 0,
+            bytes: 0,
+            max_values: u64::MAX,
+            max_bytes: u64::MAX,
+        }
+    }
+    fn values(&mut self, n: usize) -> Result<(), String> {
+        self.values = self.values.saturating_add(n as u64);
+        if self.values > self.max_values {
+            return Err(format!("program exceeds {} values", self.max_values));
+        }
+        Ok(())
+    }
+    fn exhausted(&self) -> bool {
+        self.values > self.max_values || self.bytes > self.max_bytes
+    }
+    fn exhaustion(&self) -> String {
+        if self.values > self.max_values {
+            format!("program exceeds {} values", self.max_values)
+        } else {
+            format!("program exceeds {} data bytes", self.max_bytes)
+        }
+    }
+    fn bytes(&mut self, n: usize) -> Result<(), String> {
+        self.bytes = self.bytes.saturating_add(n as u64);
+        if self.bytes > self.max_bytes {
+            return Err(format!("program exceeds {} data bytes", self.max_bytes));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    pub message: String,
+    /// One-based line and column of the failing form, when known.
+    pub at: Option<(u32, u32)>,
+}
+impl Error {
+    fn new(message: String) -> Self {
+        Self { message, at: None }
+    }
+    fn at(message: String, source: &str, offset: u32) -> Self {
+        let offset = (offset as usize).min(source.len());
+        let before = &source[..source.floor_char_boundary(offset)];
+        let line = before.matches('\n').count() + 1;
+        let column = before.len() - before.rfind('\n').map_or(0, |i| i + 1) + 1;
+        Self {
+            message,
+            at: Some((
+                u32::try_from(line).unwrap_or(u32::MAX),
+                u32::try_from(column).unwrap_or(u32::MAX),
+            )),
+        }
+    }
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.at {
+            Some((line, column)) => write!(f, "line {line}, column {column}: {}", self.message),
+            None => f.write_str(&self.message),
+        }
+    }
+}
+impl std::error::Error for Error {}
+impl From<String> for Error {
+    fn from(message: String) -> Self {
+        Self::new(message)
+    }
+}
+
+/// Executes nested tool calls for a run. An error stops the program.
+pub trait Host {
+    fn call(&mut self, name: &str, arguments: &str) -> Result<Reply, String>;
+}
+
+/// Structured data larger than this is replaced with an explicit error object.
+pub const MAX_DATA: usize = 2 << 20;
+
+/// What a program reads as a nested result's `data`.
+#[derive(Debug, Default)]
+pub enum Data {
+    /// The presentation text, when it is JSON; otherwise null.
+    #[default]
+    FromText,
+    /// JSON text kept whole, such as a shell observation beyond the text cap.
+    Json(String),
+    Value(serde_json::Value),
+}
+impl Data {
+    /// Replaces oversized data, never cutting it into invalid JSON.
+    #[must_use]
+    pub fn bounded(self) -> Self {
+        let size = match &self {
+            Data::FromText => 0,
+            Data::Json(text) => text.len(),
+            // file windows dominate structured values.
+            Data::Value(v) => v
+                .get("content")
+                .and_then(serde_json::Value::as_str)
+                .map_or(0, str::len),
+        };
+        if size <= MAX_DATA {
+            return self;
+        }
+        Data::Value(json!({
+            "error": format!("structured data is {size} bytes, over the {MAX_DATA} byte limit; request a smaller window"),
+            "truncated": true,
+        }))
+    }
+}
+
+/// A successful nested result.
+#[derive(Debug, Default)]
+pub struct Reply {
+    pub text: String,
+    pub data: Data,
+}
+
+/// Immutable bytecode; runs share nothing.
+#[derive(Debug)]
+pub struct Program {
+    ops: Vec<Op>,
+    /// Source offset of each op, for diagnostics.
+    at: Vec<u32>,
+    consts: Vec<Const>,
+    slots: usize,
+    lines: Vec<u32>,
+    limits: Limits,
+}
+impl Program {
+    pub fn compile(source: &str, limits: &Limits) -> Result<Self, Error> {
+        compile::compile(source, limits)
+    }
+    /// Returns the final value as compact JSON.
+    pub fn run(
+        &self,
+        host: &mut dyn Host,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<String, Error> {
+        vm::run(self, host, cancel).map_err(|(message, op)| match op {
+            Some(op) => {
+                let offset = self.at[op] as usize;
+                let line = self
+                    .lines
+                    .partition_point(|&start| start as usize <= offset);
+                let column = offset - self.lines[line - 1] as usize + 1;
+                Error {
+                    message,
+                    at: Some((
+                        u32::try_from(line).unwrap_or(u32::MAX),
+                        u32::try_from(column).unwrap_or(u32::MAX),
+                    )),
+                }
+            }
+            None => Error::new(message),
+        })
+    }
+}
+
+/// Strictly decodes the outer call's arguments.
+pub fn source(arguments: &serde_json::Value) -> Result<&str, String> {
+    let fields = arguments
+        .as_object()
+        .ok_or("invalid arguments: expected an object")?;
+    if let Some(key) = fields.keys().find(|key| *key != "source") {
+        return Err(format!("invalid arguments: unknown field {key:?}"));
+    }
+    fields
+        .get("source")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "invalid arguments: source must be a string".into())
+}
+
+pub fn spec() -> ToolSpec {
+    ToolSpec {
+        name: TOOL.into(),
+        description: DESCRIPTION.into(),
+        parameters: json!({
+            "type":"object",
+            "required":["source"],
+            "additionalProperties":false,
+            "properties":{"source":{"type":"string","description":"One Lisp expression."}},
+        }),
+    }
+}
+
+const DESCRIPTION: &str = r#"Run one bounded Lisp expression that calls other tools serially and reduces their data locally; only the final value returns to you. Prefer it when a task chains several tool calls or would otherwise read large intermediate output (filter, count, sum, join, pick fields). Use ordinary tools for one simple call.
+Syntax: JSON literals (strings, numbers, true, false, null); bare names are variables; ; starts a comment.
+Forms: (let name value body...) (do expr...) (if cond then else) (and a b) (or a b) (map item array expr) (filter item array pred) (reduce acc init item array expr) (sort-by item array key). Conditions must be booleans.
+Builtins: (list v...) (object "k" v ...) (get container key-or-index...) (has container key) (len v) (keys object) (+ a b...) (- a b) (* a b...) (/ a b) (= a b) (< a b) (> a b) (<= a b) (>= a b) (not b) (json string) (str v) (concat strings-or-arrays...) (split string sep) (contains string-or-array v) (slice array-or-string start end) (call "tool" args-object).
+call returns {"text":..., "data":...}. read_file data: {content (unnumbered, exact), path, start_line, end_line, total_lines, truncated}; check truncated. shell data: the observation {id, running, exit_code, output, ...}; check running and exit_code. Other tools: data is the JSON-parsed text, or null. A failed or denied call stops the program; effects are never rolled back, so do not blindly rerun a program with effects.
+Example: (let rows (json (get (call "read_file" (object "path" "rows.json" "line_count" 2000)) "data" "content")) (reduce total 0 row (filter r rows (= (get r "status") "paid")) (+ total (get row "amount"))))
+No functions, recursion, mutation, or imports. Limits: 64 KiB source, 1M steps, 100K values, 8 MiB data, 32 calls, 64 KiB result."#;
