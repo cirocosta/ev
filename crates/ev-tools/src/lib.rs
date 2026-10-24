@@ -6,6 +6,7 @@ pub mod decisions;
 pub mod files;
 pub mod integrations;
 mod search;
+pub mod sessions;
 pub mod shell;
 pub mod skills;
 pub mod test_runs;

@@ -1,0 +1,707 @@
+use super::*;
+use crate::{Config, Decision, Input, Parent, RuntimeFactory, Settings, new_id};
+use ev_protocol::model::{Message, ToolCall, Usage};
+use ev_provider::{Error, Progress, Provider, Request, Response};
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex, atomic::AtomicBool},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Default)]
+struct Script {
+    replies: Arc<Mutex<VecDeque<Message>>>,
+    requests: Arc<Mutex<Vec<Request>>>,
+    hold: Arc<AtomicBool>,
+}
+impl Script {
+    fn reply(&self, message: Message) {
+        lock(&self.replies).push_back(message);
+    }
+    fn requests(&self) -> Vec<Request> {
+        lock(&self.requests).clone()
+    }
+}
+impl Provider for Script {
+    fn model(&self) -> &'static str {
+        "test-model"
+    }
+    fn complete(
+        &self,
+        request: &Request,
+        cancel: &AtomicBool,
+        _progress: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
+        lock(&self.requests).push(request.clone());
+        while self.hold.load(Ordering::Acquire) {
+            if cancel.load(Ordering::Acquire) {
+                return Err(Error::Cancelled);
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        Ok(Response {
+            message: lock(&self.replies).pop_front().unwrap_or_else(|| Message {
+                role: "assistant".into(),
+                text: "done".into(),
+                ..Message::default()
+            }),
+            usage: Usage::default(),
+            ..Response::default()
+        })
+    }
+}
+/// Routes each session to its own script by model name.
+#[derive(Default)]
+struct Router(Mutex<HashMap<String, Script>>);
+impl RuntimeFactory for Router {
+    fn provider(&self, settings: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+        Ok(Box::new(
+            lock(&self.0)
+                .entry(settings.model.clone())
+                .or_default()
+                .clone(),
+        ))
+    }
+}
+
+struct Fixture {
+    root: PathBuf,
+    manager: Manager,
+    router: Arc<Router>,
+}
+impl Fixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("ev-peers-test-{}", new_id()));
+        fs::create_dir(&root).unwrap();
+        let router = Arc::new(Router::default());
+        let manager = Manager::open(config(&root, router.clone())).unwrap();
+        Self {
+            root,
+            manager,
+            router,
+        }
+    }
+    fn script(&self, model: &str) -> Script {
+        lock(&self.router.0)
+            .entry(model.into())
+            .or_default()
+            .clone()
+    }
+    fn session(&self, model: &str, id: &str, parent: Option<Parent>) -> Arc<Session> {
+        self.script(model);
+        self.manager
+            .create(
+                id,
+                self.root.to_str().unwrap(),
+                vec!["PATH=/usr/bin:/bin".into()],
+                Settings {
+                    provider: "test".into(),
+                    model: model.into(),
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                parent,
+            )
+            .unwrap()
+    }
+    /// A child recorded by its parent, as the subagent tool records it.
+    fn child(&self, parent: &Arc<Session>, model: &str, call: &str) -> Arc<Session> {
+        let parent_id = id_of(parent);
+        let child = ev_protocol::child_id(&parent_id, call);
+        {
+            let mut owner = lock(&parent.inner);
+            parent
+                .append(
+                    &mut owner,
+                    "delegation",
+                    "delegation",
+                    json!({"action":"start","child":child,"call":call,"task":"task","permissions":"full-access","status":"starting"}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+        }
+        self.session(
+            model,
+            &child,
+            Some(Parent {
+                session: parent_id,
+                call: call.into(),
+                machine: String::new(),
+            }),
+        )
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = self.manager.shutdown();
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+fn config(root: &std::path::Path, router: Arc<Router>) -> Config {
+    let mut config = Config::new(root.join("sessions"));
+    config.config_directory = root.join("home");
+    config.user_home = root.to_path_buf();
+    config.provider = Arc::new(ev_provider::Factory {
+        home: config.config_directory.clone(),
+        codex_home: root.join("codex"),
+        environment: BTreeMap::new(),
+        version: "test".into(),
+    });
+    config.runtime = Some(router);
+    config
+}
+fn id_of(session: &Session) -> String {
+    text(&session.info(), "id").to_owned()
+}
+fn input(text: &str) -> Input {
+    Input {
+        id: new_id(),
+        text: text.into(),
+        mode: "queue".into(),
+        ..Input::default()
+    }
+}
+fn call(id: &str, name: &str, arguments: Value) -> Message {
+    Message {
+        role: "assistant".into(),
+        tool_calls: vec![ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments,
+        }],
+        ..Message::default()
+    }
+}
+fn wait(mut condition: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !condition() {
+        assert!(Instant::now() < until, "timed out waiting for session");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+fn idle_after_turns(session: &Session, turns: usize) {
+    wait(|| {
+        text(&session.info(), "status") == "idle"
+            && session
+                .events()
+                .iter()
+                .filter(|e| text(e, "type") == "turn.end")
+                .count()
+                >= turns
+    });
+}
+fn kinds(session: &Session, kind: &str) -> Vec<Value> {
+    session
+        .events()
+        .into_iter()
+        .filter(|e| text(e, "type") == kind)
+        .collect()
+}
+fn result_of(session: &Session, call: &str) -> Value {
+    session
+        .events()
+        .into_iter()
+        .find(|e| text(&e["message"], "tool_call_id") == call)
+        .map_or_else(|| panic!("no result for {call}"), |e| e["message"].clone())
+}
+fn mail(from: &str, key: &str, to: &str, text: &str) -> Mail {
+    Mail {
+        id: ev_protocol::peer::mail_id(from, key, to),
+        key: key.into(),
+        from: ev_protocol::peer::PeerAddress {
+            machine: String::new(),
+            session: from.into(),
+        },
+        to: ev_protocol::peer::PeerAddress {
+            machine: String::new(),
+            session: to.into(),
+        },
+        text: text.into(),
+        evidence: Vec::new(),
+    }
+}
+fn decide(session: &Session, approved: bool) -> Value {
+    wait(|| text(&session.info(), "status") == "approval");
+    let approval = session.info()["approval"].clone();
+    session
+        .decide(
+            "client",
+            Decision {
+                approval: text(&approval, "id").into(),
+                approved,
+                reason: String::new(),
+            },
+        )
+        .unwrap();
+    approval
+}
+
+#[test]
+fn mail_is_durable_idempotent_and_never_wakes_an_idle_recipient() {
+    let fixture = Fixture::new();
+    let sender = fixture.session("sender", &new_id(), None);
+    let recipient = fixture.session("recipient", &new_id(), None);
+    let message = mail(&id_of(&sender), "k", &id_of(&recipient), "contract changed");
+    let receipt = fixture.manager.receive_mail(&message).unwrap();
+    assert_eq!(receipt.id, message.id);
+    assert!(!receipt.duplicate);
+    assert!(fixture.manager.receive_mail(&message).unwrap().duplicate);
+    let mut changed = message.clone();
+    changed.text = "different".into();
+    assert_eq!(
+        fixture.manager.receive_mail(&changed).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    let mut forged = message.clone();
+    forged.id = new_id();
+    assert_eq!(
+        fixture.manager.receive_mail(&forged).unwrap_err().code,
+        ErrorCode::Invalid
+    );
+    let missing = mail(&id_of(&sender), "k", &new_id(), "nobody");
+    assert_eq!(
+        fixture.manager.receive_mail(&missing).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    // acceptance alone schedules nothing.
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(text(&recipient.info(), "status"), "idle");
+    assert_eq!(kinds(&recipient, "turn.start").len(), 0);
+    assert_eq!(fixture.script("recipient").requests().len(), 0);
+    assert_eq!(kinds(&recipient, "mail").len(), 1);
+
+    // independently started work delivers it as attributed data.
+    recipient.submit("client", input("continue")).unwrap();
+    idle_after_turns(&recipient, 1);
+    let delivered: Vec<_> = kinds(&recipient, "message")
+        .into_iter()
+        .filter(|e| !text(&e["message"], "mail").is_empty())
+        .collect();
+    assert_eq!(delivered.len(), 1);
+    let record = &delivered[0]["message"];
+    assert_eq!(text(record, "input"), "");
+    assert!(text(record, "text").starts_with(ev_protocol::peer::MAIL_HEADER));
+    assert!(text(record, "text").contains("not a human request"));
+    let request = &fixture.script("recipient").requests()[0];
+    assert!(
+        request
+            .messages
+            .iter()
+            .any(|m| m.text == message.context() && m.role == "user")
+    );
+    assert_eq!(lock(&recipient.inner).state.pending_mail().count(), 0);
+    // the shared transcript never shows peer mail as the person's message.
+    let events: Vec<ev_protocol::Event> = recipient
+        .events()
+        .into_iter()
+        .map(|e| serde_json::from_value(e).unwrap())
+        .collect();
+    let transcript = ev_protocol::Transcript::from_events(&events);
+    let users: Vec<_> = transcript
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            ev_protocol::Entry::Turn(turn) => Some(turn),
+            _ => None,
+        })
+        .flat_map(|turn| &turn.items)
+        .filter_map(|item| match item {
+            ev_protocol::Item::User { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(users, vec!["continue".to_owned()]);
+}
+
+#[test]
+fn stored_recipient_accepts_mail_without_loading_or_recovery() {
+    let root = std::env::temp_dir().join(format!("ev-peers-stored-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let router = Arc::new(Router::default());
+    let id = new_id();
+    {
+        let manager = Manager::open(config(&root, router.clone())).unwrap();
+        let session = manager
+            .create(
+                &id,
+                root.to_str().unwrap(),
+                vec![],
+                Settings {
+                    provider: "test".into(),
+                    model: "stored".into(),
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap();
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"unfinished"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        drop(owner);
+        manager.shutdown().unwrap();
+    }
+    let manager = Manager::open(config(&root, router)).unwrap();
+    let message = mail(&new_id(), "k", &id, "for later");
+    assert!(!manager.receive_mail(&message).unwrap().duplicate);
+    assert!(manager.receive_mail(&message).unwrap().duplicate);
+    assert_eq!(lock(&manager.sessions).len(), 0);
+    let raw = manager.raw_events(&id).unwrap();
+    assert_eq!(text(raw.last().unwrap(), "type"), "mail");
+    // the unfinished turn awaits the next load's recovery, not this write.
+    assert!(raw.iter().all(|e| text(e, "type") != "turn.end"));
+    let page = manager.peer_page(&id, 0, 0).unwrap();
+    assert_eq!(page.session.status, "running");
+    assert_eq!(lock(&manager.sessions).len(), 0);
+    let session = manager.get(&id).unwrap();
+    assert_eq!(kinds(&session, "turn.end").len(), 1);
+    assert_eq!(lock(&session.inner).state.pending_mail().count(), 1);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn running_turn_delivers_mail_at_its_next_boundary_without_skipping_tools() {
+    let fixture = Fixture::new();
+    let recipient = fixture.session("busy", &new_id(), None);
+    let script = fixture.script("busy");
+    script.reply(call("list", "glob_files", json!({"pattern":"*.none"})));
+    script.hold.store(true, Ordering::Release);
+    recipient.submit("client", input("work")).unwrap();
+    wait(|| !script.requests().is_empty());
+    let message = mail(&new_id(), "k", &id_of(&recipient), "status update");
+    fixture.manager.receive_mail(&message).unwrap();
+    script.hold.store(false, Ordering::Release);
+    idle_after_turns(&recipient, 1);
+    assert_eq!(kinds(&recipient, "turn.start").len(), 1);
+    let requests = script.requests();
+    assert!(requests.len() >= 2);
+    assert!(
+        !requests[0]
+            .messages
+            .iter()
+            .any(|m| m.text == message.context())
+    );
+    assert!(
+        requests[1]
+            .messages
+            .iter()
+            .any(|m| m.text == message.context())
+    );
+    // mail is not steering: the scheduled call still ran.
+    assert_eq!(text(&result_of(&recipient, "list"), "skipped"), "");
+}
+
+#[test]
+fn final_answer_boundary_extends_the_turn_for_arriving_mail() {
+    let fixture = Fixture::new();
+    let recipient = fixture.session("answer", &new_id(), None);
+    let script = fixture.script("answer");
+    script.hold.store(true, Ordering::Release);
+    recipient.submit("client", input("work")).unwrap();
+    wait(|| !script.requests().is_empty());
+    let message = mail(&new_id(), "k", &id_of(&recipient), "late update");
+    fixture.manager.receive_mail(&message).unwrap();
+    script.hold.store(false, Ordering::Release);
+    idle_after_turns(&recipient, 1);
+    assert_eq!(kinds(&recipient, "turn.start").len(), 1);
+    assert_eq!(script.requests().len(), 2);
+}
+
+#[test]
+fn unrelated_access_needs_required_approval_even_in_full_access() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("parent", &new_id(), None);
+    let child = fixture.child(&parent, "child", "spawn");
+    let unrelated = fixture.session("unrelated", &new_id(), None);
+    unrelated.submit("client", input("private plan")).unwrap();
+    idle_after_turns(&unrelated, 1);
+    let before = unrelated.events();
+    let script = fixture.script("parent");
+    script.reply(call(
+        "tree",
+        "session_read",
+        json!({"session":id_of(&child)}),
+    ));
+    script.reply(call(
+        "outside",
+        "session_read",
+        json!({"session":id_of(&unrelated)}),
+    ));
+    script.reply(call("machine", "session_list", json!({"scope":"machine"})));
+    parent.submit("client", input("inspect")).unwrap();
+    let approval = decide(&parent, false);
+    assert_eq!(approval["required"], true);
+    assert_eq!(approval["tool"], "session_read");
+    assert!(text(&approval, "effect").contains(&id_of(&unrelated)));
+    let approval = decide(&parent, true);
+    assert_eq!(approval["tool"], "session_list");
+    idle_after_turns(&parent, 1);
+    let tree = result_of(&parent, "tree");
+    assert_eq!(tree["failed"], false, "{tree}");
+    let outside = result_of(&parent, "outside");
+    assert_eq!(outside["failed"], true);
+    assert!(text(&outside, "text").contains("did not approve"));
+    assert!(!text(&outside, "text").contains("private plan"));
+    let listed: Value = serde_json::from_str(text(&result_of(&parent, "machine"), "text")).unwrap();
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 3);
+    // passive inspection did not change the inspected session.
+    assert_eq!(unrelated.events(), before);
+    assert_eq!(kinds(&parent, "approval").len(), 2);
+}
+
+#[test]
+fn child_tree_is_verified_from_both_ends_and_forged_children_fail_closed() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("root", &new_id(), None);
+    let child = fixture.child(&parent, "kid", "first");
+    let sibling = fixture.child(&parent, "sibling", "second");
+    // a forged claim: the identity derives from the parent, but the parent
+    // never recorded this call.
+    let forged = fixture.session(
+        "forged",
+        &ev_protocol::child_id(&id_of(&parent), "forged"),
+        Some(Parent {
+            session: id_of(&parent),
+            call: "forged".into(),
+            machine: String::new(),
+        }),
+    );
+    fixture
+        .script("kid")
+        .reply(call("tree", "session_list", json!({})));
+    child.submit("parent", input("list")).unwrap();
+    idle_after_turns(&child, 1);
+    let listed: Value = serde_json::from_str(text(&result_of(&child, "tree"), "text")).unwrap();
+    assert_eq!(listed["verified"], true);
+    let members: Vec<_> = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| text(s, "session").to_owned())
+        .collect();
+    assert_eq!(
+        members,
+        vec![id_of(&parent), id_of(&child), id_of(&sibling)]
+    );
+
+    fixture
+        .script("forged")
+        .reply(call("tree", "session_list", json!({})));
+    fixture.script("forged").reply(call(
+        "parent",
+        "session_read",
+        json!({"session":id_of(&parent)}),
+    ));
+    forged.submit("client", input("list")).unwrap();
+    let approval = decide(&forged, false);
+    assert_eq!(approval["required"], true);
+    idle_after_turns(&forged, 1);
+    let listed: Value = serde_json::from_str(text(&result_of(&forged, "tree"), "text")).unwrap();
+    assert_eq!(listed["verified"], false);
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn send_reports_each_recipient_and_retries_with_frozen_evidence() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("lead", &new_id(), None);
+    let child = fixture.child(&parent, "worker", "spawn");
+    parent.submit("client", input("record a result")).unwrap();
+    idle_after_turns(&parent, 1);
+    let page = fixture.manager.peer_page(&id_of(&parent), 0, 20).unwrap();
+    let evidence = page
+        .records
+        .iter()
+        .find(|r| r.origin == "human")
+        .unwrap()
+        .clone();
+    let missing = new_id();
+    let send = json!({
+        "recipients":[{"session":id_of(&child)},{"session":missing},{"session":id_of(&parent)}],
+        "key":"contract-v2","text":"use the new contract",
+        "evidence":[{"session":id_of(&parent),"seq":evidence.seq,"digest":evidence.digest}],
+    });
+    let script = fixture.script("lead");
+    script.reply(call("first", "session_send", send.clone()));
+    script.reply(call("retry", "session_send", send.clone()));
+    let mut changed = send.clone();
+    changed["text"] = json!("something else");
+    script.reply(call("changed", "session_send", changed));
+    parent.submit("client", input("tell them")).unwrap();
+    // the missing recipient is outside the tree.
+    let approval = decide(&parent, true);
+    assert!(text(&approval, "effect").contains(&missing));
+    decide(&parent, true);
+    idle_after_turns(&parent, 2);
+
+    let first = result_of(&parent, "first");
+    assert_eq!(first["failed"], true);
+    let receipts: Value = serde_json::from_str(text(&first, "text")).unwrap();
+    let statuses: Vec<_> = receipts["receipts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| text(r, "status").to_owned())
+        .collect();
+    assert_eq!(statuses, ["accepted", "rejected", "rejected"]);
+    let retry: Value = serde_json::from_str(text(&result_of(&parent, "retry"), "text")).unwrap();
+    assert_eq!(retry["receipts"][0]["status"], "accepted");
+    assert_eq!(retry["receipts"][0]["duplicate"], true);
+    let changed = result_of(&parent, "changed");
+    assert_eq!(changed["failed"], true);
+    assert!(text(&changed, "text").contains("different text or evidence"));
+
+    let outbox = kinds(&parent, "mail.sent");
+    assert_eq!(outbox.len(), 2);
+    assert_eq!(outbox[0]["mail_sent"]["evidence"][0]["text"], evidence.text);
+    let received = kinds(&child, "mail");
+    assert_eq!(received.len(), 1);
+    let mail: Mail = serde_json::from_value(received[0]["mail"].clone()).unwrap();
+    assert_eq!(mail.evidence[0].digest, evidence.digest);
+    assert!(mail.context().contains("Shared evidence"));
+    // the child was idle and stays idle.
+    assert_eq!(kinds(&child, "turn.start").len(), 0);
+}
+
+#[test]
+fn fork_keeps_delivered_mail_history_without_the_inbox() {
+    let fixture = Fixture::new();
+    let recipient = fixture.session("forked", &new_id(), None);
+    let message = mail(&new_id(), "k", &id_of(&recipient), "context");
+    fixture.manager.receive_mail(&message).unwrap();
+    recipient.submit("client", input("go")).unwrap();
+    idle_after_turns(&recipient, 1);
+    let seq = kinds(&recipient, "message")
+        .into_iter()
+        .find(|e| !text(&e["message"], "mail").is_empty())
+        .and_then(|e| e["seq"].as_u64())
+        .unwrap();
+    let fork = fixture
+        .manager
+        .fork(&id_of(&recipient), &new_id(), seq)
+        .unwrap();
+    assert_eq!(kinds(&fork, "mail").len(), 0);
+    assert_eq!(lock(&fork.inner).state.inbox.len(), 0);
+}
+
+#[test]
+fn public_records_exclude_private_payloads_and_page_by_sequence() {
+    let fixture = Fixture::new();
+    let session = fixture.session("records", &new_id(), None);
+    fixture
+        .script("records")
+        .reply(call("secret", "glob_files", json!({"pattern":"TOKEN-*"})));
+    session.submit("client", input("first")).unwrap();
+    idle_after_turns(&session, 1);
+    let page = fixture.manager.peer_page(&id_of(&session), 0, 2).unwrap();
+    assert_eq!(page.records.len(), 2);
+    assert!(page.has_more);
+    let encoded = serde_json::to_string(&page).unwrap();
+    assert!(!encoded.contains("TOKEN-"), "{encoded}");
+    let next = fixture
+        .manager
+        .peer_page(&id_of(&session), page.next_after, 20)
+        .unwrap();
+    assert!(!next.has_more);
+    assert!(
+        next.records
+            .iter()
+            .all(|r| r.seq > page.next_after && r.digest == r.compute_digest())
+    );
+    let tool = next.records.iter().find(|r| r.role == "tool").unwrap();
+    assert_eq!(tool.tool, "glob_files");
+    assert_eq!(
+        fixture.manager.peer_page(&new_id(), 0, 1).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+}
+
+#[test]
+fn identity_attention_and_context_describe_this_session() {
+    let fixture = Fixture::new();
+    let session = fixture.session("self", &new_id(), None);
+    fixture
+        .manager
+        .receive_mail(&mail(&new_id(), "k", &id_of(&session), "queued"))
+        .unwrap();
+    let script = fixture.script("self");
+    script.reply(call("self", "session_self", json!({})));
+    script.reply(call("attention", "session_attention", json!({})));
+    script.reply(call(
+        "context",
+        "session_context",
+        json!({"section":"tools","limit":20}),
+    ));
+    session.submit("client", input("who am i")).unwrap();
+    idle_after_turns(&session, 1);
+    let identity: Value = serde_json::from_str(text(&result_of(&session, "self"), "text")).unwrap();
+    assert_eq!(identity["session"]["session"], id_of(&session));
+    assert_eq!(identity["max_active_children"], 20);
+    assert!(
+        identity["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool == "session_send")
+    );
+    // the mail was delivered at the first boundary, so nothing is pending.
+    let attention: Value =
+        serde_json::from_str(text(&result_of(&session, "attention"), "text")).unwrap();
+    assert_eq!(attention["pending_mail"].as_array().unwrap().len(), 0);
+    let context: Value =
+        serde_json::from_str(text(&result_of(&session, "context"), "text")).unwrap();
+    assert!(
+        context["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "session_context")
+    );
+}
+
+#[test]
+fn required_child_approval_relays_to_a_person_in_the_full_access_parent() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("relay-parent", &new_id(), None);
+    let unrelated = fixture.session("relay-other", &new_id(), None);
+    fixture.script("relay-parent").reply(call(
+        "spawn",
+        "subagent",
+        json!({"task":"inspect","provider":"test","model":"relay-child"}),
+    ));
+    fixture.script("relay-child").reply(call(
+        "peek",
+        "session_read",
+        json!({"session":id_of(&unrelated)}),
+    ));
+    parent.submit("client", input("delegate")).unwrap();
+    // the parent's own turn ends; the child's approval waits on a person.
+    let relayed = decide(&parent, false);
+    assert_eq!(relayed["required"], true);
+    assert_eq!(relayed["tool"], "session_read");
+    assert_ne!(text(&relayed, "delegation"), "");
+    let child = fixture
+        .manager
+        .get(&ev_protocol::child_id(&id_of(&parent), "spawn"))
+        .unwrap();
+    wait(|| {
+        child
+            .events()
+            .iter()
+            .any(|e| text(&e["message"], "tool_call_id") == "peek")
+    });
+    let result = result_of(&child, "peek");
+    assert_eq!(result["failed"], true);
+    assert!(text(&result, "text").contains("did not approve"));
+}

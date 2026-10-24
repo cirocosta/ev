@@ -1257,6 +1257,8 @@ fn fork_events(source: &[Value], target: &str, seq: u64) -> Result<Vec<Value>> {
                 | "goal"
                 | "voice"
                 | "delegation"
+                | "mail"
+                | "mail.sent"
                 | "workspace_base"
                 | "workspace_ready"
                 | "workspace_error"

@@ -2,6 +2,7 @@
 use crate::ErrorCode;
 use crate::{Result, SessionError, valid_id};
 use ev_client::Client;
+use ev_protocol::peer::{Mail, MailReceipt, PeerList, PeerPage};
 use ev_protocol::{Decision, Event, Input, State};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -15,6 +16,8 @@ use std::{
 };
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
+// passive pages fold an unloaded journal on the remote server.
+const PEER_TIMEOUT: Duration = Duration::from_secs(10);
 const TEXT_LIMIT: usize = 64 << 10;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteHandle {
@@ -35,6 +38,34 @@ pub trait RemoteChildren: Send + Sync {
     fn decide(&self, handle: &RemoteHandle, decision: Decision, cancel: &AtomicBool) -> Result<()>;
     fn stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<()>;
     fn machines(&self, cancel: &AtomicBool) -> Result<Value>;
+    /// Passive session summaries of one machine; never loads or wakes them.
+    fn peer_list(
+        &self,
+        _machine: &str,
+        _after: u64,
+        _limit: usize,
+        _cancel: &AtomicBool,
+    ) -> Result<PeerList> {
+        Err(peers_unavailable())
+    }
+    /// One session's passive summary and public records.
+    fn peer_page(
+        &self,
+        _machine: &str,
+        _session: &str,
+        _after: u64,
+        _limit: usize,
+        _cancel: &AtomicBool,
+    ) -> Result<PeerPage> {
+        Err(peers_unavailable())
+    }
+    /// Delivers one recipient's mail without waking or claiming it.
+    fn send_mail(&self, _machine: &str, _mail: &Mail, _cancel: &AtomicBool) -> Result<MailReceipt> {
+        Err(peers_unavailable())
+    }
+}
+fn peers_unavailable() -> SessionError {
+    SessionError::unavailable("remote session coordination is unavailable on this server")
 }
 type Resolver = Arc<dyn Fn(&str) -> Result<Client> + Send + Sync>;
 type Listing = Arc<dyn Fn(&AtomicBool) -> Result<Value> + Send + Sync>;
@@ -186,6 +217,26 @@ impl RemotePool {
             Err(error) => Err(error),
         }
     }
+    /// A client for a machine that serves passive peer routes.
+    fn peer_client(&self, machine: &str, cancel: &AtomicBool) -> Result<Client> {
+        check(cancel)?;
+        if machine.is_empty() {
+            return Err(SessionError::invalid("a remote peer needs a machine"));
+        }
+        let client = (self.resolve)(machine)?;
+        let info = client.info().map_err(|error| peer_error(&error))?;
+        if !info
+            .capabilities
+            .iter()
+            .any(|capability| capability == ev_client::PEERS_CAPABILITY)
+        {
+            return Err(SessionError::unavailable(format!(
+                "machine {machine:?} does not support session coordination; update its ev server"
+            )));
+        }
+        check(cancel)?;
+        Ok(client)
+    }
     fn snapshot(&self, handle: &RemoteHandle) -> Result<Value> {
         let mut cache = self
             .observations
@@ -299,6 +350,52 @@ impl RemotePool {
     }
 }
 impl RemoteChildren for RemotePool {
+    fn peer_list(
+        &self,
+        machine: &str,
+        after: u64,
+        limit: usize,
+        cancel: &AtomicBool,
+    ) -> Result<PeerList> {
+        let client = self.peer_client(machine, cancel)?;
+        let list = client
+            .peers(after, limit, PEER_TIMEOUT)
+            .map_err(|error| peer_error(&error))?;
+        check(cancel)?;
+        Ok(list)
+    }
+    fn peer_page(
+        &self,
+        machine: &str,
+        session: &str,
+        after: u64,
+        limit: usize,
+        cancel: &AtomicBool,
+    ) -> Result<PeerPage> {
+        let client = self.peer_client(machine, cancel)?;
+        let page = client
+            .peer(session, after, limit, PEER_TIMEOUT)
+            .map_err(|error| peer_error(&error))?;
+        check(cancel)?;
+        if page.session.session != session {
+            return Err(SessionError::invalid(
+                "remote server answered for another session",
+            ));
+        }
+        Ok(page)
+    }
+    fn send_mail(&self, machine: &str, mail: &Mail, cancel: &AtomicBool) -> Result<MailReceipt> {
+        let client = self.peer_client(machine, cancel)?;
+        let receipt = client
+            .send_mail(mail, PEER_TIMEOUT)
+            .map_err(|error| peer_error(&error))?;
+        if receipt.id != mail.id {
+            return Err(SessionError::unavailable(
+                "remote server returned another receipt; retry with the same key",
+            ));
+        }
+        Ok(receipt)
+    }
     fn models(&self, machine: &str, cancel: &AtomicBool) -> Result<Value> {
         check(cancel)?;
         let client = (self.resolve)(machine)?;
@@ -440,6 +537,18 @@ fn check(cancel: &AtomicBool) -> Result<()> {
 fn task_id(session: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(format!("{session}/task")))[..32].into()
+}
+/// Explicit refusals keep their codes; everything else may have taken effect.
+fn peer_error(error: &ev_client::Error) -> SessionError {
+    let code = match error.code() {
+        Some("invalid") => ErrorCode::Invalid,
+        Some("not_found") => ErrorCode::NotFound,
+        Some("conflict" | "not_controller") => ErrorCode::Conflict,
+        Some("unauthorized" | "forbidden") => ErrorCode::Forbidden,
+        Some("closed") => ErrorCode::Closed,
+        _ => ErrorCode::Unavailable,
+    };
+    SessionError::new(code, format!("remote session: {error}"))
 }
 fn remote_error(error: &ev_client::Error) -> SessionError {
     let code = match error.code() {
@@ -588,6 +697,76 @@ mod tests {
                 json!({"id":"turn","status":"done","usage":{}}),
             ),
         ]
+    }
+    fn serve(replies: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut heads = Vec::new();
+            for (status, body) in replies {
+                let (mut socket, _) = listener.accept().unwrap();
+                heads.push(request(&mut socket).0);
+                write!(
+                    socket,
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+            heads
+        });
+        (endpoint, server)
+    }
+    fn pool(endpoint: String) -> RemotePool {
+        RemotePool::new(
+            Arc::new(move |_| {
+                Client::from_url(&endpoint, "ev-subagent").map_err(|error| remote_error(&error))
+            }),
+            Arc::new(|_| Ok(json!([]))),
+        )
+    }
+    #[test]
+    fn peer_operations_need_the_capability_and_keep_refusal_codes() {
+        let cancel = AtomicBool::new(false);
+        let (endpoint, server) = serve(vec![(200, json!({"api":7}).to_string())]);
+        let error = pool(endpoint)
+            .peer_page("old", &"a".repeat(32), 0, 0, &cancel)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(
+            error
+                .message
+                .contains("does not support session coordination")
+        );
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let info = json!({"api":7,"capabilities":[ev_client::PEERS_CAPABILITY]}).to_string();
+        let refusal = json!({"error":"mail key reused","code":"conflict"}).to_string();
+        let (endpoint, server) = serve(vec![(200, info.clone()), (409, refusal)]);
+        let mail = Mail {
+            id: ev_protocol::peer::mail_id(&"b".repeat(32), "k", &"a".repeat(32)),
+            key: "k".into(),
+            to: ev_protocol::peer::PeerAddress {
+                machine: "worker".into(),
+                session: "a".repeat(32),
+            },
+            ..Mail::default()
+        };
+        let error = pool(endpoint)
+            .send_mail("worker", &mail, &cancel)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        let heads = server.join().unwrap();
+        assert!(heads[1].starts_with(&format!("POST /v1/peers/{}/mail ", "a".repeat(32))));
+
+        let page = json!({"machine":"worker","session":{"session":"c".repeat(32)}}).to_string();
+        let (endpoint, server) = serve(vec![(200, info), (200, page)]);
+        let error = pool(endpoint)
+            .peer_page("worker", &"a".repeat(32), 0, 0, &cancel)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Invalid);
+        server.join().unwrap();
     }
     #[test]
     fn outbound_child_supervision_resumes_cursor_and_forwards_approval() {

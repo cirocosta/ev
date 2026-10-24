@@ -14,6 +14,7 @@ mod journal;
 mod lifecycle;
 mod marks;
 mod memory;
+mod peers;
 mod prompts;
 mod questions;
 mod runtime;
@@ -1192,6 +1193,7 @@ fn summarize(
     object.insert("controller".into(), json!(controller));
     object.insert("watchers".into(), json!(watchers));
     object.insert("source_seq".into(), json!(state.view.source_seq()));
+    object.insert("last_seq".into(), json!(state.last_seq));
     object.insert(
         "workflow_pending".into(),
         json!(
