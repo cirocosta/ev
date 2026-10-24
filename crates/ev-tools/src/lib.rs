@@ -146,9 +146,9 @@ impl ToolSet {
         let mut specs = vec![
             spec(
                 "shell",
-                "Run bash commands retained across turns. run starts command; poll consumes new output; stop ends the process group; list shows handles. yield_ms bounds observation only, default 10000, maximum 30000.",
+                "Run bash commands retained across turns. run starts command, and is the default when command is given; poll consumes new output; stop ends the process group; list shows handles. yield_ms bounds observation only, default 10000, maximum 30000.",
                 json!({"action":{"type":"string","enum":["run","poll","stop","list"]},"command":{"type":"string"},"cwd":{"type":"string"},"id":{"type":"string"},"yield_ms":{"type":"integer","minimum":0,"maximum":30000},"force":{"type":"boolean"}}),
-                &["action"],
+                &[],
             ),
             spec(
                 "experiment",
@@ -209,7 +209,7 @@ impl ToolSet {
     pub fn effect(&self, call: &ToolCall) -> Result<Option<String>> {
         match call.name.as_str() {
             "shell" => {
-                let a: ShellArgs = decode(&call.arguments)?;
+                let a = shell_args(&call.arguments)?;
                 validate_shell(&a)?;
                 Ok(match a.action.as_str() {
                     "run" => Some(format!(
@@ -268,7 +268,7 @@ impl ToolSet {
         match call.name.as_str() {
             "read_file" | "glob_files" | "grep_files" => ReadPolicy::Independent,
             "skill" if !self.skills.is_empty() => ReadPolicy::Independent,
-            "shell" => match decode::<ShellArgs>(&call.arguments) {
+            "shell" => match shell_args(&call.arguments) {
                 Ok(a) if validate_shell(&a).is_ok() && a.action == "list" => {
                     ReadPolicy::Independent
                 }
@@ -387,7 +387,7 @@ impl ToolSet {
                     &args.resource,
                 )?))
             }
-            "shell" => self.run_shell(&decode(&call.arguments)?, cancelled),
+            "shell" => self.run_shell(&shell_args(&call.arguments)?, cancelled),
             "experiment" => {
                 let a: ExperimentArgs = decode(&call.arguments)?;
                 a.validate()?;
@@ -461,6 +461,7 @@ impl Drop for ToolSet {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ShellArgs {
+    #[serde(default)]
     action: String,
     #[serde(default)]
     command: String,
@@ -473,8 +474,19 @@ struct ShellArgs {
     #[serde(default)]
     force: bool,
 }
+/// Models often omit `action`; with a command, run is the only meaning.
+fn shell_args(arguments: &Value) -> Result<ShellArgs> {
+    let mut a: ShellArgs = decode(arguments)?;
+    if a.action.is_empty() && !a.command.is_empty() {
+        a.action = "run".into();
+    }
+    Ok(a)
+}
 fn validate_shell(a: &ShellArgs) -> Result<()> {
     match a.action.as_str() {
+        "" => Err(ToolError(
+            "shell needs a command to run, or an action: poll, stop, or list".into(),
+        )),
         "run" if a.command.is_empty() => Err(ToolError("run needs a command".into())),
         "poll" | "stop" if a.id.is_empty() => Err(ToolError(format!("{} needs an id", a.action))),
         "run" | "poll" | "stop" | "list" => Ok(()),
@@ -841,6 +853,27 @@ mod tests {
         assert!(output.len() <= MAX_OUTPUT);
         assert!(output.starts_with("é"));
         assert!(output.ends_with("END"));
+    }
+    #[test]
+    fn shell_runs_a_command_without_an_action() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let bare = call("shell", json!({"command":"printf bare","yield_ms":2000}));
+        assert!(
+            tools
+                .effect(&bare)
+                .unwrap()
+                .unwrap()
+                .starts_with("run printf bare in ")
+        );
+        assert_eq!(tools.read_policy(&bare), ReadPolicy::Serial);
+        assert_eq!(
+            observation(&tools.execute(&bare, &AtomicBool::new(false)))["output"],
+            "bare"
+        );
+        let empty = run(&tools, "shell", json!({"yield_ms":10}));
+        assert!(empty.failed);
+        assert!(empty.text.contains("needs a command to run, or an action"));
     }
     #[test]
     fn scheduling_preserves_exact_consumable_handles() {
