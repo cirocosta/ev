@@ -99,9 +99,12 @@ impl Store {
                 .or_else(|| default_models(&connection.adapter).into_iter().next())
                 .unwrap_or_default();
         }
-        Ok(serde_json::from_value(
-            json!({"provider":a.connection,"model":a.model,"effort":a.effort,"permissions":"full-access"}),
-        )?)
+        Ok(ev_protocol::Settings {
+            provider: a.connection,
+            model: a.model,
+            effort: a.effort,
+            permissions: "full-access".into(),
+        })
     }
     pub fn catalog(&self) -> Result<Value, Error> {
         let config = self.effective()?;
