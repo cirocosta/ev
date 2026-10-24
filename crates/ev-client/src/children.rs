@@ -165,7 +165,7 @@ impl Client {
             }
         }
     }
-    fn child_json(
+    pub(crate) fn child_json(
         &self,
         method: &str,
         path: &str,

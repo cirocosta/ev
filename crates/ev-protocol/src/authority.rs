@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-use crate::{Event, Input, State, Time, model};
+use crate::{Event, Input, State, Time, model, peer};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AuthoritativeState {
@@ -48,6 +48,10 @@ pub struct AuthoritativeState {
     pub touched: BTreeSet<String>,
     pub voice_live: Option<Value>,
     pub voice_pending: String,
+    /// Received peer mail in arrival order; delivery follows its message.
+    pub inbox: Vec<Inbound>,
+    /// Recorded sends in order; a retry key keeps its first content.
+    pub outbox: Vec<peer::MailSent>,
     voice_lines: Vec<String>,
     turn_messages: usize,
     /// The open nested call of a code-mode call, with its parent call id.
@@ -60,6 +64,13 @@ pub struct AuthoritativeState {
     diagram_attempts: u64,
     diagram_index: usize,
     diagram_request_seq: u64,
+}
+
+/// One received peer mail and whether a message delivered it to the model.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Inbound {
+    pub mail: peer::Mail,
+    pub delivered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,7 +127,11 @@ impl AuthoritativeState {
         self.view
             .apply(&event)
             .map_err(|error| fail(error.message))?;
-        self.retain(raw, &event, message);
+        if matches!(event.kind.as_str(), "mail" | "mail.sent") {
+            self.retain_mail(raw, &event.kind);
+        } else {
+            self.retain(raw, &event, message);
+        }
         self.last_seq = seq;
         self.turn.clone_from(&self.view.turn);
         self.queue = self.view.queue().to_vec();
@@ -137,7 +152,11 @@ impl AuthoritativeState {
             .plan
             .as_ref()
             .map(|plan| serde_json::to_value(plan).expect("plan is serializable"));
-        if !matches!(event.kind.as_str(), "meta" | "observation" | "bug.report") {
+        // passive mail arrival is not session activity; its delivery is.
+        if !matches!(
+            event.kind.as_str(),
+            "meta" | "observation" | "bug.report" | "mail"
+        ) {
             self.updated = Some(event.time);
         }
         Ok(())
@@ -298,7 +317,7 @@ impl AuthoritativeState {
         if present(&self.session, "aside")
             && matches!(
                 e.kind.as_str(),
-                "observation" | "companion.exchange" | "companion.boundary"
+                "observation" | "companion.exchange" | "companion.boundary" | "mail" | "mail.sent"
             )
         {
             return Err("asides cannot run automation or tools".into());
@@ -309,6 +328,7 @@ impl AuthoritativeState {
             "companion.exchange" => "companion_exchange",
             "companion.boundary" => "companion_boundary",
             "bug.report" => "bug_report",
+            "mail.sent" => "mail_sent",
             other => other,
         };
         wire::check(&e.kind, &raw[key])?;
@@ -324,7 +344,14 @@ impl AuthoritativeState {
             "turn.end" if self.nested.is_some() => {
                 Err("a turn cannot end while a code-mode nested call is open".into())
             }
-            "message" => return check_message(payload(raw, "message")?).map(Some),
+            "message" => {
+                let message = payload(raw, "message")?;
+                let decoded = check_message(message)?;
+                self.check_mail_delivery(message)?;
+                return Ok(Some(decoded));
+            }
+            "mail" => self.check_mail(payload(raw, "mail")?),
+            "mail.sent" => self.check_mail_sent(payload(raw, "mail_sent")?),
             "codemode.call" => self.check_codemode_call(e),
             "codemode.result" => self.check_codemode_result(e),
             "workspace_base" | "workspace_ready" | "workspace_error" => {
@@ -753,12 +780,108 @@ impl AuthoritativeState {
         }
     }
 
+    fn retain_mail(&mut self, raw: &Value, kind: &str) {
+        if kind == "mail" {
+            self.inbox.push(Inbound {
+                mail: serde_json::from_value(raw["mail"].clone()).expect("validated mail"),
+                delivered: false,
+            });
+        } else {
+            self.outbox
+                .push(serde_json::from_value(raw["mail_sent"].clone()).expect("validated send"));
+        }
+    }
+
+    /// The undelivered mail a safe boundary may deliver, oldest first.
+    pub fn pending_mail(&self) -> impl Iterator<Item = &peer::Mail> {
+        self.inbox.iter().filter(|m| !m.delivered).map(|m| &m.mail)
+    }
+
+    fn check_mail(&self, v: &Value) -> Result<()> {
+        let mail: peer::Mail =
+            serde_json::from_value(v.clone()).map_err(|e| format!("invalid mail: {e}"))?;
+        mail.check()?;
+        if mail.to.session != text(&self.session, "id") {
+            return Err("mail is addressed to another session".into());
+        }
+        if self.closed || self.archive.is_some() {
+            return Err("a closed session does not accept mail".into());
+        }
+        if self.inbox.iter().any(|m| m.mail.id == mail.id) {
+            return Err("mail receipt is already recorded".into());
+        }
+        if self.inbox.len() >= peer::MAX_RECEIPTS {
+            return Err(format!(
+                "this session reached its {} mail receipt limit; start a new session",
+                peer::MAX_RECEIPTS
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_mail_sent(&self, v: &Value) -> Result<()> {
+        let sent: peer::MailSent =
+            serde_json::from_value(v.clone()).map_err(|e| format!("invalid sent mail: {e}"))?;
+        sent.check()?;
+        if self.turn.as_deref() != Some(sent.turn.as_str()) {
+            return Err("sent mail outside its turn".into());
+        }
+        if self
+            .outbox
+            .iter()
+            .find(|old| old.key == sent.key)
+            .is_some_and(|old| !old.same_content(&sent.text, &sent.evidence))
+        {
+            return Err("mail key was already used with different content".into());
+        }
+        if self.outbox.len() >= peer::MAX_RECEIPTS {
+            return Err(format!(
+                "this session reached its {} sent mail limit; start a new session",
+                peer::MAX_RECEIPTS
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_mail_delivery(&self, m: &Value) -> Result<()> {
+        let id = text(m, "mail");
+        if id.is_empty() {
+            return Ok(());
+        }
+        if text(m, "role") != "user"
+            || !text(m, "input").is_empty()
+            || !text(m, "delegation").is_empty()
+        {
+            return Err("mail delivery must be a generated user message".into());
+        }
+        match self.inbox.iter().find(|inbound| inbound.mail.id == id) {
+            Some(inbound) if !inbound.delivered && text(m, "text") == inbound.mail.context() => {
+                Ok(())
+            }
+            // a fork keeps delivered history without inheriting the source inbox.
+            None if present(&self.session, "fork")
+                && text(m, "text").starts_with(peer::MAIL_HEADER) =>
+            {
+                Ok(())
+            }
+            _ => Err("message must deliver pending mail with its exact attributed text".into()),
+        }
+    }
+
     fn push_synthetic(&mut self, message: model::Message) {
         self.message_records
             .push(serde_json::to_value(&message).expect("message is serializable"));
         self.messages.push(message);
     }
     fn remember_message(&mut self, m: &Value) {
+        let mail = text(m, "mail");
+        if let Some(inbound) = self
+            .inbox
+            .iter_mut()
+            .find(|i| !mail.is_empty() && i.mail.id == mail)
+        {
+            inbound.delivered = true;
+        }
         if text(m, "role") != "tool" {
             return;
         }

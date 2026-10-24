@@ -6,6 +6,7 @@
 
 pub mod authority;
 pub mod model;
+pub mod peer;
 
 mod directory;
 mod event;

@@ -18,6 +18,8 @@ mod http;
 mod management;
 mod memory;
 mod notify;
+mod peers;
+pub use peers::PEERS_CAPABILITY;
 mod projects;
 mod volumes;
 pub use ev_protocol::{VolumeInfo, VolumeInput};
@@ -387,6 +389,8 @@ pub struct PendingApproval {
     pub tool: String,
     pub effect: String,
     pub hint: String,
+    /// A person must decide even in full-access; older servers omit it.
+    pub required: bool,
 }
 
 /// Ordered plan steps, with summary fields retained for older servers.
