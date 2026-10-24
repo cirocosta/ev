@@ -25,7 +25,7 @@ func (m *Manager) passiveEvents(ctx context.Context, id string) ([]event.Event, 
 	if s != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return slices.Clone(s.events), true, ctx.Err()
+		return slices.Clone(s.committedEventsLocked()), true, ctx.Err()
 	}
 	file, err := openReadLog(m.path(id))
 	if errors.Is(err, fs.ErrNotExist) {

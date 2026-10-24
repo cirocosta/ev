@@ -50,6 +50,8 @@ pub struct Inbox {
     pub open: bool,
     /// Actions on their way, by `machine/id/action`.
     sending: HashSet<String>,
+    /// Drafts shared by a question's toast and notification-center card.
+    answers: HashMap<Key, question::Response>,
     /// An action that takes control from another client, armed by a
     /// first click, and who has control.
     armed: Option<(String, String)>,
@@ -153,6 +155,7 @@ impl Inbox {
             },
             open: false,
             sending: HashSet::new(),
+            answers: HashMap::new(),
             armed: None,
             notice: None,
         }
@@ -228,6 +231,7 @@ impl Inbox {
                 _task: task,
             });
         }
+        self.sync_answers();
         if self.feeds.len() != before {
             self.feeds.sort_by(|a, b| a.machine.cmp(&b.machine));
             cx.notify();
@@ -244,6 +248,7 @@ impl Inbox {
             changed.extend(list.iter().map(|n| n.target.session.clone()));
         }
         let raised = feed.items.apply(signal);
+        self.sync_answers();
         for id in raised {
             let key = (machine.to_string(), id);
             if self.watched(&key) {

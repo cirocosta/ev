@@ -211,7 +211,7 @@ func (m *Manager) create(
 	if s, found, err := m.existingManaged(id); found {
 		return matchGeneral(s, links.General, err)
 	}
-	discovery, instructions, catalog, err := m.creationDiscovery(cwd)
+	discovery, instructions, sources, catalog, err := m.creationDiscovery(cwd)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +231,17 @@ func (m *Manager) create(
 	if err := m.checkParentLocked(parent); err != nil {
 		return nil, err
 	}
-	s, err := m.initializeSession(id, cwd, env, settings, links, discovery, instructions, catalog)
+	s, err := m.initializeSession(
+		id,
+		cwd,
+		env,
+		settings,
+		links,
+		discovery,
+		instructions,
+		sources,
+		catalog,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -242,8 +252,14 @@ func (m *Manager) create(
 
 // initializeSession writes a new journal without publishing the session.
 func (m *Manager) initializeSession(
-	id, cwd string, env []string, settings event.Settings, links *event.Session,
-	discovery *event.DiscoveryContext, instructions string, catalog []skill.Skill,
+	id, cwd string,
+	env []string,
+	settings event.Settings,
+	links *event.Session,
+	discovery *event.DiscoveryContext,
+	instructions string,
+	sources []event.InstructionSource,
+	catalog []skill.Skill,
 ) (*Session, error) {
 	parent := links.Parent
 	j, err := createJournal(m.path(id))
@@ -259,15 +275,16 @@ func (m *Manager) initializeSession(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err = s.appendLocked(event.Event{Type: event.TypeSession, Session: &event.Session{
-		ID:           id,
-		Cwd:          cwd,
-		Instructions: instructions,
-		Skills:       catalog,
-		Settings:     settings,
-		Parent:       parent,
-		Routine:      links.Routine,
-		General:      links.General,
-		Discovery:    discovery,
+		ID:                 id,
+		Cwd:                cwd,
+		Instructions:       instructions,
+		InstructionSources: sources,
+		Skills:             catalog,
+		Settings:           settings,
+		Parent:             parent,
+		Routine:            links.Routine,
+		General:            links.General,
+		Discovery:          discovery,
 	}})
 	if err != nil {
 		_ = j.close()
@@ -630,26 +647,29 @@ func (m *Manager) blobDir(id string) string {
 
 func (m *Manager) creationDiscovery(
 	cwd string,
-) (*event.DiscoveryContext, string, []skill.Skill, error) {
+) (*event.DiscoveryContext, string, []event.InstructionSource, []skill.Skill, error) {
 	discovery, err := m.cwdDiscovery(cwd)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, nil, err
 	}
 	var instructions string
+	var sources []event.InstructionSource
 	var catalog []skill.Skill
 	var warnings []string
 	if discovery != nil {
-		instructions = managedInstructions(discovery.Root, m.deps.ConfigDir)
+		instructions, sources = managedInstructionSources(discovery.Root, m.deps.ConfigDir)
 		catalog, warnings = skill.DiscoverManaged(discovery.Root, m.deps.ConfigDir)
 	} else {
-		instructions = projectInstructions(cwd, m.deps.UserHome, m.deps.ConfigDir)
+		instructions, sources = readInstructionSources(
+			instructionPaths(cwd, m.deps.UserHome, m.deps.ConfigDir),
+		)
 		catalog, warnings = skill.Discover(cwd, m.deps.UserHome, m.deps.ConfigDir)
 	}
 	for _, warning := range warnings {
 		instructions += "\nSkill discovery warning (skipped): " + warning
 	}
 
-	return discovery, instructions, catalog, nil
+	return discovery, instructions, sources, catalog, nil
 }
 
 func (s *Session) recoverLoaded(recoverState []bool) error {

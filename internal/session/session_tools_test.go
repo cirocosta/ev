@@ -134,7 +134,7 @@ func TestProjectionCursorSkipsPrivateEventsAndBoundsText(t *testing.T) {
 			Type:    event.TypeMessage,
 			Message: &event.Message{Message: llm.Message{Role: llm.Assistant, Text: "next"}},
 		},
-		{Seq: 6, Type: event.TypeModelContext},
+		{Seq: 6, Type: event.TypePrompt},
 	}
 	first, next, more := projectRecords(events, 0, 1, address)
 	if len(first) != 1 || !first[0].Truncated || len(first[0].Text) > 4096 || next != 4 || !more {

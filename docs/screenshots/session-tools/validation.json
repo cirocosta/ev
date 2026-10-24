@@ -1,0 +1,79 @@
+{
+  "source_manifest": "build.json",
+  "source_manifest_sha256": "20a55deaa80e10522a8ce5d4adb074d67ab34f5078339da80d8be5d9f40fafa8",
+  "verification_scope": "Root executed make check, full Go race suites in root/SDK/CLI, Cargo fmt/clippy/tests, private builds and runtime fixture. Packaging independently verified source/artifact hashes and parsed the attached evidence.",
+  "go_race": {
+    "packages_passed": 45,
+    "top_level_skips": 18,
+    "additional_HUP_subtest_skipped": true
+  },
+  "cargo_tests": {
+    "passed": 1727,
+    "failed": 0,
+    "ignored": 4
+  },
+  "private_test_logs": {
+    "go-race-integrated-final.txt": {
+      "sha256": "09804401d0634a80e95fd9bcf5c604159eb058faa51041ab95717bbce846474f"
+    },
+    "view-tests-integrated.txt": {
+      "sha256": "4246841ccf6fdb3a4c07cc4153dfdaf1a0e4555cfab17370ec0c6e9828158664"
+    }
+  },
+  "artifacts_sha256": {
+    "coordination.png": "d31abd893a21a6907f43cc56eae9fd58385e411b4cc740d219697a441a90055b",
+    "peer-message.png": "f58228742b1a68073d6d216a918eeeb49f93db24fc32bd7e108f314b66bc5085",
+    "prompt.png": "ab3d50261b53e6791f2b764d708da8beaccef03496bbedb73d68aca057de61dd",
+    "approval.png": "28913edd1bc1a7c2911f3a5f708c5bdf2276e8bb01cb5be87de0b8d4a26b8ee9",
+    "proof.json": "6196c884d9690b1cabce360a520fcfece4370c463015c17dee40a4d7ff2d4da1",
+    "context.json": "8504a08fcd63e5468b38339e54c459fc4f3c017d96eef3895af78267764aa142",
+    "evidence.json": "27d4f57a33fe73414f44e0b42c020c650b2132e33ce54ee25ff346bc042cc15e",
+    "fixture.py.txt": "d86355d3ee5131421e36f15b2904bddcf86c3de38aac5720599123fecfaf80e8"
+  },
+  "performance": {
+    "head": {
+      "output": "performance-head.txt",
+      "sha256": "7ec6582d8687b3f53acd91022f5e2ce0df499ef5ce0a0df9f7fb0681cbe6a1a2",
+      "cases": 147,
+      "fail_lines": 45,
+      "unverified_footer_present": false,
+      "load_warning_present": false,
+      "exit_code": 1
+    },
+    "base": {
+      "output": "performance-base.txt",
+      "sha256": "7d147ed0e89ac29ffe87919b1206bc583bbac0ed4e8c4ee5e21115144eb8bd9a",
+      "cases": 147,
+      "fail_lines": 43,
+      "unverified_footer_present": true,
+      "load_warning_present": true,
+      "exit_code": 1
+    },
+    "focused-base": {
+      "output": "performance-focused-base.txt",
+      "sha256": "ad1f984b8f5f4a4d4f530720679490016981af6a93dd3026888b378b5b3c9235",
+      "cases": 7,
+      "fail_lines": 5,
+      "unverified_footer_present": true,
+      "load_warning_present": true,
+      "exit_code": 1
+    },
+    "focused-head": {
+      "output": "performance-focused-head.txt",
+      "sha256": "bfb7a3b8ed7b10a832b7699d407f3b88ee0192b9661209de88f4613b231240fe",
+      "cases": 7,
+      "fail_lines": 5,
+      "unverified_footer_present": true,
+      "load_warning_present": true,
+      "exit_code": 1
+    }
+  },
+  "performance_status": "not passing; historical failures plus load-related UNVERIFIED timings; quiet paired timing verification remains open",
+  "full_head_exit_note": "Root observed exit 1 from the complete integrated-head benchmark invocation.",
+  "gaps": [
+    "No paid-provider semantic tool selection",
+    "No live SSH/tailnet execution",
+    "No unrelated opt-in browser/computer/voice integration coverage",
+    "No dedicated peer-mail frame latency benchmark"
+  ]
+}

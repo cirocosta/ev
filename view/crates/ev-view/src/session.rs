@@ -51,6 +51,9 @@ pub(crate) struct CompanionCreated {
 pub(crate) struct OpenContextDock;
 pub(crate) struct HideContextDock;
 pub(crate) struct CloseAside;
+
+/// Asks the window to review this session before archiving its workspace.
+pub struct RequestArchive;
 pub(crate) struct PersistMutation(pub std::sync::mpsc::Sender<Result<(), String>>);
 
 /// Reports a settled fork, including failures from a hidden source.
@@ -261,6 +264,7 @@ pub struct SessionView {
     /// The Changes view: the files the session and its children changed.
     changing: changing::Changing,
     files: files::Files,
+    prompt_inspector: Option<prompts::Inspector>,
     exploring: exploring::Explorer,
     /// Images on their way with the next message, and the thumbnails of
     /// those sent.
@@ -290,6 +294,7 @@ impl EventEmitter<OpenContextDock> for SessionView {}
 impl EventEmitter<HideContextDock> for SessionView {}
 impl EventEmitter<context_dock::Updated> for SessionView {}
 impl EventEmitter<CloseAside> for SessionView {}
+impl EventEmitter<RequestArchive> for SessionView {}
 impl EventEmitter<PersistMutation> for SessionView {}
 impl EventEmitter<ForkSettled> for SessionView {}
 impl EventEmitter<RequestNew> for SessionView {}
@@ -318,10 +323,20 @@ impl SessionView {
             || self.changing.open
             || self.draft.is_some()
             || self.feed_search.is_some()
+            || self.attaching.markup.is_some()
+            || self.prompt_inspector.is_some()
     }
 
     /// Puts the cursor in the message box, for a session just started.
     pub fn focus_box(&self, window: &mut Window, cx: &gpui::App) {
+        if let Some(inspector) = &self.prompt_inspector {
+            inspector.focus(window);
+            return;
+        }
+        if let Some(markup) = &self.attaching.markup {
+            markup.editor.read(cx).focus(window);
+            return;
+        }
         if self.files.visible {
             self.focus_open_file(window, cx);
             return;
@@ -470,6 +485,7 @@ impl SessionView {
             reviewing,
             changing: changing::Changing::new(cx),
             files: files::Files::default(),
+            prompt_inspector: None,
             exploring: exploring::Explorer::new(cx),
             attaching: attaching::Attaching::new(cx),
             jev: crate::jev::Verdicts::default(),
@@ -575,13 +591,23 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        self.prepare_search(window, cx);
         let view: Entity<Self> = cx.entity();
+        if self.attaching.markup.is_some() {
+            // the opaque editor needs no transcript layout or painting behind it.
+            return div()
+                .size_full()
+                .children(self.preview_overlay(window, &view));
+        }
+        self.prepare_search(window, cx);
         let conversation = !self.files.visible && !self.changing.open;
-        if self.presentation.focused && conversation && self.draft.is_none() {
+        if self.presentation.focused
+            && conversation
+            && self.draft.is_none()
+            && self.prompt_inspector.is_none()
+        {
             self.asking.focus_now(window);
         }
-        if self.presentation.focused {
+        if self.presentation.focused && self.prompt_inspector.is_none() {
             self.focus_naming(window, cx);
         }
         let inspector = (!self.presentation.external)
@@ -649,6 +675,7 @@ impl SessionView {
             })
             .on_drop(|_: &inspector::Resizing, _, cx| crate::layout::Panes::save(cx))
             .children(preview)
+            .children(self.prompt_overlay(window, &view))
             .child(
                 div()
                     .flex()
@@ -681,6 +708,7 @@ pub fn short(id: &str) -> &str {
 }
 
 mod anchoring;
+mod annotating;
 mod aside;
 mod asking;
 mod attaching;
@@ -709,6 +737,7 @@ mod listing;
 mod local;
 mod naming;
 mod pane;
+pub(crate) mod prompts;
 mod search;
 mod search_drawing;
 #[cfg(test)]
@@ -718,6 +747,8 @@ mod search_ui;
 pub(crate) use local::LocalState;
 #[cfg(feature = "perf")]
 pub mod perf;
+#[cfg(feature = "perf")]
+pub mod preview;
 mod quoting;
 mod reviewing;
 mod rows;

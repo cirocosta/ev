@@ -1,6 +1,7 @@
 //! ev-view: a native viewer for ev sessions.
 
 mod activity;
+mod annotation;
 mod archive_review;
 mod archives;
 mod attention;
@@ -92,6 +93,15 @@ fn main() {
         ["sessions"] => exit_on_error(cli::sessions()),
         ["sound-test"] => exit_on_error(sound::demo()),
         ["dump", rest @ ..] => dump_command(rest),
+        #[cfg(feature = "perf")]
+        ["feed-preview"] => {
+            Application::new()
+                .with_assets(icons::Assets)
+                .run(|cx: &mut App| {
+                    setup(cx);
+                    session::preview::open(cx);
+                });
+        }
         #[cfg(feature = "perf")]
         ["perf", rest @ ..] => {
             let rest: Vec<String> = rest.iter().map(|s| (*s).to_string()).collect();

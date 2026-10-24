@@ -17,6 +17,8 @@ use crate::state::{FoldError, State};
 pub struct Transcript {
     pub state: State,
     pub entries: Vec<Entry>,
+    /// Captured prompts in log order, separate from visible conversation items.
+    pub prompts: Vec<(u64, Time, crate::Prompt)>,
     /// The reviews that inputs carried, by input id, in order.
     pub reviews: Vec<(String, Review)>,
     /// The facts the session saw or wrote, in the order it met them.
@@ -98,6 +100,8 @@ pub struct Setup {
     pub commit: String,
     /// Metadata captured at readiness; never rediscovered by the viewer.
     pub skills: Vec<crate::Skill>,
+    pub instructions: String,
+    pub instruction_sources: Vec<crate::InstructionSource>,
     pub failed: bool,
     pub error: Option<WorkspaceError>,
 }
@@ -420,6 +424,14 @@ impl Transcript {
                     });
                 }
             }
+            crate::TYPE_PROMPT => {
+                // Metadata-only captures share definitions, not another visible revision.
+                if e.prompt.as_ref().is_some_and(|p| p.body_ref.is_none())
+                    && let Some(prompt) = &self.state.prompt
+                {
+                    self.prompts.push((e.seq, e.time, (**prompt).clone()));
+                }
+            }
             crate::TYPE_SESSION => self.start_setup(e),
             crate::TYPE_WORKSPACE_BASE
             | crate::TYPE_WORKSPACE_READY
@@ -641,7 +653,17 @@ impl Transcript {
         self.note(Note::Error(FoldError { seq, message }));
     }
 
-    /// The turns, oldest first.
+    /// Frozen instruction discovery, including managed workspace readiness.
+    pub fn instructions(&self) -> (&str, &[crate::InstructionSource]) {
+        match self.entries.first() {
+            Some(Entry::Setup(setup)) => (&setup.instructions, &setup.instruction_sources),
+            _ => (
+                &self.state.session.instructions,
+                &self.state.session.instruction_sources,
+            ),
+        }
+    }
+
     /// The skill catalog the agent was offered and the directory its
     /// project skills sit under: a managed session's workspace once ready,
     /// else the project root it was discovered from, else its directory.
@@ -687,6 +709,8 @@ impl Transcript {
             branch: workspace.branch.clone(),
             commit: String::new(),
             skills: Vec::new(),
+            instructions: String::new(),
+            instruction_sources: Vec::new(),
             failed: false,
             error: None,
         })));
@@ -709,6 +733,10 @@ impl Transcript {
                 if let Some(ready) = &e.workspace_ready {
                     setup.commit.clone_from(&ready.commit);
                     setup.skills.clone_from(&ready.skills);
+                    setup.instructions.clone_from(&ready.instructions);
+                    setup
+                        .instruction_sources
+                        .clone_from(&ready.instruction_sources);
                     setup.end = Some(e.time);
                     setup.failed = false;
                     setup.error = None;

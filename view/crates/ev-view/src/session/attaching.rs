@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use super::SessionView;
+use super::annotating::Markup;
 use crate::cards::{self, clickable};
 use crate::icons::{self, Icon};
 use crate::images::{self, Prepared, Thumb};
@@ -34,6 +35,10 @@ pub struct Attaching {
     wanted: Vec<(String, Option<(ev_client::Client, String)>)>,
     loading: bool,
     pub preview: Option<Preview>,
+    pub(super) markup: Option<Markup>,
+    pub(super) saving_markup: Option<u64>,
+    pub(super) next_markup: u64,
+    pub(super) refocus_preview: bool,
     /// Counts previews opened.
     opened: u64,
     focus: FocusHandle,
@@ -51,6 +56,10 @@ impl Attaching {
             wanted: Vec::new(),
             loading: false,
             preview: None,
+            markup: None,
+            saving_markup: None,
+            next_markup: 0,
+            refocus_preview: false,
             opened: 0,
             focus: cx.focus_handle(),
         }
@@ -70,9 +79,10 @@ impl Attaching {
 
     pub(super) fn restore(&mut self, attachments: &[Attachment]) {
         for attachment in attachments {
+            let key = self.next_key;
             self.next_key += 1;
             self.pending.push(Pending {
-                key: self.next_key,
+                key,
                 name: attachment.name.clone(),
                 size: 0,
                 icon: None,
@@ -85,9 +95,10 @@ impl Attaching {
 
     pub(super) fn restore_interrupted(&mut self, names: &[String]) {
         for name in names {
+            let key = self.next_key;
             self.next_key += 1;
             self.pending.push(Pending {
-                key: self.next_key,
+                key,
                 name: name.clone(),
                 size: 0,
                 icon: None,
@@ -102,6 +113,7 @@ impl Attaching {
 
     /// Frees the textures of every thumbnail and chip from the GPU.
     fn free(&mut self, cx: &mut gpui::App) {
+        self.free_preview(cx);
         let thumbs = self.thumbs.drain().filter_map(|(_, loaded)| match loaded {
             Loaded::Ready(thumb) => Some(thumb),
             Loaded::Loading | Loaded::Failed => None,
@@ -112,6 +124,15 @@ impl Attaching {
         }
         for icon in self.pending.drain(..).filter_map(|p| p.icon) {
             cx.drop_image(icon, None);
+        }
+    }
+
+    pub(super) fn free_preview(&mut self, cx: &mut gpui::App) {
+        self.markup = None;
+        if let Some(preview) = self.preview.take()
+            && let Some(image) = preview.image
+        {
+            cx.drop_image(image, None);
         }
     }
 
@@ -144,6 +165,9 @@ impl Attaching {
 
     /// The attachments of the next message, or why it cannot go yet.
     pub fn ready(&self) -> Result<Vec<Attachment>, String> {
+        if self.markup.is_some() {
+            return Err("Finish or cancel the image annotation before sending".into());
+        }
         let mut ready = Vec::new();
         for p in &self.pending {
             match &p.state {
@@ -207,9 +231,57 @@ pub struct Preview {
     /// then.
     pub image: Option<Arc<RenderImage>>,
     pub thumb: Option<Arc<RenderImage>>,
+    pub(super) source: Option<Arc<crate::annotation::geometry::Source>>,
+    pub(super) target: Option<u64>,
+    pub(super) error: Option<String>,
 }
 
 impl SessionView {
+    pub(super) fn markup_target_ready(&self, target: Option<u64>) -> bool {
+        target.is_none_or(|key| {
+            self.attaching
+                .pending
+                .iter()
+                .any(|p| p.key == key && matches!(p.state, Upload::Ready(_)))
+        })
+    }
+
+    pub(super) fn commit_markup(
+        &mut self,
+        target: Option<u64>,
+        prepared: &Arc<Prepared>,
+        bytes: Arc<Vec<u8>>,
+        attachment: Attachment,
+    ) -> bool {
+        if !self.markup_target_ready(target) {
+            return false;
+        }
+        let key = target.unwrap_or_else(|| {
+            let key = self.attaching.next_key;
+            self.attaching.next_key += 1;
+            self.attaching.pending.push(Pending {
+                key,
+                name: attachment.name.clone(),
+                size: attachment.size,
+                icon: None,
+                state: Upload::Ready(attachment.clone()),
+                source: Source::Bytes(bytes.clone()),
+                prepared: None,
+            });
+            key
+        });
+        let pending = self.pending_mut(key).unwrap();
+        pending.size = prepared.bytes.len() as u64;
+        pending.icon = Some(prepared.thumb.icon.clone());
+        pending.source = Source::Bytes(bytes);
+        pending.prepared = Some(prepared.clone());
+        pending.state = Upload::Ready(attachment.clone());
+        self.attaching
+            .thumbs
+            .insert(attachment.reference, Loaded::Ready(prepared.thumb.clone()));
+        true
+    }
+
     /// Takes the images pasted into the box.
     pub(super) fn attach_pasted(&mut self, cx: &mut Context<Self>) {
         if self.composer_hidden() {
@@ -577,6 +649,9 @@ impl SessionView {
                 image: None,
                 thumb,
                 id: 0,
+                source: None,
+                target: None,
+                error: None,
             },
             window,
         );
@@ -604,6 +679,9 @@ impl SessionView {
                         image: None,
                         thumb: Some(prepared.thumb.image.clone()),
                         id: 0,
+                        source: None,
+                        target: Some(key),
+                        error: None,
                     },
                     window,
                 );
@@ -612,6 +690,9 @@ impl SessionView {
             (Upload::Ready(a), None) => {
                 let a = a.clone();
                 self.preview_attachment(&a, window, cx);
+                if let Some(preview) = self.attaching.preview.as_mut() {
+                    preview.target = Some(key);
+                }
             }
             _ => {}
         }
@@ -620,6 +701,12 @@ impl SessionView {
 
     /// Shows a preview and answers its id, which its decode checks.
     fn open_preview(&mut self, mut preview: Preview, window: &mut Window) -> u64 {
+        self.attaching.markup = None;
+        if let Some(old) = self.attaching.preview.take()
+            && let Some(image) = old.image
+        {
+            let _ = window.drop_image(image);
+        }
         self.attaching.opened += 1;
         preview.id = self.attaching.opened;
         self.attaching.preview = Some(preview);
@@ -637,12 +724,23 @@ impl SessionView {
         cx.spawn(async move |this, cx| {
             let image = cx
                 .background_executor()
-                .spawn(async move { images::decode_full(&bytes()?) })
+                .spawn(async move {
+                    let source = crate::annotation::geometry::Source::decode(&bytes()?)?;
+                    let image = images::texture(source.pixels.clone());
+                    Ok::<_, String>((Arc::new(source), image))
+                })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 match (view.attaching.preview.as_mut(), image) {
-                    (Some(preview), Ok(image)) if preview.id == id => {
+                    (Some(preview), Ok((source, image))) if preview.id == id => {
+                        preview.width = source.pixels.width();
+                        preview.height = source.pixels.height();
+                        preview.source = Some(source);
                         preview.image = Some(image);
+                        cx.notify();
+                    }
+                    (Some(preview), Err(error)) if preview.id == id => {
+                        preview.error = Some(error);
                         cx.notify();
                     }
                     // a later preview, or none, shows now.
@@ -654,12 +752,7 @@ impl SessionView {
     }
 
     pub fn close_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(preview) = self.attaching.preview.take()
-            && let Some(image) = preview.image
-        {
-            // a full-size image leaves the window's texture atlas.
-            let _ = window.drop_image(image);
-        }
+        self.attaching.free_preview(cx);
         self.focus_box(window, cx);
         cx.notify();
     }
@@ -732,12 +825,57 @@ impl SessionView {
         )
     }
 
+    fn annotate_button(&self, preview: &Preview, view: &Entity<Self>) -> Option<AnyElement> {
+        if preview.source.is_none()
+            || self.submitting.is_some()
+            || !self.markup_target_ready(preview.target)
+        {
+            return None;
+        }
+        let annotate = view.clone();
+        Some(
+            clickable("preview-annotate")
+                .debug_selector(|| "preview-annotate".into())
+                .ml_3()
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .bg(gpui::white().opacity(0.15))
+                .hover(|s| s.bg(gpui::white().opacity(0.25)))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    annotate.update(cx, |view, cx| view.annotate_preview(window, cx));
+                })
+                .child("Annotate")
+                .into_any_element(),
+        )
+    }
+
     /// The image over the window, when one is open.
     pub(super) fn preview_overlay(
-        &self,
-        window: &Window,
+        &mut self,
+        window: &mut Window,
         view: &Entity<Self>,
     ) -> Option<AnyElement> {
+        if let Some(markup) = &self.attaching.markup {
+            return Some(
+                deferred(
+                    anchored().position(point(px(0.), px(0.))).child(
+                        div()
+                            .debug_selector(|| "annotation-overlay".into())
+                            .w(window.viewport_size().width)
+                            .h(window.viewport_size().height)
+                            .child(markup.editor.clone()),
+                    ),
+                )
+                .with_priority(11)
+                .into_any_element(),
+            );
+        }
+        if std::mem::take(&mut self.attaching.refocus_preview) {
+            self.attaching.focus.focus(window);
+        }
         let preview = self.attaching.preview.as_ref()?;
         let viewport = window.viewport_size();
         let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
@@ -767,7 +905,9 @@ impl SessionView {
                 theme::bytes(preview.size),
                 preview.width,
                 preview.height
-            )));
+            )))
+            .children(preview.error.clone().map(|error| div().ml_3().child(error)))
+            .children(self.annotate_button(preview, view));
         let scrim = div()
             .id("preview")
             .track_focus(&self.attaching.focus)

@@ -15,7 +15,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"time"
+
+	"github.com/cirocosta/ev/sdk/go/api"
 )
 
 const configLimit = 1 << 20
@@ -25,20 +26,7 @@ var errProfileUnavailable = errors.New(
 )
 
 // Server is a complete launch or HTTP definition.
-type Server struct {
-	Transport          string            `json:"transport"`
-	URL                string            `json:"url,omitempty"`
-	BearerEnv          string            `json:"bearer_env,omitempty"`
-	Command            string            `json:"command,omitempty"`
-	Args               []string          `json:"args,omitempty"`
-	Env                map[string]string `json:"env,omitempty"`
-	Headers            map[string]string `json:"headers,omitempty"`
-	HeaderEnv          map[string]string `json:"header_env,omitempty"`
-	Disabled           bool              `json:"disabled,omitempty"`
-	StartupTimeoutMS   *int              `json:"startup_timeout_ms,omitempty"`
-	OperationTimeoutMS *int              `json:"operation_timeout_ms,omitempty"`
-	OAuth              *OAuthConfig      `json:"oauth,omitempty"`
-}
+type Server = api.MCPServer
 
 // Config locates execution-host profile and exact-workspace files.
 type Config struct{ ProfileDir, Workspace string }
@@ -60,21 +48,6 @@ type configFile struct {
 // safeName joins letters and digits with single hyphens or underscores,
 // so mcp__SERVER__TOOL names a single server.
 var safeName = regexp.MustCompile(`^[A-Za-z0-9]+([_-][A-Za-z0-9]+)*$`)
-
-// StartupTimeout is the bounded connection deadline.
-func (s Server) StartupTimeout() time.Duration { return timeout(s.StartupTimeoutMS, 10*time.Second) }
-
-// OperationTimeout is the bounded per-call deadline.
-func (s Server) OperationTimeout() time.Duration {
-	return timeout(s.OperationTimeoutMS, 60*time.Second)
-}
-
-func timeout(v *int, d time.Duration) time.Duration {
-	if v != nil {
-		return time.Duration(*v) * time.Millisecond
-	}
-	return d
-}
 
 // ValidateServer checks a complete definition without resolving credentials.
 func ValidateServer(name string, s Server) error {

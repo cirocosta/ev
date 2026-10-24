@@ -32,9 +32,19 @@ snapshots show their page title, URL, and accessibility rows. **Raw response**
 and **Copy original** retain access to the exact recorded output. Unsupported
 or malformed snapshots keep their plain-text presentation.
 
-Cmd-J opens a session needing attention. Answer approvals and questions in the
-session. You may need to take control before sending input or saving a file
-when another client owns control.
+Question calls that have not opened an answer form show the question text
+instead of tool arguments. Expand the row to read its context and options.
+Questions skipped by a new message remain a quiet trace in the conversation.
+
+Cmd-J opens a session needing attention. Approvals and question choices can also
+be answered from their notifications. Question cards grow with their content,
+within the window's available space. Select choices, continue through any
+remaining questions, then send the complete answer. **Context** reveals supporting
+explanations without moving the choices. Suggestions are never preselected.
+**Open session** opens the full form for an answer in your own words; choices
+made in a notification are separate from that session form. If another client
+owns control, the notification asks for confirmation before taking control and
+sending. You may also need to take control before sending input or saving a file.
 
 Enter sends a message and steers a running turn. Cmd-Enter queues it for a later
 turn. Shift-Enter inserts a newline. Esc interrupts the turn when no overlay or
@@ -48,6 +58,50 @@ parent. Closing an ordinary tab hides it without archiving. Closing a recorded
 conversation context but shares the original directory's files.
 See [sessions](sessions.md) for lifecycle and [subagents](subagents-and-routines.md)
 for child delivery and cancellation.
+
+## Archive a session
+
+Type `/archive` or choose **Archive** in the session's sidebar menu. Both open
+an in-pane review before closing the session or cleaning up its workspace.
+Edit the summary, labels, and learning preference, then approve the archive.
+**Full record** and **Timeline** let you inspect the work and return to the same
+review without losing edits.
+
+Archiving retains the session record and attempts normal managed-workspace
+cleanup. It never removes an existing directory used by a directory session.
+If uncommitted files or unpushed commits prevent cleanup, the approved record
+stays saved and cleanup remains pending. **Inspect workspace** opens the actual
+Files view, including manual and untracked files. **Discard changes…** opens a
+separate permanent-loss confirmation, initially focused on **Keep changes**.
+
+Tab and Shift-Tab follow the visible controls; Enter or Space activates only
+the focused action. Enter adds a newline while editing the summary. Esc first
+backs out of discard confirmation, then leaves the review. After success,
+**Archive** shows the saved summary, labels, learning preference, and full record.
+An approved review is immutable; retrying cleanup does not rewrite it.
+
+## Inspect loaded instructions
+
+Expand **Session setup** to see the instruction file paths loaded into a managed
+workspace and how many skills were available. **Inspect instructions and prompt**
+opens a read-only inspector. Directory sessions expose the same inspector under
+**Instructions** in the right pane. **Prompt** on a turn header opens that turn's
+recorded instructions, rather than today's files or ev defaults.
+
+The inspector separates the exact system instruction text, frozen instruction
+file contents and skill catalog, and native tool definitions. **Copy** copies the
+entire selected page, not just the visible text. A turn can have multiple recorded
+revisions when its tool definitions change. Reopen the inspector to see revisions
+recorded after it opened. Esc closes it without interrupting the session.
+
+These records describe instructions prepared for dispatch, not proof that a
+provider received or answered a request. Claude Code exposes only ev's appended
+instructions; its built-in prompt, native tools and internal context are not
+available. Recalled memory, planning guidance and loaded skill bodies are supplied
+as conversation context, separate from the system text. Auxiliary requests such
+as compaction and companion work are not included. Older logs explicitly report
+missing prompt or source metadata; the viewer never reconstructs it from current
+files. Session journals can contain sensitive instruction text.
 
 ## Search the conversation
 
@@ -95,6 +149,34 @@ and uploaded attachment references from `$EV_STATE/view-workbench`. Restoration
 does not send a draft or restart a model turn. **File > Recovery Drafts** exposes
 saved text that needs explicit recovery. This is separate from unsaved file
 editor drafts, which remain in memory only.
+
+## Mark up a screenshot
+
+![Native arrow and rectangle tools on a fixture image](images/ev-view-image-annotation.png)
+
+Paste an image or drop an image file into the composer. Click its attachment
+chip to preview it, then choose **Annotate**. Drag to draw a straight **Arrow**
+(`A`) or an outline **Rectangle** (`R`), and choose red, blue, or yellow.
+**Undo** / **Redo** also accept Cmd-Z / Cmd-Shift-Z (Ctrl on Linux).
+
+**Done** bakes the marks into a lossless PNG and uploads it in the background.
+For an unsent attachment, it replaces that chip only after upload succeeds;
+for an image already in the conversation, it adds a new attachment to your
+draft. Neither operation sends a message or changes conversation history.
+The model receives the marked pixels when you send the draft. If you started
+from a search result, a successful save returns to the composer with the new
+attachment; canceling or a failed save preserves the search.
+
+**Cancel** leaves the original unchanged. Esc cancels an unfinished stroke
+first, then the annotation editor. Outside clicks and Space do not dismiss an
+edit. If saving fails, the marks stay available so you can retry or cancel.
+Finish or cancel annotation before sending the draft.
+
+Annotation uses the viewer's image size limit (2048 pixels on the longest
+side), with up to 256 shapes. Marks are flattened on Done, not retained as
+editable objects; unfinished marks do not survive restarting the app. If the
+PNG exceeds 8 MiB, saving reports an error rather than silently switching to
+lossy compression.
 
 ## Review changes
 

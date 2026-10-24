@@ -9,8 +9,8 @@ use gpui::{
 };
 
 use super::rows::{
-    DiffLine, DiffRow, Row, Step, TestRow, ToolView, row_entry, run_end, step_quiet, stream_key,
-    tool_view_with,
+    DiffLine, DiffRow, Row, Step, TestRow, ToolView, row_entry, run_end_with, step_quiet,
+    stream_key, tool_view_with,
 };
 use super::{Key, SessionView};
 use crate::border;
@@ -61,7 +61,7 @@ impl SessionView {
                 ),
                 (Row::SetupDetails(_), Some(Entry::Setup(setup))) => pad(
                     nest(
-                        cards::setup_details(setup, &self.transcript.state.session.cwd),
+                        cards::setup_details(setup, &self.transcript.state.session.cwd, view),
                         2.,
                     ),
                     0.,
@@ -212,7 +212,7 @@ impl SessionView {
 
     /// A run of calls that starts at `key`, as one line.
     fn run_card(&self, ix: usize, turn: &Turn, key: Key, view: &Entity<Self>) -> AnyElement {
-        let end = run_end(turn, key.item);
+        let end = run_end_with(turn, &self.tool_views, key);
         let mut failed = 0;
         let calls: Vec<_> = turn.items[key.item..end]
             .iter()
@@ -490,16 +490,7 @@ impl SessionView {
         let shown = self.tool_view(key, tool);
         let (status, body, outcome) = (&shown.status, &shown.body, shown.outcome.as_ref());
         let raw = self.folds.raw.contains(&key);
-        let listing = shown
-            .machines
-            .as_deref()
-            .map(|rows| cards::Listing::Machines { rows, raw })
-            .or_else(|| {
-                shown
-                    .browser
-                    .as_ref()
-                    .map(|snapshot| cards::Listing::Browser { snapshot, raw })
-            });
+        let listing = tool_listing(&shown, raw, tool);
         if let Some(tests) = &shown.tests {
             // only this session's runs list their files, in the rows under
             // the call.
@@ -791,6 +782,38 @@ impl SessionView {
     }
 }
 
+fn tool_listing<'a>(
+    shown: &'a ToolView,
+    raw: bool,
+    tool: &ev_protocol::ToolCallItem,
+) -> Option<cards::Listing<'a>> {
+    shown
+        .machines
+        .as_deref()
+        .map(|rows| cards::Listing::Machines { rows, raw })
+        .or_else(|| {
+            shown
+                .browser
+                .as_ref()
+                .map(|snapshot| cards::Listing::Browser { snapshot, raw })
+        })
+        .or_else(|| {
+            (tool.call.name == "memory"
+                && matches!(
+                    tool.call
+                        .arguments
+                        .get("action")
+                        .and_then(serde_json::Value::as_str),
+                    Some("add" | "update" | "forget")
+                )
+                && tool
+                    .result
+                    .as_ref()
+                    .is_some_and(|r| !r.failed && !r.interrupted && !r.skipped))
+            .then_some(cards::Listing::Memory { raw })
+        })
+}
+
 /// row grouping, shared by drawing and cached list-height invalidation.
 pub(super) fn row_spacing(row: Row, activity: bool, previous_activity: bool) -> f32 {
     if matches!(
@@ -886,18 +909,13 @@ fn child_answer(card: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
-/// Calls inside an open run hang from a rule under its chevron.
+/// one indentation level is enough beneath the shared activity guide.
 fn nest(body: AnyElement, top: f32) -> AnyElement {
-    border::single(
-        div()
-            .ml(px(6.))
-            .pl(px(13.))
-            .border_l_1()
-            .border_color(theme::border())
-            .pt(px(top))
-            .child(body),
-    )
-    .into_any_element()
+    div()
+        .pl(px(cards::MARK_WIDTH))
+        .pt(px(top))
+        .child(body)
+        .into_any_element()
 }
 
 /// A part of the streaming text with a selection of its own, kept apart
@@ -1008,7 +1026,7 @@ mod diff_preview_tests {
     #[gpui::test]
     fn nested_diff_lines_keep_the_standalone_line_height(cx: &mut TestAppContext) {
         let mut heights = Vec::new();
-        for edits in [1, 2] {
+        for edits in [1, 4] {
             let view = cx.new(|cx| {
                 let (_, rx) = async_channel::unbounded();
                 let mut view = SessionView::with_feed(
@@ -1086,7 +1104,7 @@ mod diff_preview_tests {
             });
             let mut child = Child::new("local".into(), "child".into());
             child.transcript =
-                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(2, 1));
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
             view.children.insert(call, child);
             view.folds.open.insert(0);
             view.folds.calls.insert(Key::top(call.0, call.1));
@@ -1160,7 +1178,7 @@ mod diff_preview_tests {
                 cx,
             );
             view.transcript =
-                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(3, 1));
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
             view.folds.open.insert(0);
             view.folds.runs.insert(Key::top(0, 1));
             view.relayout(true);
@@ -1169,7 +1187,7 @@ mod diff_preview_tests {
         view.update(cx, |view, cx| {
             let original = view.rows.clone();
             for _ in 0..3 {
-                for item in 1..=3 {
+                for item in 1..=4 {
                     let key = Key::top(0, item);
                     view.toggle(key, cx);
                     assert_eq!(view.list.item_count(), view.rows.len());
@@ -1374,7 +1392,7 @@ mod diff_preview_tests {
                 cx,
             );
             view.transcript =
-                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(3, 1));
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
             view.folds.open.insert(0);
             view.folds.runs.insert(Key::top(0, 1));
             view.relayout(true);

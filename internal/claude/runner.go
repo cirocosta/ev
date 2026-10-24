@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cirocosta/ev/internal/agent"
+	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 )
 
@@ -39,6 +40,13 @@ func (r Runtime) run(ctx context.Context, t agent.Turn, instructions string) (ll
 	}
 	if err := ctx.Err(); err != nil {
 		return llm.Usage{}, err
+	}
+	if t.CapturePrompt != nil {
+		if err := t.CapturePrompt(
+			agent.PromptCapture{Prompt: event.Prompt{Instructions: instructions, Scope: "append"}},
+		); err != nil {
+			return llm.Usage{}, err
+		}
 	}
 	proc, err := r.start(t.Session.Cwd, t.Env, instructions)
 	if err != nil {

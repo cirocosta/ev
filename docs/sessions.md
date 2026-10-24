@@ -141,8 +141,12 @@ When the receipt or journal limit is reached, start a new session.
 
 Context inspection captures the actual native provider-bound request after
 preparation and compaction, not the current transcript reconstructed afterward.
-Unchanged instruction and schema snapshots are stored once. The latest manifest
-retains up to 100 public message sources, their origins, attachment references,
+The canonical `prompt` event owns this context; there is no parallel request
+snapshot store. Unchanged instruction and schema definitions are shared within
+each turn. Each page returns a `capture` sequence: pass it on subsequent calls to
+pin paging to the same request, even while newer requests are prepared. Without
+it, inspection selects the latest capture. The latest native metadata retains up
+to 100 public message sources, their origins, attachment references,
 recalled memory IDs, compaction counts, and a SHA-256 over the provider-neutral
 instructions, messages, and tool schemas (not HTTP framing or image bytes).
 Instruction labels are headers from the captured prompt, not attestations about
@@ -195,6 +199,13 @@ Server restart preserves recorded history, not live process execution. Recovery
 records unfinished work as interrupted. Inspect results before repeating an
 action whose response was lost. Child-result delivery resumes after new
 accepted input; see [subagents](subagents-and-routines.md).
+
+If a session cannot write its journal (for example, the disk is full), it stops
+its current turn. After fixing storage, send again to retry the uncertain log
+write and record the failed turn. Recovery preserves queued input and does not
+rerun tools from the failed turn. A retry with the same input ID is not
+acknowledged until that input's pending write is repaired. Other sessions need
+no restart. If an aside was closing, retry closing it instead; it is not reopened.
 
 Native context compaction reduces what the model receives while retaining the
 recorded transcript. The journal has a 64 MiB limit; when it is full, start a

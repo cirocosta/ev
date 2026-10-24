@@ -971,9 +971,10 @@ fn maximum_question_context_keeps_all_answers_stationary() {
     );
 }
 
-/// Compact surfaces must not turn a partial answer into a complete reply.
+/// Complex questions keep the decision in the card without navigating or
+/// mistaking a choice on the first step for a complete multi-query answer.
 #[test]
-fn complex_question_toasts_never_offer_direct_answers() {
+fn complex_question_toasts_offer_a_complete_inline_form() {
     for multiple in [true, false] {
         let mut app = TestAppContext::single();
         let (root, cx) = window(&mut app, Vec::new(), true);
@@ -1021,10 +1022,28 @@ fn complex_question_toasts_never_offer_direct_answers() {
         cx.run_until_parked();
         assert!(cx.debug_bounds("toasts").is_some());
         assert!(cx.debug_bounds("context-trigger").is_some());
-        assert!(
-            cx.debug_bounds("toast/mac/complex-question/0").is_none(),
-            "multi-select and multi-query questions must open the full answer form"
+        let option = cx
+            .debug_bounds("toast/mac/complex-question/0")
+            .expect("complex questions offer inline choices");
+        cx.simulate_click(option.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            root.read_with(cx, |root, _| root.selected.clone()),
+            None,
+            "picking an answer must not open the session"
         );
+        if !multiple {
+            let next = cx
+                .debug_bounds("toast-next-answer/mac/complex-question")
+                .unwrap();
+            cx.simulate_click(next.center(), Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(
+                root.read_with(cx, |root, _| root.selected.clone()),
+                None,
+                "continuing to the second question must not navigate"
+            );
+        }
         let open = cx
             .debug_bounds("toast-open/mac/complex-question")
             .expect("open to answer action");

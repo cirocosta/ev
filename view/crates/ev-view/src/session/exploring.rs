@@ -611,6 +611,9 @@ impl SessionView {
     }
 
     pub(crate) fn toggle_explorer(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.attaching.markup.is_some() {
+            return;
+        }
         if self.feed_search.is_some()
             && !self.files.visible
             && !self.changing.open
@@ -631,7 +634,7 @@ impl SessionView {
     }
 
     /// Shows the inspector's Files tab at the workspace root, as /files does.
-    pub(super) fn show_files_tab(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn show_files_tab(&mut self, cx: &mut Context<Self>) {
         if !crate::layout::Panes::of(cx).inspector_open {
             crate::layout::Panes::toggle(cx);
         }

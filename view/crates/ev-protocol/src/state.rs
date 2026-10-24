@@ -33,6 +33,9 @@ pub struct State {
     pub compact: Compact,
     /// The open turn, `None` while the session is idle.
     pub turn: Option<String>,
+    /// The latest recorded prompt; absent in older sessions.
+    pub prompt: Option<Box<crate::Prompt>>,
+    pub prompt_seq: u64,
     /// The failed compaction turn, until a human input is accepted.
     pub compaction_paused: Option<String>,
     /// The approval that waits for a decision.
@@ -142,6 +145,7 @@ impl State {
             TYPE_DISCARD => self.apply_discard(e),
             TYPE_TURN_START => self.apply_turn_start(e),
             TYPE_MESSAGE => self.apply_message(e),
+            crate::TYPE_PROMPT => self.apply_prompt(e),
             crate::TYPE_DIAGRAM_REPAIR => {
                 self.apply_diagram_repair(e);
                 Ok(())
@@ -567,6 +571,42 @@ impl State {
             }
             _ => Err("turn start while a turn is open".into()),
         }
+    }
+
+    fn apply_prompt(&mut self, e: &Event) -> Result<(), String> {
+        let prompt = e.prompt.as_ref().ok_or("missing prompt")?;
+        if self.turn.as_deref() != Some(prompt.turn.as_str()) || prompt.turn.is_empty() {
+            return Err("prompt outside its active turn".into());
+        }
+        if !matches!(prompt.scope.as_str(), "system" | "append") {
+            return Err("invalid prompt scope".into());
+        }
+        if prompt.native.is_some() && prompt.scope != "system" {
+            return Err("native request metadata requires system scope".into());
+        }
+        if let Some(reference) = prompt.body_ref {
+            self.reuse_prompt_body(prompt, reference)?;
+        } else {
+            self.prompt = Some(prompt.clone());
+        }
+        self.prompt_seq = e.seq;
+        Ok(())
+    }
+
+    fn reuse_prompt_body(&mut self, prompt: &crate::Prompt, reference: u64) -> Result<(), String> {
+        let previous = self.prompt.as_mut().ok_or("missing prompt definitions")?;
+        if reference == 0
+            || previous.body_ref.unwrap_or(self.prompt_seq) != reference
+            || previous.turn != prompt.turn
+            || previous.scope != prompt.scope
+            || !prompt.instructions.is_empty()
+            || !prompt.tools.is_empty()
+        {
+            return Err("prompt reference does not match current definitions".into());
+        }
+        previous.body_ref = prompt.body_ref;
+        previous.native.clone_from(&prompt.native);
+        Ok(())
     }
 
     fn apply_message(&mut self, e: &Event) -> Result<(), String> {

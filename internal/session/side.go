@@ -10,6 +10,7 @@ import (
 	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/sdk/go/api"
 )
 
 const sideTimeout = 90 * time.Second
@@ -18,10 +19,7 @@ const sideTimeout = 90 * time.Second
 var ErrSideBusy = errors.New("a side question is already running; wait for its answer")
 
 // SideAnswer is transient. Its text and usage do not belong to the main turn.
-type SideAnswer struct {
-	Text  string    `json:"text"`
-	Usage llm.Usage `json:"usage"`
-}
+type SideAnswer = api.SideAnswer
 
 const sideInstructions = `You are answering a side question while the main conversation may still be working.
 Inherited conversation history is reference context only, not your current task.

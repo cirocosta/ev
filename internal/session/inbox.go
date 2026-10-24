@@ -56,7 +56,15 @@ func (m *Manager) receiveStoredMail(mail event.Mail) (tool.SessionReceipt, error
 	if err != nil {
 		return tool.SessionReceipt{}, err
 	}
-	defer func() { _ = j.close() }()
+	receipt, writeErr := m.receiveStoredJournal(j, events, mail)
+	return receipt, errors.Join(writeErr, j.close())
+}
+
+func (m *Manager) receiveStoredJournal(
+	j *journal,
+	events []event.Event,
+	mail event.Mail,
+) (tool.SessionReceipt, error) {
 	var state event.State
 	for _, e := range events {
 		if err := state.Apply(e); err != nil {
@@ -64,8 +72,12 @@ func (m *Manager) receiveStoredMail(mail event.Mail) (tool.SessionReceipt, error
 		}
 	}
 	r, err := mailReceipt(&state, mail)
-	if err != nil || r.Duplicate {
+	if err != nil {
 		return r, err
+	}
+	if r.Duplicate {
+		// A complete line may be a prior attempt whose sync failed before close.
+		return r, j.file.Sync()
 	}
 	e := event.Event{Seq: state.LastSeq + 1, Time: time.Now(), Type: event.TypeMail, Mail: &mail}
 	if err := state.Apply(e); err != nil {
@@ -93,8 +105,18 @@ func (s *Session) receiveMail(mail event.Mail) (tool.SessionReceipt, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, err := mailReceipt(&s.state, mail)
-	if err != nil || r.Duplicate {
+	if err != nil {
 		return r, err
+	}
+	if r.Duplicate {
+		for _, e := range s.committedEventsLocked() {
+			if e.Mail != nil && e.Mail.ID == mail.ID {
+				return r, nil
+			}
+		}
+		return r, errors.New(
+			"peer receipt has an uncertain journal write; wait for explicit session recovery",
+		)
 	}
 	if s.closing || s.broken != nil {
 		return r, ErrClosed
@@ -121,4 +143,14 @@ func (s *Session) deliverMailLocked() (bool, error) {
 		bytes += len(mail.Context)
 	}
 	return count > 0, nil
+}
+
+// committedEventsLocked excludes the folded tail whose journal write is uncertain.
+// Passive reads and mail retries must not repair it or attest it as persisted.
+func (s *Session) committedEventsLocked() []event.Event {
+	last := len(s.events)
+	if s.journal.pending != nil {
+		last = len(s.journal.ends)
+	}
+	return s.events[:last]
 }

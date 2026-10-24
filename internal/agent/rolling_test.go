@@ -54,6 +54,32 @@ func TestReadSlotRefillsBeforeSlowPrefixFinishes(t *testing.T) {
 	}
 }
 
+func TestReadWindowReachesLaterStraggler(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	later := make(chan struct{})
+	l := withFakes(nil, fakeSubagents{machines: func(ctx context.Context) string {
+		id := tool.CallFrom(ctx).ID
+		switch id {
+		case "c0":
+			select {
+			case <-later:
+			case <-ctx.Done():
+			}
+		case "c8":
+			close(later)
+		}
+		return id
+	}})
+	h := &host{}
+	if err := l.call(ctx, h, &turn{}, machineCalls(16)); err != nil {
+		t.Fatalf("later independent work could not start behind a slow prefix: %v", err)
+	}
+	if len(h.records) != 16 {
+		t.Fatalf("recorded %d results, want 16", len(h.records))
+	}
+}
+
 type recordingHost struct {
 	host
 	record func(event.Message) error
@@ -104,7 +130,7 @@ func machineCalls(n int) []llm.ToolCall {
 func TestReadWindowBoundsBacklogAndWraps(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	const count = 25
+	const count = 2*maxOutstandingReads + 1
 	started := make(chan string, count)
 	release := make(chan struct{})
 	l := withFakes(nil, fakeSubagents{machines: func(ctx context.Context) string {
@@ -121,7 +147,7 @@ func TestReadWindowBoundsBacklogAndWraps(t *testing.T) {
 	h := &host{}
 	done := make(chan error, 1)
 	go func() { done <- l.call(ctx, h, &turn{}, machineCalls(count)) }()
-	for range 8 {
+	for range maxOutstandingReads {
 		select {
 		case <-started:
 		case <-ctx.Done():
@@ -130,7 +156,7 @@ func TestReadWindowBoundsBacklogAndWraps(t *testing.T) {
 	}
 	select {
 	case id := <-started:
-		t.Fatalf("%s exceeded the eight-call outstanding limit", id)
+		t.Fatalf("%s exceeded the outstanding read limit", id)
 	case <-time.After(30 * time.Millisecond):
 	}
 	close(release)
@@ -214,7 +240,7 @@ func TestReadRecordFailureCancelsAndJoinsWorkers(t *testing.T) {
 func TestReadCancellationPreservesCompletedTail(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	started := make(chan struct{}, 8)
+	started := make(chan struct{}, maxOutstandingReads)
 	release := make(chan struct{})
 	l := withFakes(nil, fakeSubagents{machines: func(ctx context.Context) string {
 		started <- struct{}{}
@@ -225,8 +251,8 @@ func TestReadCancellationPreservesCompletedTail(t *testing.T) {
 	}})
 	h := &host{}
 	done := make(chan error, 1)
-	go func() { done <- l.call(ctx, h, &turn{}, machineCalls(12)) }()
-	for range 8 {
+	go func() { done <- l.call(ctx, h, &turn{}, machineCalls(maxOutstandingReads+4)) }()
+	for range maxOutstandingReads {
 		select {
 		case <-started:
 		case <-ctx.Done():
@@ -239,8 +265,13 @@ func TestReadCancellationPreservesCompletedTail(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
-	if got := results(h); len(got) != 8 {
-		t.Fatalf("recorded %d results, want all eight admitted calls: %q", len(got), got)
+	if got := results(h); len(got) != maxOutstandingReads {
+		t.Fatalf(
+			"recorded %d results, want all %d admitted calls: %q",
+			len(got),
+			maxOutstandingReads,
+			got,
+		)
 	}
 	for i, r := range results(h) {
 		if !strings.HasPrefix(r, fmt.Sprintf("c%d:settled", i)) {
@@ -278,16 +309,28 @@ func TestReadPersistenceFailureStopsSerialBoundary(t *testing.T) {
 func TestReadWindowRetiresUndispatchedCalls(t *testing.T) {
 	w := readWindow{next: 2}
 	w.slots[0] = readSlot{outcome: outcome{err: context.Canceled}, ready: true}
-	w.slots[1] = readSlot{outcome: outcome{text: "arrived"}, ready: true}
+	w.slots[1] = readSlot{outcome: outcome{text: "arrived"}, started: true, ready: true}
 	h := &host{}
-	if err := w.retire(h, &turn{}, machineCalls(2)); err != nil {
+	var turn turn
+	if err := w.retire(h, &turn, machineCalls(2)); err != nil {
 		t.Fatal(err)
 	}
 	if w.retired != 2 || !errors.Is(w.failure, context.Canceled) || w.admits(3) {
 		t.Fatalf("undispatched slot blocked retirement or admitted more calls: %+v", w)
 	}
-	if got, want := results(h), []string{"c1:arrived"}; !slices.Equal(got, want) {
+	if got, want := results(
+		h,
+	), []string{
+		"c0:Not executed: context canceled",
+		"c1:arrived",
+	}; !slices.Equal(
+		got,
+		want,
+	) {
 		t.Fatalf("results = %q, want %q", got, want)
+	}
+	if !h.records[0].Failed || h.records[0].Run != nil || turn.calls != 1 {
+		t.Fatal("undispatched call was counted or reported as executed")
 	}
 	if w.slots[0].ready || w.slots[1].ready || w.slots[1].text != "" {
 		t.Fatal("retired slots retained their outcomes")

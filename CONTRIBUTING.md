@@ -25,7 +25,7 @@ Update documentation when behavior, configuration, or interfaces change.
 ### Sessions and the backend
 
 A session is its event log. Change durable behavior through events and the
-single fold in `internal/event`. Do not introduce a second source of truth or
+single fold in `sdk/go/event`. Do not introduce a second source of truth or
 a session snapshot. Recovery must account for interrupted work; replay must
 reconstruct the same durable state.
 
@@ -118,6 +118,56 @@ Ctrl-C stops the foreground server; `/tmp/ev-check/bin/ev stop` with the same
 variables also stops it. Separate state paths do not sandbox tools. Keep paths
 short because macOS limits Unix socket paths. For remote changes, verify with
 a second test server you control using [remote setup](docs/remote.md).
+
+## Go modules and the single executable
+
+The Go targets run separately in the root, `sdk/go`, and `cli` modules with
+`GOWORK=off`. A root `go test ./...` does not include the two nested modules.
+Use the Make targets before submitting a change.
+
+`make check` also checks module boundaries and builds an external SDK consumer.
+See the [SDK guide](sdk/go/README.md) for client usage and stream behavior.
+
+The repository contains three Go modules:
+
+| Directory | Responsibility | Allowed ev dependencies |
+|---|---|---|
+| `.` | Server, provider integrations, installer, and binary composition | SDK and CLI |
+| `sdk/go` | Public HTTP client, API types, and the event fold | None |
+| `cli` | Commands and terminal presentation | SDK |
+
+`cmd/ev` assembles the client and server into one `ev` executable. The CLI
+uses the public SDK for session operations. Server construction and local
+host facilities stay in the root module. The SDK and CLI must build without
+importing root implementation packages, including through test dependencies.
+
+The workspace file selects all three local modules during development.
+Checkout-local replacements also support builds with the workspace disabled:
+
+```sh
+GOWORK=off go build -o bin/ev ./cmd/ev
+make check-modules
+```
+
+`make check-modules` checks the production and test dependency closure of
+each client module, builds both independently, and builds a temporary
+external consumer of the SDK. It also checks that the SDK manifest has no
+replacement directives or dependency on the root module. This guard is
+necessary because nested modules with the same repository path can still
+import root `internal` packages.
+
+Installation remains checkout-based: use `make install`, or build
+`./cmd/ev` directly when a worker bundle is unnecessary. The local module
+requirements currently use `v0.0.0` placeholders with relative replacements.
+Versioned `go install github.com/cirocosta/ev/cmd/ev@VERSION` is not supported
+by that development configuration.
+
+Before publishing consumable versions, release `sdk/go/vX.Y.Z` first, then
+`cli/vX.Y.Z` requiring that SDK version, then the root module requiring both
+published versions. Replace the placeholders and remove checkout replacements
+from published manifests. The SDK must remain usable without the root module
+or repository-relative replacements. This sequence does not require separate
+installed binaries or independently scheduled releases.
 
 ## Tests
 

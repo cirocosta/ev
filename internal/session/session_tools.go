@@ -256,8 +256,8 @@ func (s *Session) harnessIdentity() any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	specs := s.tools.Specs()
-	if captured := s.state.ModelContext; captured != nil && captured.Tools != nil {
-		specs = *captured.Tools
+	if captured := s.state.Prompt; captured != nil && captured.Native != nil {
+		specs = captured.Tools
 	}
 	limit := tool.MaxSubagents
 	if s.state.Session.Parent != nil {

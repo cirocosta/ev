@@ -31,6 +31,12 @@ steer it. The viewer also exposes child conversations beside the parent.
 Results reach the parent at a safe turn boundary or cause a continuation when
 it is idle. In ask mode, child approvals surface through the parent.
 
+The model can optionally wait using `session` without `task`; starting a new
+child uses `task` without `session`. Waiting is not required for automatic result
+delivery. Wait feedback identifies the child's last-observed delegation status,
+not verified current activity. A timeout or canceled wait does not stop the child;
+the parent can continue independent work instead of repeatedly waiting.
+
 Detaching or interrupting the parent does not stop the children. Esc pauses
 automatic result delivery. To stop a child, ask the model to use the subagent
 stop action, or resume the child and interrupt it there.
@@ -56,7 +62,8 @@ tools, or send instructions to the working agent.
 
 Configure **Settings > Defaults > Background** on the executing machine.
 The initial assignment is Codex with `gpt-6-luna`, enabled, with a budget of
-60 model calls per hour. Memory consolidation shares these settings.
+120 model calls per hour. Memory consolidation shares these settings.
+Existing explicitly configured budgets are unchanged.
 External CLI providers cannot run the tool-free background role.
 
 `EV_ROUTINE_MODEL` overrides the Background model. `EV_ROUTINES=off` disables

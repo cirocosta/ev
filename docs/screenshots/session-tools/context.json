@@ -1,26 +1,28 @@
 {
+  "captured_tool_output": {
+    "capture": 45,
+    "current_through": 46,
+    "has_more": false,
+    "manifest": {
+      "compacted": 0,
+      "digest": "a43c9904e35818b2590b56c1d8d95dccc0f9470eb3ccbada56ac6110d92c8ac9",
+      "instruction_digest": "8e4644a4faa2dc149fd5160d7a6cf8b31903115c2595dfd03c6342d6d1371c3d",
+      "message_count": 22,
+      "messages": null,
+      "model": "harness-fixture",
+      "omitted": 0,
+      "provider": "fixture",
+      "replay": false,
+      "through": 44,
+      "tools_digest": "351931170ae548c12a40a32ec65db2dfaf2491f4cb529c9912231b0d8e4b15ed"
+    },
+    "next_after": 0,
+    "note": "prepared before the captured native request; later events excluded; reasoning/replay bodies unavailable; instruction_labels are text headers, not verified file reads"
+  },
   "source": {
     "machine": "lkh9qnpwrpcahf",
-    "session": "f5189205f5c97c4efe20a0f66e3bd07a",
+    "session": "e348c7d0887c931b4b4f08972afeabc4",
     "seq": 48,
-    "digest": "06c2a059f0ad3475ecb0a8b0cb379f1cee1cd77ae76de7f43076fb31c7eb8db5"
-  },
-  "captured_tool_output": {
-    "manifest": {
-      "turn": "500374a437566fb6cb478917a58104ae",
-      "provider": "fixture",
-      "model": "harness-fixture",
-      "through": 44,
-      "digest": "8366658aec8507049f8b822facc26e462ca3bbcd110244b0f7cd332b1e03e5e2",
-      "instruction_digest": "0c5d3c80baeba302c5a7274341ed18bb47152b65aa295b0207fa2e648e208194",
-      "tools_digest": "db61b680ebb39e5a665ed4cfc9dce0bacf956b9e64ec0a9e8fad692083f7cbc7",
-      "messages": null,
-      "message_count": 22,
-      "omitted": 0,
-      "compacted": 0,
-      "replay": false
-    },
-    "current_through": 46,
-    "note": "captured before the last native request; later events excluded; reasoning/replay bodies unavailable; instruction_labels are text headers, not verified file reads"
+    "digest": "58b1f47191a92a4bb1f0cf9f1f27d4303d5823468d53508f11f006964d581dc0"
   }
 }

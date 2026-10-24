@@ -79,6 +79,9 @@ func (m *Manager) describe(id string) (Info, error) {
 	// the last event's time, as a loaded session reports: the file's
 	// time moves when nothing happened, and reordered listings.
 	info.Updated = tail.last.Time
+	if tail.mailAfter {
+		info.Updated = tail.mailTime
+	}
 	if err := peekPrefix(file, &info); err != nil {
 		return Info{}, err
 	}
@@ -106,6 +109,8 @@ func (m *Manager) describe(id string) (Info, error) {
 // turn ended.
 type logTail struct {
 	sourceSeq       uint64
+	mailTime        time.Time
+	mailAfter       bool
 	meta            event.Meta
 	archive         *event.Archive
 	observation     bool
@@ -333,10 +338,18 @@ func readState(r io.Reader) (event.State, error) {
 }
 
 func (tail *logTail) operationalLine(kind string, line []byte) bool {
+	if kind == event.TypeMail {
+		var e event.Event
+		if json.Unmarshal(line, &e) == nil && e.Mail != nil && !e.Time.IsZero() {
+			tail.mailTime, tail.mailAfter = e.Time, true
+		}
+		return false
+	}
 	if kind == event.TypeObservation || kind == event.TypeBugReport {
 		return false
 	}
 	if kind != event.TypeMeta {
+		tail.mailAfter = false
 		return true
 	}
 	var e event.Event

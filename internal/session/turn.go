@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/cirocosta/ev/internal/agent"
@@ -59,8 +60,16 @@ func (s *Session) runTurn(ctx context.Context, id string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cancel = nil
-	// a failed append marks the session broken; nothing more can be recorded.
+	// retain usage and streamed text until an explicit send repairs storage.
+	if s.recovery != nil {
+		s.recovery.usage = usage
+		return
+	}
 	_ = s.endTurnLocked(id, usage, err)
+	if s.recovery != nil {
+		s.recovery.usage = usage
+		return
+	}
 	if s.state.Session.Aside != nil {
 		_ = s.finishAsideLocked()
 		s.startTurnLocked()
@@ -118,14 +127,14 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 		call.SessionFacts, call.Project = s.sessionFacts, s.project
 	}
 	return runtime.Run(tool.WithCall(ctx, call), agent.Turn{
-		Host:           host,
-		Session:        info,
-		Env:            s.env,
-		Blob:           s.blobs.get,
-		Prepare:        host.prepare,
-		CaptureRequest: host.captureContext,
-		Tools:          tools,
-		Instructions:   s.deps.instructions(info),
+		Host:          host,
+		Session:       info,
+		Env:           s.env,
+		Blob:          s.blobs.get,
+		Prepare:       host.prepare,
+		Tools:         tools,
+		Instructions:  s.deps.instructions(info),
+		CapturePrompt: s.capturePrompt(id, settings),
 	})
 }
 
@@ -135,33 +144,17 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 // the turn ended. Recovery after a restart uses the same steps. These
 // events may use the log's headroom, so that a full log still ends.
 func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
-	err := s.closeCallsLocked(cause)
-	if s.partial.Len() > 0 {
-		text := s.partial.String()
-		s.resetTextLocked()
-		err = errors.Join(
-			err,
-			s.endLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
-				Message:     llm.Message{Role: llm.Assistant, Text: tool.Cap(text)},
-				Interrupted: true,
-			}}),
-		)
+	if s.broken != nil {
+		return s.broken
 	}
-	if approval := s.state.Approval; approval != nil && approval.Delegation == "" {
-		err = errors.Join(
-			err,
-			s.endLocked(event.Event{Type: event.TypeDecision, Decision: &event.Decision{
-				Approval: approval.ID, Reason: undecidedText,
-			}}),
-		)
+	if err := s.closeCallsLocked(cause); err != nil {
+		return err
 	}
-	if question := s.state.Question; question != nil {
-		err = errors.Join(
-			err,
-			s.endLocked(event.Event{Type: event.TypeAnswer, Answer: &event.Answer{
-				Question: question.ID, Reason: unansweredText,
-			}}),
-		)
+	if err := s.savePartialLocked(); err != nil {
+		return err
+	}
+	if err := s.withdrawWaitersLocked(); err != nil {
+		return err
 	}
 	end := event.TurnEnd{ID: id, Status: event.Done, Usage: usage}
 	switch {
@@ -176,7 +169,37 @@ func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
 	s.compaction = nil
 	s.activity = ""
 	s.deps.touch()
-	return errors.Join(err, s.endLocked(event.Event{Type: event.TypeTurnEnd, TurnEnd: &end}))
+	return s.endLocked(event.Event{Type: event.TypeTurnEnd, TurnEnd: &end})
+}
+
+func (s *Session) savePartialLocked() error {
+	if s.partial.Len() == 0 {
+		return nil
+	}
+	if err := s.endLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
+		Message:     llm.Message{Role: llm.Assistant, Text: tool.Cap(s.partial.String())},
+		Interrupted: true,
+	}}); err != nil {
+		return err
+	}
+	s.resetTextLocked()
+	return nil
+}
+
+func (s *Session) withdrawWaitersLocked() error {
+	if approval := s.state.Approval; approval != nil && approval.Delegation == "" {
+		if err := s.endLocked(event.Event{Type: event.TypeDecision, Decision: &event.Decision{
+			Approval: approval.ID, Reason: undecidedText,
+		}}); err != nil {
+			return err
+		}
+	}
+	if question := s.state.Question; question != nil {
+		return s.endLocked(event.Event{Type: event.TypeAnswer, Answer: &event.Answer{
+			Question: question.ID, Reason: unansweredText,
+		}})
+	}
+	return nil
 }
 
 var _ agent.Host = (*turn)(nil)
@@ -523,4 +546,41 @@ func (s *Session) deliverTurnLocked(queue []event.Input) error {
 	}
 	_, err := s.deliverDelegationsLocked(true)
 	return err
+}
+
+// capturePrompt records every native boundary while sharing unchanged definitions.
+func (s *Session) capturePrompt(
+	id string,
+	settings event.Settings,
+) func(agent.PromptCapture) error {
+	return func(capture agent.PromptCapture) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.state.Turn != id {
+			return errors.New("prompt requires its active turn")
+		}
+		p := capture.Prompt
+		p.Turn = id
+		if request := capture.Request; request != nil {
+			p.Instructions, p.Tools, p.Scope = request.Instructions, request.Tools, "system"
+			p.Native = s.nativeContext(*request, settings)
+			s.sharePromptBody(&p)
+		} else if reflect.DeepEqual(s.state.Prompt, &p) {
+			return nil
+		}
+		return s.appendLocked(event.Event{Type: event.TypePrompt, Prompt: &p})
+	}
+}
+
+func (s *Session) sharePromptBody(p *event.Prompt) {
+	previous := s.state.Prompt
+	if previous == nil || previous.Turn != p.Turn || previous.Scope != p.Scope ||
+		previous.Instructions != p.Instructions || !reflect.DeepEqual(previous.Tools, p.Tools) {
+		return
+	}
+	p.BodyRef = previous.BodyRef
+	if p.BodyRef == 0 {
+		p.BodyRef = s.state.PromptSeq
+	}
+	p.Instructions, p.Tools = "", nil
 }

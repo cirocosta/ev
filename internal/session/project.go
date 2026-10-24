@@ -255,7 +255,7 @@ func (m *Manager) provisionPending(
 		return err
 	}
 	notifyProject(progress, "workspace published; discovering instructions and recording readiness")
-	instructions := managedInstructions(w.Path, m.deps.ConfigDir)
+	instructions, sources := managedInstructionSources(w.Path, m.deps.ConfigDir)
 	catalog, warnings := skill.DiscoverManaged(w.Path, m.deps.ConfigDir)
 	for _, warning := range warnings {
 		instructions += "\nSkill discovery warning (skipped): " + warning
@@ -267,12 +267,13 @@ func (m *Manager) provisionPending(
 		event.Event{
 			Type: event.TypeWorkspaceReady,
 			WorkspaceReady: &event.WorkspaceReady{
-				ID:           w.ID,
-				Path:         w.Path,
-				Branch:       w.Branch,
-				Commit:       p.state.Workspace.Commit,
-				Instructions: instructions,
-				Skills:       catalog,
+				ID:                 w.ID,
+				Path:               w.Path,
+				Branch:             w.Branch,
+				Commit:             p.state.Workspace.Commit,
+				Instructions:       instructions,
+				InstructionSources: sources,
+				Skills:             catalog,
 			},
 		},
 	)

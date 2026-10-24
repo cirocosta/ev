@@ -1,7 +1,10 @@
 package client
 
 import (
+	"bytes"
 	"context"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -42,9 +45,25 @@ func TestMCPRemoteAuthority(t *testing.T) {
 	if len(result.Servers) != 1 || result.Servers[0].Name != "execution-host" {
 		t.Fatalf("wrong host: %+v", result)
 	}
-	if result.Servers[0].Server.Command != "" {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/v1/mcp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer token")
+	request.Header.Set(server.HeaderClient, "test")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	data, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("do-not-run")) || bytes.Contains(data, []byte("host-secret")) {
 		t.Fatal("raw definition leaked")
 	}
+
 	if _, err := c.MCPShow(ctx, "", "execution-host"); !IsCode(err, server.CodeForbidden) {
 		t.Fatalf("show: %v", err)
 	}

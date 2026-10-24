@@ -1,11 +1,13 @@
 package server
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/cirocosta/ev/sdk/go/api"
+)
 
 // SideQuestionRequest asks from recorded context without steering the source.
-type SideQuestionRequest struct {
-	Question string `json:"question"`
-}
+type SideQuestionRequest = api.SideQuestionRequest
 
 func (h *handler) sideQuestion(w http.ResponseWriter, r *http.Request) {
 	var request SideQuestionRequest

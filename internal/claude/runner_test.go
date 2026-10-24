@@ -434,3 +434,20 @@ while :; do sleep 0.05; done
 		t.Fatalf("the tool survived: %v", err)
 	}
 }
+
+func TestPromptCaptureStopsClaudeStart(t *testing.T) {
+	sentinel := errors.New("journal failed")
+	info := event.Session{Cwd: t.TempDir(), Instructions: "frozen instructions"}
+	var captured event.Prompt
+	_, err := (Runtime{Executable: "/nonexistent/claude"}).Run(context.Background(), agent.Turn{
+		Host: transportHost{}, Session: info,
+		CapturePrompt: func(p agent.PromptCapture) error { captured = p.Prompt; return sentinel },
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("capture did not prevent process start: %v", err)
+	}
+	if captured.Scope != "append" || captured.Instructions != instructions(info) ||
+		len(captured.Tools) != 0 {
+		t.Fatalf("wrong appended prompt: %+v", captured)
+	}
+}

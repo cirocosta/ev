@@ -5,7 +5,8 @@ import (
 	"context"
 	"os"
 
-	"github.com/cirocosta/ev/internal/cli"
+	"github.com/cirocosta/ev/cli"
+	"github.com/cirocosta/ev/internal/host"
 )
 
 var (
@@ -14,7 +15,7 @@ var (
 )
 
 func main() {
-	os.Exit(cli.RunWithBundle(context.Background(), os.Args[1:], cli.IO{
+	os.Exit(cli.RunWithHost(context.Background(), os.Args[1:], cli.IO{
 		In: os.Stdin, Out: os.Stdout, Err: os.Stderr, Getenv: os.Getenv,
-	}, version, workerBundleID))
+	}, version, workerBundleID, host.Hooks()))
 }

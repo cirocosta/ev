@@ -36,8 +36,11 @@ with the existing shell tool:
 {"action": "poll", "id": "sh1", "yield_ms": 1000}
 ```
 
-Use the actual ID from the result. `shell` with `action: "stop"` ends it. Wait
-for completion and inspect any missing output before drawing a conclusion.
+Use the actual ID from the result. An empty poll of a running command includes
+`suggested_yield_ms`: advisory backoff for the next poll, not an automatic wait or
+retry. Explicit `yield_ms` values keep their existing meaning. `shell` with
+`action: "stop"` ends it. Wait for completion and inspect any missing output before
+drawing a conclusion.
 Report an inconclusive result when the available evidence cannot distinguish
 the hypothesis from alternatives.
 

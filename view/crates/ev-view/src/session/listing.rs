@@ -5,8 +5,11 @@
 use ev_protocol::{Entry, Item};
 use gpui::{Context, ListOffset, Pixels, px};
 
+#[cfg(test)]
+use super::rows::shape;
 use super::rows::{
-    Folds, Row, TestRow, find_run, row_entry, rows_with, shape, stream_rows, voice_rows,
+    Folds, Row, Step, TestRow, ToolCache, find_run_with, row_entry, rows_with, shape_with,
+    stream_rows, voice_rows,
 };
 use super::{Connection, Key, SessionView, flip};
 use crate::tools;
@@ -43,6 +46,21 @@ impl SessionView {
             from
         };
         let kept = self.rows.partition_point(|(row, _)| row_entry(*row) < from);
+        if !reset {
+            let visible = self
+                .rows
+                .get(self.list.logical_scroll_top().item_ix)
+                .map(|r| r.0);
+            protect_regrouping(
+                &self.transcript,
+                &self.children,
+                &self.tool_views,
+                &mut self.folds,
+                &self.rows[kept..],
+                visible,
+                from,
+            );
+        }
         let mut rows: Vec<(Row, u64)> = rows_with(
             &self.transcript,
             &self.folds,
@@ -52,8 +70,13 @@ impl SessionView {
         )
         .into_iter()
         .map(|row| {
-            let shape = shape(&self.transcript, &self.folds, &self.children, row)
-                ^ self.draft_shape(row)
+            let shape = shape_with(
+                &self.transcript,
+                &self.folds,
+                &self.children,
+                row,
+                Some(&self.tool_views),
+            ) ^ self.draft_shape(row)
                 ^ self.comment_shape(row)
                 ^ self.verdict_shape(row)
                 ^ self.voice_shape(row)
@@ -130,7 +153,7 @@ impl SessionView {
             // under one of its blocks, keeps the reader's place in it.
             Some((old, _)) => new
                 .iter()
-                .position(|(row, _)| row == old)
+                .position(|(row, _)| row == old || same_call(*row, *old))
                 .map(|at| ListOffset {
                     item_ix: range.start + at,
                     offset_in_item: top.offset_in_item,
@@ -315,7 +338,10 @@ impl SessionView {
     pub fn reveal(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
         self.folds.open.insert(key.0);
         if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.0)
-            && let Some((start, _)) = find_run(turn, |r| r.0 <= key.1 && key.1 < r.1)
+            && let Some((start, _)) =
+                find_run_with(turn, &self.tool_views, Key::top(key.0, 0), |r| {
+                    r.0 <= key.1 && key.1 < r.1
+                })
         {
             self.folds.runs.insert(Key::top(key.0, start));
         }
@@ -372,6 +398,145 @@ impl SessionView {
     }
 }
 
+/// a call keeps its scroll anchor when adaptive grouping changes its indentation.
+fn same_call(left: Row, right: Row) -> bool {
+    match (left, right) {
+        (Row::Item(e, i), Row::Nested(f, j)) | (Row::Nested(e, i), Row::Item(f, j)) => {
+            (e, i) == (f, j)
+        }
+        (Row::Child(call, Step::Item(e, i)), Row::Child(other, Step::Nested(f, j)))
+        | (Row::Child(call, Step::Nested(e, i)), Row::Child(other, Step::Item(f, j))) => {
+            call == other && (e, i) == (f, j)
+        }
+        (Row::Diff(a), Row::Diff(b)) => (a.entry, a.item, a.line) == (b.entry, b.item, b.line),
+        (Row::Test(a), Row::Test(b)) => {
+            (a.entry, a.item, a.file, a.case) == (b.entry, b.item, b.file, b.case)
+        }
+        _ => false,
+    }
+}
+
+/// The call whose row or output the reader is inspecting.
+fn inspected_call(row: Row) -> Option<Key> {
+    match row {
+        Row::Item(e, i) | Row::Nested(e, i) => Some(Key::top(e, i)),
+        Row::Child(call, Step::Item(e, i) | Step::Nested(e, i)) => Some(Key::child(call, e, i)),
+        Row::Diff(row) => Some(Key::top(row.entry, row.item)),
+        Row::Test(row) => Some(row.key()),
+        _ => None,
+    }
+}
+
+/// newly formed runs must not swallow something the reader was inspecting.
+fn protect_regrouping(
+    transcript: &ev_protocol::Transcript,
+    children: &std::collections::HashMap<(usize, usize), crate::subagent::Child>,
+    views: &ToolCache,
+    folds: &mut Folds,
+    old: &[(Row, u64)],
+    visible: Option<Row>,
+    from: usize,
+) {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let visible = visible.and_then(inspected_call).filter(|key| {
+        let source = key.call.map_or(Some(transcript), |call| {
+            children.get(&call).map(|c| &c.transcript)
+        });
+        key.row_entry() >= from
+            && matches!(source.and_then(|t| t.entries.get(key.entry)),
+            Some(Entry::Turn(turn)) if matches!(turn.items.get(key.item), Some(Item::Tool(_))))
+    });
+    // ordinary status updates need no protection maps or old-row scan.
+    if visible.is_none()
+        && !folds.calls.iter().any(|key| key.row_entry() >= from)
+        && !folds.runs.iter().any(|key| key.row_entry() >= from)
+    {
+        return;
+    }
+    if !views.grouping_changed(transcript, children, folds, visible, from) {
+        return;
+    }
+    #[cfg(test)]
+    views
+        .protection_passes
+        .set(views.protection_passes.get() + 1);
+    let mut protected = BTreeMap::new();
+    let mut protect = |key: Key| {
+        if key.row_entry() >= from {
+            protected
+                .entry((key.call, key.entry))
+                .or_insert_with(BTreeSet::new)
+                .insert(key.item);
+        }
+    };
+    for &key in &folds.calls {
+        protect(key);
+    }
+    if let Some(key) = visible {
+        protect(key);
+    }
+    let mut previous_runs = BTreeSet::new();
+    let mut expanded = BTreeMap::new();
+    for (row, _) in old {
+        let run = match *row {
+            Row::Run(e, i) => Some(Key::top(e, i)),
+            Row::Child(call, Step::Run(e, i)) => Some(Key::child(call, e, i)),
+            _ => None,
+        };
+        if let Some(key) = run {
+            previous_runs.insert((key.call, key.entry, key.item));
+            expanded.insert((key.call, key.entry), folds.runs.contains(&key));
+        } else if let Some(key) = inspected_call(*row) {
+            let scope = (key.call, key.entry);
+            match row {
+                Row::Nested(..) | Row::Child(_, Step::Nested(..)) => {
+                    if expanded.get(&scope) == Some(&true) {
+                        protect(key);
+                    }
+                }
+                Row::Item(..) | Row::Child(_, Step::Item(..)) => {
+                    expanded.insert(scope, false);
+                }
+                _ => {}
+            }
+        }
+    }
+    for ((call, entry), items) in protected {
+        let source = match call {
+            Some(call) => children.get(&call).map(|child| &child.transcript),
+            None => Some(transcript),
+        };
+        let Some(Entry::Turn(turn)) = source.and_then(|t| t.entries.get(entry)) else {
+            continue;
+        };
+        // visit each affected turn once, including turns inside child sessions.
+        let opened = std::cell::RefCell::new(Vec::new());
+        find_run_with(
+            turn,
+            views,
+            Key {
+                call,
+                entry,
+                item: 0,
+            },
+            |(start, end)| {
+                if !previous_runs.contains(&(call, entry, start))
+                    && items.range(start..end).next().is_some()
+                {
+                    opened.borrow_mut().push(Key {
+                        call,
+                        entry,
+                        item: start,
+                    });
+                }
+                false
+            },
+        );
+        folds.runs.extend(opened.into_inner());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::AppContext as _;
@@ -410,6 +575,354 @@ mod tests {
             view.apply(batch, cx);
             check(&mut view, cx);
             view
+        });
+    }
+
+    #[test]
+    fn closed_histories_do_not_prime_grouping_or_failure_caches() {
+        with_fixture("shell", |view, _cx| {
+            install_child(view, 40);
+            let turn = view.children[&(0, 1)].transcript.entries[0].clone();
+            view.transcript.entries = vec![turn.clone(); 100];
+            view.children.get_mut(&(0, 1)).unwrap().transcript.entries = vec![turn; 100];
+            view.folds = Folds::default();
+            view.rows.clear();
+            view.tool_views.clear();
+            let before = view.tool_views.protection_passes.get();
+            view.relayout(true);
+            assert_eq!(view.tool_views.grouping_cache_sizes(), (0, 0));
+            view.relayout(false);
+            view.relayout_from(false, 50);
+            assert_eq!(view.tool_views.grouping_cache_sizes(), (0, 0));
+            assert_eq!(view.tool_views.protection_passes.get(), before);
+        });
+    }
+
+    #[test]
+    fn diff_disclosures_skip_protection_bookkeeping() {
+        with_fixture("shell", |view, cx| {
+            view.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 20));
+            view.folds = Folds::default();
+            view.folds.open.insert(0);
+            view.folds.runs.insert(Key::top(0, 1));
+            view.rows.clear();
+            view.relayout(true);
+            // the first inspection lazily establishes the protected scope.
+            view.relayout(false);
+            let before = view.tool_views.protection_passes.get();
+            view.toggle(Key::top(0, 2), cx);
+            view.toggle_full(Key::top(0, 2), cx);
+            view.toggle_raw(Key::top(0, 2), cx);
+            view.relayout(false);
+            assert_eq!(view.tool_views.protection_passes.get(), before);
+        });
+    }
+
+    #[test]
+    fn grouping_neutral_relayouts_skip_protection_bookkeeping() {
+        with_fixture("shell", |view, cx| {
+            install_child(view, 4);
+            view.folds.runs.insert(Key::child((0, 1), 0, 1));
+            view.relayout(false);
+            let before = view.tool_views.protection_passes.get();
+            view.toggle_full(Key::top(0, 1), cx);
+            view.toggle_raw(Key::top(0, 1), cx);
+            view.relayout(false);
+            assert_eq!(view.tool_views.protection_passes.get(), before);
+            view.children.get_mut(&(0, 1)).unwrap().transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
+            view.relayout(false);
+            assert_eq!(view.tool_views.protection_passes.get(), before + 1);
+        });
+    }
+
+    #[test]
+    fn child_reset_replays_with_fresh_grouping_protection() {
+        with_fixture("shell", |view, cx| {
+            let call = (0, 1);
+            install_child(view, 4);
+            view.folds.runs.insert(Key::child(call, 0, 1));
+            view.relayout(false);
+            let before = view.tool_views.protection_passes.get();
+            view.child_changed(
+                call,
+                vec![crate::feed::Followed::Signal(ev_client::Signal::Reset)],
+                cx,
+            );
+            let replay = super::super::fixture::diff_session(4, 1)
+                .into_iter()
+                .map(|event| {
+                    crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(event)))
+                })
+                .collect();
+            view.child_changed(call, replay, cx);
+            assert_eq!(view.tool_views.protection_passes.get(), before + 1);
+            assert!(
+                view.rows
+                    .iter()
+                    .any(|row| row.0 == Row::Child(call, Step::Nested(0, 2)))
+            );
+        });
+    }
+
+    #[test]
+    fn fourth_call_preserves_an_explicitly_opened_small_batch() {
+        with_fixture("shell", |view, cx| {
+            let mut complete =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
+            complete.state.session.cwd = "/elsewhere".into();
+            view.transcript = complete.clone();
+            let Entry::Turn(turn) = &mut view.transcript.entries[0] else {
+                panic!("turn")
+            };
+            turn.items.truncate(4);
+            view.folds = Folds::default();
+            view.folds.open.insert(0);
+            view.rows.clear();
+            view.relayout(true);
+            view.toggle(Key::top(0, 2), cx);
+            assert!(view.rows.iter().any(|r| r.0 == Row::Item(0, 2)));
+            view.transcript = complete;
+            view.relayout_from(false, 0);
+            assert!(view.folds.runs.contains(&Key::top(0, 1)));
+            assert!(view.rows.iter().any(|r| r.0 == Row::Nested(0, 2)));
+            view.toggle_run(Key::top(0, 1), cx);
+            assert!(
+                !view.rows.iter().any(|r| r.0 == Row::Nested(0, 2)),
+                "an explicit collapse must still work"
+            );
+        });
+    }
+
+    #[test]
+    fn fourth_call_preserves_the_scrolled_call_and_offset() {
+        with_fixture("shell", |view, _cx| {
+            let complete =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
+            view.transcript = complete.clone();
+            let Entry::Turn(turn) = &mut view.transcript.entries[0] else {
+                panic!("turn")
+            };
+            turn.items.truncate(4);
+            view.folds = Folds::default();
+            view.folds.open.insert(0);
+            view.rows.clear();
+            view.relayout(true);
+            let item_ix = view
+                .rows
+                .iter()
+                .position(|r| r.0 == Row::Item(0, 2))
+                .unwrap();
+            view.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(7.),
+            });
+            view.transcript = complete;
+            view.relayout_from(false, 0);
+            let top = view.list.logical_scroll_top();
+            assert_eq!(view.rows[top.item_ix].0, Row::Nested(0, 2));
+            assert_eq!(top.offset_in_item, px(7.));
+        });
+    }
+
+    #[test]
+    fn failure_split_preserves_both_chunks_of_an_expanded_run() {
+        let mut transcript =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(9, 1));
+        let mut folds = Folds::default();
+        folds.runs.insert(Key::top(0, 1));
+        let mut old = vec![(Row::Run(0, 1), 0)];
+        old.extend((1..=9).map(|item| (Row::Nested(0, item), 0)));
+        let Entry::Turn(turn) = &mut transcript.entries[0] else {
+            panic!("turn")
+        };
+        let Item::Tool(tool) = &mut turn.items[5] else {
+            panic!("call")
+        };
+        tool.result.as_mut().unwrap().failed = true;
+        protect_regrouping(
+            &transcript,
+            &std::collections::HashMap::default(),
+            &ToolCache::default(),
+            &mut folds,
+            &old,
+            None,
+            0,
+        );
+        assert!(folds.runs.contains(&Key::top(0, 1)));
+        assert!(folds.runs.contains(&Key::top(0, 6)));
+
+        folds.runs.clear();
+        protect_regrouping(
+            &transcript,
+            &std::collections::HashMap::default(),
+            &ToolCache::default(),
+            &mut folds,
+            &old,
+            None,
+            0,
+        );
+        assert!(
+            folds.runs.is_empty(),
+            "a collapsed run must not propagate expansion"
+        );
+    }
+
+    #[test]
+    fn output_subrows_keep_their_anchor_when_indentation_changes() {
+        let test = TestRow {
+            entry: 0,
+            item: 2,
+            file: 1,
+            case: Some(3),
+            nested: false,
+        };
+        let nested = TestRow {
+            nested: true,
+            ..test
+        };
+        assert!(same_call(Row::Test(test), Row::Test(nested)));
+        assert_eq!(inspected_call(Row::Test(test)), Some(Key::top(0, 2)));
+        assert!(!same_call(
+            Row::Test(test),
+            Row::Test(TestRow { file: 2, ..nested })
+        ));
+    }
+
+    fn install_child(view: &mut SessionView, count: usize) {
+        let call = (0, 1);
+        view.transcript =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+        let Entry::Turn(parent) = &mut view.transcript.entries[0] else {
+            panic!("parent turn")
+        };
+        let Item::Tool(tool) = &mut parent.items[1] else {
+            panic!("parent call")
+        };
+        tool.call.name = "subagent".into();
+        tool.child = Some(ev_protocol::Child {
+            machine: "local".into(),
+            session: "child".into(),
+        });
+        let mut child = crate::subagent::Child::new("local".into(), "child".into());
+        child.transcript =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(count, 1));
+        child.transcript.state.session.cwd = "/elsewhere".into();
+        view.children.insert(call, child);
+        view.folds = Folds::default();
+        view.folds.open.insert(0);
+        view.folds.calls.insert(Key::top(0, 1));
+        view.rows.clear();
+        view.relayout(true);
+    }
+
+    #[test]
+    fn fourth_child_call_preserves_open_output_and_explicit_collapse() {
+        with_fixture("shell", |view, cx| {
+            let call = (0, 1);
+            install_child(view, 3);
+            view.folds.calls.insert(Key::child(call, 0, 2));
+            view.relayout_from(false, 0);
+            assert!(
+                view.rows
+                    .iter()
+                    .any(|r| r.0 == Row::Child(call, Step::Item(0, 2)))
+            );
+            view.children.get_mut(&call).unwrap().transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
+            view.relayout_from(false, 0);
+            assert!(view.folds.runs.contains(&Key::child(call, 0, 1)));
+            assert!(
+                view.rows
+                    .iter()
+                    .any(|r| r.0 == Row::Child(call, Step::Nested(0, 2)))
+            );
+            view.toggle_run(Key::child(call, 0, 1), cx);
+            assert!(
+                !view
+                    .rows
+                    .iter()
+                    .any(|r| r.0 == Row::Child(call, Step::Nested(0, 2)))
+            );
+            assert!(view.folds.calls.contains(&Key::child(call, 0, 2)));
+        });
+    }
+
+    #[test]
+    fn fourth_child_call_preserves_scrolled_call_offset() {
+        with_fixture("shell", |view, _cx| {
+            let call = (0, 1);
+            install_child(view, 3);
+            let item_ix = view
+                .rows
+                .iter()
+                .position(|r| r.0 == Row::Child(call, Step::Item(0, 2)))
+                .unwrap();
+            view.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(7.),
+            });
+            view.children.get_mut(&call).unwrap().transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
+            view.relayout_from(false, 0);
+            let top = view.list.logical_scroll_top();
+            assert_eq!(
+                view.rows[top.item_ix].0,
+                Row::Child(call, Step::Nested(0, 2))
+            );
+            assert_eq!(top.offset_in_item, px(7.));
+            assert!(!same_call(
+                Row::Child(call, Step::Item(0, 2)),
+                Row::Child((0, 2), Step::Nested(0, 2))
+            ));
+        });
+    }
+
+    #[test]
+    fn failure_split_preserves_expanded_child_run_chunks() {
+        with_fixture("shell", |view, cx| {
+            let call = (0, 1);
+            install_child(view, 9);
+            let Entry::Turn(turn) =
+                &mut view.children.get_mut(&call).unwrap().transcript.entries[0]
+            else {
+                panic!("child turn")
+            };
+            let Item::Tool(tool) = &mut turn.items[5] else {
+                panic!("child call")
+            };
+            let mut result = tool.result.take().unwrap();
+            view.tool_views.clear();
+            view.relayout_from(false, 0);
+            view.toggle_run(Key::child(call, 0, 1), cx);
+            let Entry::Turn(turn) =
+                &mut view.children.get_mut(&call).unwrap().transcript.entries[0]
+            else {
+                panic!("child turn")
+            };
+            let Item::Tool(tool) = &mut turn.items[5] else {
+                panic!("child call")
+            };
+            result.failed = true;
+            tool.result = Some(result);
+            view.relayout_from(false, 0);
+            assert!(view.folds.runs.contains(&Key::child(call, 0, 1)));
+            assert!(view.folds.runs.contains(&Key::child(call, 0, 6)));
+            for item in [1, 4, 6, 9] {
+                assert!(
+                    view.rows
+                        .iter()
+                        .any(|r| r.0 == Row::Child(call, Step::Nested(0, item)))
+                );
+            }
+            view.toggle_run(Key::child(call, 0, 6), cx);
+            assert!(
+                !view
+                    .rows
+                    .iter()
+                    .any(|r| r.0 == Row::Child(call, Step::Nested(0, 6)))
+            );
         });
     }
 
@@ -458,7 +971,7 @@ mod tests {
         for cwd in ["/w", "/elsewhere"] {
             with_fixture("shell", |view, cx| {
                 view.transcript = ev_protocol::Transcript::from_events(
-                    &super::super::fixture::diff_session(3, 1),
+                    &super::super::fixture::diff_session(4, 1),
                 );
                 view.transcript.state.session.cwd = cwd.into();
                 view.folds = super::super::rows::Folds::default();
@@ -490,7 +1003,7 @@ mod tests {
             let Entry::Turn(turn) = &view.transcript.entries[0] else {
                 panic!("turn")
             };
-            (1..=2)
+            (1..=4)
                 .map(|item| {
                     let Item::Tool(tool) = &turn.items[item] else {
                         panic!("edit")
@@ -505,13 +1018,13 @@ mod tests {
         };
         for attachment in [false, true] {
             with_fixture("shell", |view, cx| {
-                let source = super::super::fixture::diff_session(2, 1);
-                let mut events: Vec<_> = [0, 1, 2, 3, 4, 6, 5, 7, 8, 9]
+                let source = super::super::fixture::diff_session(4, 1);
+                let mut events: Vec<_> = [0, 1, 2, 3, 4, 6, 8, 10, 5, 7, 9, 11, 12, 13]
                     .into_iter()
                     .map(|index| source[index].clone())
                     .collect();
                 if attachment {
-                    events[6].message.as_mut().unwrap().attachments =
+                    events[8].message.as_mut().unwrap().attachments =
                         vec![ev_protocol::Attachment {
                             reference: "a".repeat(64),
                             name: "result.png".into(),
@@ -538,7 +1051,7 @@ mod tests {
                     panic!("edit")
                 };
                 let pending = view.tool_view(Key::top(0, 1), pending);
-                view.apply(vec![signal(events[5].clone())], cx);
+                view.apply(events[5..8].iter().cloned().map(signal).collect(), cx);
                 assert!(view.rows.iter().any(|(row, _)| *row == Row::Run(0, 1)));
                 assert!(!view.rows.iter().any(|(row, _)| matches!(row, Row::Diff(_))));
                 view.toggle_run(Key::top(0, 1), cx);
@@ -547,9 +1060,9 @@ mod tests {
                         .iter()
                         .filter(|(row, _)| matches!(row, Row::Nested(..)))
                         .count(),
-                    2
+                    4
                 );
-                view.apply(events[6..].iter().cloned().map(signal).collect(), cx);
+                view.apply(events[8..].iter().cloned().map(signal).collect(), cx);
                 let streamed_rows = view.rows.clone();
                 let streamed_lines = lines(view);
                 let tools::Body::Diff(pending) = &pending.body else {

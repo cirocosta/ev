@@ -46,6 +46,8 @@ impl Status {
 pub enum Body {
     /// Plain output, such as a file's lines or a search result.
     Text(String),
+    /// An ask that has not produced a question event yet.
+    Question { text: String, output: String },
     Mcp {
         callable: String,
         arguments: String,
@@ -383,6 +385,7 @@ fn full_hint(call: &ToolCall, home: bool, cwd: &str) -> String {
     };
     match call.name.as_str() {
         _ if is_mcp(call) => "MCP call".into(),
+        "ask" => ask_hint(call),
         "shell" => match argument(call, "action") {
             "run" | "" => argument(call, "command").to_string(),
             action => format!("{action} {}", argument(call, "id"))
@@ -409,6 +412,7 @@ fn full_hint(call: &ToolCall, home: bool, cwd: &str) -> String {
         .unwrap_or_default()
         .to_string(),
         "browser" => browser_hint(call),
+        "computer" => computer_hint(call),
         "glob_files" => in_path(argument(call, "pattern"), &path()),
         "grep_files" => in_path(argument(call, "query"), &path()),
         "session_send" => {
@@ -441,6 +445,152 @@ fn full_hint(call: &ToolCall, home: bool, cwd: &str) -> String {
             other => other.to_string(),
         },
     }
+}
+
+// desktop hints name the gesture, never an opaque window handle or typed text.
+fn computer_hint(call: &ToolCall) -> String {
+    let arg = |key| argument(call, key);
+    let pair = |x, y, separator| {
+        let number = |key| call.arguments.get(key).filter(|value| value.is_number());
+        match (number(x), number(y)) {
+            (Some(x), Some(y)) => format!("{x}{separator}{y}"),
+            _ => String::new(),
+        }
+    };
+    let point = || pair("x", "y", ", ");
+    match arg("action") {
+        "press" => display_atom(arg("key")),
+        "scroll" => display_atom(arg("direction")),
+        "click" | "move" => {
+            let point = point();
+            if point.is_empty() {
+                String::new()
+            } else {
+                format!("at {point}")
+            }
+        }
+        "drag" => {
+            let (from, to) = (point(), pair("to_x", "to_y", ", "));
+            if from.is_empty() || to.is_empty() {
+                String::new()
+            } else {
+                format!("from {from} to {to}")
+            }
+        }
+        "bounds" => pair("width", "height", "×"),
+        _ => String::new(),
+    }
+}
+
+fn computer_verb(action: &str) -> &'static str {
+    match action {
+        "diagnostics" => "Checked desktop permissions",
+        "windows" => "Listed windows",
+        "screenshot" => "Took screenshot",
+        "focus" => "Focused window",
+        "move" => "Moved pointer",
+        "click" => "Clicked",
+        "drag" => "Dragged",
+        "scroll" => "Scrolled",
+        "press" => "Pressed keys",
+        "type" => "Typed text",
+        "bounds" => "Resized window",
+        _ => "Used computer",
+    }
+}
+
+/// Questions stay readable even when a skipped call never opens a form.
+pub fn ask_count(call: &ToolCall) -> usize {
+    call.arguments
+        .get("questions")
+        .and_then(serde_json::Value::as_array)
+        .map_or(0, Vec::len)
+}
+
+fn ask_hint(call: &ToolCall) -> String {
+    let question = call
+        .arguments
+        .get("questions")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|qs| qs.first())
+        .and_then(|q| q.get("question"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .unwrap_or("Question");
+    question.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn ask_text(call: &ToolCall) -> String {
+    let Some(questions) = call
+        .arguments
+        .get("questions")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return "Question".into();
+    };
+    if questions.is_empty() {
+        return "Question".into();
+    }
+    questions
+        .iter()
+        .map(ask_query_text)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn question_field<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .trim()
+}
+
+fn ask_query_text(value: &serde_json::Value) -> String {
+    let question = question_field(value, "question");
+    let mut lines = vec![
+        if question.is_empty() {
+            "Question"
+        } else {
+            question
+        }
+        .to_string(),
+    ];
+    let hint = question_field(value, "hint");
+    if !hint.is_empty() {
+        lines.push(hint.to_string());
+    }
+    if value.get("multiple").and_then(serde_json::Value::as_bool) == Some(true) {
+        lines.push("Choose one or more options".into());
+    }
+    if let Some(options) = value.get("options").and_then(serde_json::Value::as_array) {
+        lines.extend(options.iter().filter_map(ask_option_text));
+    }
+    lines.join("\n")
+}
+
+fn ask_option_text(value: &serde_json::Value) -> Option<String> {
+    let title = question_field(value, "title");
+    if title.is_empty() {
+        return None;
+    }
+    let recommended = if value
+        .get("recommended")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        " (recommended)"
+    } else {
+        ""
+    };
+    let description = question_field(value, "description");
+    let suffix = if description.is_empty() {
+        String::new()
+    } else {
+        format!(" — {description}")
+    };
+    Some(format!("• {title}{recommended}{suffix}"))
 }
 
 /// What a browser call acted on: its page, element, key or tab. Typed
@@ -535,6 +685,32 @@ fn in_path(what: &str, path: &str) -> String {
     }
 }
 
+#[derive(Deserialize)]
+struct ShellOutcome<'a> {
+    #[serde(default, borrow)]
+    id: std::borrow::Cow<'a, str>,
+    #[serde(default)]
+    running: bool,
+    exit_code: Option<i64>,
+}
+
+/// grouping needs only failure, without cloning shell output or status labels.
+pub fn failed(call: &ToolCall, result: Option<&ToolResult>) -> bool {
+    let Some(result) = result else { return false };
+    if result.interrupted || result.failed && !result.skipped {
+        return true;
+    }
+    if result.skipped || call.name != "shell" {
+        return false;
+    }
+    if let Some(shell) = facts(result).and_then(|f| f.shell.as_ref()) {
+        return !shell.background && shell.exit_code.is_some_and(|code| code != 0);
+    }
+    serde_json::from_str::<ShellOutcome<'_>>(&result.text).is_ok_and(|exit| {
+        !exit.id.is_empty() && !exit.running && exit.exit_code.is_some_and(|code| code != 0)
+    })
+}
+
 pub fn status(call: &ToolCall, result: Option<&ToolResult>) -> Status {
     let Some(result) = result else {
         return Status::Running;
@@ -581,6 +757,10 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
     }
     let text = result.map(|r| r.text.clone()).unwrap_or_default();
     match call.name.as_str() {
+        "ask" => Body::Question {
+            text: ask_text(call),
+            output: text,
+        },
         "shell" => {
             let output = result.and_then(observation).map_or(text, |o| o.output);
             Body::Command {
@@ -595,6 +775,7 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
                 argument(call, "new_string"),
             ))),
         },
+        "computer" => Body::Text(format!("{}\n\n{text}", json_preview(&call.arguments))),
         "write_file" => Body::Text(format!("{}\n\n{text}", argument(call, "content"))),
         _ => Body::Text(text),
     }
@@ -934,6 +1115,9 @@ pub fn call_verb<'a>(call: &'a ToolCall, result: Option<&ToolResult>) -> &'a str
             !argument(call, "selector").is_empty(),
         );
     }
+    if call.name == "computer" {
+        return computer_verb(argument(call, "action"));
+    }
     verb(&call.name)
 }
 
@@ -956,12 +1140,6 @@ fn memory_verb(action: &str) -> &'static str {
         "forget" => "Forgot",
         _ => "Searched memory",
     }
-}
-
-/// Whether a call wrote to memory, which the transcript shows on its own
-/// line rather than folded among other calls.
-pub fn writes_memory(call: &ToolCall, result: Option<&ToolResult>) -> bool {
-    call.name == "memory" && argument(call, "action") != "search" && succeeded(result).is_some()
 }
 
 /// What a call did, as a past-tense verb.
@@ -1011,6 +1189,65 @@ mod tests {
             "tools"
         );
         assert_eq!(verb("session_self"), "Inspected harness");
+    }
+
+    #[test]
+    fn ask_preview_uses_question_and_safe_fallback() {
+        let ask = call(
+            "ask",
+            json!({"questions":[{"question":"  Which\nlayout? 日本語 "},{"question":"When?"},{"question":"Why?"}]}),
+        );
+        assert_eq!(hint(&ask), "Which layout? 日本語");
+        assert_eq!(ask_count(&ask), 3);
+        for args in [
+            json!(null),
+            json!({}),
+            json!({"questions":[]}),
+            json!({"questions":"broken"}),
+            json!({"questions":[{"question":42}]}),
+            json!({"questions":[{"question":" "}]}),
+        ] {
+            let ask = call("ask", args);
+            assert_eq!(hint(&ask), "Question");
+            assert!(matches!(body(&ask, None), Body::Question { .. }));
+        }
+    }
+
+    #[test]
+    fn ask_expanded_preserves_questions_options_and_result() {
+        let ask = call(
+            "ask",
+            json!({"questions":[{"question":"Which layout?","hint":"Pick one","multiple":true,
+            "options":[{"title":"Quiet","description":"Inline","recommended":true}]}, {"question":"When?"}]}),
+        );
+        assert_eq!(body(&ask, Some(&result("Selected Quiet", false))), Body::Question {
+            text: "Which layout?\nPick one\nChoose one or more options\n• Quiet (recommended) — Inline\n\nWhen?".into(),
+            output: "Selected Quiet".into(),
+        });
+        assert_eq!(ask.arguments["questions"][0]["question"], "Which layout?");
+    }
+
+    #[test]
+    fn ask_expanded_keeps_readable_fields_in_malformed_questions() {
+        for (args, expected) in [
+            (
+                json!({"questions":[{"question":"Which layout?","options":[{}]}]}),
+                "Which layout?",
+            ),
+            (json!({"questions":[{"question":" "}]}), "Question"),
+            (
+                json!({"questions":[{"question":"First?","hint":42},{"question":false}]}),
+                "First?\n\nQuestion",
+            ),
+        ] {
+            assert_eq!(
+                body(&call("ask", args), None),
+                Body::Question {
+                    text: expected.into(),
+                    output: String::new()
+                }
+            );
+        }
     }
 
     fn call(name: &str, arguments: serde_json::Value) -> ToolCall {
@@ -1684,6 +1921,71 @@ mod tests {
             body(&browser, Some(&snapshot)),
             Body::Text(snapshot.text.clone())
         );
+    }
+
+    #[test]
+    fn computer_calls_read_as_gestures_without_window_handles() {
+        let cases = [
+            (json!({"action":"screenshot"}), "Took screenshot"),
+            (
+                json!({"action":"click", "x":120, "y":80}),
+                "Clicked at 120, 80",
+            ),
+            (
+                json!({"action":"press", "key":"Cmd+Shift+p"}),
+                "Pressed keys Cmd+Shift+p",
+            ),
+            (
+                json!({"action":"scroll", "direction":"down", "amount":600}),
+                "Scrolled down",
+            ),
+            (
+                json!({"action":"drag", "x":1, "y":2, "to_x":3, "to_y":4}),
+                "Dragged from 1, 2 to 3, 4",
+            ),
+            (
+                json!({"action":"move", "x":1.5, "y":2}),
+                "Moved pointer at 1.5, 2",
+            ),
+            (json!({"action":"focus"}), "Focused window"),
+            (
+                json!({"action":"bounds", "width":800, "height":600}),
+                "Resized window 800×600",
+            ),
+            (json!({"action":"windows"}), "Listed windows"),
+            (
+                json!({"action":"diagnostics"}),
+                "Checked desktop permissions",
+            ),
+            (
+                json!({"action":"type", "text":"private typed text"}),
+                "Typed text",
+            ),
+            (json!({"action":"unknown"}), "Used computer"),
+            (json!({}), "Used computer"),
+            (json!({"action":"click", "x":"bad", "y":80}), "Clicked"),
+        ];
+        for (mut args, expected) in cases {
+            args["window"] = json!("opaque-window-handle");
+            let c = call("computer", args.clone());
+            let item = ToolCallItem {
+                time: result("", false).time,
+                call: c.clone(),
+                mcp: None,
+                result: None,
+                child: None,
+            };
+            let line = format!("{} {}", call_verb(&c, None), display_hint(&item));
+            assert_eq!(line.trim(), expected);
+            assert_eq!(c.arguments, args);
+            assert_eq!(
+                body(&c, Some(&result("raw output", false))),
+                Body::Text(format!(
+                    "{}\n\nraw output",
+                    serde_json::to_string_pretty(&args).unwrap()
+                ))
+            );
+        }
     }
 
     #[test]

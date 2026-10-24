@@ -8,7 +8,7 @@ use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use ev_protocol::{Entry, Item, Streamed, Transcript, Turn};
 
@@ -274,9 +274,65 @@ pub(super) struct ToolCache {
     /// out once: every layout of open turns asks again.
     diff_inside: RefCell<FxHashMap<(Key, bool), bool>>,
     raw_focus: RefCell<FxHashMap<Key, gpui::FocusHandle>>,
+    grouping: RefCell<FxHashMap<Key, Vec<(usize, usize)>>>,
+    #[cfg(test)]
+    pub(super) protection_passes: std::cell::Cell<usize>,
 }
 
 impl ToolCache {
+    /// classify only inspected scopes; the first inspection conservatively
+    /// protects old rows rather than priming every historical turn on reset.
+    pub(super) fn grouping_changed(
+        &self,
+        transcript: &Transcript,
+        children: &HashMap<(usize, usize), Child>,
+        folds: &Folds,
+        visible: Option<Key>,
+        from: usize,
+    ) -> bool {
+        let scopes: FxHashSet<_> = folds
+            .calls
+            .iter()
+            .chain(&folds.runs)
+            .copied()
+            .chain(visible)
+            .filter(|key| key.row_entry() >= from)
+            .map(|key| Key { item: 0, ..key })
+            .collect();
+        let mut grouping = self.grouping.borrow_mut();
+        grouping.retain(|key, _| scopes.contains(key));
+        let mut changed = false;
+        for &key in &scopes {
+            let source = key.call.map_or(Some(transcript), |call| {
+                children.get(&call).map(|child| &child.transcript)
+            });
+            let Some(Entry::Turn(turn)) = source.and_then(|source| source.entries.get(key.entry))
+            else {
+                grouping.remove(&key);
+                continue;
+            };
+            let mut runs = Vec::new();
+            each_run_with(
+                turn,
+                |item, tool| self.failed(Key { item, ..key }, tool),
+                |run| {
+                    runs.push(run);
+                    ControlFlow::Continue(())
+                },
+            );
+            if grouping.get(&key) != Some(&runs) {
+                changed = true;
+                grouping.insert(key, runs);
+            }
+        }
+        changed
+    }
+
+    #[cfg(test)]
+    pub(super) fn grouping_cache_sizes(&self) -> (usize, usize) {
+        (self.grouping.borrow().len(), self.failures.borrow().len())
+    }
+
     pub(super) fn raw_focus(&self, key: Key, cx: &mut gpui::App) -> gpui::FocusHandle {
         self.raw_focus
             .borrow_mut()
@@ -290,16 +346,16 @@ impl ToolCache {
         if tool.result.is_none() {
             return false;
         }
-        *self.failures.borrow_mut().entry(key).or_insert_with(|| {
-            matches!(
-                tools::status(&tool.call, tool.result.as_ref()),
-                tools::Status::Failed(_)
-            )
-        })
+        *self
+            .failures
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| tools::failed(&tool.call, tool.result.as_ref()))
     }
 
     /// Keeps only the entries of calls `keep` accepts.
     pub(super) fn retain(&self, mut keep: impl FnMut(&Key) -> bool) {
+        self.grouping.borrow_mut().retain(|key, _| keep(key));
         self.failures.borrow_mut().retain(|key, _| keep(key));
         self.raw_focus.borrow_mut().retain(|key, _| keep(key));
         self.views.borrow_mut().retain(|(key, _, _), _| keep(key));
@@ -310,6 +366,7 @@ impl ToolCache {
     }
 
     pub(super) fn clear(&self) {
+        self.grouping.borrow_mut().clear();
         self.failures.borrow_mut().clear();
         self.raw_focus.borrow_mut().clear();
         self.views.borrow_mut().clear();
@@ -339,10 +396,11 @@ const TIMELINE_CHILDREN: usize = 32;
 /// Whether an item joins runs: a subagent call with a child stands on
 /// its own line, so that it can open in place, an ask call shows as its
 /// questions, and a test run that failed shows its failures.
-fn joins_runs(item: &Item) -> bool {
+fn joins_runs(item: &Item, failed: impl FnOnce(&ev_protocol::ToolCallItem) -> bool) -> bool {
     matches!(item, Item::Tool(tool) if tool.child.is_none() && tool.call.name != ASK
-        && tool.result.as_ref().is_none_or(|r| r.attachments.is_none())
-        && !tools::writes_memory(&tool.call, tool.result.as_ref()))
+        && tool.result.as_ref().is_none_or(|r| r.attachments.is_none()
+            && !r.interrupted && (!r.failed || r.skipped))
+        && (tool.call.name != "shell" || !failed(tool)))
         && test_facts(Some(item)).is_none_or(|t| t.totals.failed == 0)
 }
 
@@ -374,6 +432,7 @@ pub(super) fn runs(turn: &Turn) -> Vec<(usize, usize)> {
 }
 
 /// The runs of a turn into `runs`, which it clears first.
+#[cfg(test)]
 fn runs_into(turn: &Turn, runs: &mut Vec<(usize, usize)>) {
     runs.clear();
     each_run(turn, |run| {
@@ -398,10 +457,22 @@ pub(super) fn find_run(
     found
 }
 
-/// Calls `f` with each run of two or more tool calls in a row, as an
+/// Calls `f` with each run of four or more tool calls in a row, as an
 /// item range, in order, until it breaks. The first plan call stands
 /// apart, and later ones neither join nor end a run.
 fn each_run(turn: &Turn, mut f: impl FnMut((usize, usize)) -> ControlFlow<()>) {
+    each_run_with(
+        turn,
+        |_, tool| tools::failed(&tool.call, tool.result.as_ref()),
+        &mut f,
+    );
+}
+
+fn each_run_with(
+    turn: &Turn,
+    failed: impl Fn(usize, &ev_protocol::ToolCallItem) -> bool,
+    mut f: impl FnMut((usize, usize)) -> ControlFlow<()>,
+) {
     let plan = first_plan(turn);
     // the first item of the open run and how many calls it has.
     let mut open: Option<(usize, usize)> = None;
@@ -410,12 +481,12 @@ fn each_run(turn: &Turn, mut f: impl FnMut((usize, usize)) -> ControlFlow<()>) {
             continue;
         }
         match open {
-            _ if joins_runs(item) && !is_plan(item) => {
+            _ if joins_runs(item, |tool| failed(index, tool)) && !is_plan(item) => {
                 let (first, calls) = open.unwrap_or((index, 0));
                 open = Some((first, calls + 1));
             }
             Some((first, calls)) => {
-                if calls > 1 && f((first, index)).is_break() {
+                if calls >= 4 && f((first, index)).is_break() {
                     return;
                 }
                 open = None;
@@ -424,10 +495,37 @@ fn each_run(turn: &Turn, mut f: impl FnMut((usize, usize)) -> ControlFlow<()>) {
         }
     }
     if let Some((first, calls)) = open
-        && calls > 1
+        && calls >= 4
     {
         let _ = f((first, turn.items.len()));
     }
+}
+
+/// Cache-aware lookup for rendering and reveal paths; `key` scopes the turn.
+pub(super) fn find_run_with(
+    turn: &Turn,
+    views: &ToolCache,
+    key: Key,
+    pick: impl Fn((usize, usize)) -> bool,
+) -> Option<(usize, usize)> {
+    let mut found = None;
+    each_run_with(
+        turn,
+        |item, tool| views.failed(Key { item, ..key }, tool),
+        |run| {
+            if pick(run) {
+                found = Some(run);
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+    );
+    found
+}
+
+pub(super) fn run_end_with(turn: &Turn, views: &ToolCache, key: Key) -> usize {
+    find_run_with(turn, views, key, |r| r.0 == key.item).map_or(key.item, |r| r.1)
 }
 
 /// Where the run that starts at `start` ends.
@@ -445,9 +543,33 @@ struct Scratch {
 /// The steps of one turn into `scratch.steps`: its items, with runs of
 /// calls as one step and, when `open` says a run is open, its calls
 /// under it.
+#[cfg(test)]
 fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool, scratch: &mut Scratch) {
+    steps_with(turn, entry, open, scratch, None);
+}
+
+fn steps_with(
+    turn: &Turn,
+    entry: usize,
+    open: impl Fn(usize) -> bool,
+    scratch: &mut Scratch,
+    cache: Option<(&ToolCache, Key)>,
+) {
     let Scratch { steps, runs } = scratch;
-    runs_into(turn, runs);
+    runs.clear();
+    each_run_with(
+        turn,
+        |item, tool| {
+            cache.map_or_else(
+                || tools::failed(&tool.call, tool.result.as_ref()),
+                |(views, key)| views.failed(Key { item, ..key }, tool),
+            )
+        },
+        |run| {
+            runs.push(run);
+            ControlFlow::Continue(())
+        },
+    );
     steps.clear();
     let plan = first_plan(turn).filter(|_| turn.plan().is_some());
     let mut item = 0;
@@ -474,13 +596,29 @@ fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool, scratch: &mut 
 
 /// The steps a child shows under its call: what it did and said, without
 /// the task it was given, which the call already shows.
+#[cfg(test)]
 fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize)) -> Vec<Step> {
+    child_steps_with(t, folds, call, None)
+}
+
+fn child_steps_with(
+    t: &Transcript,
+    folds: &Folds,
+    call: (usize, usize),
+    views: Option<&ToolCache>,
+) -> Vec<Step> {
     let mut all = Vec::new();
     let mut scratch = Scratch::default();
     for (entry, e) in t.entries.iter().enumerate() {
         let Entry::Turn(turn) = e else { continue };
         let open = |start| folds.runs.contains(&Key::child(call, entry, start));
-        steps(turn, entry, open, &mut scratch);
+        steps_with(
+            turn,
+            entry,
+            open,
+            &mut scratch,
+            views.map(|v| (v, Key::child(call, entry, 0))),
+        );
         all.extend(scratch.steps.iter().copied().filter(
             |s| !matches!(s, Step::Item(_, i) if matches!(turn.items[*i], Item::User { .. })),
         ));
@@ -569,7 +707,13 @@ pub(super) fn rows_with(
             continue;
         }
         let open = |start| folds.runs.contains(&Key::top(entry, start));
-        steps(turn, entry, open, &mut scratch);
+        steps_with(
+            turn,
+            entry,
+            open,
+            &mut scratch,
+            Some((views, Key::top(entry, 0))),
+        );
         for &step in &scratch.steps {
             match step {
                 Step::Run(e, i) => rows.push(Row::Run(e, i)),
@@ -585,7 +729,7 @@ pub(super) fn rows_with(
                     diff_rows(turn, folds, views, (e, i), cwd, false, &mut rows);
                     let child = children.get(&(e, i));
                     if let Some(child) = child.filter(|_| folds.calls.contains(&Key::top(e, i))) {
-                        let steps = child_steps(&child.transcript, folds, (e, i));
+                        let steps = child_steps_with(&child.transcript, folds, (e, i), Some(views));
                         rows.extend(steps.into_iter().map(|s| Row::Child((e, i), s)));
                     }
                 }
@@ -768,11 +912,22 @@ pub(super) fn step_quiet(t: &Transcript, step: Step) -> bool {
 /// What can change in a row once it is shown: a turn ends or folds, a
 /// run grows or opens, a call gets its result or shows it, an approval
 /// gets its decision.
+#[cfg(test)]
 pub(super) fn shape(
     t: &Transcript,
     folds: &Folds,
     children: &HashMap<(usize, usize), Child>,
     row: Row,
+) -> u64 {
+    shape_with(t, folds, children, row, None)
+}
+
+pub(super) fn shape_with(
+    t: &Transcript,
+    folds: &Folds,
+    children: &HashMap<(usize, usize), Child>,
+    row: Row,
+    views: Option<&ToolCache>,
 ) -> u64 {
     if let Some(Entry::Setup(setup)) = t.entries.get(row_entry(row)) {
         use std::hash::{Hash, Hasher};
@@ -799,14 +954,14 @@ pub(super) fn shape(
         Row::Turn(entry) => {
             u64::from(turn.end.is_some()) | u64::from(folds.open.contains(&entry)) << 1
         }
-        Row::Run(entry, start) => run_shape(turn, folds, Key::top(entry, start)),
+        Row::Run(entry, start) => run_shape(turn, folds, Key::top(entry, start), views),
         Row::Plan(entry, item) => plan_shape(turn, folds, Key::top(entry, item)),
         Row::Item(entry, item) | Row::Nested(entry, item) => {
             item_shape(turn, folds, Key::top(entry, item))
         }
-        Row::Child(call, step) => children
-            .get(&call)
-            .map_or(0, |child| step_shape(&child.transcript, folds, call, step)),
+        Row::Child(call, step) => children.get(&call).map_or(0, |child| {
+            step_shape(&child.transcript, folds, call, step, views)
+        }),
         Row::Test(row) => test_facts(turn.items.get(row.item))
             .and_then(|t| t.files.get(row.file))
             .map_or(0, |file| {
@@ -905,7 +1060,13 @@ pub(super) fn stream_key(t: &Transcript) -> Option<Key> {
     }
 }
 
-fn step_shape(t: &Transcript, folds: &Folds, call: (usize, usize), step: Step) -> u64 {
+fn step_shape(
+    t: &Transcript,
+    folds: &Folds,
+    call: (usize, usize),
+    step: Step,
+    views: Option<&ToolCache>,
+) -> u64 {
     let (Step::Run(entry, item)
     | Step::Item(entry, item)
     | Step::Nested(entry, item)
@@ -918,7 +1079,7 @@ fn step_shape(t: &Transcript, folds: &Folds, call: (usize, usize), step: Step) -
     };
     let key = Key::child(call, entry, item);
     match step {
-        Step::Run(..) => run_shape(turn, folds, key),
+        Step::Run(..) => run_shape(turn, folds, key, views),
         Step::Plan(..) => plan_shape(turn, folds, key),
         _ => item_shape(turn, folds, key),
     }
@@ -933,8 +1094,8 @@ fn plan_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
     hasher.finish()
 }
 
-fn run_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
-    let end = run_end(turn, key.item);
+fn run_shape(turn: &Turn, folds: &Folds, key: Key, views: Option<&ToolCache>) -> u64 {
+    let end = views.map_or_else(|| run_end(turn, key.item), |v| run_end_with(turn, v, key));
     let done = turn.items[key.item..end]
         .iter()
         .filter(|i| matches!(i, Item::Tool(tool) if tool.result.is_some()))
@@ -1040,6 +1201,54 @@ mod tests {
         assert!(!cache.failed(key, &tool));
         cache.clear();
         assert!(cache.failures.borrow().is_empty());
+    }
+
+    #[test]
+    fn legacy_large_output_grouping_reuses_failure_cache() {
+        let mut t = Transcript::from_events(&fixture::diff_session(1, 1));
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            panic!("turn")
+        };
+        let mut tool = failure_tool();
+        tool.result.as_mut().unwrap().text = serde_json::json!({
+            "id":"shell", "exit_code":0, "output":"large output\n".repeat(100_000)
+        })
+        .to_string();
+        turn.items = vec![Item::Tool(tool); 8];
+        let views = ToolCache::default();
+        let key = Key::top(0, 0);
+        assert_eq!(find_run_with(turn, &views, key, |_| true), Some((0, 8)));
+        assert_eq!(views.failures.borrow().len(), 8);
+        // completed results are immutable in production. corrupting this fixture
+        // proves all subsequent grouping paths use the cached classification.
+        for item in &mut turn.items {
+            let Item::Tool(tool) = item else {
+                unreachable!()
+            };
+            tool.result.as_mut().unwrap().text =
+                r#"{"id":"shell","exit_code":7,"output":""}"#.into();
+        }
+        assert_eq!(run_end_with(turn, &views, key), 8);
+        let mut folds = Folds::default();
+        folds.open.insert(0);
+        let shown = rows_with(&t, &folds, &no_children(), &views, 0);
+        assert!(shown.contains(&Row::Run(0, 0)));
+        assert_eq!(
+            shape_with(&t, &folds, &no_children(), Row::Run(0, 0), Some(&views)),
+            (8_u64 << 32) | (8 << 1)
+        );
+        assert!(
+            child_steps_with(&t, &folds, (2, 3), Some(&views))
+                .iter()
+                .all(|s| !matches!(s, Step::Run(..))),
+            "child keys cannot reuse parent classifications"
+        );
+        assert!(views.views.borrow().is_empty());
+        views.clear();
+        let Entry::Turn(turn) = &t.entries[0] else {
+            unreachable!()
+        };
+        assert_eq!(find_run_with(turn, &views, key, |_| true), None);
     }
 
     #[test]
@@ -1314,13 +1523,168 @@ mod tests {
             .expect("the fixture has a subagent call")
     }
 
+    #[test]
+    fn adaptive_density_and_live_growth_keep_parent_child_parity() {
+        let mut t = Transcript::from_events(&fixture::diff_session(1, 1));
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            panic!("turn")
+        };
+        let call = turn.items[1].clone();
+        for count in [1, 3, 4, 20] {
+            turn.items = vec![call.clone(); count];
+            assert_eq!(
+                runs(turn),
+                if count >= 4 { vec![(0, count)] } else { vec![] }
+            );
+            let mut scratch = Scratch::default();
+            steps(turn, 0, |_| false, &mut scratch);
+            assert_eq!(
+                scratch.steps,
+                if count >= 4 {
+                    vec![Step::Run(0, 0)]
+                } else {
+                    (0..count).map(|i| Step::Item(0, i)).collect()
+                }
+            );
+        }
+        let mut folds = Folds::default();
+        folds.open.insert(0);
+        folds.runs.insert(Key::top(0, 0));
+        folds.runs.insert(Key::child((2, 3), 0, 0));
+        let mut previous = None;
+        for count in 1..=6 {
+            let Entry::Turn(turn) = &mut t.entries[0] else {
+                panic!("turn")
+            };
+            turn.items = vec![call.clone(); count];
+            let shown = rows(&t, &folds, &no_children(), 0);
+            let child = child_steps(&t, &folds, (2, 3));
+            assert_eq!(shown.contains(&Row::Run(0, 0)), count >= 4);
+            assert_eq!(child.contains(&Step::Run(0, 0)), count >= 4);
+            if count >= 4 {
+                assert_eq!(
+                    child
+                        .iter()
+                        .filter(|s| matches!(s, Step::Nested(..)))
+                        .count(),
+                    count
+                );
+                let next = shape(&t, &folds, &no_children(), Row::Run(0, 0));
+                if let Some(before) = previous {
+                    assert_ne!(before, next);
+                }
+                previous = Some(next);
+            }
+        }
+    }
+
+    #[test]
+    fn memory_batches_group_but_failures_and_narrative_split_them() {
+        let t = Transcript::from_events(&fixture::diff_session(1, 1));
+        let mut turn = t.turns().next().unwrap().clone();
+        let Item::Tool(mut memory) = turn.items[1].clone() else {
+            panic!("tool")
+        };
+        memory.call.name = "memory".into();
+        memory.call.arguments = serde_json::json!({"action":"forget", "id":"m1"});
+        for action in ["add", "update", "forget"] {
+            memory.call.arguments["action"] = action.into();
+            turn.items = vec![Item::Tool(memory.clone()); 20];
+            assert_eq!(runs(&turn), [(0, 20)]);
+        }
+        let prose = t.turns().next().unwrap().items[0].clone();
+        let mut failed = memory.clone();
+        failed.result.as_mut().unwrap().failed = true;
+        let mut interrupted = memory.clone();
+        interrupted.result.as_mut().unwrap().interrupted = true;
+        let tests = transcript("tests");
+        let failed_tests = tests
+            .turns()
+            .flat_map(|t| &t.items)
+            .find(|i| test_facts(Some(i)).is_some_and(|t| t.totals.failed > 0))
+            .unwrap()
+            .clone();
+        for boundary in [
+            prose,
+            Item::Tool(failed),
+            Item::Tool(interrupted),
+            failed_tests,
+        ] {
+            turn.items = vec![Item::Tool(memory.clone()); 4];
+            turn.items.push(boundary);
+            turn.items.extend(vec![Item::Tool(memory.clone()); 4]);
+            assert_eq!(runs(&turn), [(0, 4), (5, 9)]);
+            let mut scratch = Scratch::default();
+            steps(&turn, 0, |_| false, &mut scratch);
+            assert_eq!(
+                scratch.steps,
+                [Step::Run(0, 0), Step::Item(0, 4), Step::Run(0, 5)]
+            );
+        }
+    }
+
+    #[test]
+    fn first_plan_splits_memory_batches_and_later_plans_do_not_count() {
+        let plans = transcript("plan");
+        let plan = plans.turns().next().unwrap().items[1].clone();
+        let t = Transcript::from_events(&fixture::diff_session(1, 1));
+        let mut turn = t.turns().next().unwrap().clone();
+        let Item::Tool(mut memory) = turn.items[1].clone() else {
+            panic!("tool")
+        };
+        memory.call.name = "memory".into();
+        memory.call.arguments = serde_json::json!({"action":"forget", "id":"m1"});
+        let call = Item::Tool(memory);
+        turn.items = vec![call.clone(); 4];
+        turn.items.push(plan.clone());
+        turn.items.extend([
+            call.clone(),
+            plan.clone(),
+            call.clone(),
+            plan.clone(),
+            call.clone(),
+        ]);
+        assert_eq!(runs(&turn), [(0, 4)], "plan updates are not eligible calls");
+        turn.items.push(call);
+        assert_eq!(runs(&turn), [(0, 4), (5, 11)]);
+        let mut scratch = Scratch::default();
+        steps(&turn, 0, |_| true, &mut scratch);
+        assert_eq!(
+            scratch
+                .steps
+                .iter()
+                .filter(|s| matches!(s, Step::Plan(..)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            scratch
+                .steps
+                .iter()
+                .filter(|s| matches!(s, Step::Nested(..)))
+                .count(),
+            8
+        );
+    }
+
+    fn busy_child() -> Transcript {
+        let mut t = transcript("child");
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            panic!("turn")
+        };
+        for _ in 0..2 {
+            turn.items.insert(1, turn.items[1].clone());
+        }
+        t
+    }
+
     fn no_children() -> HashMap<(usize, usize), Child> {
         HashMap::new()
     }
 
     #[test]
     fn a_diff_shows_its_lines_under_its_call_until_folded() {
-        let t = Transcript::from_events(&fixture::diff_session(3, 3));
+        let t = Transcript::from_events(&fixture::diff_session(4, 3));
         let mut folds = Folds::default();
         open_all(&t, &mut folds);
         let views = ToolCache::default();
@@ -1373,7 +1737,7 @@ mod tests {
 
     #[test]
     fn mixed_edits_keep_sequence_results_and_boundaries() {
-        let mut t = Transcript::from_events(&fixture::diff_session(3, 1));
+        let mut t = Transcript::from_events(&fixture::diff_session(4, 1));
         let Entry::Turn(turn) = &mut t.entries[0] else {
             panic!("turn")
         };
@@ -1384,46 +1748,44 @@ mod tests {
         command.call.arguments = serde_json::json!({"command":"pwd"});
         command.result = None;
         turn.items[2] = Item::Tool(command);
-        assert_eq!(runs(turn), [(1, 4)]);
+        assert_eq!(runs(turn), [(1, 5)]);
         let mut scratch = Scratch::default();
         steps(turn, 0, |_| true, &mut scratch);
         assert_eq!(
-            &scratch.steps[1..5],
+            &scratch.steps[1..6],
             &[
                 Step::Run(0, 1),
                 Step::Nested(0, 1),
                 Step::Nested(0, 2),
-                Step::Nested(0, 3)
+                Step::Nested(0, 3),
+                Step::Nested(0, 4)
             ]
         );
         let Item::Tool(edit) = &mut turn.items[3] else {
             panic!("edit")
         };
         let result = edit.result.take();
-        assert_eq!(runs(turn), [(1, 4)]);
+        assert_eq!(runs(turn), [(1, 5)]);
         let Item::Tool(edit) = &mut turn.items[3] else {
             panic!("edit")
         };
         edit.result = result;
-        assert_eq!(runs(turn), [(1, 4)]);
+        assert_eq!(runs(turn), [(1, 5)]);
         let Item::Tool(edit) = &mut turn.items[3] else {
             panic!("edit")
         };
         edit.call.name = ASK.into();
-        assert_eq!(runs(turn), [(1, 3)]);
+        assert_eq!(runs(turn), []);
     }
 
     #[test]
-    fn edits_preserve_message_memory_attachment_and_child_boundaries() {
-        let t = Transcript::from_events(&fixture::diff_session(3, 1));
+    fn edits_preserve_message_attachment_and_child_boundaries() {
+        let t = Transcript::from_events(&fixture::diff_session(4, 1));
         let turn = t.turns().next().unwrap();
         let edit = turn.items[1].clone();
         let Item::Tool(tool) = &edit else {
             panic!("edit")
         };
-        let mut memory = tool.clone();
-        memory.call.name = "memory".into();
-        memory.call.arguments = serde_json::json!({"action":"add"});
         let mut attachment = tool.clone();
         attachment.result.as_mut().unwrap().attachments = Some(Box::default());
         let mut child = tool.clone();
@@ -1433,7 +1795,6 @@ mod tests {
         });
         for boundary in [
             turn.items[0].clone(),
-            Item::Tool(memory),
             Item::Tool(attachment),
             Item::Tool(child),
         ] {
@@ -1441,17 +1802,21 @@ mod tests {
             turn.items = vec![
                 edit.clone(),
                 edit.clone(),
+                edit.clone(),
+                edit.clone(),
                 boundary,
                 edit.clone(),
                 edit.clone(),
+                edit.clone(),
+                edit.clone(),
             ];
-            assert_eq!(runs(&turn), [(0, 2), (3, 5)]);
+            assert_eq!(runs(&turn), [(0, 4), (5, 9)]);
         }
     }
 
     #[test]
     fn child_edits_group_without_eager_inline_diffs() {
-        let t = Transcript::from_events(&fixture::diff_session(3, 1));
+        let t = Transcript::from_events(&fixture::diff_session(4, 1));
         let call = (2, 3);
         let mut folds = Folds::default();
         let collapsed = child_steps(&t, &folds, call);
@@ -1464,7 +1829,7 @@ mod tests {
                 .iter()
                 .filter(|s| matches!(s, Step::Nested(..)))
                 .count(),
-            3
+            4
         );
         assert!(folds.calls.is_empty(), "child output remains opt-in");
     }
@@ -1663,7 +2028,7 @@ mod tests {
 
     #[test]
     fn folds_hide_turns_and_runs() {
-        let t = transcript("child");
+        let t = busy_child();
         let kids = no_children();
         let mut folds = Folds::default();
         assert!(
@@ -1735,7 +2100,7 @@ mod tests {
         open_all(&t, &mut folds);
         let mut kids = no_children();
         let mut child = Child::new("xps".into(), "5d78c9487205".into());
-        child.transcript = transcript("child");
+        child.transcript = busy_child();
         kids.insert(call, child);
 
         let folded = rows(&t, &folds, &kids, 0);
@@ -1811,19 +2176,20 @@ mod tests {
 
         // the child's calls arrive one at a time; the run that holds them
         // grows, so its shape changes and the list measures it again.
-        let events = events("child");
-        let first_call = events
-            .iter()
-            .position(|e| e.message.as_ref().is_some_and(|m| m.role == "tool"))
-            .unwrap();
-        let second_call = first_call + 2;
-        let child = kids.get_mut(&call).unwrap();
-        child.transcript = Transcript::from_events(&events[..=second_call]);
+        let mut child_transcript = busy_child();
+        let Entry::Turn(turn) = &mut child_transcript.entries[0] else {
+            panic!("turn")
+        };
+        turn.items.pop();
+        kids.get_mut(&call).unwrap().transcript = child_transcript.clone();
         let run = Row::Child(call, Step::Run(0, 1));
         let before = shape(&t, &folds, &kids, run);
         assert!(rows(&t, &folds, &kids, 0).contains(&run));
-        kids.get_mut(&call).unwrap().transcript =
-            Transcript::from_events(&events[..=second_call + 2]);
+        let Entry::Turn(turn) = &mut child_transcript.entries[0] else {
+            panic!("turn")
+        };
+        turn.items.push(turn.items[1].clone());
+        kids.get_mut(&call).unwrap().transcript = child_transcript;
         assert_ne!(before, shape(&t, &folds, &kids, run));
     }
 
@@ -1882,7 +2248,8 @@ mod tests {
                 Row::Turn(e),
                 Row::Item(e, 0),
                 Row::Plan(e, 1),
-                Row::Run(e, 2),
+                Row::Item(e, 2),
+                Row::Item(e, 5),
                 Row::Item(e, 7),
                 Row::TurnEnd(e)
             ],
@@ -1893,7 +2260,10 @@ mod tests {
             .into_iter()
             .filter(|r| matches!(r, Row::Nested(..)))
             .collect();
-        assert_eq!(nested, [Row::Nested(e, 2), Row::Nested(e, 5)]);
+        assert!(
+            nested.is_empty(),
+            "two calls stay individual despite plan updates"
+        );
     }
 
     #[test]
@@ -2222,6 +2592,8 @@ mod regression_tests {
                     [
                         tool.clone(),
                         tool.clone(),
+                        tool.clone(),
+                        tool.clone(),
                         Item::Assistant {
                             seq: 0,
                             time: turn.start,
@@ -2236,12 +2608,12 @@ mod regression_tests {
             steps(turn, 0, |start| start % 2 == 0, &mut scratch);
             let mut expected = Vec::new();
             for group in 0..count {
-                let start = group * 3;
+                let start = group * 5;
                 expected.push(Step::Run(0, start));
                 if start % 2 == 0 {
-                    expected.extend([Step::Nested(0, start), Step::Nested(0, start + 1)]);
+                    expected.extend((start..start + 4).map(|i| Step::Nested(0, i)));
                 }
-                expected.push(Step::Item(0, start + 2));
+                expected.push(Step::Item(0, start + 4));
             }
             assert_eq!(scratch.steps, expected);
         }

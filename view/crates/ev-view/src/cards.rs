@@ -14,9 +14,13 @@ use crate::border;
 
 mod browser;
 mod change;
+#[cfg(test)]
+mod feed_tests;
 mod layer;
+mod memory_detail;
 mod output;
 mod path;
+mod run_summary;
 use crate::icons::{self, Icon};
 use crate::session::{Key, SessionView};
 use crate::theme;
@@ -223,6 +227,7 @@ pub fn turn_header(
     collapsed: Option<&str>,
     view: &Entity<SessionView>,
 ) -> AnyElement {
+    let prompt_view = view.clone();
     let view = view.clone();
     let state = match &turn.end {
         None => Some(("running", theme::accent())),
@@ -278,7 +283,29 @@ pub fn turn_header(
                 .child(div().ml_1p5().child(label)),
         );
     }
-    row.into_any_element()
+    row.child(
+        clickable(ElementId::NamedInteger(
+            "inspect-prompt".into(),
+            entry as u64,
+        ))
+        .debug_selector(move || format!("inspect-prompt-{entry}"))
+        .ml_3()
+        .text_color(theme::faint())
+        .hover(|s| s.text_color(theme::text()))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            prompt_view.update(cx, |v, cx| {
+                v.inspect_prompt(
+                    Some(entry),
+                    crate::session::prompts::Page::Instructions,
+                    window,
+                    cx,
+                );
+            });
+        })
+        .child("Prompt"),
+    )
+    .into_any_element()
 }
 
 /// The line under a finished turn: how long it took, what it cost, and
@@ -626,6 +653,29 @@ fn activity_text(
     outcome: Option<&Outcome>,
     color: gpui::Rgba,
 ) -> Div {
+    if tool.call.name == "ask" {
+        return div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .text_color(color)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(tools::display_hint_in(tool, cwd)),
+            )
+            .when(tools::ask_count(&tool.call) > 1, |row| {
+                row.child(
+                    div()
+                        .ml_2()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme::faint())
+                        .child(format!("+{}", tools::ask_count(&tool.call) - 1)),
+                )
+            });
+    }
     if tool.call.name == "shell" {
         return div()
             .flex()
@@ -644,6 +694,9 @@ fn activity_text(
                     .child(tools::shell_hint(&tool.call)),
             );
     }
+    if let Some(text) = memory_detail::forgotten_text(tool) {
+        return call_text("memory", "Removed memory", text.to_string(), color);
+    }
     call_text(
         &tool.call.name,
         tools::call_verb(&tool.call, tool.result.as_ref()),
@@ -657,12 +710,15 @@ fn activity_label(
     tool: &ToolCallItem,
     cwd: &str,
     outcome: Option<&Outcome>,
-    color: gpui::Rgba,
+    (color, expanded): (gpui::Rgba, bool),
     view: &Entity<SessionView>,
 ) -> AnyElement {
-    let label = activity_text(tool, cwd, outcome, color)
-        .flex_1()
-        .debug_selector(|| "activity-title".into());
+    let text = if expanded && memory_detail::forgotten_text(tool).is_some() {
+        call_text("memory", "Removed memory", String::new(), color)
+    } else {
+        activity_text(tool, cwd, outcome, color)
+    };
+    let label = text.flex_1().debug_selector(|| "activity-title".into());
     if tool.call.name != "read_file" {
         return label.into_any_element();
     }
@@ -794,6 +850,9 @@ pub enum Listing<'a> {
         snapshot: &'a tools::BrowserSnapshot,
         raw: bool,
     },
+    Memory {
+        raw: bool,
+    },
 }
 
 pub fn tool(
@@ -832,8 +891,20 @@ pub fn tool(
         .debug_selector(move || format!("activity-tool-{}-{}", key.entry, key.item))
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
         .child(chevron(expanded))
-        .child(mark(status, call_icon(tool)))
-        .child(activity_label(key, tool, cwd, outcome, color, view))
+        .when(tool.call.name != "ask", |line| {
+            line.child(mark(status, call_icon(tool)))
+        })
+        .when(tool.call.name == "ask", |line| {
+            line.child(div().w(px(MARK_WIDTH)).flex_none())
+        })
+        .child(activity_label(
+            key,
+            tool,
+            cwd,
+            outcome,
+            (color, expanded),
+            view,
+        ))
         .children(details(match outcome {
             Some(o) => o.facts.iter().map(|f| (f.clone(), Tone::Faint)).collect(),
             None => tools::details(&tool.call, result),
@@ -854,7 +925,19 @@ pub fn tool(
         );
     }
     line = tool_child_link(line, row, tool, machine, view);
-    line = tool_status(line, status);
+    if tool.call.name == "ask" && *status == Status::Skipped {
+        line = line.child(
+            div()
+                .ml_3()
+                .flex_none()
+                .text_xs()
+                .text_color(theme::faint())
+                .debug_selector(|| "activity-status".into())
+                .child("Skipped · new message"),
+        );
+    } else {
+        line = tool_status(line, status);
+    }
     // the card's id keeps its output's selection to this call. a folded
     // card holds only its line: a block lays that out cheaper than a
     // flex column.
@@ -871,6 +954,10 @@ pub fn tool(
                 Listing::Browser { snapshot, raw } => {
                     (browser::body(key, snapshot, raw, view), raw)
                 }
+                Listing::Memory { raw } => (
+                    memory_detail::body(tool, key, row, shown.full, raw, view),
+                    raw,
+                ),
             };
             card.child(summary).when(raw, |card| {
                 card.child(expanded_body(body, row, shown.full, show_all))
@@ -1358,8 +1445,7 @@ pub fn test_case(
         .into_any_element()
 }
 
-/// The plan of a turn: a line with its title and progress and, when
-/// open, its goal and its steps under a thin rule.
+/// the plan's goal and steps share the title edge and the outer activity guide.
 pub fn plan(
     row: usize,
     key: Key,
@@ -1375,17 +1461,11 @@ pub fn plan(
         .child(mark(&Status::Done, Icon::ListChecks))
         .child(
             div()
-                .flex_none()
-                .text_color(theme::muted())
-                .debug_selector(|| "activity-title".into())
-                .child("Plan:"),
-        )
-        .child(
-            div()
-                .ml_1()
+                .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(theme::text())
+                .debug_selector(|| "activity-title".into())
                 .child(plan.title.clone()),
         )
         .child(
@@ -1409,21 +1489,14 @@ pub fn plan(
             .child(plan.goal.clone())
     });
     card.children(goal)
-        .child(border::single(
-            div()
-                .ml(px(DISCLOSURE_WIDTH + MARK_CENTER))
-                .pl(px(MARK_WIDTH - MARK_CENTER - 1.))
-                .border_l_1()
-                .border_color(theme::border())
-                .flex()
-                .flex_col()
-                .children(
-                    plan.steps
-                        .iter()
-                        .enumerate()
-                        .map(|(i, step)| steps(i, plan_step(step))),
-                ),
-        ))
+        .child(
+            div().pl(px(DISCLOSURE_WIDTH)).flex().flex_col().children(
+                plan.steps
+                    .iter()
+                    .enumerate()
+                    .map(|(i, step)| steps(i, plan_step(step))),
+            ),
+        )
         .into_any_element()
 }
 
@@ -1442,7 +1515,8 @@ pub fn plan_step(step: &Step) -> Div {
         .text_size(px(theme::SMALL))
         .child(
             div()
-                .h(px(18.))
+                .w(px(MARK_WIDTH))
+                .h(px(20.))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -1450,8 +1524,9 @@ pub fn plan_step(step: &Step) -> Div {
         )
         .child(
             div()
-                .ml_2()
+                .flex_1()
                 .min_w_0()
+                .debug_selector(|| "plan-step-text".into())
                 .text_color(text_color)
                 .child(step.text.clone()),
         )
@@ -1479,7 +1554,7 @@ pub fn run(
                 .flex_none()
                 .text_color(theme::muted())
                 .debug_selector(|| "activity-title".into())
-                .child(format!("{} tool calls", calls.len())),
+                .child(run_summary::label(calls)),
         );
     let line = if let Some(call) = last {
         line.child(
@@ -1492,11 +1567,12 @@ pub fn run(
         line.child(
             div()
                 .ml_2()
+                .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(theme::faint())
                 .text_xs()
-                .child(tools::activity_run_tally(calls)),
+                .child(run_summary::tally(calls)),
         )
         .children(tests_tally(calls))
     };
@@ -1629,6 +1705,7 @@ fn expanded_body(
             show_all,
         ));
     }
+    let prose = matches!(body, Body::Question { .. });
     let sections = expanded_output(body);
     let footer = output_footer(row, full, show_all);
     div()
@@ -1642,10 +1719,11 @@ fn expanded_body(
                 .py_1()
                 .border_l_1()
                 .border_color(theme::border())
-                .font_family(theme::MONO)
+                .font_family(if prose { theme::SANS } else { theme::MONO })
                 .text_xs()
+                .when(prose, |panel| panel.text_size(px(theme::ACTIVITY_TEXT)))
                 .line_height(relative(1.5))
-                .child(output::preview(sections, footer, full)),
+                .child(output::preview(sections, footer, full).prose(prose)),
         ))
 }
 
@@ -1700,6 +1778,17 @@ fn expanded_output(body: &Body) -> Vec<output::Section> {
     };
     let blocks = match body {
         Body::Text(value) => vec![("output", output(value), theme::code())],
+        Body::Question {
+            text,
+            output: result,
+        } => {
+            let mut blocks = vec![("question", cap(text), theme::muted())];
+            if !result.trim().is_empty() {
+                blocks.push(("question-result-label", "Result".into(), theme::faint()));
+                blocks.push(("question-result", cap(result), theme::muted()));
+            }
+            blocks
+        }
         Body::Command {
             command,
             output: value,
@@ -2164,6 +2253,7 @@ pub fn recalled(
     let noun = if n == 1 { "memory" } else { "memories" };
     let line = call_line(ElementId::NamedInteger("recalled".into(), row as u64))
         .on_click(move |_, _, cx| on_toggle(cx))
+        .child(chevron(open))
         .child(mark(&Status::Done, Icon::Bookmark))
         .child(call_text(
             "memory",
@@ -2172,7 +2262,6 @@ pub fn recalled(
             theme::muted(),
         ))
         .children(details(vec![(detail, Tone::Faint)]))
-        .child(disclosure(open))
         .child(div().flex_1());
     let mut card = div().flex().flex_col().child(line);
     if open {
@@ -2673,6 +2762,8 @@ mod setup_tests {
             branch: "ev/task/s".into(),
             commit: "abc".into(),
             skills: Vec::new(),
+            instructions: String::new(),
+            instruction_sources: Vec::new(),
             failed: false,
             error: None,
         };
@@ -2785,7 +2876,13 @@ fn setup_detail(label: &'static str, value: &str) -> Option<Div> {
     })
 }
 
-fn setup_step(setup: &ev_protocol::Setup, index: usize, step: String, cwd: &str) -> Div {
+fn setup_step(
+    setup: &ev_protocol::Setup,
+    index: usize,
+    step: String,
+    cwd: &str,
+    view: &Entity<SessionView>,
+) -> Div {
     let confirmed = if index == 0 {
         !setup.commit.is_empty()
     } else {
@@ -2820,11 +2917,65 @@ fn setup_step(setup: &ev_protocol::Setup, index: usize, step: String, cwd: &str)
                         &crate::inspector::workspace_path(&setup.path, cwd),
                     ))
                     .children(setup_detail("Branch", &setup.branch))
+                })
+                .when(index == 2 && confirmed, |s| {
+                    s.child(setup_context(setup, cwd, view))
                 }),
         )
 }
 
-pub fn setup_details(setup: &ev_protocol::Setup, cwd: &str) -> AnyElement {
+fn setup_context(setup: &ev_protocol::Setup, cwd: &str, view: &Entity<SessionView>) -> Div {
+    let owner = view.clone();
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .children(setup.instruction_sources.iter().take(50).map(|source| {
+            div()
+                .text_color(theme::muted())
+                .whitespace_normal()
+                .child(crate::inspector::workspace_path(&source.path, cwd))
+        }))
+        .when(setup.instruction_sources.len() > 50, |s| {
+            s.child(format!(
+                "{} more instruction files",
+                setup.instruction_sources.len() - 50
+            ))
+        })
+        .when(setup.instruction_sources.is_empty(), |s| {
+            s.child(
+                div()
+                    .text_color(theme::faint())
+                    .child(if setup.instructions.is_empty() {
+                        "No instruction files recorded"
+                    } else {
+                        "Frozen project instructions · source metadata unavailable"
+                    }),
+            )
+        })
+        .child(div().text_color(theme::muted()).child(format!(
+            "{} skills available · catalog, not loaded bodies",
+            setup.skills.len()
+        )))
+        .child(
+            clickable("inspect-setup-prompt")
+                .debug_selector(|| "inspect-setup-prompt".into())
+                .text_color(theme::muted())
+                .hover(|s| s.text_color(theme::text()))
+                .on_click(move |_, window, cx| {
+                    owner.update(cx, |v, cx| {
+                        v.inspect_prompt(None, crate::session::prompts::Page::Sources, window, cx);
+                    });
+                })
+                .child("Inspect instructions and prompt"),
+        )
+}
+
+pub fn setup_details(
+    setup: &ev_protocol::Setup,
+    cwd: &str,
+    view: &Entity<SessionView>,
+) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -2834,7 +2985,7 @@ pub fn setup_details(setup: &ev_protocol::Setup, cwd: &str) -> AnyElement {
             setup_steps(setup)
                 .into_iter()
                 .enumerate()
-                .map(|(index, step)| setup_step(setup, index, step, cwd)),
+                .map(|(index, step)| setup_step(setup, index, step, cwd, view)),
         )
         .children(setup.error.as_ref().map(|error| {
             div()

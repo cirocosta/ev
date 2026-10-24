@@ -62,12 +62,13 @@ type Host interface {
 
 // Loop runs turns with one provider and tool set.
 type Loop struct {
-	Validator    visual.Validator
-	Provider     llm.Provider
-	Tools        *tool.Set
-	Instructions string
-	Session      string
-	CacheKey     string
+	Validator     visual.Validator
+	Provider      llm.Provider
+	Tools         *tool.Set
+	CapturePrompt func(PromptCapture) error
+	Instructions  string
+	Session       string
+	CacheKey      string
 	// Window is the model's context size in tokens; zero never compacts.
 	Window int
 	// CompactAt overrides the automatic compaction threshold; zero uses
@@ -78,8 +79,6 @@ type Loop struct {
 	// BeforeRequest restores requested context before estimation and after
 	// compaction. It runs on the turn goroutine, outside the host's lock.
 	BeforeRequest func(context.Context) error
-	// CaptureRequest records the actual request after preparation/compaction.
-	CaptureRequest func(llm.Request) error
 }
 
 // Run runs one turn. It returns when the model answers without tool calls
@@ -201,16 +200,6 @@ func (l *Loop) respond(
 	return response, event.NewModelCall(start, response), err
 }
 
-func (l *Loop) complete(ctx context.Context, h Host) (llm.Response, error) {
-	request := l.request(h)
-	if l.CaptureRequest != nil {
-		if err := l.CaptureRequest(request); err != nil {
-			return llm.Response{}, err
-		}
-	}
-	return l.Provider.Complete(ctx, request, h)
-}
-
 func (l *Loop) prepare(ctx context.Context) error {
 	if l.BeforeRequest != nil {
 		return l.BeforeRequest(ctx)
@@ -272,15 +261,19 @@ func (l *Loop) execute(ctx context.Context, h Host, t *turn, calls []llm.ToolCal
 // adjacent and leaving no implied execution for recovery or forks.
 func skipCalls(h Host, calls []llm.ToolCall) error {
 	for _, call := range calls {
-		if err := recordOutcome(h, call, outcome{
-			text: "Skipped before execution because new user input is waiting. " +
-				"Reconsider this call after reading it.",
-			skipped: true,
-		}); err != nil {
+		if err := recordOutcome(h, call, skippedOutcome()); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func skippedOutcome() outcome {
+	return outcome{
+		text: "Skipped before execution because new user input is waiting. " +
+			"Reconsider this call after reading it.",
+		skipped: true,
+	}
 }
 
 // continues reports whether an answer without tool calls says it is not
@@ -351,17 +344,12 @@ func (l *Loop) batchLen(calls []llm.ToolCall) int {
 	return l.readBatchLen(calls)
 }
 
-// a poll consumes output. A repeated resource key starts another segment,
-// after all earlier observations have finished and persisted.
+// resource dependencies are enforced inside the read window; only serial tools
+// end a region, so an unrelated read can pass a repeated consuming key.
 func (l *Loop) readBatchLen(calls []llm.ToolCall) int {
-	seen := make(map[string]bool)
 	for i, call := range calls {
-		key := l.Tools.ReadKey(call)
-		if key == "" || key != tool.IndependentRead && seen[key] {
+		if l.Tools.ReadKey(call) == "" {
 			return max(1, i)
-		}
-		if key != tool.IndependentRead {
-			seen[key] = true
 		}
 	}
 	return len(calls)
@@ -468,4 +456,23 @@ func withCall(ctx context.Context, h Host, call llm.ToolCall) context.Context {
 		return h.Approve(ctx, call, effect)
 	}
 	return tool.WithCall(ctx, c)
+}
+
+func (l *Loop) complete(ctx context.Context, h Host) (llm.Response, error) {
+	request := l.request(h)
+	if l.CapturePrompt != nil {
+		if err := l.CapturePrompt(
+			PromptCapture{
+				Prompt: event.Prompt{
+					Instructions: request.Instructions,
+					Scope:        "system",
+					Tools:        request.Tools,
+				},
+				Request: &request,
+			},
+		); err != nil {
+			return llm.Response{}, err
+		}
+	}
+	return l.Provider.Complete(ctx, request, h)
 }

@@ -8,33 +8,20 @@ import (
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/providerconfig"
+	"github.com/cirocosta/ev/sdk/go/api"
 )
 
 // ProviderSettings is the nonsecret machine configuration and editing permissions.
-type ProviderSettings struct {
-	providerconfig.Snapshot
-	CanManage      bool `json:"can_manage"`
-	CanSetDefaults bool `json:"can_set_defaults"`
-}
+type ProviderSettings = api.ProviderSettings
 
 // ProviderSettingsRequest replaces the editable machine configuration.
-type ProviderSettingsRequest struct {
-	Revision string                `json:"revision"`
-	Config   providerconfig.Config `json:"config"`
-}
+type ProviderSettingsRequest = api.ProviderSettingsRequest
 
 // ProviderDefaultsRequest replaces role assignments without changing connections.
-type ProviderDefaultsRequest struct {
-	Revision string                  `json:"revision"`
-	Defaults providerconfig.Defaults `json:"defaults"`
-}
+type ProviderDefaultsRequest = api.ProviderDefaultsRequest
 
 // ProviderKeyRequest selects machine-local auth; keys are never returned.
-type ProviderKeyRequest struct {
-	Revision string `json:"revision"`
-	Source   string `json:"source"`
-	Key      string `json:"key"`
-}
+type ProviderKeyRequest = api.ProviderKeyRequest
 
 func (h *handler) currentDefaults() (event.Settings, error) {
 	if h.config.CurrentDefaults != nil {

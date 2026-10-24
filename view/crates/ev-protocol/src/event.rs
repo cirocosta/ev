@@ -90,6 +90,7 @@ pub const TYPE_WORKSPACE_ERROR: &str = "workspace_error";
 pub const TYPE_INPUT: &str = "input";
 pub const TYPE_DISCARD: &str = "discard";
 pub const TYPE_TURN_START: &str = "turn.start";
+pub const TYPE_PROMPT: &str = "prompt";
 pub const TYPE_MESSAGE: &str = "message";
 pub const TYPE_APPROVAL: &str = "approval";
 pub const TYPE_DECISION: &str = "decision";
@@ -173,6 +174,8 @@ pub struct Event {
     #[serde(default)]
     pub message: Option<Message>,
     #[serde(default)]
+    pub prompt: Option<Box<Prompt>>,
+    #[serde(default)]
     pub approval: Option<Box<Approval>>,
     #[serde(default)]
     pub decision: Option<Decision>,
@@ -242,6 +245,28 @@ pub struct DiagramRepair {
     pub source: String,
 }
 
+/// The exact instructions and opaque tool specifications captured for a turn.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Prompt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_ref: Option<u64>,
+    /// Native tools inspect provenance; the viewer never treats it as definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<Box<serde_json::Value>>,
+    pub turn: String,
+    pub instructions: String,
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<serde_json::Value>,
+}
+
+/// A recorded instruction file, not rediscovered from the current filesystem.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstructionSource {
+    pub path: String,
+    pub text: String,
+}
+
 /// The first event of a log.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Session {
@@ -261,6 +286,8 @@ pub struct Session {
     pub created: Option<Time>,
     #[serde(default)]
     pub instructions: String,
+    #[serde(default)]
+    pub instruction_sources: Vec<InstructionSource>,
     #[serde(default)]
     pub settings: Settings,
     /// Set on a subagent's session (API 4 and later).
@@ -1429,6 +1456,10 @@ pub struct Skill {
 /// The completed workspace binding and the catalog available to its agent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct WorkspaceReady {
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub instruction_sources: Vec<InstructionSource>,
     pub id: String,
     pub path: String,
     pub branch: String,

@@ -106,8 +106,8 @@ func TestShellObservationBatchesRespectProcessCursorsAndEffects(t *testing.T) {
 		want  int
 	}{
 		{"different processes", []llm.ToolCall{a, b}, 2},
-		{"same process", []llm.ToolCall{a, a}, 1},
-		{"repeated after read", []llm.ToolCall{a, read, a}, 2},
+		{"same process", []llm.ToolCall{a, a}, 2},
+		{"repeated after read", []llm.ToolCall{a, read, a}, 3},
 		{"independent list", []llm.ToolCall{a, list, b}, 3},
 		{"run barrier", []llm.ToolCall{a, run, b}, 1},
 		{"stop barrier", []llm.ToolCall{a, stop, b}, 1},

@@ -95,7 +95,7 @@ The digest pins the public projection excluding caller-local routing metadata,
 not raw provider state or a Git revision. Pages are bounded by both item count
 and JSON-encoded bytes. Torn final lines are left untouched by reads.
 
-The mail contract is defined in `internal/event/mail.go`: sender, recipient,
+The mail contract is defined in `sdk/go/event/mail.go`: sender, recipient,
 turn/call provenance, retry key, body, frozen evidence excerpts, and canonical
 attributed model context. Native tools supply provenance; arbitrary trusted API
 clients are not cryptographically distinguished from the harness. Receipt IDs
@@ -105,10 +105,11 @@ Fan-out is not transactional; native tools report per-recipient acceptance,
 rejection, or unknown delivery. Keep the same envelope when a response is lost.
 
 `session.mail` persists receipt state. A later `message` with its `mail` ID must
-match that pending envelope exactly; it is not a human `input`. `model.context`
-persists a bounded native request manifest, sharing unchanged instruction/tool
-snapshots through the fold. `approval.required=true` requires a human decision
-even in full-access and remains mandatory through child approval relays.
+match that pending envelope exactly; it is not a human `input`. Loaded and stored
+recipients sync acceptance before reporting success. An uncertain folded tail is
+not a durable receipt and is excluded from passive reads until explicit session
+recovery. `approval.required=true` requires a human decision even in full-access
+and remains mandatory through child approval relays.
 
 See [session coordination](sessions.md#coordinate-from-a-native-session) for
 limits, authorization, attention, and effective-context behavior.
@@ -121,6 +122,29 @@ frame, then follows new events. Use `curl -N` to display frames as they arrive.
 Persisted events carry a positive `seq`; transient frames such as `live`, `text`,
 `control`, and the 15-second `ping` have no sequence. Reconnect with the last
 persisted `seq` as `after`. A cursor beyond the log returns `409` / `cursor`.
+
+The durable `prompt` event records `turn`, `instructions`, `scope`, and optional
+`tools` before a turn's provider request. Native requests use scope `system`;
+Claude Code uses `append`, containing only ev's additions, not Claude's hidden
+system prompt or native tool definitions. Every native request records optional
+`native` metadata: its provider/model, journal boundary, context hashes, bounded
+public message sources, and compaction/replay indicators. Unchanged definitions
+use `body_ref`, pointing directly to the current full prompt-definition event in
+the same turn; the payload then omits tools and has empty instructions. The fold
+hydrates that reference. The first prompt each turn and changed MCP tool sets
+include complete definitions. Identical Claude append prompts are omitted within
+a turn. A persistence failure prevents dispatch. The fold retains the latest
+prompt, including after the turn ends. This records preparation for dispatch,
+not proof of delivery. Forks retain materialized historical definitions but strip
+native-request metadata and source body references. Auxiliary compaction and companion requests
+are outside this event's scope; recalled memory, planning guidance and skill bodies
+are separately recorded conversation context, not system instruction text.
+
+Session headers and `workspace_ready` may include `instruction_sources`, an
+ordered list of `{path,text}` for successfully loaded instruction files. Text is
+normalized exactly as embedded in the recorded project instructions. Missing or
+rejected files are not sources. Forks and asides retain this frozen metadata;
+legacy logs may have instructions without structured sources.
 
 API errors contain `{"error":"explanation","code":"machine_readable_code"}`.
 Common statuses are `400` (invalid request), `401` (token), `403` (forbidden),
