@@ -114,7 +114,27 @@ correct, and medians matched control: 10.0 s and 4.0 requests for gpt-6.1-sol,
 6.7 s and 4.5 requests for gpt-6-luna. Both models usually spent one or two calls
 learning the data's shape, as they did before a shell script in control. These
 tasks run with full access; in `ask` mode, shell commands need approval and a
-program's file reads do not, which this comparison does not measure.
+program's file reads do not.
+
+### Ask mode
+
+`--permissions ask` measures that difference. `ev ask` declines every approval,
+so shell commands fail in both arms and only read-only tools work. Control is the
+main build; `prompted` is the build with the system prompt section and search
+data (below). Each model ran each task twice per arm, on two data seeds:
+
+| Model | Arm | Correct | Median wall | Input tokens | Programs |
+| --- | --- | ---: | ---: | ---: | ---: |
+| gpt-6.1-sol | control | 2/8 | 9.0 s | 336,508 | 0 |
+| gpt-6.1-sol | prompted | 6/8 | 10.1 s | 134,124 | 9 |
+| gpt-6-luna | control | 0/8 | 4.7 s | 114,234 | 0 |
+| gpt-6-luna | prompted | 3/8 | 4.4 s | 98,651 | 4 |
+
+Without shell access, control sessions read files piecewise or gave up. Most
+failed `prompted` sessions also gave up after a declined shell command without
+trying a program. The first ask-mode run found that `glob_files` gave programs
+`null` data, so a model listed 24 file names by hand; search tools now return
+matches as data, and object literals accept expressions such as `{"path": f}`.
 
 Failed programs showed where the language met models. Their fixes are in this
 change: flat multi-binding `let`, closing forms at the end of the source,
