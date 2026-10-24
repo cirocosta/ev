@@ -406,6 +406,9 @@ mod tests {
     struct State {
         windows: Vec<Window>,
         posted: Vec<String>,
+        inputs: Vec<Input>,
+        cancel_on_windows: Option<Arc<AtomicBool>>,
+        check_gate: bool,
         focus: bool,
         fail_post: Option<usize>,
         cancel_on_post: Option<Arc<AtomicBool>>,
@@ -422,7 +425,11 @@ mod tests {
             })
         }
         fn windows(&mut self) -> Result<Vec<Window>, Error> {
-            Ok(self.0.lock().unwrap().windows.clone())
+            let state = self.0.lock().unwrap();
+            if let Some(cancel) = &state.cancel_on_windows {
+                cancel.store(true, Ordering::Release);
+            }
+            Ok(state.windows.clone())
         }
         fn focus(&mut self, _: &Window) -> Result<(), Error> {
             self.0.lock().unwrap().focus = true;
@@ -450,6 +457,13 @@ mod tests {
                 state.fail_post = None;
                 return Err("injected posting failure".into());
             }
+            if state.check_gate {
+                assert!(
+                    DESKTOP.try_lock().is_err(),
+                    "desktop gate released before cleanup"
+                );
+            }
+            state.inputs.push(event.clone());
             state.posted.push(event.kind.clone());
             if let Some(cancel) = &state.cancel_on_post {
                 cancel.store(true, Ordering::Release);
@@ -618,6 +632,108 @@ mod tests {
         assert_ne!(clean, Vec::<u8>::new());
         assert!(clean_png(&vec![0; 8 * 1024 * 1024 + 1]).is_err());
         assert!(clean_png(b"not png").is_err());
+    }
+    #[test]
+    fn failed_drag_releases_at_the_last_posted_position_under_the_desktop_gate() {
+        let (mut computer, state, reference) = computer();
+        let cancel = AtomicBool::new(false);
+        computer
+            .run(
+                &Request {
+                    action: "focus".into(),
+                    window: reference.clone(),
+                    ..Request::default()
+                },
+                &cancel,
+            )
+            .unwrap();
+        {
+            let mut state = state.lock().unwrap();
+            state.fail_post = Some(5);
+            state.check_gate = true;
+        }
+        assert!(
+            computer
+                .run(
+                    &Request {
+                        action: "drag".into(),
+                        window: reference,
+                        x: 1.,
+                        y: 2.,
+                        to_x: 100.,
+                        to_y: 60.,
+                        ..Request::default()
+                    },
+                    &cancel
+                )
+                .is_err()
+        );
+        let state = state.lock().unwrap();
+        let release = state.inputs.last().unwrap();
+        assert_eq!(release.kind, "up");
+        assert_eq!(release.point, state.inputs[state.inputs.len() - 2].point);
+    }
+    #[test]
+    fn cancellation_during_verification_posts_no_input() {
+        let (mut computer, state, reference) = computer();
+        let cancel = Arc::new(AtomicBool::new(false));
+        computer
+            .run(
+                &Request {
+                    action: "focus".into(),
+                    window: reference.clone(),
+                    ..Request::default()
+                },
+                &cancel,
+            )
+            .unwrap();
+        state.lock().unwrap().cancel_on_windows = Some(cancel.clone());
+        assert!(
+            computer
+                .run(
+                    &Request {
+                        action: "press".into(),
+                        window: reference,
+                        key: "a".into(),
+                        ..Request::default()
+                    },
+                    &cancel
+                )
+                .is_err()
+        );
+        assert_eq!(state.lock().unwrap().posted, Vec::<String>::new());
+    }
+    #[test]
+    fn waiting_for_shared_desktop_is_cancellable_before_native_initialization() {
+        let _gate = DESKTOP.lock().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stopped = cancel.clone();
+        let thread = thread::spawn(move || {
+            Computer::default().run(
+                &Request {
+                    action: "diagnostics".into(),
+                    ..Request::default()
+                },
+                &stopped,
+            )
+        });
+        cancel.store(true, Ordering::Release);
+        let error = thread.join().unwrap().unwrap_err();
+        assert!(error.to_string().contains("cancelled"));
+    }
+    #[test]
+    fn clean_png_strips_native_capture_metadata() {
+        use image::ImageEncoder;
+        let marker = b"private-window-title-path";
+        let mut original = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut original);
+        encoder.set_exif_metadata(marker.to_vec()).unwrap();
+        encoder
+            .write_image(&[255; 16], 2, 2, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        assert!(original.windows(marker.len()).any(|value| value == marker));
+        let (clean, _, _) = clean_png(&original).unwrap();
+        assert!(!clean.windows(marker.len()).any(|value| value == marker));
     }
     #[cfg(not(target_os = "macos"))]
     #[test]

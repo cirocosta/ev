@@ -2251,6 +2251,7 @@ name = "ev-computer"
 version = "0.1.0"
 dependencies = [
  "image",
+ "nix 0.31.3",
  "serde",
  "serde_json",
  "tempfile",

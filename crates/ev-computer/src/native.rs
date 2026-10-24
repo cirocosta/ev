@@ -142,7 +142,11 @@ mod macos {
         })
     }
     pub fn run(mut command: Command, timeout: Duration) -> Result<Vec<u8>, Error> {
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        use std::os::unix::process::CommandExt;
+        command
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let mut child = command.spawn()?;
         let stdout = child
             .stdout
@@ -160,6 +164,12 @@ mod macos {
                 break status;
             }
             if began.elapsed() >= timeout {
+                if let Ok(pid) = i32::try_from(child.id()) {
+                    let _ = nix::sys::signal::killpg(
+                        nix::unistd::Pid::from_raw(pid),
+                        nix::sys::signal::Signal::SIGKILL,
+                    );
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = output.join();

@@ -123,11 +123,11 @@ func receiver(_ window: Window,_ point: Point) throws {
     let _=try target(window)
 }
 func held() -> Bool {
-    let flags=CGEventSource.flagsState(.combinedSessionState)
-    let modifiers: CGEventFlags=[.maskCommand,.maskShift,.maskAlternate,.maskControl]
+    let flags=CGEventSource.flagsState(.hidSystemState)
+    let modifiers: CGEventFlags=[.maskAlphaShift,.maskCommand,.maskShift,.maskAlternate,.maskControl,.maskSecondaryFn]
     if !flags.intersection(modifiers).isEmpty { return true }
     for button: UInt32 in 0..<32 {
-        if let native=CGMouseButton(rawValue:button), CGEventSource.buttonState(.combinedSessionState,button:native) { return true }
+        if let native=CGMouseButton(rawValue:button), CGEventSource.buttonState(.hidSystemState,button:native) { return true }
     }
     return false
 }
