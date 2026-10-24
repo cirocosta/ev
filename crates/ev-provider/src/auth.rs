@@ -89,6 +89,10 @@ pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     result
 }
 pub(crate) fn lock(path: &Path) -> Result<File, Error> {
+    lock_cancellable(path, &AtomicBool::new(false))
+}
+fn lock_cancellable(path: &Path, cancel: &AtomicBool) -> Result<File, Error> {
+    crate::check_cancel(cancel)?;
     if let Some(parent) = path.parent() {
         DirBuilder::new()
             .recursive(true)
@@ -105,6 +109,7 @@ pub(crate) fn lock(path: &Path) -> Result<File, Error> {
         .open(path)?;
     let start = Instant::now();
     loop {
+        crate::check_cancel(cancel)?;
         match file.try_lock_exclusive() {
             Ok(()) => return Ok(file),
             Err(e)
@@ -160,6 +165,7 @@ impl CodexAuth {
         cancel: &AtomicBool,
         endpoint: &str,
     ) -> Result<Credentials, Error> {
+        crate::check_cancel(cancel)?;
         let path = self.home.join("codex-auth.json");
         let token = match private_read(&path, 64 << 10) {
             Ok(bytes) => serde_json::from_slice::<Token>(&bytes).map_err(|_| {
@@ -189,7 +195,7 @@ impl CodexAuth {
         if !force && fresh(token.expires_at) {
             return Ok(token.into());
         }
-        let _lock = lock(&self.home.join("codex-auth.lock"))?;
+        let _lock = lock_cancellable(&self.home.join("codex-auth.lock"), cancel)?;
         let mut current: Token = serde_json::from_slice(&private_read(&path, 64 << 10)?)
             .map_err(|_| Error::Credentials("invalid ev Codex credentials".into()))?;
         if current.logged_out {
@@ -426,5 +432,36 @@ mod tests {
         replace(&auth.home.join("codex-auth.json"), b"{}").unwrap();
         replace(&scratch.0.join("auth.json"),&serde_json::to_vec(&serde_json::json!({"tokens":{"access_token":jwt(Utc::now().timestamp()+3600,"acct"),"account_id":"acct"}})).unwrap()).unwrap();
         assert!(auth.credentials(false, &AtomicBool::new(false)).is_err());
+    }
+    #[test]
+    fn cancelling_refresh_interrupts_an_owned_lock_wait_without_network() {
+        let scratch = Scratch::new();
+        let auth = CodexAuth {
+            home: scratch.0.join("ev"),
+            codex_home: scratch.0.clone(),
+        };
+        replace(
+            &auth.home.join("codex-auth.json"),
+            &serde_json::to_vec(&Token {
+                logged_out: false,
+                access_token: "expired".into(),
+                refresh_token: "do-not-send".into(),
+                account_id: "account".into(),
+                expires_at: Utc::now() - chrono::Duration::hours(1),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let held = lock(&auth.home.join("codex-auth.lock")).unwrap();
+        let cancel = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let started = Instant::now();
+            let worker = scope.spawn(|| auth.credentials(false, &cancel));
+            std::thread::sleep(Duration::from_millis(30));
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+            assert!(matches!(worker.join().unwrap(), Err(Error::Cancelled)));
+            assert!(started.elapsed() < Duration::from_secs(2));
+        });
+        drop(held);
     }
 }
