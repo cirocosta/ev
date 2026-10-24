@@ -307,3 +307,25 @@ fn fork_closes_an_open_nested_call_before_its_program() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn programs_iterate_search_results_without_approval_in_ask_mode() {
+    let source = r#"(let files (get (call "glob_files" {"pattern":"*.json","path":"parts"}) "data" "matches")
+        (reduce total 0 f files (+ total (len (json (get (call "read_file" {"path":f}) "data" "content"))))))"#;
+    let script = Script::new(vec![program("outer", source)]);
+    let (root, manager, session) = fixture(&script);
+    ask(&session);
+    fs::create_dir(root.join("parts")).unwrap();
+    for (name, rows) in [("a.json", "[1,2]"), ("b.json", "[3]")] {
+        fs::write(root.join("parts").join(name), rows).unwrap();
+    }
+    session.submit("client", input("count")).unwrap();
+    done(&session);
+    assert_eq!(text(&outer(&session, "outer"), "text"), "3");
+    assert!(
+        !kinds(&session).iter().any(|k| k == "approval"),
+        "reads need no approval"
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

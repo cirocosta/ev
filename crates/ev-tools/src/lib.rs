@@ -315,6 +315,20 @@ impl ToolSet {
                 Ok((result, None)) => (result, codemode::Data::FromText),
                 Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
             },
+            "glob_files" | "grep_files" => {
+                let found = if call.name == "glob_files" {
+                    decode(&call.arguments)
+                        .and_then(|a| search::glob(&self.directory, &a, cancelled, true))
+                } else {
+                    decode(&call.arguments)
+                        .and_then(|a| search::grep(&self.directory, &a, cancelled, true))
+                };
+                match found {
+                    Ok((result, Some(data))) => (result, codemode::Data::Value(data)),
+                    Ok((result, None)) => (result, codemode::Data::FromText),
+                    Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
+                }
+            }
             _ => (
                 self.run(call, cancelled)
                     .unwrap_or_else(ToolResult::failure),
@@ -356,8 +370,14 @@ impl ToolSet {
             "read_file" => files::read(&self.directory, decode(&call.arguments)?),
             "write_file" => files::write(&self.directory, decode(&call.arguments)?),
             "edit_file" => files::edit(&self.directory, decode(&call.arguments)?),
-            "glob_files" => search::glob(&self.directory, decode(&call.arguments)?, cancelled),
-            "grep_files" => search::grep(&self.directory, decode(&call.arguments)?, cancelled),
+            "glob_files" => {
+                search::glob(&self.directory, &decode(&call.arguments)?, cancelled, false)
+                    .map(|(result, _)| result)
+            }
+            "grep_files" => {
+                search::grep(&self.directory, &decode(&call.arguments)?, cancelled, false)
+                    .map(|(result, _)| result)
+            }
             "plan" => plan(decode(&call.arguments)?),
             "skill" if !self.skills.is_empty() => {
                 let args: SkillArgs = decode(&call.arguments)?;

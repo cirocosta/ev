@@ -560,5 +560,14 @@ fn json_literals_read_as_data() {
         r#"{"1":1,"2":2}"#
     );
     assert_eq!(ok("(len [])"), "0");
-    assert!(err("{\"a\":}").contains("invalid JSON literal"));
+    assert_eq!(
+        ok(r#"(let f "x.json" n 3 {"path": f, "lines": [n (+ n 1)]})"#),
+        r#"{"lines":[3,4],"path":"x.json"}"#
+    );
+    assert_eq!(ok(r#"{"a" : 1 "b": [1 2 3]}"#), r#"{"a":1,"b":[1,2,3]}"#);
+    assert!(err(r#"{"a":}"#).contains("unexpected }"));
+    assert!(err("{a: 1}").contains("keys must be strings"));
+    assert!(err(r#"{"a" 1}"#).contains("expected :"));
+    assert!(err("[1 2)").contains("mismatched"));
+    assert_eq!(ok(r#"{"a": [1, 2"#), r#"{"a":[1,2]}"#);
 }

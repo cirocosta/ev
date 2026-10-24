@@ -203,15 +203,11 @@ impl Reader<'_> {
                 }
                 Node::List(items)
             }
-            Some(b')') => return Err(("unexpected )".into(), at)),
-            // models write JSON data directly; it reads as list and object forms.
-            Some(b'{' | b'[') => {
-                let mut budget = super::Budget::unlimited();
-                let (value, used) = super::json::parse_prefix(&self.text[self.at..], &mut budget)
-                    .map_err(|e| (format!("invalid JSON literal: {e}"), at))?;
-                self.at += used;
-                return Ok(literal(&value, at));
+            Some(&b @ (b')' | b']' | b'}' | b':' | b',')) => {
+                return Err((format!("unexpected {}", char::from(b)), at));
             }
+            // models write JSON data directly; its values may be expressions.
+            Some(b'{' | b'[') => return self.collection(depth),
             Some(b'"') => {
                 let text = self.string()?;
                 self.delimited(at)?;
@@ -234,7 +230,22 @@ impl Reader<'_> {
             Some(_) => {
                 let start = self.at;
                 while self.bytes.get(self.at).is_some_and(|&b| {
-                    !matches!(b, b' ' | b'\n' | b'\r' | b'\t' | b'(' | b')' | b'"' | b';')
+                    !matches!(
+                        b,
+                        b' ' | b'\n'
+                            | b'\r'
+                            | b'\t'
+                            | b'('
+                            | b')'
+                            | b'"'
+                            | b';'
+                            | b','
+                            | b':'
+                            | b'['
+                            | b']'
+                            | b'{'
+                            | b'}'
+                    )
                 }) {
                     self.at += 1;
                 }
@@ -248,9 +259,72 @@ impl Reader<'_> {
         };
         Ok(Spanned { node, at })
     }
+    /// Reads `[a, b]` as `(list a b)` and `{"k": v}` as `(object "k" v)`;
+    /// commas are optional, and values are any expressions.
+    fn collection(&mut self, depth: u32) -> Result<Spanned, Fail> {
+        let at = to_u32(self.at);
+        if depth >= self.limit {
+            return Err((format!("nesting exceeds depth {}", self.limit), at));
+        }
+        let object = self.bytes[self.at] == b'{';
+        let close = if object { b'}' } else { b']' };
+        self.at += 1;
+        let head = if object { "object" } else { "list" };
+        let mut items = vec![Spanned {
+            node: Node::Name(head.into()),
+            at,
+        }];
+        loop {
+            self.separators();
+            match self.bytes.get(self.at) {
+                Some(&b) if b == close => {
+                    self.at += 1;
+                    break;
+                }
+                // like an unclosed list, the end of the source closes it.
+                None => break,
+                Some(b')' | b']' | b'}') => {
+                    return Err(("mismatched closing bracket".into(), to_u32(self.at)));
+                }
+                Some(_) if object => {
+                    let key_at = to_u32(self.at);
+                    if self.bytes.get(self.at) != Some(&b'"') {
+                        return Err(("object literal keys must be strings".into(), key_at));
+                    }
+                    let key = self.string()?;
+                    self.space();
+                    if self.bytes.get(self.at) != Some(&b':') {
+                        return Err(("expected : after an object literal key".into(), key_at));
+                    }
+                    self.at += 1;
+                    self.separators();
+                    items.push(Spanned {
+                        node: Node::Const(Const::Str(key.into())),
+                        at: key_at,
+                    });
+                    items.push(self.node(depth + 1)?);
+                }
+                Some(_) => items.push(self.node(depth + 1)?),
+            }
+        }
+        Ok(Spanned {
+            node: Node::List(items),
+            at,
+        })
+    }
+    fn separators(&mut self) {
+        self.space();
+        while self.bytes.get(self.at) == Some(&b',') {
+            self.at += 1;
+            self.space();
+        }
+    }
     fn delimited(&self, at: u32) -> Result<(), Fail> {
         match self.bytes.get(self.at) {
-            None | Some(b' ' | b'\n' | b'\r' | b'\t' | b'(' | b')' | b';') => Ok(()),
+            None
+            | Some(b' ' | b'\n' | b'\r' | b'\t' | b'(' | b')' | b';' | b',' | b']' | b'}' | b':') => {
+                Ok(())
+            }
             _ => Err(("a literal must end at a space or parenthesis".into(), at)),
         }
     }
@@ -291,40 +365,6 @@ impl Reader<'_> {
             Err(e) => Err((format!("invalid string literal: {e}"), at)),
         }
     }
-}
-
-/// Spells a JSON value as the forms that build it.
-fn literal(value: &Value, at: u32) -> Spanned {
-    let name = |text: &str| Spanned {
-        node: Node::Name(text.into()),
-        at,
-    };
-    let node = match value {
-        Value::Null => Node::Const(Const::Null),
-        Value::Bool(b) => Node::Const(Const::Bool(*b)),
-        Value::Num(n) => Node::Const(Const::Num(*n)),
-        Value::Big(t) => Node::Const(Const::Big(Box::from(&**t))),
-        Value::Str(s) => Node::Const(Const::Str(Box::from(&**s))),
-        Value::Arr(a) => Node::List(
-            std::iter::once(name("list"))
-                .chain(a.items.iter().map(|v| literal(v, at)))
-                .collect(),
-        ),
-        Value::Obj(o) => Node::List(
-            std::iter::once(name("object"))
-                .chain(o.entries.iter().flat_map(|(k, v)| {
-                    [
-                        Spanned {
-                            node: Node::Const(Const::Str(Box::from(&**k))),
-                            at,
-                        },
-                        literal(v, at),
-                    ]
-                }))
-                .collect(),
-        ),
-    };
-    Spanned { node, at }
 }
 
 struct Compiler {

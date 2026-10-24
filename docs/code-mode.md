@@ -28,8 +28,9 @@ For example, this program sums paid rows of a JSON file:
 
 ## Language
 
-Literals are JSON values, including `{...}` objects and `[...]` arrays. Bare
-names are lexical variables. A semicolon starts a comment. A program is one expression;
+Literals are JSON values. `{"key": expr, ...}` and `[expr ...]` build objects
+and arrays whose values may be any expressions, so `{"path": f}` works; commas
+are optional. Bare names are lexical variables. A semicolon starts a comment. A program is one expression;
 use `do` to sequence several.
 
 | Form | Meaning |
@@ -85,6 +86,9 @@ result text. `data` is:
 - `shell` and `experiment`: the process observation (`id`, `running`,
   `exit_code`, `output`, and truncation fields), whole even when the journaled
   text is cut at 64 KiB. A nonzero exit code is data, not a tool failure.
+- `glob_files`: `{matches, limited}` with matching paths; `grep_files`:
+  `{matches, limited}` with `{path, line, text}` objects. Paths include the
+  search `path`, so `read_file` accepts them.
 - Other tools: the text parsed as JSON when it is JSON, otherwise `null`. MCP
   results include `structuredContent` in their text.
 

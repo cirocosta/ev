@@ -184,3 +184,43 @@ fn exited_shell_leader_remains_an_owned_group_anchor_until_cleanup() {
     tools.close();
     assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
 }
+
+#[test]
+fn searches_give_programs_paths_that_read_file_accepts() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(directory.path().join("orders/deep")).unwrap();
+    std::fs::write(directory.path().join("orders/a.json"), "[1]\nneedle here\n").unwrap();
+    std::fs::write(directory.path().join("orders/deep/b.json"), "[2]\n").unwrap();
+    let tools = tools(directory.path());
+    let run = |name: &str, arguments: serde_json::Value| {
+        let call = ev_protocol::model::ToolCall {
+            id: "c".into(),
+            name: name.into(),
+            arguments,
+        };
+        tools.execute_structured(&call, &AtomicBool::new(false))
+    };
+    let (result, data) = run(
+        "glob_files",
+        serde_json::json!({"pattern":"**/*.json","path":"orders"}),
+    );
+    assert_eq!(
+        result.text, "a.json\ndeep/b.json",
+        "presentation text is unchanged"
+    );
+    let ev_tools::codemode::Data::Value(data) = data else {
+        panic!("glob data")
+    };
+    assert_eq!(
+        data,
+        serde_json::json!({"matches":["orders/a.json","orders/deep/b.json"],"limited":false})
+    );
+    let (_, data) = run("grep_files", serde_json::json!({"query":"needle"}));
+    let ev_tools::codemode::Data::Value(data) = data else {
+        panic!("grep data")
+    };
+    assert_eq!(
+        data["matches"],
+        serde_json::json!([{"path":"orders/a.json","line":2,"text":"needle here"}])
+    );
+}
