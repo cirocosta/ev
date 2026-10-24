@@ -278,8 +278,8 @@ fn limits_bound_work() {
 #[test]
 fn syntax_errors_report_positions() {
     let at = |source: &str| eval(source).unwrap_err().at;
-    assert_eq!(at("(+ 1"), Some((1, 1)));
-    assert_eq!(at("(+ 1 2))"), Some((1, 8)));
+    assert_eq!(at("(if true 1"), Some((1, 1)));
+    assert_eq!(at("(+ 1 2) 3"), Some((1, 9)));
     assert_eq!(at("\n  (nope 1)"), Some((2, 3)));
     assert_eq!(at("(+ 1 \"x)"), Some((1, 6)));
     assert!(err("1 2").contains("one expression"));
@@ -447,6 +447,17 @@ fn let_binds_several_names_in_order() {
 }
 
 #[test]
+fn shorthands_models_reach_for() {
+    assert_eq!(ok("(slice [1 2 3 4] 2)"), "[3,4]");
+    assert_eq!(ok(r#"(slice "service=billing" 8)"#), r#""billing""#);
+    assert_eq!(ok("(list (+ 3) (* 4))"), "[3,4]");
+    assert!(err(r#"(+ "a")"#).contains("needs numbers"));
+    // a closing bracket closes the forms left open inside it.
+    assert_eq!(ok(r#"{"r" (reverse (list 1 2)}"#), r#"{"r":[2,1]}"#);
+    assert_eq!(ok("[(+ 1 2 (* 2 3]"), "[9]");
+}
+
+#[test]
 fn sum_totals_without_reduce() {
     assert_eq!(ok("(sum x [1 2 3.5] (* x 2))"), "13");
     assert_eq!(ok("(sum x [] x)"), "0");
@@ -496,7 +507,8 @@ fn the_end_of_the_source_closes_open_forms() {
     assert_eq!(ok("(let a (list 1 2)\n  (map x a (+ x 1))"), "[2,3]");
     assert_eq!(ok("(do (list 1 (list 2"), "[1,[2]]");
     // extra or misplaced parentheses still fail.
-    assert!(err("(list 1))").contains("one expression"));
+    assert_eq!(ok("(list 1))"), "[1]");
+    assert!(err("(list 1)) 2").contains("one expression"));
     assert!(
         err("(call \"x\" (object) (list 1)")
             .contains("(call ...) has 3 arguments but takes at most 2")
@@ -582,6 +594,11 @@ fn a_missing_parenthesis_points_at_the_form_that_swallowed_the_rest() {
             .contains("(reduce ...) has 8 arguments but takes at most 5"),
         "{e}"
     );
+    assert!(
+        e.message
+            .contains("moved in from after it: doubled, (* ...), doubled. Close the reduce"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -600,9 +617,10 @@ fn json_literals_read_as_data() {
         r#"{"lines":[3,4],"path":"x.json"}"#
     );
     assert_eq!(ok(r#"{"a" : 1 "b": [1 2 3]}"#), r#"{"a":1,"b":[1,2,3]}"#);
-    assert!(err(r#"{"a":}"#).contains("unexpected }"));
+    assert!(err(r#"{"a":}"#).contains("needs a value"));
     assert!(err("{a: 1}").contains("keys must be strings"));
-    assert!(err(r#"{"a" 1}"#).contains("expected :"));
+    assert_eq!(ok(r#"{"a" 1 "b" [2]}"#), r#"{"a":1,"b":[2]}"#);
+    assert!(err(r#"{"a"}"#).contains("needs a value"));
     assert!(err("[1 2)").contains("mismatched"));
     assert_eq!(ok(r#"{"a": [1, 2"#), r#"{"a":[1,2]}"#);
 }

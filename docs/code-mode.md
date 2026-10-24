@@ -30,7 +30,7 @@ For example, this program sums paid rows of a JSON file:
 
 Literals are JSON values. `{"key": expr, ...}` and `[expr ...]` build objects
 and arrays whose values may be any expressions, so `{"path": f}` works; commas
-are optional. Bare names are lexical variables. A semicolon starts a comment. A program is one expression;
+and colons are optional, so `{"path" f}` reads the same. Bare names are lexical variables. A semicolon starts a comment. A program is one expression;
 use `do` to sequence several.
 
 | Form | Meaning |
@@ -61,7 +61,7 @@ use `do` to sequence several.
 | `(json string)`, `(str v)` | Parse one JSON value; encode a value as JSON text (strings stay as they are). |
 | `(concat v...)`, `(split string separator)` | Join strings or arrays; split a string. |
 | `(contains haystack needle)` | Substring test, or scalar membership in an array. |
-| `(slice v start end)` | Subarray by index, or substring by byte offsets; `end` is clamped. |
+| `(slice v start [end])` | Subarray by index, or substring by byte offsets; `end` defaults to the end and is clamped. |
 | `(reverse array)` | The items in reverse order. |
 | `(call "tool" arguments)` | Run an offered tool through ev's normal approval path. |
 
@@ -73,8 +73,11 @@ functions, recursion, mutation, imports, or ambient I/O.
 
 String literals may contain raw line breaks and tabs, so programs can embed
 scripts. Errors name the line and column of the failing form. The end of the source
-closes any forms still open, because models often drop final parentheses; this
-reorders nothing. An extra or misplaced `)` is still an error.
+closes any forms still open, because models often drop final parentheses, and a
+`]` or `}` closes the forms left open inside its bracket; neither reorders
+anything. Surplus closers after the last form are ignored. A misplaced `)` before
+other forms is still an error; when one moved forms into a fixed-arity form, the
+error names that form and the forms that moved. `(+ x)` and `(* x)` are `x`.
 
 ## Tool calls
 
