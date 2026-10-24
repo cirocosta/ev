@@ -325,6 +325,7 @@ fn programs_are_reusable_and_runs_share_nothing() {
 
 /// A small deterministic generator, so failures reproduce without a seed file.
 struct Lcg(u64);
+#[allow(clippy::cast_possible_truncation, reason = "small test indexes")]
 impl Lcg {
     fn next(&mut self, n: u64) -> u64 {
         self.0 = self
@@ -412,4 +413,80 @@ fn parser_matches_serde_json_on_generated_documents() {
         let expected = serde_json::to_string(&document).unwrap();
         assert_eq!(ours, expected);
     }
+}
+
+#[test]
+fn let_binds_several_names_in_order() {
+    assert_eq!(
+        ok("(let a 1 b (+ a 1) c (* b 10) (list a b c))"),
+        "[1,2,20]"
+    );
+    assert_eq!(ok("(let a 1 a (+ a 1) a)"), "2");
+    assert!(err("(let a 1 b 2)").contains("(let name value [name value]... body)"));
+    assert!(err("(let a 1 (list a) 2 a)").contains("expected a variable name"));
+}
+
+#[test]
+fn grouping_and_object_updates() {
+    let rows = r#"(list (object "c" "x" "n" 1) (object "c" "y" "n" 2) (object "c" "x" "n" 3))"#;
+    assert_eq!(
+        ok(&format!(
+            r#"(let g (group-by r {rows} (get r "c")) (map k (keys g) (list k (reduce t 0 r (get g k) (+ t (get r "n"))))))"#
+        )),
+        r#"[["x",4],["y",2]]"#
+    );
+    assert!(err(&format!(r#"(group-by r {rows} (get r "n"))"#)).contains("wrap them in (str ...)"));
+    assert_eq!(
+        ok(&format!(
+            r#"(reduce acc (object) r {rows} (assoc acc (get r "c") (+ (get-or acc (get r "c") 0) (get r "n"))))"#
+        )),
+        r#"{"x":4,"y":2}"#
+    );
+    assert_eq!(ok(r#"(assoc (object "b" 1) "a" 2)"#), r#"{"a":2,"b":1}"#);
+    assert_eq!(ok(r#"(assoc (object "a" 1) "a" 2)"#), r#"{"a":2}"#);
+    assert_eq!(
+        ok("(list (get-or (list 1) 5 0) (get-or (list 1) 0 0))"),
+        "[0,1]"
+    );
+    assert!(err(r#"(get-or "s" "k" 0)"#).contains("get-or needs"));
+    assert_eq!(
+        ok("(list (round 2.5) (round -2.5) (round 1.005 2) (round 202855.41499 2))"),
+        "[3,-3,1,202855.41]"
+    );
+    assert!(err("(round 1 1.5)").contains("integer from 0 to 15"));
+}
+
+#[test]
+fn the_end_of_the_source_closes_open_forms() {
+    assert_eq!(ok("(let a (list 1 2)\n  (map x a (+ x 1))"), "[2,3]");
+    assert_eq!(ok("(do (list 1 (list 2"), "[1,[2]]");
+    // extra or misplaced parentheses still fail.
+    assert!(err("(list 1))").contains("one expression"));
+    assert!(err("(call \"x\" (object) (list 1)").contains("(call \"tool_name\" argument_object)"));
+    assert!(err("(list \"open").contains("unterminated string"));
+}
+
+#[test]
+fn negation_and_reverse() {
+    assert_eq!(ok("(list (- 3) (- 1 3))"), "[-3,-2]");
+    assert_eq!(ok("(reverse (sort-by x (list 2 3 1) x))"), "[3,2,1]");
+    assert!(err("(- 1 2 3)").contains("(- a b, or (- a) to negate)"));
+}
+
+#[test]
+fn the_advertised_example_runs() {
+    let source = DESCRIPTION
+        .lines()
+        .find_map(|line| line.strip_prefix("Example: "))
+        .unwrap();
+    let rows = r#"[{"status":"paid","customer":"a","amount":1.005},{"status":"open","customer":"a","amount":5},{"status":"paid","customer":"b","amount":2}]"#;
+    let mut host = Fake {
+        replies: vec![Ok(Reply {
+            text: String::new(),
+            data: Data::Value(serde_json::json!({"content": rows})),
+        })],
+        ..Fake::default()
+    };
+    let out = eval_with(source, &Limits::default(), &mut host).unwrap();
+    assert_eq!(out, r#"[["a",1],["b",2]]"#);
 }
