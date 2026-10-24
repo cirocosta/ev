@@ -3,7 +3,19 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/ev-install-test.XXXXXX")
-trap 'rm -rf "$work"' EXIT HUP INT TERM
+viewer_pid=
+cleanup() {
+    if [ -n "$viewer_pid" ]; then
+        kill "$viewer_pid" 2>/dev/null || true
+        wait "$viewer_pid" 2>/dev/null || true
+    fi
+    exec 3>&-
+    rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 fixture="$work/source checkout"
 mkdir -p "$fixture/scripts" "$work/commands"
 cp "$root/Makefile" "$fixture/Makefile"
@@ -31,6 +43,16 @@ cat > "$work/commands/docker" <<'EOF'
 printf '%s\n' "$*" >> "$INSTALL_TEST_ROOT/docker.log"
 [ "${INSTALL_TEST_DOCKER_READY-}" = 1 ]
 EOF
+cat > "$work/commands/install" <<'EOF'
+#!/bin/sh
+set -eu
+if [ "${INSTALL_TEST_FAIL_VIEW_COPY-}" = 1 ] && [ "$#" = 4 ]; then
+    case "$3" in
+        */dist/ev-view) printf partial > "$4"; exit 97 ;;
+    esac
+fi
+exec "$INSTALL_TEST_REAL_INSTALL" "$@"
+EOF
 cat > "$fixture/scripts/build-workers.sh" <<'EOF'
 #!/bin/sh
 set -eu
@@ -41,12 +63,14 @@ for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
 done
 printf '%s\n' "$INSTALL_TEST_ROOT/produced"
 EOF
-chmod +x "$work/commands/cargo" "$work/commands/docker" "$fixture/scripts/build-workers.sh"
+chmod +x "$work/commands/cargo" "$work/commands/docker" "$work/commands/install" "$fixture/scripts/build-workers.sh"
 export INSTALL_TEST_ROOT="$work"
+INSTALL_TEST_REAL_INSTALL=$(command -v install)
+export INSTALL_TEST_REAL_INSTALL
 export PATH="$work/commands:$PATH"
 export BINDIR="$work/installed binaries"
 export CARGO_TARGET_DIR="$work/build target"
-unset INSTALL_WORKERS WORKER_ARTIFACTS INSTALL_VIEW INSTALL_VALIDATE INSTALL_TEST_DOCKER_READY
+unset INSTALL_WORKERS WORKER_ARTIFACTS INSTALL_VIEW INSTALL_VALIDATE INSTALL_TEST_DOCKER_READY INSTALL_TEST_FAIL_VIEW_COPY
 run_make() { (cd "$fixture" && make -s "$@") > "$work/stdout" 2> "$work/stderr"; }
 fail() { echo "FAIL $*" >&2; cat "$work/stdout" "$work/stderr" >&2; exit 1; }
 reset() { rm -rf "$BINDIR" "$CARGO_TARGET_DIR" "$work/cargo.log" "$work/docker.log" "$work/producer.log"; }
@@ -61,6 +85,41 @@ run_make install || fail 'plain make install'
 native_pair
 [ ! -e "$work/docker.log" ] && [ ! -e "$work/producer.log" ] || fail 'native install accessed Docker or worker producer'
 echo 'PASS plain make install installs only ev and ev-view without Docker'
+
+reset
+mkdir -p "$BINDIR"
+cp /bin/sh "$BINDIR/ev-view"
+mkfifo "$work/viewer-input"
+"$BINDIR/ev-view" -c 'read line' < "$work/viewer-input" &
+viewer_pid=$!
+exec 3> "$work/viewer-input"
+sleep 0.05
+kill -0 "$viewer_pid" || fail 'running executable fixture exited early'
+previous=$(ls -di "$BINDIR/ev-view")
+previous=${previous%% *}
+run_make install || fail 'install over running viewer executable'
+current=$(ls -di "$BINDIR/ev-view")
+current=${current%% *}
+[ "$current" != "$previous" ] || fail 'viewer publication overwrote the running inode'
+kill -0 "$viewer_pid" || fail 'installation stopped the running viewer'
+native_pair
+kill "$viewer_pid"
+wait "$viewer_pid" 2>/dev/null || true
+viewer_pid=
+exec 3>&-
+echo 'PASS viewer replacement is atomic while its previous executable is running'
+
+reset
+mkdir -p "$BINDIR"
+printf '%s\n' old-cli > "$BINDIR/ev"
+printf '%s\n' old-viewer > "$BINDIR/ev-view"
+export INSTALL_TEST_FAIL_VIEW_COPY=1
+if run_make install; then fail 'injected viewer copy failure succeeded'; fi
+unset INSTALL_TEST_FAIL_VIEW_COPY
+[ "$(cat "$BINDIR/ev-view")" = old-viewer ] && [ "$(cat "$BINDIR/ev")" = old-cli ] || fail 'failed viewer copy changed installed executables'
+set -- "$BINDIR"/.ev-view-install.*
+[ ! -e "$1" ] || fail 'failed viewer copy left a temporary executable'
+echo 'PASS failed viewer staging preserves installed executables and removes the temporary file'
 
 reset
 run_make install INSTALL_VIEW= || fail 'headless make install'

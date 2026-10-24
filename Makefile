@@ -61,7 +61,14 @@ view-run:
 
 view-install: view
 	install -d "$(BINDIR)"
-	install -m 0755 "$(VIEW_BIN)" "$(BINDIR)/ev-view"
+	@set -eu; \
+	stage=$$(mktemp "$(BINDIR)/.ev-view-install.XXXXXX"); \
+	trap 'rm -f "$$stage"' EXIT; \
+	trap 'exit 129' HUP; \
+	trap 'exit 130' INT; \
+	trap 'exit 143' TERM; \
+	install -m 0755 "$(VIEW_BIN)" "$$stage"; \
+	mv -f "$$stage" "$(BINDIR)/ev-view"
 
 view-check:
 	cargo fmt --all --check
