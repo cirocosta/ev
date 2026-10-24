@@ -6,7 +6,7 @@ use crate::{
     Ordering, Path, PathBuf, ResourceCleanup, Result, Session, SessionError, Settings, Value, fs,
     json, lock, new_id, now, text, valid_id, validate_id,
 };
-use ev_store::project::{Catalog, Provisioner, WorkspaceIntent};
+use ev_store::project::{Catalog, Provisioner, RemovalPolicy, WorkspaceIntent};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use std::io::{Read as _, Write as _};
@@ -478,7 +478,17 @@ impl Manager {
                         )?;
                     }
                 }
-                run_project(provisioner.remove(&intent, recipe, force, &CancellationToken::new()))?;
+                let policy = if force {
+                    RemovalPolicy::DiscardLocalWork
+                } else {
+                    RemovalPolicy::RequireClean
+                };
+                run_project(provisioner.remove(
+                    &intent,
+                    recipe,
+                    policy,
+                    &CancellationToken::new(),
+                ))?;
             }
         }
         let mut owner = lock(&session.inner);

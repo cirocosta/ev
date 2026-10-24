@@ -1,6 +1,6 @@
 use ev_store::{
     Error,
-    project::{Catalog, Definition, Provisioner, recipe_key},
+    project::{Catalog, Definition, Provisioner, RemovalPolicy, recipe_key},
 };
 use std::{
     fs,
@@ -162,7 +162,7 @@ async fn workspace_is_independent_idempotent_and_removal_is_fenced() {
     );
     assert!(matches!(
         provisioner
-            .remove(&intent, &recipe, false, &cancellation)
+            .remove(&intent, &recipe, RemovalPolicy::RequireClean, &cancellation)
             .await,
         Err(Error::Dirty(_))
     ));
@@ -173,7 +173,12 @@ async fn workspace_is_independent_idempotent_and_removal_is_fenced() {
             .unwrap()
     );
     provisioner
-        .remove(&intent, &recipe, true, &cancellation)
+        .remove(
+            &intent,
+            &recipe,
+            RemovalPolicy::DiscardLocalWork,
+            &cancellation,
+        )
         .await
         .unwrap();
     assert!(!workspace.exists());
@@ -190,7 +195,12 @@ async fn workspace_is_independent_idempotent_and_removal_is_fenced() {
             .is_err()
     );
     provisioner
-        .remove(&intent, &recipe, true, &cancellation)
+        .remove(
+            &intent,
+            &recipe,
+            RemovalPolicy::DiscardLocalWork,
+            &cancellation,
+        )
         .await
         .unwrap();
 }
@@ -244,7 +254,12 @@ async fn tampered_owner_and_bindings_are_rejected() {
     wrong.path = source.path().to_string_lossy().into();
     assert!(
         provisioner
-            .remove(&wrong, &recipe, true, &cancellation)
+            .remove(
+                &wrong,
+                &recipe,
+                RemovalPolicy::DiscardLocalWork,
+                &cancellation
+            )
             .await
             .is_err()
     );
@@ -297,13 +312,13 @@ async fn non_utf8_git_names_remain_independent_and_do_not_block_safe_removal() {
     );
     assert!(matches!(
         provisioner
-            .remove(&intent, &recipe, false, &cancellation)
+            .remove(&intent, &recipe, RemovalPolicy::RequireClean, &cancellation)
             .await,
         Err(Error::Dirty(_))
     ));
     fs::write(&materialized, "original bytes\n").unwrap();
     provisioner
-        .remove(&intent, &recipe, false, &cancellation)
+        .remove(&intent, &recipe, RemovalPolicy::RequireClean, &cancellation)
         .await
         .unwrap();
     assert!(!Path::new(&intent.path).exists());

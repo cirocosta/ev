@@ -42,6 +42,14 @@ struct Owner {
     recipe: String,
 }
 
+/// Whether removal may discard local work in an owned workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovalPolicy {
+    RequireClean,
+    /// Skip the Git cleanliness check; ownership checks still apply.
+    DiscardLocalWork,
+}
+
 #[derive(Debug, Clone)]
 pub struct Provisioner {
     root: PathBuf,
@@ -432,7 +440,7 @@ impl Provisioner {
         &self,
         workspace: &WorkspaceIntent,
         recipe: &str,
-        force: bool,
+        policy: RemovalPolicy,
         cancellation: &CancellationToken,
     ) -> Result<()> {
         self.binding(workspace)?;
@@ -445,7 +453,7 @@ impl Provisioner {
             Err(error) => Err(error.into()),
             Ok(_) => {
                 self.verify(workspace, recipe)?;
-                if !force {
+                if policy == RemovalPolicy::RequireClean {
                     clean(Path::new(&workspace.path), cancellation).await?;
                 }
                 Ok(())
@@ -474,7 +482,7 @@ impl Provisioner {
         &self,
         workspace: &WorkspaceIntent,
         recipe: &str,
-        force: bool,
+        policy: RemovalPolicy,
         cancellation: &CancellationToken,
     ) -> Result<()> {
         self.binding(workspace)?;
@@ -494,7 +502,7 @@ impl Provisioner {
                 Ok(_) => (),
             }
             self.verify(workspace, recipe)?;
-            if !force {
+            if policy == RemovalPolicy::RequireClean {
                 clean(Path::new(&workspace.path), cancellation).await?;
             }
             let owner = read_owner(&Path::new(&workspace.path).join(".git/ev-owner.json"))?;
@@ -510,7 +518,7 @@ impl Provisioner {
         };
         if stdfs::symlink_metadata(&workspace.path).is_ok() {
             self.verify(workspace, &owner.recipe)?;
-            if !force {
+            if policy == RemovalPolicy::RequireClean {
                 clean(Path::new(&workspace.path), cancellation).await?;
             }
             cancellation_check(cancellation)?;
