@@ -409,6 +409,51 @@ impl Provisioner {
         Ok(())
     }
 
+    /// Sync selected objects before the external ownership journal pins a commit.
+    pub(crate) fn sync_selection(&self, workspace: &WorkspaceIntent) -> Result<()> {
+        self.binding(workspace)?;
+        let cache = self.cache(workspace);
+        safe_admin(&cache, true)?;
+        sync_tree(&cache)
+    }
+
+    /// Materialize into a never-before-used, externally journaled attempt path.
+    /// The caller retains interrupted attempts rather than resetting them.
+    pub(crate) async fn retained_checkout(
+        &self,
+        workspace: &WorkspaceIntent,
+        commit: &str,
+        stage: &Path,
+        cancellation: &CancellationToken,
+    ) -> Result<()> {
+        self.binding(workspace)?;
+        if stdfs::symlink_metadata(stage).is_ok() {
+            return Err(invalid("retained attempt already exists"));
+        }
+        let cache = self.cache(workspace);
+        let _lock = lock(&cache.with_extension("lock"), cancellation).await?;
+        safe_admin(&cache, true)?;
+        run_git(
+            &self.root,
+            &[
+                "clone",
+                "--quiet",
+                "--no-checkout",
+                "--no-hardlinks",
+                "--template=",
+                "--",
+                path_str(&cache)?,
+                path_str(stage)?,
+            ],
+            true,
+            cancellation,
+        )
+        .await?;
+        self.materialize(workspace, commit, stage, cancellation)
+            .await?;
+        sync_tree(stage)
+    }
+
     pub fn verify(&self, workspace: &WorkspaceIntent, recipe: &str) -> Result<()> {
         self.binding(workspace)?;
         plain_directory(Path::new(&workspace.path))?;

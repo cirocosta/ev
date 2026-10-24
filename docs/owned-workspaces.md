@@ -131,15 +131,49 @@ attachment. Inspection must retain partial allocations and resolved ownership.
 The future scheduler uses one active operation per owner and at most four
 server-wide (`MAX_PROVISIONING`); these constants do not themselves run workers.
 
+## Retained Git allocation backend
+
+`ev-store::git_volumes::Store` reserves storage independently of session roots.
+`verify_ready` checks the recorded directory identity before a later binding;
+inspection alone reports journal state and is not filesystem verification.
+Its atomically replaced ownership journal links the owner and stable operation
+payload to one deterministic instance ID, immutable selected commit, and every
+attempt path. Intent is synced before creating the instance area, cache, or an
+attempt. Independent handles serialize mutation with a stable per-operation lock.
+Observation reads only the journal and never runs Git.
+
+After owner admission, call `reserve(catalog, owner, request)`. Same identity and
+payload observes the allocation; a changed payload conflicts. Call `advance`
+explicitly to select/sync a branch commit, materialize that pinned content, then
+verify and publish **storage** readiness. These are separate durable stages.
+Retries never reselect after pinning. Interrupted materialization creates another
+journaled attempt (maximum 32); all previous partial data stays owned and visible.
+Failed stages return errors without discarding the last durable stage. Inspection
+returns the attempts even when a stage failed; directory presence is not readiness.
+
+The materializer reuses the managed Git safety internals, not their destructive
+staging retry: private Git administration and object copies, raw blobs, no hooks,
+external filters, or submodule recursion. Gitlinks are rejected; LFS hydration is
+not supported. Public requests accept only catalog network snapshots; local Git
+fixtures use a private test seam. Ready retries do not touch files or the index.
+`cancel` serializes with stages, retains data, and is terminal unless readiness
+was already published. Removal is checked before each new stage and before
+materialization; ready/canceled observations remain available after removal.
+
+The allocation journal is storage authority, not a session event or attachment
+binding. The next owner integration must enforce approval, owner/live checks,
+the single slot, exclusive destination reservation, scheduling limits, sanitized
+errors, cancellation/close reconciliation, and session-ready publication. It must
+not call `advance` for archived observation. No allocation is moved into a session
+root by this backend, and storage readiness alone must not authorize attachment
+readiness. There is no cleanup API, automatic recovery worker, or capability claim.
+
 ## Next implementation boundary
 
-The revisioned source catalog/tombstones are available as a storage backend.
-Implement the allocation/operation/instance ownership journal next. Then connect
-owner admission, policy, exclusive path reservation, bounded Git workers, pinned
-acquisition, crash reconciliation, cancellation, and truthful inspection to the
-shared transitions. The legacy project provisioner's staging retry recreates
-partial staging; do not reuse that lifecycle for retained attachment allocations.
-Do not publish attachment capability until
-those effects and transport are available. CLI/tool consumers precede viewer
-parity. The approved [PRD](prds/001-session-first-git-attachment.md) remains the
-full acceptance scope, including independent review and live verification.
+The source catalog and retained Git allocation backend are available. Connect
+owner admission, policy, exclusive path reservation, bounded Git workers,
+cancellation, and truthful inspection to the shared transitions. Do not publish
+attachment capability until those effects and transport are available. CLI/tool
+consumers precede viewer parity. The approved
+[PRD](prds/001-session-first-git-attachment.md) remains the full acceptance scope,
+including independent review and live verification.

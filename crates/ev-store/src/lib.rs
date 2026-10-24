@@ -3,6 +3,7 @@
 
 pub mod fs;
 pub mod git_sources;
+pub mod git_volumes;
 pub mod instructions;
 pub mod memory;
 pub mod notify;
