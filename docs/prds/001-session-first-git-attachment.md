@@ -14,7 +14,7 @@ Current projects combine repository selection, base branch, and workspace provis
 ## Goals
 
 - Create an executable blank session without a project, Git configuration, or network fetch.
-- Attach one independently writable Git instance at an explicit workspace-relative path.
+- Attach one independently writable Git instance at an explicit root-level name.
 - Support conversational discovery, attachment, and inspection through native tools.
 - Preserve source identity, pinned commit, local edits, and operation identity across retries and restart.
 - Deliver CLI first and minimal viewer parity before this slice is complete.
@@ -85,7 +85,7 @@ flowchart LR
 - An attachment is not ready until storage and session publication are durably verified.
 - Same-source attachments in separate sessions have independent writable Git state.
 - Ready instances are never reset by retry, resume, catalog edits, or restart.
-- Paths are relative, below the owned root, nonoverlapping, and do not traverse symlinks. Existing scratch content is never hidden or overwritten; concurrent destination claims cannot both succeed.
+- Destinations are single root-level names (for example `api`, not `services/api`), below the owned root, nonoverlapping, and do not traverse symlinks. Nested parents are rejected before reservation to prevent parent relocation escapes. Root identity changes fence operations; unrestricted same-account root relocation is not an OS sandbox guarantee. Existing scratch content is never hidden or overwritten; concurrent destination claims cannot both succeed.
 - Resource identity and ownership, not guessed paths, govern recovery and inspection.
 - No close or session-delete path for the new mode removes retained data or its ownership evidence.
 - Attachment-aware attach/observe/inspect operations return structured pending status until ready; clients and tools must not recommend dependent commands before ready. Partial acquisition stays outside the target until verified publication. Root file/shell work remains available; unrestricted shell access is not OS-fenced.
@@ -101,7 +101,7 @@ Exact route and CLI names are design outputs, not existing interfaces. Define sh
 - Capabilities: owned blank workspaces, configured Git attachments, maximum attachments, supported source features, and retention-only lifecycle.
 - Create blank session with stable request/session identity; inspect workspace for live or archived sessions.
 - List/get sources; privileged create/update/remove using expected revisions. Rename preserves identity; removal blocks new admissions without deleting existing data.
-- Attach using source ID, expected source revision, branch override, explicit relative path, and stable operation ID.
+- Attach using source ID, expected source revision, branch override, explicit root-level name, and stable operation ID.
 - Observe and explicitly cancel an operation; inspect retained allocation and ownership evidence.
 Ready results contain attachment and instance IDs, path, and resolved commit. Pending responses contain operation identity and state, not readiness claims. Conflicts distinguish stale source, changed-payload ID reuse, occupied slot, and invalid destination. Unsupported clients/servers return actionable capability errors, not legacy fallback.
 Tools are `git_sources_list`, `workspace_inspect`, `volume_attach`, and `volume_operation_get`; names may change together with protocol design. Explicit cancellation is available through CLI/backend; an agent cancellation tool is optional only if it uses the same policy. Tools cannot choose arbitrary session IDs, hosts, endpoints, shell fragments, or clone options.

@@ -16,6 +16,7 @@ use crate::review;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Confirm {
     Send,
+    Workspace(super::workspace::Action),
     Run {
         command: Command,
         value: Option<String>,

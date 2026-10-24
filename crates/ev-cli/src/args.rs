@@ -12,6 +12,7 @@ const COMMON: &[&str] = &[
     "project",
     "base",
     "project-retry",
+    "blank-retry",
 ];
 
 #[derive(Debug, Clone, Default)]
@@ -87,7 +88,7 @@ impl Args {
                 "--permissions must be full-access or ask".into(),
             ));
         }
-        for name in ["project", "base", "project-retry"] {
+        for name in ["project", "base", "project-retry", "blank-retry"] {
             if parsed.has(name) && parsed.get(name).is_empty() {
                 return Err(Error::Usage(format!("--{name} must not be empty")));
             }
@@ -101,6 +102,7 @@ impl Args {
                 "--blank cannot specify cwd or project options".into(),
             ));
         }
+        parsed.validate_blank_retry()?;
         if !parsed.get("project").is_empty() && parsed.has("cwd") {
             return Err(Error::Usage(
                 "--project and --cwd are mutually exclusive".into(),
@@ -127,6 +129,29 @@ impl Args {
             ));
         }
         Ok(parsed)
+    }
+
+    fn validate_blank_retry(&self) -> Result<()> {
+        if self.has("blank-retry")
+            && [
+                "blank",
+                "cwd",
+                "project",
+                "project-retry",
+                "base",
+                "provider",
+                "model",
+                "effort",
+                "permissions",
+            ]
+            .iter()
+            .any(|key| self.has(key))
+        {
+            return Err(Error::Usage(
+                "--blank-retry cannot override the saved request".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn set_remote(&mut self, machine: String) {

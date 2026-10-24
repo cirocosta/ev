@@ -45,6 +45,9 @@ tree-sitter-bash = "0.25"
 tree-sitter-md = "0.5"
 
 [dev-dependencies]
+ev-server = { path = "../ev-server" }
+ev-session = { path = "../ev-session" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net"] }
 # a headless window for the idle and breathing checks
 gpui = { workspace = true, features = ["test-support"] }
 

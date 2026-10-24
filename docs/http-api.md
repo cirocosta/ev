@@ -89,6 +89,7 @@ cargo doc -p ev-client -p ev-protocol --no-deps
 For retained project-free roots, see [owned blank workspaces](owned-workspaces.md).
 That guide covers configured-source administration and attachment routes,
 capability discovery, retained inspection, and stable-ID retry semantics.
+Attachment destinations are root-level names (`api`), never nested paths (`services/api`).
 
 All paths in this table start with `/v1`. Replace `{id}` with a full session ID.
 Session IDs and input IDs contain exactly 32 lowercase hexadecimal characters.

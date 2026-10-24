@@ -2,6 +2,30 @@ use super::*;
 use crate::{Arc, Config, Manager, Settings, json, new_id};
 use ev_protocol::{GitSource, SourceMutation};
 
+#[test]
+fn nested_destination_is_rejected_before_reservation_even_if_parent_moves() {
+    let f = Fixture::new();
+    let root = PathBuf::from(f.session.attachment_inspect().unwrap().workspace.root);
+    fs::create_dir(root.join("services")).unwrap();
+    fs::write(root.join("scratch"), "unchanged").unwrap();
+    let mut request = Fixture::request();
+    request.destination = "services/api".into();
+    assert!(
+        f.session
+            .attachment_admit("client", request.clone())
+            .is_err()
+    );
+    fs::rename(root.join("services"), f.root.join("moved-services")).unwrap();
+    assert!(f.session.attachment_admit("client", request).is_err());
+    assert!(f.session.attachment_inspect().unwrap().operation.is_none());
+    assert!(!f.root.join("moved-services/api").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("scratch")).unwrap(),
+        "unchanged"
+    );
+    assert_eq!(f.admit().request.destination, "api");
+}
+
 struct Fixture {
     root: PathBuf,
     manager: Manager,

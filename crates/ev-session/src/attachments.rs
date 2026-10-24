@@ -712,7 +712,11 @@ fn sync_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 fn destination_parent(workspace: &OwnedWorkspace, destination: &str) -> Result<fs::File> {
-    use rustix::fs::{Mode, OFlags, openat};
+    if destination.contains('/') {
+        return Err(SessionError::invalid(
+            "attachment destination must be root-level",
+        ));
+    }
     let directory = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
@@ -720,18 +724,6 @@ fn destination_parent(workspace: &OwnedWorkspace, destination: &str) -> Result<f
     let m = directory.metadata()?;
     if m.dev() != workspace.device || m.ino() != workspace.inode {
         return Err(SessionError::conflict("workspace root identity changed"));
-    }
-    let mut directory = directory;
-    let parts: Vec<_> = destination.split('/').collect();
-    for part in &parts[..parts.len() - 1] {
-        directory = openat(
-            &directory,
-            *part,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(std::io::Error::from)?
-        .into();
     }
     Ok(directory)
 }

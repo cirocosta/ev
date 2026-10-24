@@ -160,7 +160,7 @@ impl AttachRequest {
             || self.server.is_empty()
             || !valid_branch(&self.branch)
             || self.destination.is_empty()
-            || self.destination.starts_with('/')
+            || self.destination.contains('/')
             || self.destination.contains('\\')
             || self.destination.chars().any(char::is_control)
             || self
@@ -168,7 +168,7 @@ impl AttachRequest {
                 .split('/')
                 .any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git"))
         {
-            return Err("invalid attachment identity, branch, or relative destination".into());
+            return Err("invalid attachment identity, branch, or root-level destination".into());
         }
         Ok(())
     }
@@ -687,7 +687,16 @@ mod tests {
             assert!(source.validate().is_err(), "{endpoint}");
         }
         for destination in [
-            "", "/api", "../api", "a/../b", "a//b", "a/./b", ".git", "a\\b",
+            "services/api",
+            "api/",
+            "",
+            "/api",
+            "../api",
+            "a/../b",
+            "a//b",
+            "a/./b",
+            ".git",
+            "a\\b",
         ] {
             let mut invalid = req.clone();
             invalid.destination = destination.into();

@@ -404,7 +404,8 @@ pub struct PlanProgress {
 
 /// `POST /v1/sessions`: a new session. Empty settings take the server's
 /// defaults.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Create {
     pub id: String,
     pub cwd: String,

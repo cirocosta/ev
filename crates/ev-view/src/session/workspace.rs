@@ -13,9 +13,11 @@ use gpui::{
 use crate::{cards::link_button, editor::Editor, routines::input, theme, workbench_store::Store};
 
 pub(super) struct Workspace {
+    owner: Option<gpui::WeakEntity<super::SessionView>>,
     client: Client,
     session: String,
     machine: String,
+    intent_path: Option<std::path::PathBuf>,
     open: bool,
     busy: bool,
     generation: u64,
@@ -27,8 +29,8 @@ pub(super) struct Workspace {
     message: String,
 }
 
-#[derive(Clone)]
-enum Action {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Action {
     Inspect,
     Attach(AttachRequest),
     Observe(String),
@@ -38,14 +40,18 @@ enum Action {
 
 impl Workspace {
     pub(super) fn new(
+        owner: Option<gpui::WeakEntity<super::SessionView>>,
         client: Client,
         session: String,
         machine: String,
         cx: &mut Context<Self>,
     ) -> Self {
+        let intent_path = intent_path(&machine, &session);
         Self {
+            owner,
             client,
             session,
+            intent_path,
             machine,
             open: false,
             busy: false,
@@ -54,7 +60,7 @@ impl Workspace {
             sources: Vec::new(),
             selected: None,
             pending: None,
-            destination: cx.new(|cx| Editor::new("Relative destination, e.g. api", cx)),
+            destination: cx.new(|cx| Editor::new("Root-level name, e.g. api", cx)),
             message: String::new(),
         }
     }
@@ -80,58 +86,43 @@ impl Workspace {
         {
             return;
         }
+        if !matches!(action, Action::Inspect | Action::Observe(_)) {
+            if let Some(owner) = self.owner.clone() {
+                cx.defer(move |cx| {
+                    let _ = owner.update(cx, |view, cx| view.workspace_action(action, cx));
+                });
+            }
+            return;
+        }
         self.busy = true;
-        let (client, session, machine) = (
-            self.client.clone(),
-            self.session.clone(),
-            self.machine.clone(),
-        );
+        let (client, session) = (self.client.clone(), self.session.clone());
+        let intent_path = self.intent_path.clone();
         let generation = self.generation;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move {
-                client.require_git_attachments().map_err(|e| e.to_string())?;
-                let mut notice = String::new();
-                match action {
-                    Action::Inspect => {},
-                    Action::Observe(id) => { client.volume_operation_get(&session, &id).map_err(|e| e.to_string())?; },
-                    Action::Attach(request) => {
-                        let intent = store(&machine, &session)?;
-                        let first_send = persist_to(&intent, &request)?;
-                        match client.workspace_attach(&session, &request) {
-                            Ok(submitted) => notice = submitted.scheduling_error.unwrap_or_default(),
-                            Err(error) => {
-                                // only a concrete admission refusal plus an empty authoritative
-                                // slot permits correcting a draft. Transport uncertainty keeps it.
-                                if first_send && matches!(error, ev_client::Error::Refused { status: 400 | 403 | 409, .. })
-                                    && client.workspace_inspect(&session).map_err(|e| e.to_string())?.operation.is_none()
-                                {
-                                    clear_refused(&intent, &request)?;
-                                    notice = format!("{error}. Not admitted: choose a refreshed source or another destination; scratch is unchanged.");
-                                } else {
-                                    return Err(format!("{error}. Intent retained; refresh or resend the same operation."));
-                                }
-                            }
-                        }
-                    },
-                    Action::Retry(id) => { notice = client.volume_operation_retry(&session, &id).map_err(|e| e.to_string())?.scheduling_error.unwrap_or_default(); },
-                    Action::Cancel(id) => { client.volume_operation_cancel(&session, &id).map_err(|e| e.to_string())?; },
-                }
-                let inspection = client.workspace_inspect(&session).map_err(|e| e.to_string())?;
-                let sources = if can_mutate(&session, &inspection) && inspection.operation.is_none() { client.git_sources().map_err(|e| e.to_string())? } else { Vec::new() };
-                let pending = load_pending(&machine, &session)?;
-                Ok::<_, String>((inspection, sources, pending, notice))
-            }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move { execute(&client, &session, intent_path.as_deref(), action) })
+                .await;
             let _ = this.update(cx, |view, cx| {
                 view.busy = false;
-                if view.generation != generation { cx.notify(); return; }
+                if view.generation != generation {
+                    cx.notify();
+                    return;
+                }
                 match result {
-                    Ok((inspection, sources, pending, notice)) => { view.inspection = Some(inspection); view.sources = sources; view.pending = pending; view.message = notice; },
-                    Err(error) => view.message = error,
+                    Ok((inspection, sources, pending, notice)) => {
+                        view.inspection = Some(inspection);
+                        view.sources = sources;
+                        view.pending = pending;
+                        view.message = notice;
+                    }
+                    Err(error) => view.message = error.to_string(),
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn attach(&mut self, cx: &mut Context<Self>) {
@@ -157,6 +148,169 @@ impl Workspace {
         // freeze the entire payload before any request, including failed observations.
         self.pending = Some(request.clone());
         self.run(Action::Attach(request), cx);
+    }
+}
+
+type InspectionResult = Result<
+    (
+        WorkspaceInspection,
+        Vec<GitSource>,
+        Option<AttachRequest>,
+        String,
+    ),
+    ev_client::Error,
+>;
+fn execute(
+    client: &Client,
+    session: &str,
+    intent_path: Option<&std::path::Path>,
+    action: Action,
+) -> InspectionResult {
+    client.require_git_attachments()?;
+    let mut notice = String::new();
+    match action {
+        Action::Inspect => {}
+        Action::Observe(id) => {
+            client.volume_operation_get(session, &id)?;
+        }
+        Action::Attach(request) => {
+            let intent = store(intent_path).map_err(ev_client::Error::Invalid)?;
+            let first_send = persist_to(&intent, &request).map_err(ev_client::Error::Invalid)?;
+            match client.workspace_attach(session, &request) {
+                Ok(submitted) => notice = submitted.scheduling_error.unwrap_or_default(),
+                Err(error) => {
+                    if error.code() == Some("not_controller") {
+                        return Err(error);
+                    }
+                    // only a concrete admission refusal plus an empty authoritative
+                    // slot permits correcting a draft. Transport uncertainty keeps it.
+                    if first_send
+                        && matches!(
+                            error,
+                            ev_client::Error::Refused {
+                                status: 400 | 403 | 409,
+                                ..
+                            }
+                        )
+                        && client.workspace_inspect(session)?.operation.is_none()
+                    {
+                        clear_refused(&intent, &request).map_err(ev_client::Error::Invalid)?;
+                        notice = format!(
+                            "{error}. Not admitted: choose a refreshed source or another destination; scratch is unchanged."
+                        );
+                    } else {
+                        return Err(ev_client::Error::Invalid(format!(
+                            "{error}. Intent retained; refresh or resend the same operation."
+                        )));
+                    }
+                }
+            }
+        }
+        Action::Retry(id) => {
+            notice = client
+                .volume_operation_retry(session, &id)?
+                .scheduling_error
+                .unwrap_or_default();
+        }
+        Action::Cancel(id) => {
+            client.volume_operation_cancel(session, &id)?;
+        }
+    }
+    let inspection = client.workspace_inspect(session)?;
+    let sources = if can_mutate(session, &inspection) && inspection.operation.is_none() {
+        client.git_sources()?
+    } else {
+        Vec::new()
+    };
+    let pending = store(intent_path)
+        .map_err(ev_client::Error::Invalid)?
+        .load()
+        .map_err(|e| ev_client::Error::Invalid(e.to_string()))?
+        .and_then(|record| record.state);
+    Ok::<_, ev_client::Error>((inspection, sources, pending, notice))
+}
+
+impl super::SessionView {
+    pub(super) fn workspace_action(&mut self, action: Action, cx: &mut Context<Self>) {
+        let confirmation = super::composing::Confirm::Workspace(action.clone());
+        let claim = match self.takes() {
+            Some(who) if self.confirm.as_ref() != Some(&confirmation) => {
+                self.confirm = Some(confirmation);
+                self.notice = Some(super::steering::has_control(
+                    who,
+                    "Click the workspace action again to take control and continue.",
+                ));
+                cx.notify();
+                return;
+            }
+            takes => takes.is_some(),
+        };
+        self.confirm = None;
+        let panel = self.workspace_panel.clone();
+        let Some((intent_path, endpoint, generation)) = panel.update(cx, |panel, cx| {
+            if panel.busy || !panel.mutable() {
+                return None;
+            }
+            panel.busy = true;
+            cx.notify();
+            Some((
+                panel.intent_path.clone(),
+                panel.client.endpoint().clone(),
+                panel.generation,
+            ))
+        }) else {
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.run(
+            claim,
+            move |client, session| {
+                if client.endpoint() != &endpoint {
+                    return Err(ev_client::Error::Invalid(
+                        "Connection changed before workspace action; refresh inspection".into(),
+                    ));
+                }
+                let result = execute(client, session, intent_path.as_deref(), action);
+                let outcome = result.as_ref().map(|_| ()).map_err(|error| match error {
+                    ev_client::Error::Refused { status, code, text } => ev_client::Error::Refused {
+                        status: *status,
+                        code: code.clone(),
+                        text: text.clone(),
+                    },
+                    _ => ev_client::Error::Invalid(error.to_string()),
+                });
+                let _ = tx.send(result);
+                outcome
+            },
+            move |view, outcome, cx| {
+                let result = rx.try_recv().unwrap_or_else(|_| {
+                    Err(ev_client::Error::Invalid(
+                        outcome.as_ref().err().map_or_else(
+                            || "Workspace action interrupted".into(),
+                            ToString::to_string,
+                        ),
+                    ))
+                });
+                if let Err(error) = &outcome {
+                    view.failed("change workspace", error);
+                }
+                panel.update(cx, |panel, cx| {
+                    panel.busy = false;
+                    if panel.generation == generation {
+                        match result {
+                            Ok((inspection, sources, pending, notice)) => {
+                                panel.inspection = Some(inspection);
+                                panel.sources = sources;
+                                panel.pending = pending;
+                                panel.message = notice;
+                            }
+                            Err(error) => panel.message = error.to_string(),
+                        }
+                    }
+                    cx.notify();
+                });
+            },
+        );
     }
 }
 
@@ -194,24 +348,18 @@ fn operation_label(operation: &AttachmentOperation) -> String {
     }
 }
 
-fn store(machine: &str, session: &str) -> Result<Store<Option<AttachRequest>>, String> {
-    // encode untrusted server/session labels as a single private record name.
+fn intent_path(machine: &str, session: &str) -> Option<std::path::PathBuf> {
     let key: String = format!("{machine}\0{session}")
         .bytes()
         .fold(String::new(), |mut key, b| {
             let _ = write!(key, "{b:02x}");
             key
         });
-    let path = crate::record::path("view-attachments")
-        .ok_or("viewer state directory unavailable")?
-        .join(key);
-    Store::open(path).map_err(|e| e.to_string())
+    Some(crate::record::path("view-attachments")?.join(key))
 }
-fn load_pending(machine: &str, session: &str) -> Result<Option<AttachRequest>, String> {
-    Ok(store(machine, session)?
-        .load()
-        .map_err(|e| e.to_string())?
-        .and_then(|r| r.state))
+fn store(path: Option<&std::path::Path>) -> Result<Store<Option<AttachRequest>>, String> {
+    Store::open(path.ok_or("viewer state directory unavailable")?.to_owned())
+        .map_err(|e| e.to_string())
 }
 fn persist_to(
     store: &Store<Option<AttachRequest>>,
@@ -433,7 +581,7 @@ mod tests {
     ) {
         let client = Client::new(ev_client::Endpoint::Socket("/nonexistent".into()), "test");
         let (view, cx) = cx.add_window_view(|_, cx| {
-            Workspace::new(client.clone(), "owner".into(), "local".into(), cx)
+            Workspace::new(None, client.clone(), "owner".into(), "local".into(), cx)
         });
         cx.update(|window, cx| {
             window.draw(cx).clear();
@@ -508,7 +656,7 @@ mod tests {
         op.instance = None;
         assert!(operation_label(&op).starts_with("Invalid ready response"));
     }
-    fn request() -> AttachRequest {
+    pub(super) fn request() -> AttachRequest {
         AttachRequest {
             operation: "stable".into(),
             source: GitSource {
@@ -555,3 +703,6 @@ mod tests {
         std::fs::remove_dir_all(path).unwrap();
     }
 }
+
+#[cfg(test)]
+mod http_tests;

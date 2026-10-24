@@ -37,7 +37,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         crate::spec(
             "volume_attach",
-            "Attach one configured isolated writable Git source below this session's owned root. Pass the discovered source revision and an absent relative destination. Accepted/provisioning is not ready: observe before dependent commands. Failed/canceled reservations occupy the only slot; no replacement or deletion. Denial has no acquisition effects.",
+            "Attach one configured isolated writable Git source below this session's owned root. Pass the discovered source revision and an absent root-level destination (one name, no slash). Accepted/provisioning is not ready: observe before dependent commands. Failed/canceled reservations occupy the only slot; no replacement or deletion. Denial has no acquisition effects.",
             json!({"source":{"type":"string"},"source_revision":{"type":"integer","minimum":1},"destination":{"type":"string"},"branch":{"type":"string"}}),
             &["source", "source_revision", "destination"],
         ),

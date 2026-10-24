@@ -181,6 +181,9 @@ impl App {
     }
 
     pub fn create(&self, client: &Client, args: &Args) -> Result<SessionInfo> {
+        if args.flag("blank") || args.has("blank-retry") {
+            return self.create_blank(client, args);
+        }
         if args.has("project") || args.has("project-retry") {
             return self.create_project(client, args);
         }
@@ -572,7 +575,7 @@ impl App {
     fn interactive(&self, command: &str, input: &[String]) -> Result<()> {
         let mut args = Args::parse(input, &[], &["blank"])?;
         if command == "resume" {
-            if args.flag("blank") {
+            if args.flag("blank") || args.has("blank-retry") {
                 return Err(Error::Usage(
                     "--blank creates a new session; it cannot resume".into(),
                 ));
@@ -680,6 +683,73 @@ impl App {
         } else {
             Err(Error::Child(status.code().unwrap_or(1)))
         }
+    }
+
+    fn create_blank(&self, client: &Client, args: &Args) -> Result<SessionInfo> {
+        let root = self.paths.state.join("blank-requests");
+        fs::create_dir_all(&root)?;
+        let endpoint = endpoint_identity(client.endpoint());
+        let request = if args.has("blank-retry") {
+            let id = args.get("blank-retry");
+            if !valid_id(id) {
+                return Err(Error::Usage("invalid blank retry ID".into()));
+            }
+            let file = File::from(
+                rustix::fs::open(
+                    root.join(format!("{id}.json")),
+                    rustix::fs::OFlags::RDONLY
+                        | rustix::fs::OFlags::NOFOLLOW
+                        | rustix::fs::OFlags::NONBLOCK,
+                    rustix::fs::Mode::empty(),
+                )
+                .map_err(std::io::Error::from)?,
+            );
+            if !file.metadata()?.is_file() || file.metadata()?.len() > 4 << 20 {
+                return Err(Error::Message("invalid saved blank request".into()));
+            }
+            let saved: SavedBlank = serde_json::from_reader(file.take((4 << 20) + 1))?;
+            if saved.endpoint != endpoint
+                || saved.remote != args.get("remote")
+                || saved.request.id != id
+                || !saved.request.blank
+            {
+                return Err(Error::Usage(
+                    "blank retry requires original endpoint, remote and identity".into(),
+                ));
+            }
+            saved.request
+        } else {
+            let request = Create {
+                id: ev_client::new_input_id(),
+                blank: true,
+                env: self.environment(client),
+                provider: args.get("provider").into(),
+                model: args.get("model").into(),
+                effort: args.get("effort").into(),
+                permissions: args.get("permissions").into(),
+                ..Create::default()
+            };
+            let saved = SavedBlank {
+                endpoint,
+                remote: args.get("remote").into(),
+                request: request.clone(),
+            };
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(root.join(format!("{}.json", request.id)))?;
+            file.write_all(&serde_json::to_vec(&saved)?)?;
+            file.sync_all()?;
+            File::open(&root)?.sync_all()?;
+            File::open(&self.paths.state)?.sync_all()?;
+            request
+        };
+        eprintln!(
+            "ev: blank request {}; retry creation with --blank-retry {} (use the original --remote)",
+            request.id, request.id
+        );
+        Ok(client.create(&request)?)
     }
 
     fn create_project(&self, client: &Client, args: &Args) -> Result<SessionInfo> {
@@ -793,6 +863,13 @@ fn project_settings(
         }
     }
     Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedBlank {
+    endpoint: String,
+    remote: String,
+    request: Create,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -986,3 +1063,6 @@ fn terminal_available() -> bool {
         && std::io::stdout().is_terminal()
         && std::env::var("TERM").is_ok_and(|term| term != "dumb")
 }
+
+#[cfg(test)]
+mod blank_tests;

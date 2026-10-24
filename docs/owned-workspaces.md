@@ -1,7 +1,6 @@
 # Owned blank workspaces
 
 ## Start without a repository
-
 `ev --blank` creates a session with an empty, private directory on the executing
 server. `ev ask --blank PROMPT` uses the same creation path. Choose a remote with
 `--remote NAME`. Bare `ev`, explicit `--cwd`, and legacy project creation are
@@ -11,7 +10,9 @@ The server advertises `owned-blank-workspaces-v1`. Clients must check this
 capability and must not fall back to legacy general sessions. Send
 `POST /v1/sessions` with `{"id":"32-lowercase-hex-characters","blank":true}`
 (the ID shown is a placeholder). Reuse the session ID after a lost response.
-A duplicate creation observes the existing binding, not another directory.
+CLI syncs the full intent in private `EV_STATE/blank-requests/` before sending.
+Both entry points print `--blank-retry ID` before the request. Retry with the original
+`--remote` and no creation overrides; this observes the same binding, not another root.
 
 The session journal records `owned_workspace`: logical `id`, authoritative
 `owner` session ID, `root`, and filesystem `device`/`inode` evidence. The logical
@@ -38,7 +39,6 @@ requires active dependents to close first. A child/fork close does not remove th
 root. Asides remain nonexecutable and do not inherit an owned workspace.
 
 ## Configured Git attachment transport
-
 The server advertises `configured-git-attachments-v1` and exposes the following
 blocking-client operations. The viewer uses these same operations. All workspace and
 catalog CLI commands require an explicit `--remote SERVER` (`local` is supported).
@@ -100,7 +100,7 @@ Submodules and LFS are not promised.
 
 Attachment admission uses `AttachRequest`: operation identity, full sanitized
 source snapshot (including revision), executing server, selected branch, and an
-explicit workspace-relative destination. `--branch` overrides the source default.
+explicit root-level destination (one name, for example `api`; no slash). `--branch` overrides the source default.
 The owner must check approval, current catalog revision/access/removal, and reserve
 an absent destination without following symlinks before journaling acceptance.
 `check_attachment_source` checks the concrete approved snapshot against the
@@ -287,12 +287,12 @@ isolated destination. Read tools do not start acquisition.
 
 ## Viewer
 
-Global New session creates an owned blank root on the selected session's server
-(or the local server); explicit project and directory actions remain available.
+Global New session creates a blank root; explicit project/directory actions remain.
 Open Workspace in a live or archived record for root, owner, retained allocation
 and operation inspection. Refresh/Observe are explicit; idle panels do not poll.
-The owner can select a configured source and relative destination, attach, retry
-or cancel. The complete intent is synced in private `EV_STATE/view-attachments/`
+The owner can select a configured source and root-level destination, attach, retry
+or cancel; another controller requires a second-click takeover confirmation through
+the ordered steering worker. Accepted/Provisioning can resume with the same ID. The complete intent is synced in private `EV_STATE/view-attachments/`
 records before sending. Uncertain responses and refused retries retain it. Only a
 first-send refusal with an empty inspected slot allows correction. Accepted and
 provisioning are not ready. Close retains data; no discard is offered. Source

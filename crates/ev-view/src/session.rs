@@ -403,9 +403,16 @@ impl SessionView {
         Self::fetch_goal_support(client.clone(), 0, cx);
         Self::fetch_verdicts(client.clone(), id.clone(), cx);
         let voice = Self::voice_events(cx);
+        let owner = cx.entity().downgrade();
         Self {
             workspace_panel: cx.new(|cx| {
-                workspace::Workspace::new(client.clone(), id.clone(), machine.clone(), cx)
+                workspace::Workspace::new(
+                    Some(owner.clone()),
+                    client.clone(),
+                    id.clone(),
+                    machine.clone(),
+                    cx,
+                )
             }),
             machine,
             id,
