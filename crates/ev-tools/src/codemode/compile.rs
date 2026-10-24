@@ -138,6 +138,7 @@ pub fn compile(source: &str, limits: &Limits) -> Result<Program, Error> {
         scope: Vec::new(),
         slots: 0,
         max_ops: limits.instructions,
+        argc: 0,
     };
     c.expr(&root).map_err(|(m, at)| fail(m, at))?;
     Ok(Program {
@@ -203,7 +204,19 @@ impl Reader<'_> {
                 Node::List(items)
             }
             Some(b')') => return Err(("unexpected )".into(), at)),
-            Some(b'"') => Node::Const(Const::Str(self.string()?.into())),
+            // models write JSON data directly; it reads as list and object forms.
+            Some(b'{' | b'[') => {
+                let mut budget = super::Budget::unlimited();
+                let (value, used) = super::json::parse_prefix(&self.text[self.at..], &mut budget)
+                    .map_err(|e| (format!("invalid JSON literal: {e}"), at))?;
+                self.at += used;
+                return Ok(literal(&value, at));
+            }
+            Some(b'"') => {
+                let text = self.string()?;
+                self.delimited(at)?;
+                Node::Const(Const::Str(text.into()))
+            }
             Some(b'-' | b'0'..=b'9')
                 if self.bytes[self.at] != b'-'
                     || self.bytes.get(self.at + 1).is_some_and(u8::is_ascii_digit) =>
@@ -238,7 +251,7 @@ impl Reader<'_> {
     fn delimited(&self, at: u32) -> Result<(), Fail> {
         match self.bytes.get(self.at) {
             None | Some(b' ' | b'\n' | b'\r' | b'\t' | b'(' | b')' | b';') => Ok(()),
-            _ => Err(("invalid number".into(), at)),
+            _ => Err(("a literal must end at a space or parenthesis".into(), at)),
         }
     }
     fn string(&mut self) -> Result<String, Fail> {
@@ -269,6 +282,40 @@ impl Reader<'_> {
     }
 }
 
+/// Spells a JSON value as the forms that build it.
+fn literal(value: &Value, at: u32) -> Spanned {
+    let name = |text: &str| Spanned {
+        node: Node::Name(text.into()),
+        at,
+    };
+    let node = match value {
+        Value::Null => Node::Const(Const::Null),
+        Value::Bool(b) => Node::Const(Const::Bool(*b)),
+        Value::Num(n) => Node::Const(Const::Num(*n)),
+        Value::Big(t) => Node::Const(Const::Big(Box::from(&**t))),
+        Value::Str(s) => Node::Const(Const::Str(Box::from(&**s))),
+        Value::Arr(a) => Node::List(
+            std::iter::once(name("list"))
+                .chain(a.items.iter().map(|v| literal(v, at)))
+                .collect(),
+        ),
+        Value::Obj(o) => Node::List(
+            std::iter::once(name("object"))
+                .chain(o.entries.iter().flat_map(|(k, v)| {
+                    [
+                        Spanned {
+                            node: Node::Const(Const::Str(Box::from(&**k))),
+                            at,
+                        },
+                        literal(v, at),
+                    ]
+                }))
+                .collect(),
+        ),
+    };
+    Spanned { node, at }
+}
+
 struct Compiler {
     ops: Vec<Op>,
     at: Vec<u32>,
@@ -276,6 +323,8 @@ struct Compiler {
     scope: Vec<(String, u32)>,
     slots: u32,
     max_ops: usize,
+    /// Arguments of the form being compiled, for arity errors.
+    argc: usize,
 }
 
 const FORMS: &[&str] = &[
@@ -367,11 +416,18 @@ impl Compiler {
         }
     }
 
-    fn arity(name: &str, ok: bool, shape: &str, at: u32) -> Result<(), Fail> {
+    fn arity(&self, name: &str, ok: bool, shape: &str, at: u32) -> Result<(), Fail> {
         if ok {
             Ok(())
         } else {
-            Err((format!("({name} {shape})"), at))
+            let n = self.argc;
+            Err((
+                format!(
+                    "({name} {shape}); got {n} argument{}",
+                    if n == 1 { "" } else { "s" }
+                ),
+                at,
+            ))
         }
     }
 
@@ -381,9 +437,10 @@ impl Compiler {
     )]
     fn form(&mut self, name: &str, args: &[Spanned], at: u32) -> Result<(), Fail> {
         let n = args.len();
+        self.argc = n;
         let builtin = match name {
             "let" => {
-                Self::arity(
+                self.arity(
                     name,
                     n >= 3 && n % 2 == 1,
                     "name value [name value]... body",
@@ -404,11 +461,11 @@ impl Compiler {
                 return Ok(());
             }
             "do" => {
-                Self::arity(name, n >= 1, "expression...", at)?;
+                self.arity(name, n >= 1, "expression...", at)?;
                 return self.sequence(args, at);
             }
             "if" => {
-                Self::arity(name, n == 3, "condition then else", at)?;
+                self.arity(name, n == 3, "condition then else", at)?;
                 self.expr(&args[0])?;
                 let otherwise = self.emit(Op::BranchFalse(0), at)?;
                 self.expr(&args[1])?;
@@ -419,7 +476,7 @@ impl Compiler {
                 return Ok(());
             }
             "and" | "or" => {
-                Self::arity(name, n == 2, "left right", at)?;
+                self.arity(name, n == 2, "left right", at)?;
                 self.expr(&args[0])?;
                 let short = self.emit(
                     if name == "and" {
@@ -440,7 +497,7 @@ impl Compiler {
                 return Ok(());
             }
             "map" | "filter" | "sort-by" | "group-by" => {
-                Self::arity(name, n == 3, "item array expression", at)?;
+                self.arity(name, n == 3, "item array expression", at)?;
                 self.expr(&args[1])?;
                 let kind = match name {
                     "map" => Iter::Map,
@@ -460,7 +517,7 @@ impl Compiler {
                 return self.unbind(item, at);
             }
             "reduce" => {
-                Self::arity(
+                self.arity(
                     name,
                     n == 5,
                     "accumulator initial item array expression",
@@ -487,19 +544,19 @@ impl Compiler {
             }
             "list" => (Op::List(to_u32(n)), None),
             "object" => {
-                Self::arity(name, n.is_multiple_of(2), "\"key\" value ...", at)?;
+                self.arity(name, n.is_multiple_of(2), "\"key\" value ...", at)?;
                 (Op::Object(to_u32(n / 2)), None)
             }
             "get" => {
-                Self::arity(name, n >= 2, "container key...", at)?;
+                self.arity(name, n >= 2, "container key...", at)?;
                 (Op::Get(to_u32(n - 1)), None)
             }
             "concat" => {
-                Self::arity(name, n >= 1, "value...", at)?;
+                self.arity(name, n >= 1, "value...", at)?;
                 (Op::Concat(to_u32(n)), None)
             }
             "+" | "*" => {
-                Self::arity(name, n >= 2, "number number...", at)?;
+                self.arity(name, n >= 2, "number number...", at)?;
                 let op = if name == "+" { Op::Add } else { Op::Mul };
                 self.expr(&args[0])?;
                 for arg in &args[1..] {
@@ -537,7 +594,7 @@ impl Compiler {
             "assoc" => (Op::Assoc, Some((3, "object \"key\" value"))),
             "get-or" => (Op::GetOr, Some((3, "container key default"))),
             "round" => {
-                Self::arity(name, n == 1 || n == 2, "number [decimals]", at)?;
+                self.arity(name, n == 1 || n == 2, "number [decimals]", at)?;
                 (Op::Round(to_u32(n)), None)
             }
             _ if self.scope.iter().any(|(n, _)| n == name) => {
@@ -550,7 +607,7 @@ impl Compiler {
         };
         let (op, shape) = builtin;
         if let Some((arity, shape)) = shape {
-            Self::arity(name, n == arity, shape, at)?;
+            self.arity(name, n == arity, shape, at)?;
         }
         for arg in args {
             self.expr(arg)?;

@@ -106,7 +106,15 @@ impl Value {
 }
 
 /// Appends compact JSON with sorted keys.
+#[cfg(test)]
 pub fn encode(value: &Value, out: &mut String) {
+    let _ = encode_within(value, out, usize::MAX);
+}
+
+/// Appends compact JSON, stopping once `out` exceeds `limit` bytes. Values
+/// share structure, so their encoding can be exponentially larger than
+/// their memory; the bound keeps a short program from exhausting memory.
+pub fn encode_within(value: &Value, out: &mut String, limit: usize) -> Result<(), ()> {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(true) => out.push_str("true"),
@@ -120,7 +128,7 @@ pub fn encode(value: &Value, out: &mut String) {
                 if i > 0 {
                     out.push(',');
                 }
-                encode(item, out);
+                encode_within(item, out, limit)?;
             }
             out.push(']');
         }
@@ -132,11 +140,12 @@ pub fn encode(value: &Value, out: &mut String) {
                 }
                 string(key, out);
                 out.push(':');
-                encode(item, out);
+                encode_within(item, out, limit)?;
             }
             out.push('}');
         }
     }
+    if out.len() > limit { Err(()) } else { Ok(()) }
 }
 
 pub fn number(n: f64, out: &mut String) {

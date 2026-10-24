@@ -80,6 +80,13 @@ impl Budget {
         }
         Ok(())
     }
+    /// Bytes left before the data limit.
+    fn room(&self) -> usize {
+        usize::try_from(self.max_bytes.saturating_sub(self.bytes)).unwrap_or(usize::MAX)
+    }
+    fn overflow(&self) -> String {
+        format!("program exceeds {} data bytes", self.max_bytes)
+    }
     fn exhausted(&self) -> bool {
         self.values > self.max_values || self.bytes > self.max_bytes
     }
@@ -255,7 +262,7 @@ pub fn spec() -> ToolSpec {
 }
 
 const DESCRIPTION: &str = r#"Run one bounded Lisp expression that calls other tools serially and reduces their data locally; only the final value returns to you. Prefer it when a task chains several tool calls or would otherwise read large intermediate output (filter, count, sum, group, join, pick fields). Use ordinary tools for one simple call.
-Syntax: JSON literals (strings, numbers, true, false, null); bare names are variables; ; starts a comment. Keep programs flat with one let of several bindings.
+Syntax: JSON literals (strings, numbers, true, false, null); bare names are variables; ; starts a comment. {} and [] JSON literals work too. Keep programs flat with one let of several bindings. Return a small summary, never raw file contents: the result is limited to 64 KiB.
 Forms: (let a value b value ... body) binds in order; (do expr...) (if cond then else) (and a b) (or a b) (map item array expr) (filter item array pred) (reduce acc init item array expr) (sort-by item array key) (group-by item array string-key) returns {key: [items]}. Conditions must be booleans.
 Builtins: (list v...) (object "k" v ...) (get container key-or-index...) (get-or container key default) (has container key) (assoc object "k" v) returns a new object; (len v) (keys object) (+ a b...) (- a b) (- a) (* a b...) (/ a b) (round n [decimals]) (= a b) (< a b) (> a b) (<= a b) (>= a b) (not b) (json string) (str v) (concat strings-or-arrays...) (split string sep) (contains string-or-array v) (slice array-or-string start end) (reverse array) (call "tool" args-object).
 call returns {"text":..., "data":...}. read_file data: {content (unnumbered, exact), path, start_line, end_line, total_lines, truncated}; pass line_count up to 2000 and check truncated. shell data: the observation {id, running, exit_code, output, ...}. Other tools: data is the JSON-parsed text, or null. A failed or denied call stops the program; effects are never rolled back, so do not blindly rerun a program with effects.
