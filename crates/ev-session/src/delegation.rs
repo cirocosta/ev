@@ -12,7 +12,7 @@ use sha2::{Digest as _, Sha256};
 use std::{sync::Weak, thread, time::Instant};
 
 /// Children one parent may have active at a time.
-pub(crate) const MAX_ACTIVE_CHILDREN: usize = 10;
+pub(crate) const MAX_ACTIVE_CHILDREN: usize = 20;
 
 pub(crate) struct ManagerLink {
     config: Weak<Config>,
@@ -495,7 +495,7 @@ fn delegation_result(child: &str, status: &str, body: &str) -> ev_tools::ToolRes
     }
 }
 pub(crate) fn subagent_spec() -> ev_protocol::model::ToolSpec {
-    ev_protocol::model::ToolSpec {name:"subagent".into(),description:"Schedule a self-contained task in a child session and return its handle promptly. Children start with no context and cannot start children. At most 10 active children. Results arrive automatically at safe turn boundaries. Omit task and give session to wait; action=stop stops an owned child; action=models lists provider choices.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["stop","models"]},"task":{"type":"string","maxLength":32768},"session":{"type":"string"},"machine":{"type":"string"},"cwd":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"}}})}
+    ev_protocol::model::ToolSpec {name:"subagent".into(),description:"Schedule a self-contained task in a child session and return its handle promptly. Children start with no context and cannot start children. At most 20 active children. Results arrive automatically at safe turn boundaries. Omit task and give session to wait; action=stop stops an owned child; action=models lists provider choices.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["stop","models"]},"task":{"type":"string","maxLength":32768},"session":{"type":"string"},"machine":{"type":"string"},"cwd":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"}}})}
 }
 
 fn remote_handle(machine: &str, child: &str) -> RemoteHandle {
