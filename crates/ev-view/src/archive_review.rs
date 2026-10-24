@@ -587,7 +587,13 @@ impl Review {
                 )
             })
             .when(!self.editable(), |d| {
-                d.child(div().text_sm().child(self.value(cx).summary))
+                d.child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .text_sm()
+                        .child(self.value(cx).summary),
+                )
             })
     }
 
@@ -1169,6 +1175,44 @@ mod tests {
                     learning
                 );
             }
+        }
+    }
+
+    #[gpui::test]
+    fn readonly_summary_keeps_multiline_height_above_metadata(cx: &mut TestAppContext) {
+        for state in ["approved", "pending", "dirty"] {
+            let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+            view.update(cx, |view, cx| {
+                let summary = (1..=20)
+                    .map(|line| format!("Summary line {line}: preserve the decisions and context from this session so that future work can continue without losing important details."))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let stored = ArchiveReview {
+                    summary: summary.clone(),
+                    ..Default::default()
+                };
+                match state {
+                    "approved" => view.approved = Some(stored),
+                    "pending" => view.pending = Some(stored),
+                    _ => {
+                        view.dirty = true;
+                        view.summary.update(cx, |editor, cx| editor.set_text(&summary, cx));
+                    }
+                }
+                cx.notify();
+            });
+            cx.simulate_resize(gpui::size(px(500.), px(400.)));
+            cx.update(|window, cx| window.draw(cx).clear());
+            let summary = cx.debug_bounds("archive-summary").unwrap();
+            let learning = cx.debug_bounds("archive-learning/false").unwrap();
+            assert!(
+                summary.size.height >= px(880.),
+                "{state} summary must reserve wrapped lines: {summary:?}"
+            );
+            assert!(
+                learning.top() >= summary.bottom(),
+                "{state} metadata must follow summary: {summary:?}, {learning:?}"
+            );
         }
     }
 

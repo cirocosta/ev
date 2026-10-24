@@ -31,7 +31,7 @@ pub fn open(cx: &mut gpui::App) -> bool {
 
 impl Root {
     pub(super) fn request_settings(&mut self, cx: &mut Context<Self>) {
-        if self.connection.is_some() {
+        if self.connection.is_some() || !self.leave_archive_review(cx) {
             return;
         }
         self.connection_selection = None;

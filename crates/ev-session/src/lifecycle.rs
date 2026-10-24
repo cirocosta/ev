@@ -2097,6 +2097,60 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_project_cleanup_failure_survives_reload_and_retries_approval_once() {
+        let fixture = Fixture::new();
+        let request = project_request(&fixture);
+        let session = fixture.manager.create_project(request, Vec::new()).unwrap();
+        let id = text(&session.info(), "id").to_owned();
+        let cwd = PathBuf::from(session.cwd());
+        let review = json!({"summary":"finished","labels":[" Rust "],"learning":true});
+        fs::write(cwd.join("untracked"), "keep this work").unwrap();
+        let error = fixture
+            .manager
+            .archive_reviewed(&id, "owner", review.clone(), false)
+            .unwrap_err();
+        assert!(error.message.contains("uncommitted files"), "{error}");
+        assert!(cwd.join("untracked").exists());
+        assert!(lock(&session.inner).state.closed);
+        assert_eq!(session.info()["archive"]["complete"], false);
+        let approval = session
+            .events()
+            .into_iter()
+            .find(|event| text(event, "type") == "archive.review")
+            .unwrap();
+        fixture.manager.shutdown().unwrap();
+        drop(session);
+
+        let mut config = (*fixture.manager.config).clone();
+        config.bugs = None;
+        let recovered = Manager::open(config).unwrap();
+        let session = recovered.get(&id).unwrap();
+        assert_eq!(session.info()["archive"]["complete"], false);
+        assert!(
+            recovered
+                .archive_reviewed(&id, "owner", json!({"summary":"changed"}), true)
+                .is_err()
+        );
+        assert!(cwd.exists());
+        fs::remove_file(cwd.join("untracked")).unwrap();
+        recovered
+            .archive_reviewed(&id, "owner", review.clone(), false)
+            .unwrap();
+        assert!(!cwd.exists());
+        assert_eq!(session.info()["archive"]["complete"], true);
+        recovered
+            .archive_reviewed(&id, "owner", review, false)
+            .unwrap();
+        let approvals: Vec<_> = session
+            .events()
+            .into_iter()
+            .filter(|event| text(event, "type") == "archive.review")
+            .collect();
+        assert_eq!(approvals, vec![approval]);
+        recovered.shutdown().unwrap();
+    }
+
+    #[test]
     fn project_cancellation_before_admission_has_no_durable_or_git_effect() {
         let fixture = Fixture::new();
         let request = project_request(&fixture);

@@ -91,6 +91,9 @@ impl Root {
         timeline: bool,
         cx: &mut Context<Self>,
     ) {
+        if !self.leave_archive_review(cx) {
+            return;
+        }
         let Some(client) = self.client(machine) else {
             return;
         };
@@ -116,7 +119,7 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn full_record_closes_timeline_without_replacing_review(cx: &mut gpui::TestAppContext) {
+    fn full_record_closes_timeline_and_discards_review(cx: &mut gpui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             Root::with_feed(
@@ -131,7 +134,6 @@ mod tests {
             let key = ("mac".to_string(), session.id.clone());
             root.machines = Ok(super::super::fixture::listing(std::iter::once(session)));
             root.begin_archive_review(&key, cx);
-            let review = root.archive_review.clone();
             root.open_archived_record(&key.0, &key.1, true, cx);
             root.open_archived_record(&key.0, &key.1, false, cx);
             assert!(
@@ -143,12 +145,12 @@ mod tests {
                     .is_none(),
                 "Full record must close the timeline"
             );
-            assert_eq!(root.archive_review, review);
+            assert!(root.archive_review.is_none());
         });
     }
 
     #[gpui::test]
-    fn archive_review_follows_target_and_preserves_inspection(cx: &mut gpui::TestAppContext) {
+    fn navigation_discards_pending_review_and_next_archive_is_fresh(cx: &mut gpui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             Root::with_feed(
@@ -159,33 +161,76 @@ mod tests {
             )
         });
         root.update(cx, |root, cx| {
-            let key = ("machine".into(), "session".into());
-            root.archive_review =
-                Some(cx.new(|cx| crate::archive_review::Review::new("Chat", "Draft", None, 1, cx)));
+            let key = ("mac".to_string(), super::super::fixture::session(5).id);
+            let other = ("mac".to_string(), super::super::fixture::session(6).id);
+            root.machines = Ok(super::super::fixture::listing(
+                (5..7).map(super::super::fixture::session),
+            ));
+            for navigation in 0..7 {
+                root.begin_archive_review(&key, cx);
+                let previous = root.archive_review.clone().unwrap();
+                previous.update(cx, |review, cx| {
+                    review
+                        .summary
+                        .update(cx, |editor, cx| editor.set_text("unsaved draft", cx));
+                });
+                match navigation {
+                    0 => root.request_settings(cx),
+                    1 => root.select_tab(&key, cx),
+                    2 => root.select_tab(&other, cx),
+                    3 => root.show_archive(None, cx),
+                    4 => root.show_projects(cx),
+                    5 => root.back(cx),
+                    _ => root.close_selected_tab(cx),
+                }
+                assert!(root.archive_review.is_none(), "navigation {navigation}");
+                assert!(root.archive_review_key.is_none());
+                root.begin_archive_review(&key, cx);
+                let fresh = root.archive_review.as_ref().unwrap();
+                assert_ne!(fresh, &previous);
+                assert_ne!(fresh.read(cx).summary.read(cx).text(), "unsaved draft");
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn navigation_cannot_detach_inflight_archive(cx: &mut gpui::TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        root.update(cx, |root, cx| {
+            let key = ("mac".to_string(), super::super::fixture::session(5).id);
+            let other = ("mac".to_string(), super::super::fixture::session(6).id);
+            root.machines = Ok(super::super::fixture::listing(
+                (5..7).map(super::super::fixture::session),
+            ));
+            root.select_tab(&key, cx);
+            // no event subscription: keep a deterministic in-flight request.
+            let review =
+                cx.new(|cx| crate::archive_review::Review::new("Chat", "Summary", None, 1, cx));
+            root.archive_review = Some(review.clone());
             root.archive_review_key = Some(key.clone());
-            root.archive_presentation = crate::root::archive_review::Presentation::Reviewing;
-            root.selected = Some(key);
-            assert!(root.archive_review_visible());
-            root.archive_presentation = crate::root::archive_review::Presentation::Inspecting;
-            assert!(!root.archive_review_visible());
-            root.archive_presentation = crate::root::archive_review::Presentation::Reviewing;
-            root.selected = Some(("machine".into(), "other".into()));
-            assert!(
-                !root.archive_review_visible(),
-                "navigation must not show a review for another session"
-            );
-            assert!(
-                root.archive_review.is_some(),
-                "navigation must preserve the draft"
-            );
-            let review = root.archive_review.clone();
+            review.update(cx, crate::archive_review::Review::submit);
+            assert!(review.read(cx).working());
+            root.request_settings(cx);
+            root.select_tab(&other, cx);
+            root.open_archived_record(&other.0, &other.1, false, cx);
             root.show_archive(None, cx);
-            assert!(matches!(root.page, Some(Page::Archive(_))));
-            assert!(
-                !root.archive_review_visible(),
-                "opening the library must not resume a suspended review"
-            );
-            assert_eq!(root.archive_review, review);
+            root.back(cx);
+            root.close_selected_tab(cx);
+            root.begin_archive_review(&other, cx);
+            assert!(!root.settings.visible);
+            assert!(root.page.is_none());
+            assert_eq!(root.selected, Some(key.clone()));
+            assert!(root.tabs.contains(&key));
+            assert_eq!(root.archive_review.as_ref(), Some(&review));
+            assert_eq!(root.archive_review_key, Some(key));
         });
     }
 

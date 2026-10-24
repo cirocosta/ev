@@ -134,6 +134,9 @@ impl Root {
         client: &Client,
         cx: &mut Context<Self>,
     ) {
+        if !self.leave_archive_review(cx) {
+            return;
+        }
         self.hide_settings(cx);
         self.select(machine, id, client, cx);
         self.sync_focus(cx);
@@ -147,7 +150,9 @@ impl Root {
         client: &Client,
         cx: &mut Context<Self>,
     ) {
-        self.archive_presentation = super::archive_review::Presentation::Suspended;
+        if !self.leave_archive_review(cx) {
+            return;
+        }
         if self.selected.as_ref() == Some(&(machine.clone(), id.clone())) {
             self.show_tab(&(machine, id));
             self.reveal_focused_column();
@@ -536,7 +541,9 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         self.connection_selection = None;
-        self.archive_presentation = super::archive_review::Presentation::Suspended;
+        if !self.leave_archive_review(cx) {
+            return;
+        }
         self.hide_settings(cx);
         if let Some(session) = &self.session {
             session.update(cx, |view, cx| {

@@ -5,13 +5,6 @@ use crate::archive_review::{Review, ReviewEvent};
 use ev_client::{ArchiveReview, Client};
 use gpui::{AppContext as _, Context, Entity, Focusable as _};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Presentation {
-    Suspended,
-    Reviewing,
-    Inspecting,
-}
-
 #[derive(Clone)]
 struct Target {
     key: Key,
@@ -90,24 +83,24 @@ impl Root {
     pub(super) fn archive_review_visible(&self) -> bool {
         self.archive_review.is_some()
             && !self.settings.visible
-            && self.archive_presentation == Presentation::Reviewing
             && (self.selected == self.archive_review_key
                 || matches!(self.page, Some(super::Page::Archive(_))))
     }
 
-    pub(super) fn resume_archive_review(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.archive_review_key.clone() else {
-            return;
-        };
-        self.open_archived_record(&key.0, &key.1, false, cx);
-        self.archive_presentation = Presentation::Reviewing;
-        if let Some(view) = &self.archive_review {
-            view.update(cx, |view, cx| {
-                view.needs_focus = true;
-                cx.notify();
-            });
+    /// Navigation discards a pending form, but cannot detach an archive worker.
+    pub(super) fn leave_archive_review(&mut self, cx: &mut Context<Self>) -> bool {
+        if self
+            .archive_review
+            .as_ref()
+            .is_some_and(|view| view.read(cx).working())
+        {
+            return false;
         }
-        cx.notify();
+        if self.archive_review.take().is_some() {
+            self.archive_review_key = None;
+            cx.notify();
+        }
+        true
     }
 
     fn restore_archive_focus(&mut self, cx: &mut Context<Self>) {
@@ -126,8 +119,7 @@ impl Root {
     }
 
     pub(super) fn begin_archive_review(&mut self, key: &Key, cx: &mut Context<Self>) {
-        if self.archive_review.is_some() {
-            self.resume_archive_review(cx);
+        if !self.leave_archive_review(cx) {
             return;
         }
         let Some(session) = self.listed(key).cloned() else {
@@ -169,13 +161,12 @@ impl Root {
         self.menu = None;
         self.hide_card(cx);
         let suggest = session.review.is_none() && suggestion.trim().is_empty();
-        self.archive_review = Some(view.clone());
-        self.archive_review_key = Some(key.clone());
         self.hide_settings(cx);
         if !matches!(self.page, Some(super::Page::Archive(_))) {
             self.open_archived_record(&key.0, &key.1, false, cx);
         }
-        self.archive_presentation = Presentation::Reviewing;
+        self.archive_review = Some(view.clone());
+        self.archive_review_key = Some(key.clone());
         if suggest {
             view.update(cx, Review::refresh);
         }
@@ -187,6 +178,9 @@ impl Root {
         owner: &Key,
         cx: &mut Context<Self>,
     ) {
+        if view.read(cx).working() {
+            return;
+        }
         let target = view.read(cx).dirty_keys.first().unwrap_or(owner).clone();
         if self.client(&target.0).is_none() {
             self.report(
@@ -201,17 +195,7 @@ impl Root {
         if let Some(session) = &self.session {
             session.update(cx, crate::session::SessionView::show_files_tab);
         }
-        self.mark_archive_inspection(cx);
-    }
-
-    fn mark_archive_inspection(&mut self, cx: &mut Context<Self>) {
-        self.archive_presentation = Presentation::Inspecting;
-        let focus = self.archive_return_focus.clone();
-        cx.defer(move |cx| {
-            if let Some(window) = cx.active_window() {
-                let _ = window.update(cx, |_, window, _| window.focus(&focus));
-            }
-        });
+        self.restore_archive_focus(cx);
     }
 
     fn archive_review_event(
@@ -227,14 +211,16 @@ impl Root {
                 if !view.read(cx).working() {
                     self.archive_review = None;
                     self.archive_review_key = None;
-                    self.archive_presentation = Presentation::Suspended;
                     self.restore_archive_focus(cx);
                     cx.notify();
                 }
             }
             ReviewEvent::Open { timeline } => {
+                if view.read(cx).working() {
+                    return;
+                }
                 self.open_archived_record(&owner.0, &owner.1, *timeline, cx);
-                self.mark_archive_inspection(cx);
+                self.restore_archive_focus(cx);
             }
             ReviewEvent::InspectChanges => self.inspect_archive_workspace(view, owner, cx),
             ReviewEvent::Refresh => Self::refresh_archive_suggestion(view, targets, cx),
@@ -369,7 +355,6 @@ impl Root {
                     let show_record = root.archive_review_visible() || root.selected == owner;
                     root.archive_review = None;
                     root.archive_review_key = None;
-                    root.archive_presentation = Presentation::Suspended;
                     if show_record {
                         root.show_archive(owner, cx);
                     } else {
@@ -399,7 +384,7 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn inspection_targets_dirty_workspace_and_keeps_review(cx: &mut gpui::TestAppContext) {
+    fn inspection_targets_dirty_workspace_and_discards_review(cx: &mut gpui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             Root::with_feed(
@@ -420,12 +405,11 @@ mod tests {
             review.update(cx, |review, _| review.dirty_keys = vec![dirty_key.clone()]);
             root.inspect_archive_workspace(&review, &owner_key, cx);
             assert_eq!(root.selected, Some(dirty_key));
-            assert_eq!(root.archive_review.as_ref(), Some(&review));
-            assert!(root.archive_presentation == Presentation::Inspecting);
-            root.resume_archive_review(cx);
+            assert!(root.archive_review.is_none());
+            root.begin_archive_review(&owner_key, cx);
             assert_eq!(root.selected, Some(owner_key));
             assert!(root.archive_review_visible());
-            assert_eq!(root.archive_review.as_ref(), Some(&review));
+            assert_ne!(root.archive_review.as_ref(), Some(&review));
         });
     }
 

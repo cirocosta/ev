@@ -476,6 +476,9 @@ impl Root {
         plan: Plan,
         cx: &mut Context<Self>,
     ) {
+        if !self.leave_archive_review(cx) {
+            return;
+        }
         let (id, title, path) = match &plan {
             Plan::Plain(create) => (
                 create.id.clone(),
@@ -526,6 +529,9 @@ impl Root {
     }
 
     pub(super) fn show_setup(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.leave_archive_review(cx) {
+            return;
+        }
         self.hide_settings(cx);
         let Some(setup) = self.setup(id) else {
             return;
@@ -806,6 +812,9 @@ impl Root {
     /// Opens the session setup `id` made, with what the reader wrote for
     /// it, and ends the setup.
     fn open_setup(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.leave_archive_review(cx) {
+            return;
+        }
         let Some(at) = self.setups.iter().position(|s| s.id == id) else {
             return;
         };
