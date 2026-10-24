@@ -19,6 +19,7 @@ mod questions;
 mod runtime;
 mod side;
 mod voice;
+mod volumes;
 pub use background::{
     AuditBudget, Background, BackgroundConfig, MemoryPeer, MemoryPeers, WorkflowSources,
 };
@@ -140,6 +141,12 @@ impl Manager {
             peeks: Arc::default(),
         };
         manager.recover_lifecycle()?;
+        // finish volume creations and removals a crash interrupted; later
+        // opens of the store skip this so they never race live work.
+        manager
+            .volume_store()?
+            .recover()
+            .map_err(lifecycle::store_error)?;
         Ok(manager)
     }
     pub fn create(
@@ -159,10 +166,6 @@ impl Manager {
         let _operation = lock(&self.operations);
         self.create_raw_locked(description, environment)
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "creation validates and records one session under the operation fence"
-    )]
     fn create_raw_locked(
         &self,
         mut description: Value,
@@ -174,9 +177,7 @@ impl Manager {
         let id = text(&description, "id").to_owned();
         validate_id(&id)?;
         let cwd = text(&description, "cwd").to_owned();
-        if !Path::new(&cwd).is_absolute()
-            || (!description["workspace"].is_object() && !Path::new(&cwd).is_dir())
-        {
+        if !Path::new(&cwd).is_absolute() || (!managed(&description) && !Path::new(&cwd).is_dir()) {
             return Err(SessionError::invalid(
                 "session directory must be an existing absolute directory",
             ));
@@ -220,7 +221,7 @@ impl Manager {
                 return Err(SessionError::closed());
             }
         }
-        if description.get("instructions").is_none() && !description["workspace"].is_object() {
+        if description.get("instructions").is_none() && !managed(&description) {
             let discovery = ev_store::instructions::discover(
                 Path::new(&cwd),
                 &self.config.user_home,
@@ -243,7 +244,7 @@ impl Manager {
                 ));
             }
         }
-        if !description["workspace"].is_object()
+        if !managed(&description)
             && description.get("repository").is_none()
             && let Ok(output) = std::process::Command::new("git")
                 .args(["-C", &cwd, "config", "--get", "remote.origin.url"])
@@ -958,7 +959,7 @@ impl Session {
         if client.is_empty() {
             return Err(SessionError::invalid("a client identity is required"));
         }
-        if owner.state.session["workspace"].is_object()
+        if managed(&owner.state.session)
             && owner
                 .state
                 .workspace
@@ -1135,6 +1136,12 @@ fn frame(kind: &str, key: &str, value: Value) -> Value {
     frame
 }
 
+/// Whether the server prepares this session's directory after recording it:
+/// a managed project workspace or a session volume.
+fn managed(description: &Value) -> bool {
+    description["workspace"].is_object() || description["volume"].is_object()
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -1152,6 +1159,7 @@ fn summarize(
         "general",
         "fork",
         "workspace",
+        "volume",
         "discovery",
         "parent",
         "routine",

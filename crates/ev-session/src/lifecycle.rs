@@ -166,6 +166,12 @@ impl Manager {
         }
         let source_state = validate_history(&source_events)?;
         self.verify_lifecycle_binding(&source_state.session, source_state.workspace.as_ref())?;
+        // a fork writes to the source's volume; no copy of it may be running.
+        let _hold = if input.is_none() {
+            self.hold_volume(header)?
+        } else {
+            None
+        };
         let mut events = fork_events(&source_events, target, seq)?;
         if let Some(input) = input {
             let description = &mut events[0]["session"];
@@ -207,7 +213,7 @@ impl Manager {
         Ok(session)
     }
 
-    fn existing_lifecycle(&self, id: &str) -> Result<Option<Arc<Session>>> {
+    pub(crate) fn existing_lifecycle(&self, id: &str) -> Result<Option<Arc<Session>>> {
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionError::closed());
         }
@@ -225,7 +231,7 @@ impl Manager {
         }
     }
 
-    fn capture_lifecycle(&self, id: &str) -> Result<Vec<Value>> {
+    pub(crate) fn capture_lifecycle(&self, id: &str) -> Result<Vec<Value>> {
         let loaded = { lock(&self.sessions).get(id).cloned() };
         if let Some(session) = loaded {
             let owner = lock(&session.inner);
@@ -511,8 +517,8 @@ impl Manager {
             Err(error) if error.code == ErrorCode::Closed => None,
             Err(error) => return Err(error),
         };
-        let _lifecycle = loaded.as_ref().map(|session| lock(&session.lifecycle));
-        let _operation = lock(&self.operations);
+        let lifecycle = loaded.as_ref().map(|session| lock(&session.lifecycle));
+        let operation = lock(&self.operations);
         if loaded.is_some() && !self.path(id).exists() {
             return Ok(());
         }
@@ -573,6 +579,7 @@ impl Manager {
         }
         session.shutdown()?;
         session.remove_bug_receipts()?;
+        let retired = self.retire_session_volume(&description)?;
         let blobs = self.config.directory.join(format!("{id}.blobs"));
         if fs::symlink_metadata(&blobs).is_ok() {
             fs::remove_dir_all(&blobs)?;
@@ -592,12 +599,22 @@ impl Manager {
         fs::remove_file(self.path(id))?;
         fs::File::open(&self.config.directory)?.sync_all()?;
         lock(&self.sessions).remove(id);
-        let mut owner = lock(&session.inner);
-        owner.broken = Some(SessionError::closed());
+        lock(&session.inner).broken = Some(SessionError::closed());
+        // removing a large volume's data must not hold up other sessions.
+        drop(operation);
+        drop(lifecycle);
+        if let Some(retired) = retired {
+            retired.remove().map_err(store_error)?;
+        }
         Ok(())
     }
 
-    fn check_dependents(&self, id: &str, description: &Value, active_only: bool) -> Result<()> {
+    pub(crate) fn check_dependents(
+        &self,
+        id: &str,
+        description: &Value,
+        active_only: bool,
+    ) -> Result<()> {
         for entry in fs::read_dir(&self.config.directory)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -614,7 +631,11 @@ impl Manager {
             }
             let links = &state.session;
             let cwd = Path::new(text(links, "cwd"));
-            let path = text(&description["workspace"], "path");
+            let path = if description["volume"].is_object() {
+                text(description, "cwd")
+            } else {
+                text(&description["workspace"], "path")
+            };
             let dependent = text(&links["parent"], "session") == id
                 || text(&links["discovery"], "owner") == id
                 || (!path.is_empty() && cwd.starts_with(path));
@@ -636,6 +657,12 @@ impl Manager {
     ) -> Result<()> {
         if description["aside"].is_object() {
             return Ok(());
+        }
+        if description["volume"].is_object() {
+            if workspace.is_none_or(|workspace| workspace["ready"].as_bool() != Some(true)) {
+                return Err(SessionError::unavailable("the session volume is not ready"));
+            }
+            return self.verify_volume(description);
         }
         if description["workspace"].is_object() {
             let intent: WorkspaceIntent = serde_json::from_value(description["workspace"].clone())?;
@@ -684,13 +711,15 @@ impl Manager {
         Ok(())
     }
 
-    fn provisioner(&self) -> Result<Provisioner> {
-        let state = self
-            .config
+    pub(crate) fn provisioner(&self) -> Result<Provisioner> {
+        Provisioner::new(self.state_directory()?.join("managed")).map_err(store_error)
+    }
+
+    pub(crate) fn state_directory(&self) -> Result<&Path> {
+        self.config
             .directory
             .parent()
-            .ok_or_else(|| SessionError::invalid("sessions directory has no state parent"))?;
-        Provisioner::new(state.join("managed")).map_err(store_error)
+            .ok_or_else(|| SessionError::invalid("sessions directory has no state parent"))
     }
 
     pub fn create_project(&self, raw: Value, environment: Vec<String>) -> Result<Arc<Session>> {
@@ -772,7 +801,7 @@ impl Manager {
         result.map(|()| session)
     }
 
-    fn project_settings(&self, requested: &RequestSettings) -> Result<Settings> {
+    pub(crate) fn project_settings(&self, requested: &RequestSettings) -> Result<Settings> {
         let provider = ev_provider::config::Store::new(
             self.config.config_directory.clone(),
             self.config.provider.codex_home.clone(),
@@ -1069,11 +1098,14 @@ impl Session {
         let (description, workspace) = {
             let owner = lock(&self.inner);
             (
-                json!({"workspace":owner.state.session["workspace"],"discovery":owner.state.session["discovery"],"cwd":owner.state.session["cwd"],"aside":owner.state.session["aside"]}),
+                json!({"workspace":owner.state.session["workspace"],"volume":owner.state.session["volume"],"discovery":owner.state.session["discovery"],"cwd":owner.state.session["cwd"],"aside":owner.state.session["aside"]}),
                 owner.state.workspace.clone(),
             )
         };
-        if !description["workspace"].is_object() && !description["discovery"].is_object() {
+        if !description["workspace"].is_object()
+            && !description["volume"].is_object()
+            && !description["discovery"].is_object()
+        {
             return Ok(());
         }
         self.manager()?
@@ -1144,7 +1176,7 @@ impl Session {
 
 #[derive(Serialize, serde::Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
-struct RequestSettings {
+pub(crate) struct RequestSettings {
     #[serde(skip_serializing_if = "String::is_empty")]
     provider: String,
     model: String,
@@ -1172,7 +1204,7 @@ impl ProjectRequest {
     }
 }
 
-fn hash_json(value: &impl Serialize) -> Result<String> {
+pub(crate) fn hash_json(value: &impl Serialize) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
 }
 
@@ -1185,7 +1217,7 @@ fn aside_hash(source: &str, seq: u64, input: &Input) -> Result<String> {
     }
     hash_json(&Identity { source, seq, input })
 }
-fn validate_history(events: &[Value]) -> Result<AuthoritativeState> {
+pub(crate) fn validate_history(events: &[Value]) -> Result<AuthoritativeState> {
     let mut state = AuthoritativeState::default();
     for event in events {
         state
@@ -1349,7 +1381,9 @@ fn rewrite_fork_header(
     if original.session["workspace"].is_object() {
         object.insert("discovery".into(),json!({"owner":source_id,"root":original.session["workspace"]["path"],"repository":original.session["workspace"]["repository"]}));
     }
-    for field in ["aside", "parent", "routine", "workspace"] {
+    // a fork shares the source's directory, as with any other fork; the
+    // volume stays owned by the source.
+    for field in ["aside", "parent", "routine", "workspace", "volume"] {
         object.remove(field);
     }
     Ok(())
@@ -1485,7 +1519,7 @@ fn normalize_review(review: Value) -> Result<Value> {
 fn review_content(review: &Value) -> Value {
     json!({"summary":text(review,"summary"),"draft":text(review,"draft"),"labels":review["labels"],"learning":review["learning"].as_bool().unwrap_or(false)})
 }
-fn store_error(error: ev_store::Error) -> SessionError {
+pub(crate) fn store_error(error: ev_store::Error) -> SessionError {
     match error {
         ev_store::Error::NotFound(message) => SessionError::new(ErrorCode::NotFound, message),
         ev_store::Error::Conflict(message) | ev_store::Error::Dirty(message) => {
@@ -1498,7 +1532,9 @@ fn store_error(error: ev_store::Error) -> SessionError {
     }
 }
 
-fn run_project<T>(future: impl std::future::Future<Output = ev_store::Result<T>>) -> Result<T> {
+pub(crate) fn run_project<T>(
+    future: impl std::future::Future<Output = ev_store::Result<T>>,
+) -> Result<T> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -1509,7 +1545,7 @@ fn run_project<T>(future: impl std::future::Future<Output = ev_store::Result<T>>
             .map_err(store_error)
     })
 }
-fn run_provision<T>(
+pub(crate) fn run_provision<T>(
     session: &Session,
     cancellation: &CancellationToken,
     future: impl std::future::Future<Output = ev_store::Result<T>>,
