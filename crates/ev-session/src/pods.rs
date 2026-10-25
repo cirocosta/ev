@@ -530,10 +530,17 @@ impl Manager {
         let prepared = self
             .copy_back(&description, &pod, |consume| pods.pack(&pod, consume))
             .map_err(|error| {
-            SessionError::unavailable(format!(
-                "copying the pod's workspace back failed; the pod is kept and closing again retries: {error}"
-            ))
-        })?;
+                // closing again copies as much again; the session is closed,
+                // so nothing can make the workspace smaller through it.
+                let hint = if error.contains("size limit") {
+                    "; copy what you need out of the pod, then close with --discard-workspace to keep the last turn's copy"
+                } else {
+                    ""
+                };
+                SessionError::unavailable(format!(
+                    "copying the pod's workspace back failed; the pod is kept and closing again retries: {error}{hint}"
+                ))
+            })?;
         // commit only once the pod said the stream was whole.
         if let Some(prepared) = prepared {
             prepared.commit().map_err(store_error)?;

@@ -1049,3 +1049,29 @@ fn a_cancelled_start_copies_nothing() {
     assert!(error.to_string().contains("cancelled"), "{error}");
     assert_eq!(fixture.pods.unpacks.load(Ordering::Relaxed), unpacks);
 }
+
+#[test]
+fn a_workspace_over_its_limit_says_how_to_close() {
+    let fixture = Fixture::new();
+    let settings = fixture
+        .manager
+        .config
+        .config_directory
+        .join("settings.json");
+    fs::write(
+        &settings,
+        json!({"pods": {"kind-test": {"disk": "1"}}}).to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+    let id = new_id();
+    fixture.create(&id, "kind-test").unwrap();
+    let error = fixture
+        .manager
+        .archive(&id, "client", false, false)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("close with --discard-workspace"),
+        "{error}"
+    );
+}
