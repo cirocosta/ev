@@ -107,7 +107,8 @@ fn score(key: &str, query: &str) -> Option<Match> {
         if boundary(key, first) {
             return Some(contiguous(2, first));
         }
-        // check later boundaries, including overlapping punctuation matches.
+        // test boundaries before comparing the needle: repeated overlapping
+        // non-boundary occurrences must not rescan a long query each time.
         if let Some(at) = key[first..]
             .char_indices()
             .skip(1)
@@ -148,13 +149,23 @@ fn score(key: &str, query: &str) -> Option<Match> {
 /// Match ranges always address the original string, even for expanding lowercase
 /// characters such as İ. Merge overlapping token ranges for `StyledText`.
 pub(super) fn highlights(text: &str, query: &Query) -> Vec<Range<usize>> {
-    let mut normalized = String::new();
+    if query.tokens.is_empty() {
+        return Vec::new();
+    }
+    let ascii = text.is_ascii();
+    let mut normalized = if ascii {
+        text.to_ascii_lowercase()
+    } else {
+        String::new()
+    };
     let mut mapping = Vec::new();
-    for (at, c) in text.char_indices() {
-        for lower in c.to_lowercase() {
-            let start = normalized.len();
-            normalized.push(lower);
-            mapping.push((start..normalized.len(), at..at + c.len_utf8()));
+    if !ascii {
+        for (at, c) in text.char_indices() {
+            for lower in c.to_lowercase() {
+                let start = normalized.len();
+                normalized.push(lower);
+                mapping.push((start..normalized.len(), at..at + c.len_utf8()));
+            }
         }
     }
     let mut ranges = Vec::new();
@@ -162,30 +173,42 @@ pub(super) fn highlights(text: &str, query: &Query) -> Vec<Range<usize>> {
         let Some(found) = score(&normalized, token) else {
             continue;
         };
+        if found.class != 4 {
+            if ascii {
+                ranges.push(found.start..found.end);
+            } else {
+                let start = mapping
+                    .binary_search_by_key(&found.start, |(r, _)| r.start)
+                    .expect("match starts at a normalized character");
+                let end = mapping.partition_point(|(r, _)| r.start < found.end);
+                ranges.push(mapping[start].1.start..mapping[end - 1].1.end);
+            }
+            continue;
+        }
         let mut wanted = token.chars();
         let mut next = wanted.next();
         for (at, c) in normalized[found.start..found.end].char_indices() {
-            let at = at + found.start;
-            if found.class != 4 || next == Some(c) {
-                if let Ok(index) = mapping.binary_search_by_key(&at, |(r, _)| r.start) {
+            if next == Some(c) {
+                let at = at + found.start;
+                if ascii {
+                    ranges.push(at..at + 1);
+                } else if let Ok(index) = mapping.binary_search_by_key(&at, |(r, _)| r.start) {
                     ranges.push(mapping[index].1.clone());
                 }
-                if found.class == 4 {
-                    next = wanted.next();
-                }
+                next = wanted.next();
             }
         }
     }
-    ranges.sort_by_key(|r| (r.start, r.end));
-    let mut merged: Vec<Range<usize>> = Vec::new();
-    for range in ranges {
-        if let Some(last) = merged.last_mut().filter(|last| last.end >= range.start) {
-            last.end = last.end.max(range.end);
+    ranges.sort_unstable_by_key(|r| (r.start, r.end));
+    ranges.dedup_by(|next, previous| {
+        if previous.end >= next.start {
+            previous.end = previous.end.max(next.end);
+            true
         } else {
-            merged.push(range);
+            false
         }
-    }
-    merged
+    });
+    ranges
 }
 
 #[cfg(test)]
@@ -269,5 +292,44 @@ mod tests {
         assert!(score(&long, "aaaab").is_none());
         assert!(score(&long, "a_a").is_none());
         assert!(score(&long, "aaaa").is_some());
+    }
+
+    #[test]
+    fn abbreviation_alignment_is_greedy_and_bounded() {
+        assert_eq!(
+            ranked("abc", &[("a.....a_b_c", ""), ("a__b__c", "")]),
+            [1, 0]
+        );
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn highlight_fast_paths_keep_overlapping_tokens_and_utf8_spans() {
+        assert_eq!(
+            highlights("Toggle Changes", &Query::new("")),
+            Vec::<Range<usize>>::new()
+        );
+        assert_eq!(
+            highlights("資料/İtem", &Query::new(" \t ")),
+            Vec::<Range<usize>>::new()
+        );
+        assert_eq!(
+            highlights("PREFIX needle", &Query::new("prefix needle")),
+            [0..6, 7..13]
+        );
+        assert_eq!(highlights("a---b", &Query::new("--")), [2..4]);
+        assert_eq!(highlights("A_B_C", &Query::new("abc")), [0..1, 2..3, 4..5]);
+        assert_eq!(highlights("資料/İtem", &Query::new("item")), [7..12]);
+        assert_eq!(highlights("資料/İtem", &Query::new("i\u{307}tem")), [7..12]);
+        assert_eq!(highlights("État", &Query::new("ét état")), [0..5]);
+    }
+
+    #[test]
+    fn long_overlapping_inner_matches_do_not_search_every_suffix() {
+        let key = format!("x{}", "a".repeat(32_768));
+        let query = "a".repeat(16_384);
+        let found = score(&key, &query).unwrap();
+        assert_eq!(found.class, 3);
+        assert_eq!(found.start, 1);
     }
 }

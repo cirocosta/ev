@@ -535,3 +535,124 @@ fn listing_candidates_use_navigation_recency_and_human_project_context(
         assert!(!item.detail.contains("01234567890123456789"));
     });
 }
+
+#[gpui::test]
+fn listing_refresh_does_not_reveal_the_selection(cx: &mut gpui::TestAppContext) {
+    let (palette, cx) = cx.add_window_view(|window, cx| {
+        Palette::new(
+            (0..64)
+                .map(|i| session(i, &format!("Session {i}")))
+                .collect(),
+            Mode::Everything,
+            window,
+            cx,
+        )
+    });
+    palette.update(cx, |palette, cx| {
+        let offset = gpui::point(px(0.), px(-720.));
+        {
+            let mut scroll = palette.scroll.0.borrow_mut();
+            scroll.deferred_scroll_to_item = None;
+            scroll.base_handle.set_offset(offset);
+        }
+        let selected = palette.selected_identity();
+        palette.replace_items(
+            (0..64)
+                .map(|i| session(i, &format!("Renamed {i}")))
+                .collect(),
+            false,
+            cx,
+        );
+        assert_eq!(palette.selected_identity(), selected);
+        let scroll = palette.scroll.0.borrow();
+        assert_eq!(scroll.base_handle.offset(), offset);
+        assert!(scroll.deferred_scroll_to_item.is_none());
+    });
+}
+
+#[gpui::test]
+fn files_scope_listing_refresh_preserves_large_result_set(cx: &mut gpui::TestAppContext) {
+    // mixed constructor input must also establish the stable file prefix.
+    let mut items = vec![session(1, "one")];
+    items.extend((0..50_000).map(|i| file_item(format!("src/needle_{i:05}.rs"))));
+    items.push(session(2, "two"));
+    let (palette, cx) =
+        cx.add_window_view(|window, cx| Palette::new(items, Mode::Files, window, cx));
+    palette.update(cx, |palette, cx| {
+        palette.filter("needle");
+        palette.move_by(123, cx);
+        let selected = palette.selected_identity();
+        let shown = palette.shown.clone();
+        let shown_storage = palette.shown.as_ptr();
+        let scored_storage = palette.scored.as_ptr();
+        let offset = gpui::point(px(0.), px(-1440.));
+        {
+            let mut scroll = palette.scroll.0.borrow_mut();
+            scroll.deferred_scroll_to_item = None;
+            scroll.base_handle.set_offset(offset);
+        }
+        palette.replace_items(vec![session(3, "three")], false, cx);
+        assert_eq!(palette.shown.len(), 50_000);
+        assert_eq!(palette.shown, shown);
+        assert_eq!(palette.shown.as_ptr(), shown_storage);
+        assert_eq!(palette.scored.as_ptr(), scored_storage);
+        assert_eq!(palette.selected, Some(123));
+        assert_eq!(palette.selected_identity(), selected);
+        assert!(!palette.disarmed);
+        assert_eq!(palette.items.len(), 50_001);
+        assert_eq!(palette.items[50_000].label.as_ref(), "three");
+        let scroll = palette.scroll.0.borrow();
+        assert_eq!(scroll.base_handle.offset(), offset);
+        assert!(scroll.deferred_scroll_to_item.is_none());
+    });
+}
+
+#[gpui::test]
+fn mixed_refreshes_keep_partition_and_never_rearm_removed_files(cx: &mut gpui::TestAppContext) {
+    let (palette, cx) = cx.add_window_view(|window, cx| {
+        Palette::new(
+            vec![session(1, "one"), session(2, "two")],
+            Mode::Everything,
+            window,
+            cx,
+        )
+    });
+    palette.update(cx, |palette, cx| {
+        palette.move_by(1, cx);
+        let selected = palette.selected_identity();
+        for paths in [
+            vec!["src/a.rs"],
+            vec!["src/a.rs", "src/b.rs", "src/c.rs"],
+            vec!["src/c.rs"],
+        ] {
+            palette.set_files(
+                Ok(paths
+                    .into_iter()
+                    .map(|path| file_item(path.into()))
+                    .collect()),
+                cx,
+            );
+            assert_eq!(palette.selected_identity(), selected);
+            let file_count = palette
+                .items
+                .partition_point(|item| item.scope() == Scope::Files);
+            assert!(
+                palette.items[file_count..]
+                    .iter()
+                    .all(|item| item.scope() != Scope::Files)
+            );
+        }
+        palette.filter("file:");
+        assert_eq!(labels(palette), ["c.rs"]);
+        palette.set_files(Ok(Vec::new()), cx);
+        assert!(palette.disarmed);
+        palette.replace_items(vec![session(3, "three")], false, cx);
+        assert!(palette.disarmed);
+        assert_eq!(palette.selected, None);
+        palette.set_files(Ok(vec![file_item("src/d.rs".into())]), cx);
+        assert!(palette.disarmed);
+        assert_eq!(palette.selected, None);
+        palette.filter("");
+        assert_eq!(labels(palette), ["three"]);
+    });
+}

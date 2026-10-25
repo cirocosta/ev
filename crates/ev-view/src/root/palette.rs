@@ -55,13 +55,14 @@ pub(super) struct Item {
 
 impl Item {
     fn new(kind: &'static str, label: String, detail: String, target: Target) -> Self {
+        let detail: SharedString = detail.into();
         Self {
             kind,
             name_key: search::fold(&label),
             key: search::fold(&detail),
             label: label.into(),
-            context: detail.clone().into(),
-            detail: detail.into(),
+            context: detail.clone(),
+            detail,
             target,
             hide_default: false,
         }
@@ -77,13 +78,14 @@ impl Item {
         }
     }
 
-    fn has_identity(&self, identity: &Identity) -> bool {
+    fn matches_identity(&self, identity: &Identity) -> bool {
         match (&self.target, identity) {
-            (Target::Session(key), Identity::Session(expected)) => key == expected,
-            (Target::Command(name), Identity::Command(expected)) => name == expected,
-            (Target::File(path), Identity::File(expected)) => path == expected,
-            (Target::Action(action), Identity::Action(expected)) => action.name() == *expected,
-            (Target::Machine(name), Identity::Machine(expected)) => name == expected,
+            (Target::Session(a), Identity::Session(b)) => a == b,
+            (Target::Command(a), Identity::Command(b)) => a == b,
+            (Target::File(a), Identity::File(b)) | (Target::Machine(a), Identity::Machine(b)) => {
+                a == b
+            }
+            (Target::Action(a), Identity::Action(b)) => a.name() == *b,
             _ => false,
         }
     }
@@ -220,6 +222,8 @@ pub(super) struct Palette {
     items: Vec<Item>,
     /// All ranked indices, not just the visible ten.
     shown: Vec<usize>,
+    scored: Vec<(Rank, usize)>,
+    defaults: [Vec<usize>; 4],
     selected: Option<usize>,
     /// A removed target disarms Enter until explicit navigation or editing.
     disarmed: bool,
@@ -239,7 +243,7 @@ impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Palette {
     pub(super) fn new(
-        items: Vec<Item>,
+        mut items: Vec<Item>,
         mode: Mode,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -264,16 +268,21 @@ impl Palette {
             EditorEvent::Pasted | EditorEvent::EditDraft => {}
         });
         let typed = cx.observe(&query, |this: &mut Self, query, cx| {
-            let text = query.read(cx).text().to_string();
+            let text = query.read(cx).text();
             if text != this.text {
+                let text = text.to_string();
                 this.filter(&text);
                 this.request_files(cx);
                 cx.notify();
             }
         });
+        // stable file indices let listing refreshes leave file results untouched.
+        items.sort_by_key(|item| item.scope() != Scope::Files);
         let mut palette = Self {
             items,
             shown: Vec::new(),
+            scored: Vec::new(),
+            defaults: std::array::from_fn(|_| Vec::new()),
             selected: None,
             disarmed: false,
             scope,
@@ -309,17 +318,34 @@ impl Palette {
 
     /// Candidate updates never silently substitute another Enter target.
     fn replace_items(&mut self, items: Vec<Item>, files: bool, cx: &mut Context<Self>) {
+        debug_assert!(
+            items
+                .iter()
+                .all(|item| (item.scope() == Scope::Files) == files)
+        );
+        let file_count = self
+            .items
+            .partition_point(|item| item.scope() == Scope::Files);
+        if !files && self.effective_scope == Scope::Files {
+            self.items.truncate(file_count);
+            self.items.extend(items);
+            cx.notify();
+            return;
+        }
         let selected = self.selected_identity();
-        self.items
-            .retain(|item| (item.scope() == Scope::Files) != files);
-        self.items.extend(items);
-        let text = self.query.read(cx).text().to_string();
+        if files {
+            self.items.splice(..file_count, items);
+        } else {
+            self.items.truncate(file_count);
+            self.items.extend(items);
+        }
+        let text = self.text.clone();
         self.rank(&text);
         self.selected = if let Some(identity) = selected {
             let found = self
                 .shown
                 .iter()
-                .position(|&i| self.items[i].has_identity(&identity));
+                .position(|&i| self.items[i].matches_identity(&identity));
             self.disarmed |= found.is_none();
             found
         } else if self.disarmed {
@@ -327,7 +353,6 @@ impl Palette {
         } else {
             (!self.shown.is_empty()).then_some(0)
         };
-        self.reveal();
         cx.notify();
     }
 
@@ -365,46 +390,45 @@ impl Palette {
             included && !(empty && item.hide_default)
         });
         if empty {
-            self.shown = candidates.map(|(i, _)| i).collect();
+            self.shown.clear();
+            self.shown.extend(candidates.map(|(i, _)| i));
             if self.effective_scope == Scope::All {
                 self.balance_defaults();
             }
         } else {
-            let mut scored: Vec<_> = candidates
-                .filter_map(|(i, item)| {
-                    search::rank(&item.name_key, &item.key, &self.parsed).map(|rank| (rank, i))
-                })
-                .collect();
-            scored.sort_unstable();
-            self.shown = scored.into_iter().map(|(_, i)| i).collect();
+            self.scored.clear();
+            self.scored.extend(candidates.filter_map(|(i, item)| {
+                search::rank(&item.name_key, &item.key, &self.parsed).map(|rank| (rank, i))
+            }));
+            self.scored.sort_unstable();
+            self.shown.clear();
+            self.shown.extend(self.scored.iter().map(|&(_, i)| i));
         }
     }
 
     fn balance_defaults(&mut self) {
-        let groups = [
-            Scope::Sessions,
-            Scope::Actions,
-            Scope::Commands,
-            Scope::Machines,
-        ];
-        let buckets: Vec<Vec<_>> = groups
-            .iter()
-            .map(|&scope| {
-                let mut bucket: Vec<_> = self
-                    .shown
-                    .iter()
-                    .copied()
-                    .filter(|&i| self.items[i].scope() == scope)
-                    .collect();
-                bucket.sort_by_key(|&i| self.items[i].suggestion_priority());
-                bucket
-            })
-            .collect();
+        let buckets = &mut self.defaults;
+        for bucket in buckets.iter_mut() {
+            bucket.clear();
+        }
+        for &i in &self.shown {
+            let bucket = match self.items[i].scope() {
+                Scope::Sessions => 0,
+                Scope::Actions => 1,
+                Scope::Commands => 2,
+                Scope::Machines => 3,
+                _ => continue,
+            };
+            buckets[bucket].push(i);
+        }
+        for bucket in &mut buckets[1..3] {
+            bucket.sort_by_key(|&i| self.items[i].suggestion_priority());
+        }
         self.shown.clear();
         let mut offset = 0;
         loop {
             let before = self.shown.len();
-            for bucket in &buckets {
+            for bucket in buckets.iter() {
                 if let Some(&i) = bucket.get(offset) {
                     self.shown.push(i);
                 }
@@ -449,7 +473,7 @@ impl Palette {
         if let Some(row) = self
             .shown
             .iter()
-            .position(|&i| self.items[i].has_identity(identity))
+            .position(|&i| self.items[i].matches_identity(identity))
         {
             self.selected = Some(row);
             self.disarmed = false;
@@ -513,9 +537,8 @@ impl Root {
                 let project = super::listing::project_name(&projects.of(s));
                 let detail = format!("{project} · {machine}");
                 let key = (machine.to_string(), s.id.clone());
-                let mut item = Item::new("Session", title, detail, Target::Session(key.clone()));
                 let worker = s.parent.is_some();
-                item.context = format!(
+                let context: SharedString = format!(
                     "{project} · {machine} · {}{}\n{}\n{}",
                     s.status,
                     if worker { " · worker" } else { "" },
@@ -523,17 +546,24 @@ impl Root {
                     s.id
                 )
                 .into();
-                item.key = search::fold(&item.context);
-                item.hide_default =
+                let hide_default =
                     self.selected.as_ref() == Some(&key) || super::listing::archived(s);
-                sessions.push((
-                    (
-                        recent.get(&key).copied().unwrap_or(usize::MAX),
-                        worker,
-                        position,
-                    ),
-                    item,
-                ));
+                let order = (
+                    recent.get(&key).copied().unwrap_or(usize::MAX),
+                    worker,
+                    position,
+                );
+                let item = Item {
+                    kind: "Session",
+                    name_key: search::fold(&title),
+                    key: search::fold(&context),
+                    label: title.into(),
+                    detail: detail.into(),
+                    context,
+                    target: Target::Session(key),
+                    hide_default,
+                };
+                sessions.push((order, item));
             }
             sessions.sort_by_key(|(order, _)| *order);
             items.extend(sessions.into_iter().map(|(_, item)| item));
@@ -632,14 +662,14 @@ impl Root {
                 .background_executor()
                 .spawn(async move { client.all_files(&session) })
                 .await;
-            let items = result
-                .map_err(|e| e.to_string())
-                .map(|listed| listed.files.into_iter().map(file_item).collect());
             let _ = root.update(cx, |root, cx| {
                 if let Some(palette) = palette
                     .upgrade()
                     .filter(|palette| root.active_palette(palette, cx))
                 {
+                    let items = result
+                        .map_err(|e| e.to_string())
+                        .map(|listed| listed.files.into_iter().map(file_item).collect());
                     palette.update(cx, |palette, cx| palette.set_files(items, cx));
                 }
             });

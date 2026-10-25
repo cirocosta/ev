@@ -29,8 +29,9 @@ queries can include a directory, such as `src/main`.
 
 Matching ignores case. Exact names rank first, followed by results requiring
 fewer context matches. Prefixes, word starts, and contiguous text rank ahead of
-abbreviations with gaps. Compact abbreviations win ties before navigation order.
-There is no semantic search or spelling correction.
+abbreviations with gaps. Abbreviations use a bounded greedy alignment; compact
+alignments win ties before navigation order. There is no semantic search or
+spelling correction.
 
 Matching text is highlighted. In taller windows, the selected result's detail
 area shows its full context and how Enter will act. Long details can be scrolled.
