@@ -733,6 +733,10 @@ impl Manager {
                         continue;
                     };
                     // unrelated corrupt history must not disable server startup.
+                    // most journals never mention a report; skip decoding them.
+                    if !Journal::mentions(&entry.path(), b"\"bug.report\"").unwrap_or(false) {
+                        continue;
+                    }
                     let Ok(events) = Journal::snapshot(&entry.path()) else {
                         continue;
                     };

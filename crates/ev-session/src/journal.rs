@@ -4,7 +4,7 @@ use crate::{Result, SessionError};
 use serde_json::Value;
 use std::{
     fs::{File, OpenOptions},
-    io::{BufRead, BufReader, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -94,17 +94,15 @@ impl Journal {
         })
     }
     pub fn snapshot(path: &Path) -> Result<Vec<Value>> {
-        let mut options = OpenOptions::new();
-        options.read(true);
-        private_options(&mut options);
-        let file = options.open(path)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.len() > MAX_LOG_BYTES + ENDING_HEADROOM {
-            return Err(SessionError::invalid(
-                "session journal must be a bounded regular file",
-            ));
-        }
-        read_records(&file).map(|(records, _)| records)
+        read_records(&open_bounded(path)?).map(|(records, _)| records)
+    }
+    /// Whether the journal's bytes contain `needle`, without decoding records.
+    /// A cheap superset test before a full snapshot: ev writes strings with
+    /// `serde_json`, which escapes no printable ASCII but `"` and `\`.
+    pub fn mentions(path: &Path, needle: &[u8]) -> Result<bool> {
+        let mut bytes = Vec::new();
+        open_bounded(path)?.read_to_end(&mut bytes)?;
+        Ok(memchr::memmem::find(&bytes, needle).is_some())
     }
     pub fn open(path: &Path) -> Result<Self> {
         let mut options = OpenOptions::new();
@@ -225,6 +223,20 @@ fn encode(event: &Value) -> Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec(event)?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+fn open_bounded(path: &Path) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    private_options(&mut options);
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_LOG_BYTES + ENDING_HEADROOM {
+        return Err(SessionError::invalid(
+            "session journal must be a bounded regular file",
+        ));
+    }
+    Ok(file)
 }
 
 fn private_options(options: &mut OpenOptions) {
