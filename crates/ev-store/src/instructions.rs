@@ -4,7 +4,6 @@ use crate::{Result, invalid};
 use cap_std::fs::OpenOptionsExt as _;
 use serde::{Deserialize, Serialize};
 use std::{
-    fmt::Write as _,
     fs::OpenOptions,
     io::Read,
     os::unix::fs::OpenOptionsExt,
@@ -109,13 +108,35 @@ fn append_source(result: &mut Discovery, path: &Path, text: &str) -> bool {
     if text.is_empty() {
         return true;
     }
-    if result.instructions.len() + text.len() > MAX_TOTAL {
-        return false;
-    }
     let text = text.trim().to_owned();
     let path = path.to_string_lossy().into_owned();
-    write!(result.instructions, "Instructions from {path}:\n{text}\n\n")
-        .expect("writing a String cannot fail");
+    // the bound covers the text as formatted, with its path header.
+    let formatted = format!("Instructions from {path}:\n{text}\n\n");
+    if result.instructions.len() + formatted.len() > MAX_TOTAL {
+        return false;
+    }
+    result.instructions.push_str(&formatted);
     result.instruction_sources.push(Source { path, text });
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_total_bound_counts_each_source_as_formatted() {
+        let mut result = Discovery {
+            instructions: "x".repeat(MAX_TOTAL - 10),
+            ..Discovery::default()
+        };
+        // the text fits; with its header it does not.
+        assert!(!append_source(
+            &mut result,
+            Path::new("/w/AGENTS.md"),
+            "short"
+        ));
+        assert_eq!(result.instructions.len(), MAX_TOTAL - 10);
+        assert!(result.instruction_sources.is_empty());
+    }
 }
