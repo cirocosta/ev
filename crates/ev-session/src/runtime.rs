@@ -369,6 +369,17 @@ impl Session {
                 &settings.provider
             }) && connection.adapter == "claude"
             {
+                if lock(&self.inner).state.session["pod"].is_object() {
+                    // the Claude CLI runs its own tools where it runs, which is
+                    // the server, not the session's pod.
+                    return (
+                        Usage::default(),
+                        Some(
+                            "Claude runs its own tools on the server, so it cannot work in a pod; choose another provider for this session"
+                                .into(),
+                        ),
+                    );
+                }
                 if let Err(error) = store.session_enabled(&connection) {
                     return (Usage::default(), Some(error.to_string()));
                 }

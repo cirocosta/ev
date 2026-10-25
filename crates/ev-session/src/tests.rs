@@ -103,7 +103,7 @@ fn fixture_annotations(script: &Script, annotations: bool) -> (PathBuf, Manager,
         .unwrap();
     (root, manager, session)
 }
-fn input(text: &str) -> Input {
+pub(crate) fn input(text: &str) -> Input {
     Input {
         id: new_id(),
         text: text.into(),
@@ -111,14 +111,14 @@ fn input(text: &str) -> Input {
         ..Input::default()
     }
 }
-fn wait(mut condition: impl FnMut() -> bool) {
+pub(crate) fn wait(mut condition: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(5);
     while !condition() {
         assert!(Instant::now() < until, "timed out waiting for session");
         thread::sleep(Duration::from_millis(5));
     }
 }
-fn done(session: &Session) {
+pub(crate) fn done(session: &Session) {
     wait(|| {
         text(&session.info(), "status") == "idle"
             && session

@@ -77,6 +77,10 @@ Pod sessions have no `subagent` tool and no browser, desktop, or MCP tools,
 because those run on the server and would escape the pod. A skill's text is
 read on the server; scripts it ships are not in the pod.
 
+Use a provider that runs ev's tools, such as Codex or Chat Completions. The
+Claude provider runs the Claude CLI's own tools where the CLI runs, which is
+the server, so a pod session refuses its turns.
+
 The server places a static `ev` worker in the pod through `kubectl exec` and
 talks to it over the same channel. Restarting the server, or losing the
 connection, does not stop the worker or its shells; the next tool call
