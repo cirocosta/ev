@@ -249,6 +249,11 @@ impl Session {
 
     /// Delivers one bounded batch at a steering boundary of a running turn.
     pub(crate) fn deliver_mail(&self, owner: &mut Inner) -> Result<bool> {
+        // counting this turn's deliveries scans its messages; skip it at
+        // the usual boundary, where nothing waits.
+        if owner.state.pending_mail().next().is_none() {
+            return Ok(false);
+        }
         let mut bytes = 0;
         let mut batch = Vec::new();
         let room = TURN_MAIL.saturating_sub(owner.state.turn_mail_deliveries());

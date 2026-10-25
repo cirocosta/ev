@@ -1,7 +1,8 @@
 //! Capture requested skill bodies and planning guidance in durable history.
 use crate::journal::AppendClass;
 use crate::{
-    AtomicBool, BTreeMap, Ordering, Result, Session, SessionError, Value, json, lock, text,
+    Arc, AtomicBool, BTreeMap, Inner, Ordering, Result, Session, SessionError, Value, json, lock,
+    text,
 };
 use ev_protocol::Skill;
 use std::collections::BTreeSet;
@@ -16,7 +17,7 @@ impl Session {
     pub(crate) fn prepare_context(&self, cancel: &AtomicBool) -> Result<()> {
         check_cancel(cancel)?;
         let (turn, catalog, messages) = {
-            let owner = lock(&self.inner);
+            let mut owner = lock(&self.inner);
             let Some(turn) = owner.state.turn.clone() else {
                 return Ok(());
             };
@@ -28,23 +29,11 @@ impl Session {
                     .cloned()
                     .unwrap_or(json!([])),
             )?;
-            let start = owner
-                .journal
-                .records
-                .iter()
-                .rposition(|event| {
-                    text(event, "type") == "turn.start" && text(&event["turn_start"], "id") == turn
-                })
-                .unwrap_or(owner.journal.records.len());
-            let messages: Vec<Value> = owner.journal.records[start..]
-                .iter()
-                .filter_map(|event| event.get("message"))
-                .filter(|message| {
-                    !text(message, "input").is_empty() || !text(message, "skill").is_empty()
-                })
-                .cloned()
-                .collect();
-            (turn, catalog, messages)
+            let Inner {
+                journal, requests, ..
+            } = &mut *owner;
+            requests.update(&turn, &journal.records);
+            (turn, catalog, requests.messages.clone())
         };
         let input = messages
             .iter()
@@ -88,11 +77,17 @@ impl Session {
         }
         let start = usize::try_from(owner.state.compact["start"].as_u64().unwrap_or(0))
             .unwrap_or(usize::MAX);
-        let active = skill_bodies(
-            owner.state.message_records[start.min(owner.state.message_records.len())..]
-                .iter()
-                .map(|record| &**record),
-        );
+        // the skill and planning checks search the message history; a step
+        // without skills or planning guidance skips those searches.
+        let active = if bodies.is_empty() {
+            BTreeMap::new()
+        } else {
+            skill_bodies(
+                owner.state.message_records[start.min(owner.state.message_records.len())..]
+                    .iter()
+                    .map(|record| &**record),
+            )
+        };
         for (path, body) in bodies {
             if delivered.contains_key(&path) && active.get(&path) == Some(&body) {
                 continue;
@@ -107,21 +102,25 @@ impl Session {
             )?;
         }
         let planning = owner.state.view.planning.as_ref();
+        if planning.is_none()
+            && !owner
+                .state
+                .message_records
+                .iter()
+                .any(|message| message["planning"] == true)
+        {
+            return Ok(());
+        }
         let body = planning.filter(|planning| planning.enabled).map_or_else(
             || NORMAL_PLANNING.into(),
             |planning| planning_context(&planning.path),
         );
-        let inherited = owner
-            .state
-            .message_records
-            .iter()
-            .any(|message| message["planning"] == true);
         let latest = owner.state.message_records[start.min(owner.state.message_records.len())..]
             .iter()
             .rev()
             .find(|message| message["planning"] == true)
             .map(|message| text(message, "text"));
-        if (planning.is_some() || inherited) && latest != Some(body.as_str()) {
+        if latest != Some(body.as_str()) {
             check_cancel(cancel)?;
             self.append(
                 &mut owner,
@@ -133,6 +132,58 @@ impl Session {
         }
         Ok(())
     }
+}
+
+/// The current turn's input and skill messages in the journal, kept as the
+/// journal grows so each model request reads only the records appended since
+/// the previous one.
+#[derive(Debug, Default)]
+pub(crate) struct TurnRequests {
+    turn: String,
+    scanned: usize,
+    started: bool,
+    messages: Vec<Value>,
+}
+impl TurnRequests {
+    fn update(&mut self, turn: &str, records: &[Arc<Value>]) {
+        if self.turn != turn || self.scanned > records.len() {
+            *self = Self {
+                turn: turn.into(),
+                ..Self::default()
+            };
+            // the turn starts at its latest turn.start; search back to it.
+            if let Some(start) = records.iter().rposition(|event| starts(event, turn)) {
+                self.started = true;
+                self.collect(&records[start..]);
+            }
+            self.scanned = records.len();
+            return;
+        }
+        for event in &records[self.scanned..] {
+            if starts(event, turn) {
+                self.started = true;
+                self.messages.clear();
+            }
+            if self.started {
+                self.collect(std::slice::from_ref(event));
+            }
+        }
+        self.scanned = records.len();
+    }
+    fn collect(&mut self, records: &[Arc<Value>]) {
+        self.messages.extend(
+            records
+                .iter()
+                .filter_map(|event| event.get("message"))
+                .filter(|message| {
+                    !text(message, "input").is_empty() || !text(message, "skill").is_empty()
+                })
+                .cloned(),
+        );
+    }
+}
+fn starts(event: &Value, turn: &str) -> bool {
+    text(event, "type") == "turn.start" && text(&event["turn_start"], "id") == turn
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
@@ -245,6 +296,47 @@ mod tests {
                 json!({"role":"user","text":input,"input":id}),
             );
         }
+    }
+    #[test]
+    fn turn_requests_follow_appends_restarts_and_turn_changes() {
+        let start = |id: &str| Arc::new(json!({"type":"turn.start","turn_start":{"id":id}}));
+        let input = |text: &str| {
+            Arc::new(json!({"type":"message","message":{"role":"user","text":text,"input":"i"}}))
+        };
+        let skill = |path: &str| {
+            Arc::new(json!({"type":"message","message":{"role":"user","text":"body","skill":path}}))
+        };
+        let reply = Arc::new(json!({"type":"message","message":{"role":"assistant","text":"ok"}}));
+        let texts = |requests: &TurnRequests| -> Vec<String> {
+            requests
+                .messages
+                .iter()
+                .map(|message| text(message, "text").to_owned())
+                .collect()
+        };
+        let mut records = vec![start("a"), input("first")];
+        let mut requests = TurnRequests::default();
+        requests.update("b", &records);
+        assert!(texts(&requests).is_empty(), "turn b has not started");
+        records.extend([input("early"), start("b"), input("second"), reply.clone()]);
+        requests.update("b", &records);
+        assert_eq!(texts(&requests), ["second"]);
+        records.extend([skill("SKILL.md"), reply.clone(), input("steer")]);
+        requests.update("b", &records);
+        assert_eq!(texts(&requests), ["second", "body", "steer"]);
+        // a later start of the same turn begins its requests again, as a search back would.
+        records.extend([start("b"), input("again")]);
+        requests.update("b", &records);
+        assert_eq!(texts(&requests), ["again"]);
+        // every record after a turn's latest start belongs to it.
+        requests.update("a", &records);
+        assert_eq!(
+            texts(&requests),
+            ["first", "early", "second", "body", "steer", "again"]
+        );
+        let mut fresh = TurnRequests::default();
+        fresh.update("b", &records);
+        assert_eq!(texts(&fresh), ["again"]);
     }
     impl Drop for Fixture {
         fn drop(&mut self) {

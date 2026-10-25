@@ -548,6 +548,7 @@ struct Inner {
     decision: Option<bool>,
     answer: Option<Value>,
     environment: BTreeMap<String, String>,
+    requests: context::TurnRequests,
 }
 pub struct Session {
     inner: Mutex<Inner>,
@@ -628,6 +629,7 @@ impl Session {
                 decision: None,
                 answer: None,
                 environment,
+                requests: context::TurnRequests::default(),
             }),
             changed: Condvar::new(),
             config,
