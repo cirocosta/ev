@@ -571,7 +571,7 @@ impl Root {
             || self.persistence.store.is_none()
         {
             if has_work {
-                self.report("failed", "Quit blocked", "Workbench restoration is unavailable. Recover or explicitly discard unsent text and attachments before quitting.", cx);
+                self.confirm_exit(close_window, "Workbench restoration is unavailable. Unsent text and attachments could not be saved.", cx);
             }
             return has_work;
         }
@@ -620,10 +620,9 @@ impl Root {
                     }
                     Err(error) => {
                         root.persistence.status = Status::Unavailable;
-                        root.report(
-                            "failed",
-                            "Quit blocked: workbench save failed",
-                            error.to_string(),
+                        root.confirm_exit(
+                            close_window,
+                            &format!("Workbench save failed: {error}"),
                             cx,
                         );
                     }
@@ -730,6 +729,69 @@ mod tests {
         root.read_with(&cx, |root, _| {
             assert_eq!(root.persistence.recoveries.len(), 0);
         });
+    }
+
+    #[gpui::test]
+    fn unavailable_restoration_offers_cancel_and_quit_anyway(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.watch_window(window, cx);
+            root.persistence.status = Status::Unavailable;
+            root.persistence.pending.insert(
+                ("mac".into(), format!("{:032x}", 5)),
+                (LocalState::default(), "unsent message".into()),
+            );
+            root
+        });
+        cx.run_until_parked();
+        let window = cx.update(|window, _| window.window_handle());
+        root.update(cx, |root, cx| assert!(root.keep_window_open(true, cx)));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(window.update(cx, |_, _, _| ()).is_ok());
+        root.read_with(cx, |root, _| {
+            assert_eq!(
+                root.persistence.pending.values().next().unwrap().1,
+                "unsent message"
+            );
+        });
+        root.update(cx, |root, cx| assert!(root.keep_window_open(true, cx)));
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Quit Anyway");
+        cx.run_until_parked();
+        assert!(window.update(cx, |_, _, _| ()).is_err());
+    }
+
+    #[gpui::test]
+    fn quit_confirmation_is_cancelable_and_not_duplicated(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.watch_window(window, cx);
+            root.persistence.status = Status::Unavailable;
+            root.persistence.pending.insert(
+                ("mac".into(), format!("{:032x}", 5)),
+                (LocalState::default(), "unsent message".into()),
+            );
+            root
+        });
+        cx.run_until_parked();
+        for _ in 0..2 {
+            root.update(cx, |root, cx| assert!(root.keep_window_open(false, cx)));
+            cx.run_until_parked();
+        }
+        let (message, detail) = cx.pending_prompt().unwrap();
+        assert_eq!(message, "Quit anyway?");
+        assert!(detail.contains("Unsaved local edits may be lost"));
+        assert!(detail.contains("Server sessions will continue running"));
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        root.read_with(cx, |root, _| assert!(root.exit_prompt.is_none()));
     }
 
     #[test]
