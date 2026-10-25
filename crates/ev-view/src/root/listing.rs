@@ -37,8 +37,9 @@ pub(crate) fn entries(machines: &[MachineSessions]) -> Vec<Entry<'_>> {
 
 /// Sidebar conversations stay newest-created first, regardless of activity.
 /// Older servers omit creation time; those entries keep a stable machine/id order.
+/// The sort is stable, so duplicate listings keep one order in every caller.
 pub(super) fn sort_created(all: &mut [Entry]) {
-    all.sort_unstable_by(|(am, a), (bm, b)| {
+    all.sort_by(|(am, a), (bm, b)| {
         b.created
             .cmp(&a.created)
             .then_with(|| am.cmp(bm))
