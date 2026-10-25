@@ -22,9 +22,10 @@ pub fn private_dir(path: &Path) -> Result<()> {
         || metadata.mode() & 0o077 != 0
         || metadata.uid() != rustix::process::getuid().as_raw()
     {
-        return Err(invalid(
-            "store directory must be an owned private directory (mode 0700)",
-        ));
+        return Err(invalid(format!(
+            "{} must be an owned private directory (mode 0700)",
+            path.display()
+        )));
     }
     Ok(())
 }
@@ -57,20 +58,21 @@ pub fn open_file(path: &Path, mode: OpenMode) -> Result<File> {
                 .cast_signed(),
         )
         .open(path)?;
-    check_file(&file)?;
+    check_file(&file, path)?;
     Ok(file)
 }
 
-pub fn check_file(file: &File) -> Result<()> {
+fn check_file(file: &File, path: &Path) -> Result<()> {
     let metadata = file.metadata()?;
     if !metadata.is_file()
         || metadata.nlink() != 1
         || metadata.mode() & 0o022 != 0
         || metadata.uid() != rustix::process::getuid().as_raw()
     {
-        return Err(invalid(
-            "store and lock must be ordinary single-link files owned by this user, not writable by others",
-        ));
+        return Err(invalid(format!(
+            "{} must be an ordinary single-link file owned by this user, not writable by others (mode 0600)",
+            path.display()
+        )));
     }
     Ok(())
 }
@@ -234,4 +236,25 @@ pub(crate) fn privatize(path: &Path) -> Result<()> {
     }
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn refused_files_and_directories_are_named() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("settings.json");
+        fs::write(&file, "{}").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o664)).unwrap();
+        let error = open_file(&file, OpenMode::ReadOnly)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&*file.to_string_lossy()), "{error}");
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o775)).unwrap();
+        let error = private_dir(root.path()).unwrap_err().to_string();
+        assert!(error.contains(&*root.path().to_string_lossy()), "{error}");
+    }
 }
