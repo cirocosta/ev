@@ -48,28 +48,39 @@ fn views(seed: u64, count: usize) -> Vec<Vec<Op>> {
     (0..count)
         .map(|_| {
             let mut ops = Vec::new();
-            let mut depth = 0;
+            // a layer's contents lie inside it, as paint_layer clips them.
+            let mut layers: Vec<Bounds<ScaledPixels>> = Vec::new();
+            let mut inside = |rng: &mut Rng, layers: &[Bounds<ScaledPixels>]| loop {
+                let r = rect(rng);
+                let r = layers.last().map_or(r, |layer| r.intersect(layer));
+                if !r.is_empty() {
+                    break r;
+                }
+            };
             for _ in 0..(1 + rng.below(24)) {
                 match rng.below(10) {
-                    0 if depth < 3 => {
-                        ops.push(Op::Push(rect(&mut rng)));
-                        depth += 1;
+                    0 if layers.len() < 3 => {
+                        let layer = inside(&mut rng, &layers);
+                        ops.push(Op::Push(layer));
+                        layers.push(layer);
                     }
-                    1 if depth > 0 => {
+                    1 if !layers.is_empty() => {
                         ops.push(Op::Pop);
-                        depth -= 1;
+                        layers.pop();
                     }
                     2..=5 => {
                         id += 1;
-                        ops.push(Op::Sprite(id, rect(&mut rng), rng.below(4) as u32));
+                        let r = inside(&mut rng, &layers);
+                        ops.push(Op::Sprite(id, r, rng.below(4) as u32));
                     }
                     _ => {
                         id += 1;
-                        ops.push(Op::Quad(id, rect(&mut rng)));
+                        let r = inside(&mut rng, &layers);
+                        ops.push(Op::Quad(id, r));
                     }
                 }
             }
-            ops.extend((0..depth).map(|_| Op::Pop));
+            ops.extend(layers.iter().map(|_| Op::Pop));
             ops
         })
         .collect()
@@ -248,4 +259,128 @@ fn replayed_views_draw_as_painted_ones() {
             "seed {seed}: {batches} batches, {expected_batches} when painted"
         );
     }
+}
+
+/// Paints `views` as cached views do: each into its own chunk, the odd
+/// ones nested inside the view before them, and returns each view's
+/// range of operations at the top level.
+fn chunked(
+    views: &[Vec<Op>],
+    scene: &mut Scene,
+    replay: Option<(&Scene, &[Range<usize>])>,
+) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut i = 0;
+    while i < views.len() {
+        let start = scene.len();
+        match replay {
+            Some((previous, ranges)) if i % 4 == 0 => {
+                scene.replay(ranges[ranges.len().min(i / 2)].clone(), previous)
+            }
+            _ => {
+                let chunked = scene.begin_chunk();
+                for op in &views[i] {
+                    paint(scene, op);
+                }
+                // the next view paints inside this one, as a child.
+                if let Some(child) = views.get(i + 1) {
+                    let nested = scene.begin_chunk();
+                    for op in child {
+                        paint(scene, op);
+                    }
+                    if nested {
+                        scene.end_chunk();
+                    }
+                }
+                if chunked {
+                    scene.end_chunk();
+                }
+            }
+        }
+        ranges.push(start..scene.len());
+        i += 2;
+    }
+    ranges
+}
+
+#[test]
+fn chunked_views_draw_as_painted_ones() {
+    let mut most = 0f32;
+    for seed in 1..300 {
+        let views = views(seed, 8);
+        let (expected, expected_batches) = drawn(&fresh(&views));
+
+        let mut first = Scene::default();
+        let ranges = chunked(&views, &mut first, None);
+        first.finish();
+        let (got, batches) = drawn(&first);
+        let bad = disagreements(&expected, &got);
+        if !bad.is_empty() {
+            let reference = fresh(&views);
+            let info = |scene: &Scene, id: u32| {
+                scene
+                    .quads
+                    .iter()
+                    .find(|q| q.border_widths.top.0 as u32 == id)
+                    .map(|q| format!("quad o{} {:?}", q.order, q.bounds))
+                    .or_else(|| {
+                        scene
+                            .monochrome_sprites
+                            .iter()
+                            .find(|s| s.color.h as u32 == id)
+                            .map(|s| {
+                                format!("sprite o{} t{:?} {:?}", s.order, s.tile.tile_id, s.bounds)
+                            })
+                    })
+                    .unwrap()
+            };
+            let (a, b) = bad[0];
+            panic!(
+                "seed {seed}: chunks changed what draws on top: {a} then {b}\n ref: {} | {}\n new: {} | {}\n views: {views:?}",
+                info(&reference, a),
+                info(&reference, b),
+                info(&first, a),
+                info(&first, b)
+            );
+        }
+
+        // the next frame reuses some chunks whole and paints the rest.
+        let mut second = Scene::default();
+        chunked(&views, &mut second, Some((&first, &ranges)));
+        second.finish();
+        let (again, _) = drawn(&second);
+        assert!(
+            disagreements(&expected, &again).is_empty(),
+            "seed {seed}: reused chunks changed what draws on top"
+        );
+        if expected_batches > 0 {
+            most = most.max(batches as f32 / expected_batches as f32);
+        }
+    }
+    // a chunk covers its whole union, so orders, and so batches, can rise;
+    // scattered random rectangles are the worst case for that.
+    assert!(most <= 3.0, "chunks took up to {most}x the batches");
+}
+
+#[test]
+fn a_chunk_inside_a_layer_takes_the_layer_order() {
+    let views = views(7, 4);
+    let mut scene = Scene::default();
+    scene.push_layer(Bounds::new(
+        point(ScaledPixels(0.), ScaledPixels(0.)),
+        size(ScaledPixels(64.), ScaledPixels(64.)),
+    ));
+    assert!(!scene.begin_chunk(), "no chunk opens inside a layer");
+    for op in views.iter().flatten() {
+        paint(&mut scene, op);
+    }
+    scene.pop_layer();
+    scene.finish();
+    let orders: Vec<_> = scene
+        .quads
+        .iter()
+        .map(|q| q.order)
+        .chain(scene.monochrome_sprites.iter().map(|s| s.order))
+        .collect();
+    assert!(orders.iter().all(|o| *o >= 1));
 }

@@ -9,6 +9,7 @@ use std::{
     fmt::Debug,
     iter::Peekable,
     ops::{Add, Range, Sub},
+    rc::Rc,
     slice,
 };
 
@@ -17,11 +18,160 @@ pub(crate) type PathVertex_ScaledPixels = PathVertex<ScaledPixels>;
 
 pub(crate) type DrawOrder = u32;
 
+/// Primitives by kind, each with its draw order.
+#[derive(Default)]
+pub(crate) struct Primitives {
+    shadows: Vec<Shadow>,
+    quads: Vec<Quad>,
+    paths: Vec<Path<ScaledPixels>>,
+    underlines: Vec<Underline>,
+    monochrome_sprites: Vec<MonochromeSprite>,
+    polychrome_sprites: Vec<PolychromeSprite>,
+    surfaces: Vec<PaintSurface>,
+}
+
+impl Primitives {
+    fn clear(&mut self) {
+        self.shadows.clear();
+        self.quads.clear();
+        self.paths.clear();
+        self.underlines.clear();
+        self.monochrome_sprites.clear();
+        self.polychrome_sprites.clear();
+        self.surfaces.clear();
+    }
+
+    fn push(&mut self, primitive: &Primitive, order: DrawOrder) {
+        match primitive {
+            Primitive::Shadow(shadow) => self.shadows.push(Shadow {
+                order,
+                ..shadow.clone()
+            }),
+            Primitive::Quad(quad) => self.quads.push(Quad {
+                order,
+                ..quad.clone()
+            }),
+            Primitive::Path(path) => self.paths.push(Path {
+                order,
+                ..path.clone()
+            }),
+            Primitive::Underline(underline) => self.underlines.push(Underline {
+                order,
+                ..underline.clone()
+            }),
+            Primitive::MonochromeSprite(sprite) => self.monochrome_sprites.push(MonochromeSprite {
+                order,
+                ..sprite.clone()
+            }),
+            Primitive::PolychromeSprite(sprite) => self.polychrome_sprites.push(PolychromeSprite {
+                order,
+                ..sprite.clone()
+            }),
+            Primitive::Surface(surface) => self.surfaces.push(PaintSurface {
+                order,
+                ..surface.clone()
+            }),
+        }
+    }
+
+    /// Sorts each kind by order, as the batches need. Runs that are
+    /// already in order, such as a sealed chunk's, cost about a pass.
+    fn sort(&mut self) {
+        self.shadows.sort_by_key(|shadow| shadow.order);
+        self.quads.sort_by_key(|quad| quad.order);
+        self.paths.sort_by_key(|path| path.order);
+        self.underlines.sort_by_key(|underline| underline.order);
+        self.monochrome_sprites
+            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
+        self.polychrome_sprites
+            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
+        self.surfaces.sort_by_key(|surface| surface.order);
+    }
+
+    /// Appends `other`'s primitives with their orders raised by `base`.
+    fn extend_from(&mut self, other: &Primitives, base: DrawOrder) {
+        fn raised<T: Clone>(into: &mut Vec<T>, from: &[T], set: impl Fn(&mut T)) {
+            into.reserve(from.len());
+            into.extend(from.iter().map(|item| {
+                let mut item = item.clone();
+                set(&mut item);
+                item
+            }));
+        }
+        raised(&mut self.shadows, &other.shadows, |p| p.order += base);
+        raised(&mut self.quads, &other.quads, |p| p.order += base);
+        raised(&mut self.paths, &other.paths, |p| p.order += base);
+        raised(&mut self.underlines, &other.underlines, |p| p.order += base);
+        raised(
+            &mut self.monochrome_sprites,
+            &other.monochrome_sprites,
+            |p| p.order += base,
+        );
+        raised(
+            &mut self.polychrome_sprites,
+            &other.polychrome_sprites,
+            |p| p.order += base,
+        );
+        raised(&mut self.surfaces, &other.surfaces, |p| p.order += base);
+    }
+}
+
+/// What a cached view painted, sealed: its primitives with draw orders
+/// local to the view, sorted, and the chunks of views it reused, each at
+/// its base order. Reusing the view adds the chunk to the frame whole,
+/// with one bounds-tree insert, instead of painting each primitive again.
+#[derive(Default)]
+pub(crate) struct SceneChunk {
+    primitives: Primitives,
+    children: Vec<(Rc<SceneChunk>, DrawOrder)>,
+    /// The union of what the chunk's primitives and layers cover.
+    bounds: Option<Bounds<ScaledPixels>>,
+    /// The highest order inside the chunk; orders start at 1.
+    max_order: DrawOrder,
+}
+
+/// Where primitives go while a frame is painted: the frame's top level,
+/// or a cached view's chunk being painted. Each has its own bounds tree
+/// and layers, so a chunk's orders do not depend on what is around it.
+#[derive(Default)]
+struct Recorder {
+    bounds_tree: BoundsTree<ScaledPixels>,
+    layer_stack: Vec<DrawOrder>,
+    primitives: Primitives,
+    children: Vec<(Rc<SceneChunk>, DrawOrder)>,
+    bounds: Option<Bounds<ScaledPixels>>,
+    max_order: DrawOrder,
+}
+
+impl Recorder {
+    fn clear(&mut self) {
+        self.bounds_tree.clear();
+        self.layer_stack.clear();
+        self.primitives.clear();
+        self.children.clear();
+        self.bounds = None;
+        self.max_order = 0;
+    }
+
+    fn cover(&mut self, bounds: Bounds<ScaledPixels>, order: DrawOrder) {
+        self.bounds = Some(match self.bounds {
+            Some(covered) => covered.union(&bounds),
+            None => bounds,
+        });
+        self.max_order = self.max_order.max(order);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Scene {
     pub(crate) paint_operations: Vec<PaintOperation>,
-    primitive_bounds: BoundsTree<ScaledPixels>,
-    layer_stack: Vec<DrawOrder>,
+    root: Recorder,
+    /// Chunks being painted, innermost last.
+    open: Vec<Recorder>,
+    spare: Vec<Recorder>,
+    /// Buffers of chunks no frame holds anymore, for the next chunks.
+    spare_primitives: Vec<Primitives>,
+    spare_children: Vec<Vec<(Rc<SceneChunk>, DrawOrder)>>,
     pub(crate) shadows: Vec<Shadow>,
     pub(crate) quads: Vec<Quad>,
     pub(crate) paths: Vec<Path<ScaledPixels>>,
@@ -33,9 +183,20 @@ pub(crate) struct Scene {
 
 impl Scene {
     pub fn clear(&mut self) {
-        self.paint_operations.clear();
-        self.primitive_bounds.clear();
-        self.layer_stack.clear();
+        // chunks only this frame held give their buffers back.
+        for operation in self.paint_operations.drain(..) {
+            if let PaintOperation::Chunk(chunk) = operation {
+                recycle(chunk, &mut self.spare_primitives, &mut self.spare_children);
+            }
+        }
+        for (chunk, _) in self.root.children.drain(..) {
+            recycle(chunk, &mut self.spare_primitives, &mut self.spare_children);
+        }
+        self.root.clear();
+        while let Some(mut recorder) = self.open.pop() {
+            recorder.clear();
+            self.spare.push(recorder);
+        }
         self.paths.clear();
         self.shadows.clear();
         self.quads.clear();
@@ -49,20 +210,36 @@ impl Scene {
         self.paint_operations.len()
     }
 
+    fn recorder(&mut self) -> &mut Recorder {
+        self.open.last_mut().unwrap_or(&mut self.root)
+    }
+
+    /// Whether operations are kept for replay: only at the top level, as
+    /// a chunk replays whole.
+    fn recording_operations(&self) -> bool {
+        self.open.is_empty()
+    }
+
     pub fn push_layer(&mut self, bounds: Bounds<ScaledPixels>) {
-        let order = self.primitive_bounds.insert(bounds);
-        self.layer_stack.push(order);
-        self.paint_operations
-            .push(PaintOperation::StartLayer(bounds));
+        let recorder = self.recorder();
+        let order = recorder.bounds_tree.insert(bounds);
+        recorder.cover(bounds, order);
+        recorder.layer_stack.push(order);
+        if self.recording_operations() {
+            self.paint_operations
+                .push(PaintOperation::StartLayer(bounds));
+        }
     }
 
     pub fn pop_layer(&mut self) {
-        self.layer_stack.pop();
-        self.paint_operations.push(PaintOperation::EndLayer);
+        self.recorder().layer_stack.pop();
+        if self.recording_operations() {
+            self.paint_operations.push(PaintOperation::EndLayer);
+        }
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
-        let mut primitive = primitive.into();
+        let primitive = primitive.into();
         let clipped_bounds = primitive
             .bounds()
             .intersect(&primitive.content_mask().bounds);
@@ -71,44 +248,75 @@ impl Scene {
             return;
         }
 
-        let order = self
-            .layer_stack
-            .last()
-            .copied()
-            .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
-        match &mut primitive {
-            Primitive::Shadow(shadow) => {
-                shadow.order = order;
-                self.shadows.push(shadow.clone());
-            }
-            Primitive::Quad(quad) => {
-                quad.order = order;
-                self.quads.push(quad.clone());
-            }
-            Primitive::Path(path) => {
-                path.order = order;
-                path.id = PathId(self.paths.len());
-                self.paths.push(path.clone());
-            }
-            Primitive::Underline(underline) => {
-                underline.order = order;
-                self.underlines.push(underline.clone());
-            }
-            Primitive::MonochromeSprite(sprite) => {
-                sprite.order = order;
-                self.monochrome_sprites.push(sprite.clone());
-            }
-            Primitive::PolychromeSprite(sprite) => {
-                sprite.order = order;
-                self.polychrome_sprites.push(sprite.clone());
-            }
-            Primitive::Surface(surface) => {
-                surface.order = order;
-                self.surfaces.push(surface.clone());
+        let recorder = self.recorder();
+        let order = match recorder.layer_stack.last() {
+            Some(order) => *order,
+            None => recorder.bounds_tree.insert(clipped_bounds),
+        };
+        recorder.cover(clipped_bounds, order);
+        recorder.primitives.push(&primitive, order);
+        if self.recording_operations() {
+            self.paint_operations
+                .push(PaintOperation::Primitive(primitive));
+        }
+    }
+
+    /// Starts painting a cached view into a chunk of its own, unless a
+    /// layer is open: there every primitive takes the layer's order, so
+    /// the view's primitives go into the layer as they are painted.
+    pub fn begin_chunk(&mut self) -> bool {
+        if !self.recorder().layer_stack.is_empty() {
+            return false;
+        }
+        let recorder = self.spare.pop().unwrap_or_default();
+        self.open.push(recorder);
+        true
+    }
+
+    /// Seals the chunk `begin_chunk` started and adds it to the frame.
+    pub fn end_chunk(&mut self) {
+        let mut recorder = self.open.pop().expect("a chunk to end");
+        let mut primitives = std::mem::replace(
+            &mut recorder.primitives,
+            self.spare_primitives.pop().unwrap_or_default(),
+        );
+        primitives.sort();
+        let chunk = Rc::new(SceneChunk {
+            primitives,
+            children: std::mem::replace(
+                &mut recorder.children,
+                self.spare_children.pop().unwrap_or_default(),
+            ),
+            bounds: recorder.bounds,
+            max_order: recorder.max_order,
+        });
+        recorder.clear();
+        self.spare.push(recorder);
+        self.insert_chunk(chunk);
+    }
+
+    fn insert_chunk(&mut self, chunk: Rc<SceneChunk>) {
+        let recording_operations = self.recording_operations();
+        let recorder = self.recorder();
+        if let Some(bounds) = chunk.bounds {
+            match recorder.layer_stack.last().copied() {
+                // inside a layer, every primitive takes the layer's order.
+                Some(order) => {
+                    recorder.cover(bounds, order);
+                    flatten_into(&mut recorder.primitives, &chunk, None, order);
+                }
+                None => {
+                    let base = recorder
+                        .bounds_tree
+                        .insert_spanning(bounds, chunk.max_order);
+                    recorder.cover(bounds, base + chunk.max_order);
+                    recorder.children.push((chunk.clone(), base));
+                }
             }
         }
-        self.paint_operations
-            .push(PaintOperation::Primitive(primitive));
+        if recording_operations {
+            self.paint_operations.push(PaintOperation::Chunk(chunk));
+        }
     }
 
     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
@@ -117,20 +325,39 @@ impl Scene {
                 PaintOperation::Primitive(primitive) => self.insert_primitive(primitive.clone()),
                 PaintOperation::StartLayer(bounds) => self.push_layer(*bounds),
                 PaintOperation::EndLayer => self.pop_layer(),
+                PaintOperation::Chunk(chunk) => self.insert_chunk(chunk.clone()),
             }
         }
     }
 
+    /// Lays the frame's primitives out by kind, in draw order, for the
+    /// renderer: the top level's, then each chunk's at its base order.
     pub fn finish(&mut self) {
-        self.shadows.sort_by_key(|shadow| shadow.order);
-        self.quads.sort_by_key(|quad| quad.order);
-        self.paths.sort_by_key(|path| path.order);
-        self.underlines.sort_by_key(|underline| underline.order);
-        self.monochrome_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
-        self.polychrome_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
-        self.surfaces.sort_by_key(|surface| surface.order);
+        let mut all = Primitives {
+            shadows: std::mem::take(&mut self.shadows),
+            quads: std::mem::take(&mut self.quads),
+            paths: std::mem::take(&mut self.paths),
+            underlines: std::mem::take(&mut self.underlines),
+            monochrome_sprites: std::mem::take(&mut self.monochrome_sprites),
+            polychrome_sprites: std::mem::take(&mut self.polychrome_sprites),
+            surfaces: std::mem::take(&mut self.surfaces),
+        };
+        all.clear();
+        all.extend_from(&self.root.primitives, 0);
+        for (chunk, base) in &self.root.children {
+            flatten_into(&mut all, chunk, Some(*base), 0);
+        }
+        all.sort();
+        for (id, path) in all.paths.iter_mut().enumerate() {
+            path.id = PathId(id);
+        }
+        self.shadows = all.shadows;
+        self.quads = all.quads;
+        self.paths = all.paths;
+        self.underlines = all.underlines;
+        self.monochrome_sprites = all.monochrome_sprites;
+        self.polychrome_sprites = all.polychrome_sprites;
+        self.surfaces = all.surfaces;
     }
 
     #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
@@ -161,6 +388,78 @@ impl Scene {
     }
 }
 
+/// Takes back the buffers of `chunk`, and of its children, when no frame
+/// holds them anymore.
+fn recycle(
+    chunk: Rc<SceneChunk>,
+    primitives: &mut Vec<Primitives>,
+    children: &mut Vec<Vec<(Rc<SceneChunk>, DrawOrder)>>,
+) {
+    let Ok(mut chunk) = Rc::try_unwrap(chunk) else {
+        return;
+    };
+    for (child, _) in chunk.children.drain(..) {
+        recycle(child, primitives, children);
+    }
+    chunk.primitives.clear();
+    primitives.push(chunk.primitives);
+    children.push(chunk.children);
+}
+
+/// Adds `chunk`'s primitives and its children's to `into`: at their
+/// own orders raised by `base`, or all at `fixed` when `base` is none, as
+/// inside a layer.
+fn flatten_into(
+    into: &mut Primitives,
+    chunk: &SceneChunk,
+    base: Option<DrawOrder>,
+    fixed: DrawOrder,
+) {
+    match base {
+        Some(base) => into.extend_from(&chunk.primitives, base),
+        None => {
+            let start = into_lengths(into);
+            into.extend_from(&chunk.primitives, 0);
+            set_orders_from(into, start, fixed);
+        }
+    }
+    for (child, child_base) in &chunk.children {
+        flatten_into(into, child, base.map(|base| base + child_base), fixed);
+    }
+}
+
+fn into_lengths(p: &Primitives) -> [usize; 7] {
+    [
+        p.shadows.len(),
+        p.quads.len(),
+        p.paths.len(),
+        p.underlines.len(),
+        p.monochrome_sprites.len(),
+        p.polychrome_sprites.len(),
+        p.surfaces.len(),
+    ]
+}
+
+fn set_orders_from(p: &mut Primitives, start: [usize; 7], order: DrawOrder) {
+    p.shadows[start[0]..]
+        .iter_mut()
+        .for_each(|x| x.order = order);
+    p.quads[start[1]..].iter_mut().for_each(|x| x.order = order);
+    p.paths[start[2]..].iter_mut().for_each(|x| x.order = order);
+    p.underlines[start[3]..]
+        .iter_mut()
+        .for_each(|x| x.order = order);
+    p.monochrome_sprites[start[4]..]
+        .iter_mut()
+        .for_each(|x| x.order = order);
+    p.polychrome_sprites[start[5]..]
+        .iter_mut()
+        .for_each(|x| x.order = order);
+    p.surfaces[start[6]..]
+        .iter_mut()
+        .for_each(|x| x.order = order);
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Default)]
 #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
 pub(crate) enum PrimitiveKind {
@@ -178,6 +477,8 @@ pub(crate) enum PaintOperation {
     Primitive(Primitive),
     StartLayer(Bounds<ScaledPixels>),
     EndLayer,
+    /// A cached view's paint, sealed.
+    Chunk(Rc<SceneChunk>),
 }
 
 #[derive(Clone)]

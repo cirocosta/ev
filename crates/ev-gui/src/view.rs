@@ -274,7 +274,7 @@ impl Element for AnyView {
 
                         if let Some(element) = element {
                             let refreshing = mem::replace(&mut window.refreshing, true);
-                            element.paint(window, cx);
+                            window.paint_chunk(|window| element.paint(window, cx));
                             window.refreshing = refreshing;
                         } else {
                             window.reuse_paint(element_state.paint_range.clone());

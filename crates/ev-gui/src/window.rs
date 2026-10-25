@@ -2286,6 +2286,17 @@ impl Window {
         }
     }
 
+    /// Paints a cached view's fresh output into a scene chunk of its own,
+    /// so that the next frame can reuse it whole.
+    pub(crate) fn paint_chunk<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let chunked = self.next_frame.scene.begin_chunk();
+        let result = f(self);
+        if chunked {
+            self.next_frame.scene.end_chunk();
+        }
+        result
+    }
+
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
         self.next_frame.cursor_styles.extend(
             self.rendered_frame.cursor_styles
