@@ -393,6 +393,18 @@ impl SessionView {
         self.tool_views.raw_focus(key, cx)
     }
 
+    /// Selects a program body explicitly; selecting the current mode is idempotent.
+    pub(crate) fn inspect_program(&mut self, key: Key, source: bool, cx: &mut Context<Self>) {
+        self.folds.calls.insert(key);
+        if source {
+            self.folds.raw.insert(key);
+        } else {
+            self.folds.raw.remove(&key);
+        }
+        self.relayout_from(false, key.row_entry());
+        cx.notify();
+    }
+
     /// Shows a structured result as raw output, without changing its text cap.
     pub fn toggle_raw(&mut self, key: Key, cx: &mut Context<Self>) {
         flip(&mut self.folds.raw, key);
@@ -1135,6 +1147,49 @@ mod tests {
                     .iter()
                     .any(|r| r.0 == Row::Child(call, Step::Nested(0, 6)))
             );
+        });
+    }
+
+    #[test]
+    fn program_mode_selection_is_idempotent_independent_and_invalidates_height() {
+        with_fixture("shell", |view, cx| {
+            let key = Key::top(0, 1);
+            let other = Key::child((0, 1), 0, 1);
+            view.inspect_program(key, true, cx);
+            let source = shape(
+                &view.transcript,
+                &view.folds,
+                &view.children,
+                Row::Item(0, 1),
+            );
+            view.inspect_program(key, true, cx);
+            assert!(view.folds.calls.contains(&key));
+            assert!(view.folds.raw.contains(&key));
+            assert!(!view.folds.raw.contains(&other));
+            assert_eq!(
+                shape(
+                    &view.transcript,
+                    &view.folds,
+                    &view.children,
+                    Row::Item(0, 1)
+                ),
+                source
+            );
+            view.inspect_program(key, false, cx);
+            assert!(view.folds.calls.contains(&key));
+            assert!(!view.folds.raw.contains(&key));
+            assert_ne!(
+                shape(
+                    &view.transcript,
+                    &view.folds,
+                    &view.children,
+                    Row::Item(0, 1)
+                ),
+                source
+            );
+            view.inspect_program(other, true, cx);
+            assert!(!view.folds.raw.contains(&key));
+            assert!(view.folds.raw.contains(&other));
         });
     }
 

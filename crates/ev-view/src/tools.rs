@@ -10,8 +10,10 @@ use crate::diff::{self, Diff};
 
 mod activity_view;
 mod browser;
+mod program;
 mod sessions;
 pub use browser::{BrowserNode, BrowserSnapshot, browser_snapshot};
+pub use program::Program;
 pub use sessions::{SessionResult, session_result};
 pub mod present;
 pub(crate) mod timing;
@@ -55,6 +57,8 @@ pub enum Body {
     },
     /// A shell command and what it printed.
     Command { command: String, output: String },
+    /// A program's exact source and prepared returned-value presentation.
+    Program(Rc<Program>),
     /// A file change, as hunks of lines.
     Diff(Rc<Diff>),
 }
@@ -750,11 +754,7 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
             command: argument(call, "command").into(),
             output: result.and_then(observation).map_or(text, |o| o.output),
         },
-        // a program reads as its source and the value it returned.
-        "codemode" => Body::Command {
-            command: argument(call, "source").to_string(),
-            output: text,
-        },
+        "codemode" => Body::Program(Rc::new(Program::new(argument(call, "source"), &text))),
         _ if has_diff(call, result) => match result.and_then(facts).and_then(|f| f.diff.as_ref()) {
             Some(facts) => Body::Diff(Rc::new(diff::from_facts(facts))),
             None => Body::Diff(Rc::new(diff::from_texts(
@@ -1172,11 +1172,12 @@ mod tests {
             run: None,
             attachments: None,
         };
-        let Body::Command { command, output } = body(&program, Some(&result)) else {
-            panic!("programs read as commands");
+        let Body::Program(shown) = body(&program, Some(&result)) else {
+            panic!("programs have their own presentation");
         };
-        assert_eq!(command, "(let rows (json x)\n  (len rows))");
-        assert_eq!(output, "3");
+        assert_eq!(shown.source, "(let rows (json x)\n  (len rows))");
+        assert_eq!(shown.value, "3");
+        assert_eq!(shown.inline, "3");
         assert_eq!(activity_tally(["codemode", "codemode"]), "2 programs");
     }
 

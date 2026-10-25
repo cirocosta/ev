@@ -93,6 +93,7 @@ fn tip(run: &ToolCallItem, latest: &ToolCallItem) -> RefTip {
     let result = latest.result.as_ref();
     let output = match tools::body(&latest.call, result) {
         tools::Body::Command { output, .. } | tools::Body::Text(output) => output,
+        tools::Body::Program(_) => result.map(|r| r.text.clone()).unwrap_or_default(),
         // a file change's output is its result text.
         tools::Body::Diff(_) | tools::Body::Mcp { .. } | tools::Body::Question { .. } => {
             result.map(|r| r.text.clone()).unwrap_or_default()
@@ -101,6 +102,7 @@ fn tip(run: &ToolCallItem, latest: &ToolCallItem) -> RefTip {
     // the command depends only on the call, so do not decode its output again.
     let command = match tools::body(&run.call, None) {
         tools::Body::Command { command, .. } => command,
+        tools::Body::Program(program) => program.source.clone(),
         _ => run.call.name.clone(),
     };
     let shell = result

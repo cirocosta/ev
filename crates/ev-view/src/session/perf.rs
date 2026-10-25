@@ -22,6 +22,9 @@ use crate::{flame, summary, tools};
 
 pub const CASES: &[Case] = &[
     Case::new("terminal.append", 8_333, terminal_append),
+    Case::new("program.collapsed", 8_333, |cx| program_frames(cx, None)),
+    Case::new("program.source", 8_333, |cx| program_frames(cx, Some(true))),
+    Case::new("program.value", 8_333, |cx| program_frames(cx, Some(false))),
     // real cards, including a result larger than the inspection budget.
     Case::new("mcp.collapsed", 8_333, |cx| mcp_frames(cx, false, false)),
     Case::new("mcp.expanded", 16_667, |cx| mcp_frames(cx, true, false)),
@@ -2448,6 +2451,32 @@ fn transcript_fork_hover(cx: &mut App) -> Vec<Sample> {
             start.stop()
         })
         .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Synthetic long sources and structured values through the production program card.
+fn program_frames(cx: &mut App, source: Option<bool>) -> Vec<Sample> {
+    let events: Vec<Event> = include_str!("../terminal_demo/programs.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let view = session_view(cx, &events);
+    if let Some(source) = source {
+        view.update(cx, |view, cx| {
+            view.inspect_program(Key::top(0, 2), source, cx);
+        });
+    }
+    let window = bench::window(cx, |_, _| view);
+    let mut frames = vec![bench::draw(cx, window)];
+    for index in 0..60 {
+        window
+            .update(cx, |view, _, cx| {
+                view.scroll_transcript(px(if index < 30 { -30. } else { 30. }), cx);
+            })
+            .unwrap();
+        frames.push(bench::draw(cx, window));
+    }
     bench::close(cx, window);
     frames
 }

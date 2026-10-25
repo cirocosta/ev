@@ -22,20 +22,24 @@ const FIXTURE: &str = include_str!("../../ev-protocol/tests/fixtures/continuous-
 const COMPACT_ROWS: &str = include_str!("terminal_demo/compact-rows.jsonl");
 
 pub fn open(timeline: bool) {
-    open_mode(timeline, false);
+    open_mode(timeline, false, false);
 }
 
 pub fn open_activity() {
-    open_mode(false, true);
+    open_mode(false, true, false);
 }
 
-fn open_mode(timeline: bool, activity: bool) {
+pub fn open_programs() {
+    open_mode(false, false, true);
+}
+
+fn open_mode(timeline: bool, activity: bool, programs: bool) {
     Application::new()
         .with_assets(crate::icons::Assets)
         .run(move |cx| {
             crate::setup(cx);
             crate::layout::init(cx);
-            if activity {
+            if activity || programs {
                 let mut panes = crate::layout::Panes::of(cx);
                 panes.inspector_open = false;
                 cx.set_global(panes);
@@ -58,7 +62,7 @@ fn open_mode(timeline: bool, activity: bool) {
                         appears_transparent: true,
                         traffic_light_position: Some(point(px(16.), px(16.))),
                     }),
-                    window_min_size: Some(size(px(580.), px(620.))),
+                    window_min_size: Some(size(px(if programs { 360. } else { 580. }), px(620.))),
                     ..Default::default()
                 },
                 |window, cx| {
@@ -69,7 +73,7 @@ fn open_mode(timeline: bool, activity: bool) {
                             window.refresh();
                         })
                         .detach();
-                    cx.new(|cx| Host::new(timeline, activity, cx))
+                    cx.new(|cx| Host::new(timeline, activity, programs, cx))
                 },
             )
             .expect("open synthetic session feed");
@@ -83,10 +87,11 @@ struct Host {
     playback: Option<Task<()>>,
     timeline: bool,
     activity: bool,
+    programs: bool,
 }
 
 impl Host {
-    fn new(timeline: bool, activity: bool, cx: &mut Context<Self>) -> Self {
+    fn new(timeline: bool, activity: bool, programs: bool, cx: &mut Context<Self>) -> Self {
         let (sender, receiver) = async_channel::unbounded();
         let identity = ev_client::new_client_id();
         // /dev/null is not a directory: even normal composer/service requests
@@ -111,8 +116,9 @@ impl Host {
             playback: None,
             timeline,
             activity,
+            programs,
         };
-        if activity {
+        if activity || programs {
             host.replay(cx);
         }
         host
@@ -149,10 +155,19 @@ impl Host {
         self.playback = None;
         let events = if self.activity {
             activity::events()
+        } else if self.programs {
+            include_str!("terminal_demo/programs.jsonl")
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("valid synthetic program event"))
+                .collect()
         } else {
             events(self.timeline)
         };
-        let delay = if self.activity { 15 } else { 200 };
+        let delay = if self.activity || self.programs {
+            15
+        } else {
+            200
+        };
         let sender = self.sender.clone();
         self.playback = Some(cx.spawn(async move |this, cx| {
             if sender.send(Followed::Signal(Signal::Reset)).await.is_err() {

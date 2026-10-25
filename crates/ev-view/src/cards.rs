@@ -21,6 +21,9 @@ mod layer;
 mod memory_detail;
 mod output;
 mod path;
+mod program;
+#[cfg(test)]
+mod program_tests;
 mod run_summary;
 mod sessions;
 use crate::icons::{self, Icon};
@@ -787,6 +790,9 @@ pub struct Shown {
 
 /// Display-only facts and their independent original-output disclosure.
 pub enum Listing<'a> {
+    Program {
+        source: bool,
+    },
     Sessions {
         result: &'a tools::SessionResult,
         raw: bool,
@@ -814,6 +820,7 @@ impl Listing<'_> {
         view: &Entity<SessionView>,
     ) -> (Div, bool) {
         match self {
+            Listing::Program { .. } => (div(), false),
             Listing::Machines { rows, raw } => (machine_body(key, rows, raw, view), raw),
             Listing::Browser { snapshot, raw } => (browser::body(key, snapshot, raw, view), raw),
             Listing::Sessions { result, raw } => {
@@ -838,6 +845,10 @@ pub fn tool(
     (machine, cwd): (&str, &str),
     view: &Entity<SessionView>,
 ) -> AnyElement {
+    if let Body::Program(program) = body {
+        let source = matches!(listing, Some(Listing::Program { source: true }));
+        return program::card(row, key, tool, program, (status, &shown, source), view);
+    }
     if tool.call.name == "skill"
         && !matches!(status, Status::Failed(_))
         && let Some((location, resource)) = tools::skill_target(&tool.call)
@@ -1815,6 +1826,7 @@ fn expanded_output(body: &Body) -> Vec<output::Section> {
             }
             blocks
         }
+        Body::Program(program) => vec![("program-value", output(&program.value), theme::code())],
         Body::Diff(_) => vec![],
     };
     blocks
