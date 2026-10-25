@@ -8,7 +8,7 @@ use super::{
 };
 use crate::theme;
 
-pub(crate) fn color(kind: Kind, plain: Hsla) -> Hsla {
+pub fn color(kind: Kind, plain: Hsla) -> Hsla {
     let (dark, light) = match kind {
         Kind::Comment => (0x009d_9990, 0x0072_6f68),
         Kind::String => (0x0098_c59f, 0x0038_6b43),

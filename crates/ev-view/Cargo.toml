@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 async-channel.workspace = true
 ev-view-ui = { path = "../ev-view-ui" }
+ev-view-editor = { path = "../ev-view-editor" }
 chrono.workspace = true
 ev-client.workspace = true
 ev-mermaid.workspace = true
@@ -30,26 +31,16 @@ serde.workspace = true
 serde-saphyr = { version = "2", default-features = false, features = ["deserialize"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 unicode-segmentation.workspace = true
-# bundled incremental grammars cover editor syntax without an LSP or hand lexer.
-tree-sitter = "0.26"
-tree-sitter-go = "0.25"
-tree-sitter-rust = "0.24"
-tree-sitter-python = "0.25"
-tree-sitter-javascript = "0.25"
-tree-sitter-typescript = "0.23"
-tree-sitter-json = "0.24"
-tree-sitter-yaml = "0.7"
-tree-sitter-bash = "0.25"
-tree-sitter-md = "0.5"
 
 [dev-dependencies]
+ev-view-editor = { path = "../ev-view-editor", features = ["test-support"] }
 ev-view-ui = { path = "../ev-view-ui", features = ["test-support"] }
 # a headless window for the idle and breathing checks
 gpui = { workspace = true, features = ["test-support"] }
 
 [features]
 # the `ev-view perf` command, which make view-perf runs.
-perf = ["ev-view-ui/perf"]
+perf = ["ev-view-ui/perf", "ev-view-editor/perf"]
 # `EV_ALLOC_SITES=N ev-view perf`: the call sites of sampled allocations
 # live in ev-view-ui. apart from perf, their checks cost perf runs nothing.
 alloc-sites = ["perf", "ev-view-ui/alloc-sites"]

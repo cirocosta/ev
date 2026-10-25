@@ -1,0 +1,32 @@
+[package]
+name = "ev-view-editor"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+ev-view-ui = { path = "../ev-view-ui" }
+gpui.workspace = true
+unicode-segmentation.workspace = true
+# bundled incremental grammars cover editor syntax without an LSP or hand lexer.
+tree-sitter = "0.26"
+tree-sitter-go = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-python = "0.25"
+tree-sitter-javascript = "0.25"
+tree-sitter-typescript = "0.23"
+tree-sitter-json = "0.24"
+tree-sitter-yaml = "0.7"
+tree-sitter-bash = "0.25"
+tree-sitter-md = "0.5"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[features]
+test-support = []
+perf = ["ev-view-ui/perf"]
+
+[lints]
+workspace = true

@@ -24,7 +24,7 @@ mod draft_editor;
 mod dump;
 use ev_view_ui::editor;
 mod feed;
-mod file_editor;
+use ev_view_editor::file_editor;
 mod file_preview;
 mod flame;
 mod goal;

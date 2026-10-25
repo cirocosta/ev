@@ -5,7 +5,7 @@ mod buffer;
 #[path = "file_editor/cache_tests.rs"]
 mod cache_tests;
 #[path = "file_editor/colors.rs"]
-pub(crate) mod colors;
+pub mod colors;
 #[path = "file_editor/footer.rs"]
 mod footer;
 mod graphemes;
@@ -31,7 +31,7 @@ mod rows;
 #[path = "file_editor/search_tests.rs"]
 mod search_tests;
 #[path = "file_editor/syntax.rs"]
-pub(crate) mod syntax;
+pub mod syntax;
 #[cfg(test)]
 #[path = "file_editor/visual_tests.rs"]
 mod visual_tests;
@@ -248,12 +248,12 @@ impl FileEditor {
         format!("Ln {}, Col {}", self.buffer.row(cursor) + 1, column + 1)
     }
 
-    #[cfg(test)]
-    pub(crate) fn cursor_line(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn cursor_line(&self) -> usize {
         self.buffer.row(self.cursor()) + 1
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn footer_bounds(&self) -> Bounds<Pixels> {
         self.footer
     }
