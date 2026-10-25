@@ -531,3 +531,34 @@ fn copies_keep_modification_times() {
     let copied = stage.data().join("copy/old.txt");
     assert_eq!(stdfs::metadata(copied).unwrap().modified().unwrap(), past);
 }
+
+#[test]
+fn exports_leave_out_what_git_ignores() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    stdfs::create_dir_all(work.join("target/debug")).unwrap();
+    stdfs::write(work.join("target/debug/ev"), "build output").unwrap();
+    stdfs::write(work.join(".gitignore"), "target/\n").unwrap();
+    stdfs::write(work.join("lib.rs"), "code").unwrap();
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&work)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    git(&["init", "-q"]);
+    let ignored = git_ignored(&work);
+    assert_eq!(ignored, BTreeSet::from([PathBuf::from("target")]));
+    let mut archive = Vec::new();
+    export_dir(&work, &ignored, &mut archive).unwrap();
+    let back = dir.path().join("back");
+    stdfs::create_dir(&back).unwrap();
+    import_dir(archive.as_slice(), &back, false).unwrap();
+    assert!(back.join(".git/HEAD").is_file());
+    assert_eq!(stdfs::read_to_string(back.join("lib.rs")).unwrap(), "code");
+    assert!(!back.join("target").exists());
+}

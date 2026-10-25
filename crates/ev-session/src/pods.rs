@@ -245,7 +245,7 @@ impl Manager {
         }
         // state below the directory is fine when Git ignores it, since the
         // copy leaves ignored paths out.
-        let ignored = crate::volumes::ignored(&path);
+        let ignored = ev_store::volume::git_ignored(&path);
         let copied = |other: &std::path::Path| {
             other
                 .strip_prefix(&path)

@@ -101,9 +101,13 @@ copies the workspace back into the session's volume, and deletes the pod.
 Only then is the archive complete; closing again changes nothing. If the
 copy fails, the volume is unchanged, the pod is kept, and `ev close` again
 retries. Until the copy is done, the volume is not an output: it cannot be
-exported, pulled, used as an input, or forked. Links that point outside the
-workspace are dropped from the copy, and it may be no larger than the pod's
-workspace limit.
+exported, pulled, used as an input, or forked. As on the way in, the copy
+leaves out what Git ignores, so build output stays in the pod. Links that
+point outside the workspace are dropped from the copy, and it may be no
+larger than the pod's workspace limit.
+
+`ev close` prints the volume's path and, for a copied checkout, the
+`git fetch` command that takes the session's commits into it.
 
 `ev close --discard-workspace ID` skips the copy and deletes the pod if the
 cluster can be reached. Use it when the pod was replaced or the cluster is

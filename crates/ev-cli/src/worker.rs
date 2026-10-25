@@ -60,7 +60,11 @@ pub fn run(input: &[String]) -> Result<()> {
             std::fs::write(packing(socket), b"")?;
             ev_tools::worker::stop(Path::new(socket))?;
             stop_everything_else();
-            ev_store::volume::export_dir(Path::new(directory), std::io::stdout().lock())
+            // what Git ignores, such as build output, stayed out of the pod
+            // when it was filled; keep it out of the copy back too.
+            let directory = Path::new(directory);
+            let ignored = ev_store::volume::git_ignored(directory);
+            ev_store::volume::export_dir(directory, &ignored, std::io::stdout().lock())
                 .map_err(|error| Error::Message(error.to_string()))
         }
         _ => Err(Error::Usage(USAGE.into())),

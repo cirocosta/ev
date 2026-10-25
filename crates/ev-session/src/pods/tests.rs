@@ -81,8 +81,12 @@ impl Pods for Fake {
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
         let mut archive = Vec::new();
-        ev_store::volume::export_dir(&self.workspace(pod), &mut archive)
-            .map_err(|e| e.to_string())?;
+        ev_store::volume::export_dir(
+            &self.workspace(pod),
+            &std::collections::BTreeSet::new(),
+            &mut archive,
+        )
+        .map_err(|e| e.to_string())?;
         consume(&mut archive.as_slice())?;
         if self.fail_pack.swap(false, Ordering::Relaxed) {
             return Err("the exec stream broke".into());

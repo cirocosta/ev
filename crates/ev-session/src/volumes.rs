@@ -15,7 +15,7 @@ use ev_protocol::{SessionVolume, VolumeInput, valid_input_name};
 use ev_store::project::{Catalog, Definition, cached_version, normalize_repository, switch_branch};
 use ev_store::volume::{Retired, Spec, Stage, Volume, Volumes};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Serialize, Deserialize)]
@@ -360,7 +360,7 @@ impl Manager {
                 let to = Path::new(if input.name == "." { "" } else { &input.name });
                 if !input.directory.is_empty() {
                     let directory = Path::new(&input.directory);
-                    let ignored = ignored(directory);
+                    let ignored = ev_store::volume::git_ignored(directory);
                     progress(&if ignored.is_empty() {
                         format!("Copying {}", input.directory)
                     } else {
@@ -537,37 +537,6 @@ impl Manager {
             )),
         }
     }
-}
-
-/// What Git ignores in `directory`, relative to it, with an ignored directory
-/// named once: build output and caches that would make a copy huge. Nothing
-/// is ignored outside a Git checkout or when Git fails.
-pub(crate) fn ignored(directory: &Path) -> BTreeSet<PathBuf> {
-    let Ok(output) = std::process::Command::new("git")
-        .arg("-C")
-        .arg(directory)
-        // ls-files must not start a checkout's own fsmonitor command.
-        .args(["-c", "core.fsmonitor=false", "ls-files", "-z"])
-        .args(["--others", "--ignored", "--exclude-standard", "--directory"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-    else {
-        return BTreeSet::new();
-    };
-    if !output.status.success() {
-        return BTreeSet::new();
-    }
-    output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|name| !name.is_empty())
-        .map(|name| {
-            use std::os::unix::ffi::OsStrExt as _;
-            let name = name.strip_suffix(b"/").unwrap_or(name);
-            PathBuf::from(std::ffi::OsStr::from_bytes(name))
-        })
-        .collect()
 }
 
 #[cfg(test)]
