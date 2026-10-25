@@ -84,6 +84,24 @@ finalizer. A text element's draw state went from 1408 to 128 bytes.
 markdown.scroll -10.8%, session.stream -6.3%, window.resize_answers
 -5.6%, stress.huge_stream -5.4%, scrolling cases -3.5%.
 
+## 7. One text layout cache for every window (d85cf58b)
+
+Shaped and wrapped lines live app-wide, evicted after about 30 s unused
+or past a 16 MiB estimate, and wrapping at a width is a binary search
+over break points kept with each line. Against 664106c9 on the M2:
+session.settle_25k -53% instructions, session.settle_300k -40%,
+window.halo -27%, session.first_frame -15%, stress.windows_idle -12%,
+session.stream -6%; window.open +1.3%, no case allocated more.
+
+## 8. Opening a long session (e9efa03b, and the parallel reader)
+
+The background prefold adds up the summary of finished turns, so the
+view only adds the running one: applying the replay -17% instructions,
+-62% bytes allocated. A follow decodes its replay on a reader thread
+and several decoders, delivering in order before it waits: decoding an
+18 MB replay 30.5 ms to 9.9 ms (p50; instruction and allocation counts
+see only the calling thread).
+
 ## Tried and dropped
 
 - A stable counting sort for scene primitives, applied in place by
@@ -94,6 +112,10 @@ markdown.scroll -10.8%, session.stream -6.3%, window.resize_answers
   46% more instructions (stress.windows_idle +46%, windows_stream +31%),
   as a frame is mostly sorted chunks that the merging sort joins in
   about one pass, while the pairs are sorted from scratch.
+- Working out each diff's line count in the background prefold:
+  applying a long replay -16% instructions, but opening +12% in all,
+  since the prefold counts every diff while the view counts only those
+  in open turns.
 - Each div's style computed once and kept in the frame arena: every
   case 1% to 3% slower; cloning the 624-byte Style costs more than the
   refinements it saved.
