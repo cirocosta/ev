@@ -1,4 +1,6 @@
-use std::{borrow::Cow, collections::HashMap};
+use std::borrow::Cow;
+
+use rustc_hash::FxHashMap;
 
 use serde::Deserialize;
 
@@ -9,9 +11,9 @@ pub type ShellLocation = (usize, usize);
 /// Incremental, derived shell observations; original transcript evidence is untouched.
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Shells {
-    processes: HashMap<ShellLocation, ShellProcess>,
-    locations: HashMap<ShellLocation, ShellLocation>,
-    ids: HashMap<String, ShellLocation>,
+    processes: FxHashMap<ShellLocation, ShellProcess>,
+    locations: FxHashMap<ShellLocation, ShellLocation>,
+    ids: FxHashMap<String, ShellLocation>,
     revision: u64,
     last_changed_entry: Option<usize>,
 }

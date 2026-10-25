@@ -7,6 +7,9 @@ publish.workspace = true
 
 [dependencies]
 chrono.workspace = true
+# hashes the shell lookups the transcript makes per tool result; the
+# viewer already depends on it.
+rustc-hash = "2.1"
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
