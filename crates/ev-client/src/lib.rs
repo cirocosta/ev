@@ -23,7 +23,7 @@ pub use peers::PEERS_CAPABILITY;
 mod projects;
 mod volumes;
 pub use ev_protocol::{VolumeInfo, VolumeInput};
-pub use volumes::VolumeSessionCreate;
+pub use volumes::{PodRequest, VolumeSessionCreate};
 pub mod provider_settings;
 mod raw_follow;
 pub use raw_follow::ConnectionStatus;
@@ -59,6 +59,8 @@ pub use voice::*;
 const APIS: [u32; 5] = [3, 4, 5, 6, 7];
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long closing may take: a pod session copies its workspace back first.
+const CLOSE: Duration = Duration::from_hours(1);
 // a refresh waits for a model call, maybe behind a scheduled one; the
 // server gives up after 3 minutes and says so.
 const LABEL_TIMEOUT: Duration = Duration::from_secs(200);
@@ -273,6 +275,9 @@ pub struct SessionInfo {
     /// The volume the session runs in and its inputs.
     #[serde(default)]
     pub volume: Option<ev_protocol::SessionVolume>,
+    /// The pod that runs the session's tools, when it has one.
+    #[serde(default)]
+    pub pod: Option<ev_protocol::SessionPod>,
     /// Absent on legacy archives, whose cleanup can still be retried.
     #[serde(default)]
     pub archive: Option<Archive>,
@@ -932,7 +937,7 @@ impl Client {
     /// Sends no workspace choice, so a server without `session-archive`
     /// still just closes the session.
     pub fn close(&self, session: &str) -> Result<(), Error> {
-        self.post_bytes(&format!("/v1/sessions/{session}/close"), b"")
+        self.post_bytes_waiting(&format!("/v1/sessions/{session}/close"), b"", CLOSE)
             .map(drop)
     }
 
@@ -992,13 +997,15 @@ impl Client {
                     .into(),
             ));
         }
-        self.post(
+        self.post_bytes_waiting(
             &format!("/v1/sessions/{session}/close"),
-            &Body {
+            &encode(&Body {
                 keep_workspace,
                 force,
-            },
+            })?,
+            CLOSE,
         )
+        .map(drop)
     }
 
     /// Stops a turn, if it still runs.
@@ -1141,7 +1148,16 @@ impl Client {
     }
 
     fn post_bytes(&self, path: &str, body: &[u8]) -> Result<Vec<u8>, Error> {
-        let response = http::post(&self.endpoint, path, &self.id, body, HEAD_TIMEOUT)?;
+        self.post_bytes_waiting(path, body, HEAD_TIMEOUT)
+    }
+
+    fn post_bytes_waiting(
+        &self,
+        path: &str,
+        body: &[u8],
+        wait: Duration,
+    ) -> Result<Vec<u8>, Error> {
+        let response = http::post(&self.endpoint, path, &self.id, body, wait)?;
         answer(response, path)
     }
 

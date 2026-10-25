@@ -267,7 +267,27 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
                 "volume session request must be at most 64 KiB",
             ));
         }
-        let mut request: Value = decode(&bytes, &["id", "inputs", "settings", "env"])?;
+        let mut request: Value = decode(&bytes, &["id", "inputs", "settings", "env", "pod"])?;
+        if !app.trusted {
+            // a network caller must not read server directories or reach a
+            // cluster the server's owner did not list for it.
+            if request["inputs"]
+                .as_array()
+                .is_some_and(|inputs| inputs.iter().any(|i| i.get("directory").is_some()))
+            {
+                return Err(ServerError::forbidden(
+                    "directory inputs are only for the server's own machine",
+                ));
+            }
+            if let Some(pod) = request.get("pod")
+                && let context = pod["context"].as_str().unwrap_or("")
+                && (context.is_empty() || app.sessions.pod_settings(context)?.is_none())
+            {
+                return Err(ServerError::forbidden(format!(
+                    "list {context} under pods in the server's settings to run pods there"
+                )));
+            }
+        }
         let environment = request_environment(&app, &mut request)?;
         return Ok(crate::stream::volumes(app, request, environment));
     }
@@ -383,6 +403,7 @@ fn dispatch(
                 "mcp",
                 "general-sessions",
                 "volumes",
+                "pods",
                 "label-refresh",
                 "projects",
                 "project-management",

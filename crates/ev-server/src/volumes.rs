@@ -85,7 +85,8 @@ pub(crate) fn pull(app: App, body: &[u8]) -> Result<Response, ServerError> {
     Ok(crate::stream::prepared(
         app,
         "Copying the volume between servers",
-        move |cancel| {
+        std::time::Duration::from_hours(1),
+        move |cancel, _| {
             let unavailable = |error: ev_client::Error| {
                 ev_session::SessionError::unavailable(format!(
                     "copying from {} failed: {error}",
