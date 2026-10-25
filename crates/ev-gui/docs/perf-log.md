@@ -116,6 +116,10 @@ see only the calling thread).
   applying a long replay -16% instructions, but opening +12% in all,
   since the prefold counts every diff while the view counts only those
   in open turns.
+- Moving replay events into the prefold's transcript instead of copying
+  them: the background prefold -21% instructions and -71% bytes, but
+  applying the replay on the view's thread +5% to +23% instructions
+  (session.open 2.7 ms to 4.1 ms), for reasons the profile did not show.
 - Each div's style computed once and kept in the frame arena: every
   case 1% to 3% slower; cloning the 624-byte Style costs more than the
   refinements it saved.
