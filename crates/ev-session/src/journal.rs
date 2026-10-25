@@ -4,7 +4,7 @@ use crate::{Result, SessionError};
 use serde_json::Value;
 use std::{
     fs::{File, OpenOptions},
-    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::Path,
     sync::Arc,
 };
@@ -298,26 +298,59 @@ fn read_records(file: &File) -> Result<(Vec<Arc<Value>>, Vec<u64>, u64)> {
 
 /// Decode each complete record in order. A torn final record ends the scan;
 /// damage before the end is an error.
-fn scan(file: &File, mut each: impl FnMut(Value) -> Result<()>) -> Result<(Vec<u64>, u64)> {
-    let mut reader = BufReader::new(file);
+fn scan(mut file: &File, mut each: impl FnMut(Value) -> Result<()>) -> Result<(Vec<u64>, u64)> {
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let complete = memchr::memrchr(b'\n', &bytes).map_or(0, |last| last + 1);
     let mut ends = Vec::new();
-    let mut size = 0;
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 || line.last() != Some(&b'\n') {
-            break;
+    let mut start = 0;
+    // one decoder over the whole lines keeps its scratch space from record to
+    // record, and text checked once skips a UTF-8 check per string. A line it
+    // cannot take as exactly one record goes to the line by line scan.
+    if let Ok(text) = std::str::from_utf8(&bytes[..complete]) {
+        let mut records = serde_json::Deserializer::from_str(text).into_iter::<Value>();
+        while start < complete {
+            let line_end = start
+                + memchr::memchr(b'\n', &bytes[start..complete])
+                    .expect("whole lines end in newlines")
+                + 1;
+            let Some(Ok(event)) = records.next() else {
+                break;
+            };
+            let end = records.byte_offset();
+            if end >= line_end
+                || !bytes[end..line_end - 1]
+                    .iter()
+                    .all(|byte| matches!(byte, b' ' | b'\t' | b'\r'))
+            {
+                break;
+            }
+            each(event)?;
+            ends.push(line_end as u64);
+            start = line_end;
         }
-        match serde_json::from_slice(&line) {
+    }
+    scan_lines(&bytes, start, ends, each)
+}
+
+/// [`scan`] from byte `start`, decoding each line on its own.
+fn scan_lines(
+    bytes: &[u8],
+    mut start: usize,
+    mut ends: Vec<u64>,
+    mut each: impl FnMut(Value) -> Result<()>,
+) -> Result<(Vec<u64>, u64)> {
+    while let Some(newline) = memchr::memchr(b'\n', &bytes[start..]) {
+        let end = start + newline + 1;
+        match serde_json::from_slice(&bytes[start..end]) {
             Ok(event) => {
                 each(event)?;
-                size += line.len() as u64;
-                ends.push(size);
+                ends.push(end as u64);
+                start = end;
             }
+            // a damaged last record is torn, as one without its newline is.
+            Err(_) if end == bytes.len() => break,
             Err(error) => {
-                if reader.fill_buf()?.is_empty() {
-                    break;
-                }
                 return Err(SessionError::invalid(format!(
                     "line {}: {error}",
                     ends.len() + 1
@@ -325,7 +358,7 @@ fn scan(file: &File, mut each: impl FnMut(Value) -> Result<()>) -> Result<(Vec<u
             }
         }
     }
-    Ok((ends, size))
+    Ok((ends, start as u64))
 }
 
 #[cfg(test)]
@@ -608,6 +641,48 @@ mod tests {
         std::fs::write(&path, b"{\"seq\":1}\ninvalid\n{\"seq\":3}\n").unwrap();
         assert!(Journal::open(&path).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn streamed_scan_matches_the_line_by_line_scan() {
+        let cases: [&[u8]; 17] = [
+            b"",
+            b"{\"seq\":1}\n",
+            b"{\"seq\":1}\n{\"seq\":2",
+            b"{\"seq\":1}\n\n{\"seq\":3}\n",
+            b"{\"seq\":1}\n\n",
+            b"{\"seq\":1}\n  \n",
+            b" {\"seq\":1} \r\n\t{\"seq\":2}\n",
+            b"{\"seq\":1}{\"seq\":2}\n{\"seq\":3}\n",
+            b"{\"seq\":\n1}\n{\"seq\":2}\n",
+            b"{\"t\":\"a\\nb\\u00e9\\\"\"}\n{\"seq\":2}\ninvalid\n",
+            b"{\"seq\":1}\ninvalid\n",
+            b"{\"seq\":1}\ninvalid\n{\"seq\":3}\n",
+            b"{\"seq\":1}\ninvalid\n{\"seq\":3",
+            b"{\"t\":\"\xff\"}\n{\"seq\":2}\n",
+            b"{\"seq\":1}\n{\"t\":\"\xc3\"}\n",
+            b"1\n\"x\"\n[1,2]\nnull\n",
+            b"{\"n\":123456789012345678901234567890,\"f\":1.5e300}\n",
+        ];
+        let path = std::env::temp_dir().join(format!("ev-journal-scan-{}", crate::new_id()));
+        for bytes in cases {
+            std::fs::write(&path, bytes).unwrap();
+            let mut streamed = Vec::new();
+            let scanned = scan(&File::open(&path).unwrap(), |event| {
+                streamed.push(event);
+                Ok(())
+            })
+            .map_err(|e| e.message);
+            let mut lined = Vec::new();
+            let expected = scan_lines(bytes, 0, Vec::new(), |event| {
+                lined.push(event);
+                Ok(())
+            })
+            .map_err(|e| e.message);
+            let shown = String::from_utf8_lossy(bytes);
+            assert_eq!(scanned, expected, "{shown:?}");
+            assert_eq!(streamed, lined, "{shown:?}");
+        }
+        std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn opening_an_intact_journal_keeps_its_modification_time() {
