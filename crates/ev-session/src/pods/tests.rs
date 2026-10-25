@@ -40,7 +40,8 @@ impl Pods for Fake {
         pod: &Pod,
         progress: &dyn Fn(&str),
         _: &dyn Fn() -> bool,
-    ) -> std::result::Result<String, String> {
+    ) -> std::result::Result<Started, String> {
+        let unpacked = self.pod_dir(pod).join("unpacked").exists();
         if self.fail_starts.load(Ordering::Relaxed) > 0 {
             self.fail_starts.fetch_sub(1, Ordering::Relaxed);
             return Err("the cluster is unreachable".into());
@@ -49,7 +50,10 @@ impl Pods for Fake {
         self.started.lock().unwrap().push(pod.clone());
         let mut uids = self.uids.lock().unwrap();
         if let Some(uid) = uids.get(&pod.name) {
-            return Ok(uid.clone());
+            return Ok(Started {
+                uid: uid.clone(),
+                unpacked,
+            });
         }
         let workspace = self.workspace(pod);
         fs::create_dir_all(&workspace).map_err(|e| e.to_string())?;
@@ -62,10 +66,7 @@ impl Pods for Fake {
         }
         let uid = new_id();
         uids.insert(pod.name.clone(), uid.clone());
-        Ok(uid)
-    }
-    fn unpacked(&self, pod: &Pod) -> std::result::Result<bool, String> {
-        Ok(self.pod_dir(pod).join("unpacked").exists())
+        Ok(Started { uid, unpacked })
     }
     fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> std::result::Result<(), String> {
         self.unpacks.fetch_add(1, Ordering::Relaxed);

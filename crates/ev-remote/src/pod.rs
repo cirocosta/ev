@@ -107,6 +107,9 @@ impl Kubectl {
     ) -> Result<String> {
         let deadline = Instant::now() + START;
         let mut reported = String::new();
+        // a pod often runs within a second or two of its creation; look
+        // soon, then less often while an image is pulled.
+        let mut pause = Duration::from_millis(100);
         loop {
             let out = self.run(pod, &["get", "pod", &pod.name, "--output", "json"], None)?;
             let value: Value = serde_json::from_slice(&out).map_err(|e| Error(e.to_string()))?;
@@ -160,7 +163,8 @@ impl Kubectl {
             if Instant::now() > deadline {
                 return Err(Error(format!("pod {} did not start in time", pod.name)));
             }
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(pause);
+            pause = (pause + Duration::from_millis(100)).min(Duration::from_millis(500));
         }
     }
 }
@@ -506,8 +510,7 @@ case "$*" in
 *"create namespace ev"*) touch "$d/namespace" ;;
 *"--ignore-not-found --output json"*) [ -e "$d/created" ] && cat "$d/pod" ;;
 *"get pod ev-abc --output json"*) cat "$d/pod" ;;
-*"-- uname -m"*) echo x86_64 ;;
-*"sha256sum"*) [ -e "$d/placed" ] && cat "$d/placed" ;;
+*"uname -m; sha256sum"*) echo x86_64; [ -e "$d/placed" ] && cat "$d/placed" || echo; echo no ;;
 *"cat > /ev/ev.tmp"*) cat > "$d/worker"; echo "$(cat '{root}/sha') /ev/ev" > "$d/placed" ;;
 esac
 exit 0
@@ -531,6 +534,10 @@ exit 0
         calls
     }
 
+    /// The one command that asks a pod for its architecture, its worker and
+    /// its workspace.
+    const PROBE: &str = "uname -m; sha256sum /ev/ev 2>/dev/null || echo; test -e /ev/unpacked && echo yes || echo no";
+
     #[test]
     fn start_creates_the_namespace_and_pod_then_places_the_worker_once() {
         let (dir, kubectl, pod) = logging_kubectl();
@@ -546,7 +553,10 @@ exit 0
         let progress = |line: &str| lines.lock().unwrap().push(line.to_owned());
         assert_eq!(
             compute::start(&kubectl, &worker, &pod, &progress, &|| false).unwrap(),
-            "u1"
+            compute::Started {
+                uid: "u1".into(),
+                unpacked: false
+            }
         );
         let cluster = "--context kind-ev --namespace ev --request-timeout=60s";
         let exec = "--context kind-ev --namespace ev exec";
@@ -558,10 +568,7 @@ exit 0
                 format!("{cluster} create namespace ev"),
                 format!("{cluster} apply --filename -"),
                 format!("{cluster} get pod ev-abc --output json"),
-                format!("{exec} ev-abc --container work -- uname -m"),
-                format!(
-                    "{exec} ev-abc --container work -- sh -c sha256sum /ev/ev 2>/dev/null || true"
-                ),
+                format!("{exec} ev-abc --container work -- sh -c {PROBE}"),
                 format!(
                     "{exec} --stdin ev-abc --container work -- sh -c cat > /ev/ev.tmp && chmod 755 /ev/ev.tmp && mv /ev/ev.tmp /ev/ev"
                 ),
@@ -591,10 +598,7 @@ exit 0
             [
                 format!("{cluster} get pod ev-abc --ignore-not-found --output json"),
                 format!("{cluster} get pod ev-abc --output json"),
-                format!("{exec} ev-abc --container work -- uname -m"),
-                format!(
-                    "{exec} ev-abc --container work -- sh -c sha256sum /ev/ev 2>/dev/null || true"
-                ),
+                format!("{exec} ev-abc --container work -- sh -c {PROBE}"),
             ]
         );
     }

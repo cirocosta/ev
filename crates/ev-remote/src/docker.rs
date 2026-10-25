@@ -521,8 +521,7 @@ case "$*" in
 *" run "*)
   for a; do [ "$prev" = --env-file ] && cp "$a" "$d/env"; prev=$a; done
   touch "$d/created"; echo c1 ;;
-*"uname -m"*) echo aarch64 ;;
-*"sha256sum"*) [ -e "$d/placed" ] && cat "$d/placed" ;;
+*"uname -m; sha256sum"*) echo aarch64; [ -e "$d/placed" ] && cat "$d/placed" || echo; echo no ;;
 *"cat > /ev/ev.tmp"*) cat > "$d/worker"; echo "$(cat "$d/sha") /ev/ev" > "$d/placed" ;;
 *" rm "*) rm -f "$d/created" "$d/state" ;;
 esac
@@ -599,7 +598,9 @@ exit 0
         let pod = pod();
         let lines = std::sync::Mutex::new(Vec::new());
         let progress = |line: &str| lines.lock().unwrap().push(line.to_owned());
-        let uid = compute::start(&docker, &worker, &pod, &progress, &|| false).unwrap();
+        let uid = compute::start(&docker, &worker, &pod, &progress, &|| false)
+            .unwrap()
+            .uid;
         assert_eq!(uid, "c1");
         assert_eq!(
             std::fs::read_to_string(dir.path().join("env")).unwrap(),
@@ -621,8 +622,9 @@ exit 0
                 format!(
                     "{ctx} exec --user 0 ev-abc sh -c mkdir -p \"$1\" \"$2\" && chmod 1777 \"$1\" \"$2\" sh /ev /work"
                 ),
-                format!("{ctx} exec ev-abc uname -m"),
-                format!("{ctx} exec ev-abc sh -c sha256sum /ev/ev 2>/dev/null || true"),
+                format!(
+                    "{ctx} exec ev-abc sh -c uname -m; sha256sum /ev/ev 2>/dev/null || echo; test -e /ev/unpacked && echo yes || echo no"
+                ),
                 format!(
                     "{ctx} exec --interactive ev-abc sh -c cat > /ev/ev.tmp && chmod 755 /ev/ev.tmp && mv /ev/ev.tmp /ev/ev"
                 ),

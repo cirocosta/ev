@@ -6,7 +6,7 @@
 use crate::journal::AppendClass;
 use crate::lifecycle::{store_error, validate_history};
 use crate::{ErrorCode, Manager, PathBuf, Result, Session, SessionError, Value, json, lock, text};
-use ev_remote::compute::{self, Limits, Pod, Provider, Providers, Worker};
+use ev_remote::compute::{self, Limits, Pod, Provider, Providers, Started, Worker};
 use ev_tools::worker::Link;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -28,14 +28,13 @@ const PACK_LIMIT: u64 = 64 << 30;
 /// and docker; tests substitute a local directory.
 pub trait Pods: Send + Sync {
     /// Create the pod if needed, wait for it, and place its worker; returns
-    /// the pod's UID. Safe to repeat.
+    /// the pod's UID and whether its workspace was filled. Safe to repeat.
     fn start(
         &self,
         pod: &Pod,
         progress: &dyn Fn(&str),
         cancelled: &dyn Fn() -> bool,
-    ) -> std::result::Result<String, String>;
-    fn unpacked(&self, pod: &Pod) -> std::result::Result<bool, String>;
+    ) -> std::result::Result<Started, String>;
     fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> std::result::Result<(), String>;
     fn connect(&self, pod: &Pod) -> io::Result<Link>;
     /// The UID of the pod while it can run tools; `None` once it is gone,
@@ -89,13 +88,8 @@ impl Pods for Compute {
         pod: &Pod,
         progress: &dyn Fn(&str),
         cancelled: &dyn Fn() -> bool,
-    ) -> std::result::Result<String, String> {
+    ) -> std::result::Result<Started, String> {
         compute::start(self.provider(pod)?, &self.worker, pod, progress, cancelled).map_err(|e| e.0)
-    }
-    fn unpacked(&self, pod: &Pod) -> std::result::Result<bool, String> {
-        compute::instance(self.provider(pod)?, pod)
-            .unpacked()
-            .map_err(|e| e.0)
     }
     fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> std::result::Result<(), String> {
         compute::instance(self.provider(pod)?, pod)
@@ -453,14 +447,14 @@ impl Manager {
         environment.append(&mut pod.environment);
         pod.environment = environment;
         let pod = &pod;
-        let uid = pods
+        let Started { uid, unpacked } = pods
             .start(pod, progress, cancelled)
             .map_err(SessionError::unavailable)?;
         // a close or a request given up need not wait for a whole copy.
         if cancelled() {
             return Err(SessionError::conflict("starting the pod was cancelled"));
         }
-        if !pods.unpacked(pod).map_err(SessionError::unavailable)? {
+        if !unpacked {
             progress("Copying the session's inputs into the pod");
             let volumes = self.volume_store()?;
             let reader = volumes.reader(volume).map_err(store_error)?;

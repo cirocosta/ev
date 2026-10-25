@@ -124,18 +124,25 @@ impl Providers {
 
 /// Create the pod if it is missing, wait for it to run, and place the
 /// worker in it. Returns the pod's UID; each step is safe to repeat.
+/// A started pod: its UID, and whether its workspace was already filled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Started {
+    pub uid: String,
+    pub unpacked: bool,
+}
+
 pub fn start(
     provider: &dyn Provider,
     worker: &Worker,
     pod: &Pod,
     progress: &dyn Fn(&str),
     cancelled: &dyn Fn() -> bool,
-) -> Result<String> {
+) -> Result<Started> {
     // fail in seconds, not after an image pull, when no worker exists.
     worker.check()?;
     let uid = provider.create(pod, progress, cancelled)?;
-    instance(provider, pod).place(worker, progress)?;
-    Ok(uid)
+    let unpacked = instance(provider, pod).place(worker, progress)?;
+    Ok(Started { uid, unpacked })
 }
 
 /// Whether `worker` is installed and the pod's context answers, before a
@@ -273,26 +280,27 @@ impl<'a, E: Exec> Instance<'a, E> {
         format!("{}/unpacked", self.home)
     }
 
-    /// Place `worker` in the instance unless the same binary is there.
-    pub fn place(&self, worker: &Worker, progress: &dyn Fn(&str)) -> Result<()> {
-        let arch = String::from_utf8_lossy(&self.run(&["uname", "-m"], None)?)
-            .trim()
-            .to_owned();
-        let binary = worker.binary(&arch)?;
+    /// Place `worker` in the instance unless the same binary is there;
+    /// returns whether the workspace was already filled. One command asks
+    /// all three, as each exec costs a round trip to the cluster.
+    pub fn place(&self, worker: &Worker, progress: &dyn Fn(&str)) -> Result<bool> {
         let path = self.worker();
         // hash the installed worker itself; a marker file could be stale.
-        let installed = self
-            .run(
-                &["sh", "-c", &format!("sha256sum {path} 2>/dev/null || true")],
-                None,
-            )
-            .map(|out| {
-                String::from_utf8_lossy(&out)
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .to_owned()
-            })?;
+        let probe = format!(
+            "uname -m; sha256sum {path} 2>/dev/null || echo; test -e {} && echo yes || echo no",
+            self.marker()
+        );
+        let out = self.run(&["sh", "-c", &probe], None)?;
+        let out = String::from_utf8_lossy(&out);
+        let mut lines = out.lines();
+        let arch = lines.next().unwrap_or("").trim().to_owned();
+        let installed = lines
+            .next()
+            .and_then(|line| line.split_whitespace().next())
+            .unwrap_or("")
+            .to_owned();
+        let unpacked = lines.next().is_some_and(|line| line.trim() == "yes");
+        let binary = worker.binary(&arch)?;
         if installed != binary.sha256 {
             progress(&format!("Placing the ev worker in the {}", self.kind));
             let mut file = std::fs::File::open(&binary.path)?;
@@ -300,7 +308,7 @@ impl<'a, E: Exec> Instance<'a, E> {
                 format!("cat > {path}.tmp && chmod 755 {path}.tmp && mv {path}.tmp {path}");
             self.run(&["sh", "-c", &script], Some(&mut file))?;
         }
-        Ok(())
+        Ok(unpacked)
     }
 
     /// Whether the workspace was already filled.
