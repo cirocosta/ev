@@ -670,6 +670,7 @@ impl Session {
         // claimed to close it again; nothing else runs in it. closing left
         // it stopping, so that alone does not refuse.
         let unfinished = owner.state.closed
+            && owner.state.delete.is_none()
             && crate::pods::confined(&owner.state.session)
             && !crate::pods::archived(&owner.state);
         if !unfinished && (owner.stopping || owner.state.closed) {

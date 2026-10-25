@@ -711,7 +711,9 @@ impl Manager {
         let guests = self.config.guests.clone();
         let noun = guest.noun();
         if complete {
-            // the workspace already came back; closing again changes nothing.
+            // the workspace already came back; closing again only removes a
+            // guest an interrupted close left.
+            let _ = guests.delete(&guest, recorded.as_deref());
             return Ok(());
         }
         if discard {
@@ -761,12 +763,11 @@ impl Manager {
                     retry(error)
                 }
             })?;
-        // commit only once the guest said the stream was whole.
+        // commit only once the guest said the stream was whole; the caller
+        // removes the guest after recording the archive.
         if let Some(prepared) = prepared {
             prepared.commit().map_err(store_error)?;
         }
-        // the work is home; a guest left behind must not undo that.
-        let _ = guests.delete(&guest, Some(&recorded));
         Ok(())
     }
 
@@ -993,8 +994,8 @@ impl Manager {
         )
     }
 
-    /// Delete a session's guest, if its runtime can still be reached; a
-    /// deleted session must not depend on it.
+    /// Remove a session's guest, if its runtime can still be reached; a
+    /// closed or deleted session must not depend on it.
     pub(crate) fn delete_guest(&self, session: &Session) {
         let (guest, recorded) = {
             let owner = lock(&session.inner);

@@ -51,8 +51,8 @@ impl Default for Limits {
 }
 
 use crate::Error;
-use crate::exec::Bounds;
 pub use crate::exec::spawn;
+use crate::exec::{Bounds, STREAM};
 use crate::worker::{SOCKET, Worker, workspace_arg};
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -123,7 +123,13 @@ impl Kubectl {
             command.arg("--request-timeout=60s");
         }
         command.args(args);
-        crate::exec::run(command, input, &Bounds::within(COMMAND_LIMIT))
+        // filling a workspace may take long while its bytes keep moving.
+        let limit = if input.is_some() {
+            STREAM
+        } else {
+            COMMAND_LIMIT
+        };
+        crate::exec::run(command, input, &Bounds::within(limit))
     }
 
     /// Create the pod if it is missing, wait for it to run, and place the

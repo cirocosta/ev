@@ -11,8 +11,9 @@ const OUTPUT_LIMIT: u64 = 1 << 20;
 /// How long a stream may make no progress before it is killed, as when a
 /// node stops answering without closing the connection.
 const IDLE: Duration = Duration::from_mins(5);
-/// How long reading a workspace back may take.
-pub(crate) const STREAM: Duration = Duration::from_hours(1);
+/// How long filling or reading a workspace may take while its bytes keep
+/// moving: 64 GiB at about a megabyte a second.
+pub(crate) const STREAM: Duration = Duration::from_hours(24);
 
 /// How a command may run: how long at most, whether it is killed when it
 /// reads and prints nothing for a while, and when its caller gave up.
@@ -103,6 +104,8 @@ pub(crate) fn run(
         };
         // a command that stops making progress must not hold the server.
         let status = wait_for(&mut child, bounds.limit, bounds.cancelled);
+        // the child is reaped; its pid may be reused.
+        watchdog.stop();
         (output.join(), errors.join(), written, status)
     });
     drop(watchdog);
@@ -240,9 +243,15 @@ impl Watchdog {
     }
 }
 
+impl Watchdog {
+    fn stop(&self) {
+        self.done.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 impl Drop for Watchdog {
     fn drop(&mut self) {
-        self.done.store(true, std::sync::atomic::Ordering::Release);
+        self.stop();
     }
 }
 

@@ -426,7 +426,11 @@ impl Manager {
             drop(operation);
             session.close(client)?;
             self.finish_guest(&session, force)?;
-            return session.close_with_archive(client, Some(false));
+            session.close_with_archive(client, Some(false))?;
+            // remove the guest only once its archive is durable, so a crash
+            // in between never reads as lost work.
+            self.delete_guest(&session);
+            return Ok(());
         }
         let owns_workspace = lock(&session.inner).state.session["workspace"].is_object();
         if keep || !owns_workspace {
