@@ -2,8 +2,9 @@
 //! with what waits to run above it and who has control below it.
 
 use gpui::{
-    AnyElement, ClickEvent, Corner, ElementId, Entity, FontWeight, IntoElement, ParentElement,
-    SharedString, Styled, Window, anchored, deferred, div, prelude::*, px,
+    AnyElement, BoxShadow, ClickEvent, Corner, ElementId, Entity, Focusable, FontWeight,
+    IntoElement, ParentElement, SharedString, Styled, Window, anchored, deferred, div, point,
+    prelude::*, px,
 };
 
 use crate::cards::clickable;
@@ -12,6 +13,98 @@ use crate::editor::Editor;
 use crate::icons::{self, Icon};
 use crate::session::SessionView;
 use crate::theme;
+
+/// Presentation derived from the draft and session, never a second mode state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Compose,
+    Search,
+    Goal,
+    Plan,
+}
+
+impl Mode {
+    pub fn of(text: &str, planning: bool, goal: bool) -> Self {
+        match text.split_whitespace().next() {
+            Some("/goal") if text.starts_with("/goal") => Self::Goal,
+            Some("/plan") if text.starts_with("/plan") => Self::Plan,
+            _ if planning => Self::Plan,
+            _ if goal => Self::Goal,
+            _ => Self::Compose,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Compose => "Message",
+            Self::Search => "Search this chat",
+            Self::Goal => "Goal",
+            Self::Plan => "Plan",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Compose => Icon::ChevronRight,
+            Self::Search => Icon::Search,
+            Self::Goal => Icon::Target,
+            Self::Plan => Icon::ListChecks,
+        }
+    }
+
+    fn color(self) -> gpui::Rgba {
+        match self {
+            Self::Compose => theme::muted(),
+            Self::Search => theme::link(),
+            Self::Goal => theme::accent(),
+            Self::Plan => theme::planning(),
+        }
+    }
+
+    /// Shared contour and insets; mode remains recognizable without focus.
+    pub fn shell(self, focused: bool) -> gpui::Div {
+        div()
+            .debug_selector(move || format!("composer-mode-{self:?}"))
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .px_3()
+            .py_3()
+            .rounded_lg()
+            .bg(theme::ground())
+            .border_1()
+            .border_color(theme::fade(self.color(), if focused { 0.55 } else { 0.3 }))
+            .when(focused, |shell| {
+                shell.shadow(vec![BoxShadow {
+                    color: gpui::Hsla::from(self.color()).opacity(0.08),
+                    offset: point(px(0.), px(1.)),
+                    blur_radius: px(8.),
+                    spread_radius: px(0.),
+                }])
+            })
+    }
+
+    pub fn row(self) -> gpui::Div {
+        div()
+            .debug_selector(|| "composer-input-row".into())
+            .flex()
+            .items_start()
+            .gap_3()
+            .min_w_0()
+            .child(
+                div()
+                    .id("composer-mode-icon")
+                    .debug_selector(|| "composer-mode-icon".into())
+                    .h(px(22.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .tooltip(move |_, cx| cx.new(|_| crate::cards::Tip(self.label())).into())
+                    .child(icons::icon(self.icon(), 16., self.color())),
+            )
+    }
+}
 
 /// Who may send input to the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,7 +169,7 @@ pub struct Choice<'a> {
 }
 
 /// The chips above the box: the commands that match what follows `/`,
-/// or else the session's next step to write.
+/// or the draft review waiting to send.
 pub enum Chips<'a> {
     None,
     /// Draft comments wait: how many, sent as a review.
@@ -85,11 +178,11 @@ pub enum Chips<'a> {
         items: &'a [Suggestion],
         at: usize,
     },
-    Next(&'a str),
 }
 
 pub struct Composer<'a> {
     pub editor: &'a Entity<Editor>,
+    pub mode: Mode,
     pub choice: Choice<'a>,
     pub chips: Chips<'a>,
     pub planning: Option<&'a ev_protocol::PlanningState>,
@@ -138,7 +231,7 @@ impl Composer<'_> {
         }
     }
 
-    pub fn render(self, send: OnClick, cx: &gpui::App) -> AnyElement {
+    pub fn render(self, send: OnClick, window: &Window, cx: &gpui::App) -> AnyElement {
         let column = div()
             .debug_selector(|| "session-composer".into())
             .w_full()
@@ -167,49 +260,35 @@ impl Composer<'_> {
             _ => None,
         };
         let hint = self.hint(cx);
+        let hint = if cfg!(target_os = "macos")
+            && self.empty
+            && self.voice.is_none()
+            && !self.dictating
+            && !matches!(self.chips, Chips::Commands { .. })
+        {
+            Hint::Dictation
+        } else {
+            Hint::Text(hint)
+        };
         let footer = footer(&self.control, self.empty, send, pickers(&self.choice), hint);
         let docked = self.context.is_some();
-        let chips = if docked && matches!(self.chips, Chips::Next(_)) {
-            next_step(&self.chips, self.choice.view)
-        } else {
-            chips(&self.chips, self.choice.view, cx)
-        };
-        let field = if docked {
-            field_with_height(self.editor, (self.surface_height * 0.22).clamp(66., 160.))
-        } else {
-            field(self.editor)
-        };
+        let chips = chips(&self.chips, self.choice.view, cx);
+        let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
+        let field = input_row(
+            self.editor,
+            self.mode,
+            if docked {
+                (self.surface_height * 0.22).clamp(66., 160.)
+            } else {
+                220.
+            },
+        );
         let column = column.children(waiting);
         let mut column = column.children(unavailable.map(unavailable_hint));
-        if let Some(plan) = self.planning {
-            let view = self.choice.view.clone();
-            column = column.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .pb_1()
-                    .text_xs()
-                    .child(
-                        div()
-                            .text_color(if plan.enabled {
-                                theme::accent()
-                            } else {
-                                theme::faint()
-                            })
-                            .child(if plan.enabled { "Plan mode" } else { "Plan" }),
-                    )
-                    .child(
-                        clickable("planning-document")
-                            .debug_selector(|| "planning-document".into())
-                            .text_color(theme::muted())
-                            .hover(|s| s.text_color(theme::accent()))
-                            .on_click(move |_, _, cx| view.update(cx, SessionView::open_plan))
-                            .child(plan.path.clone()),
-                    ),
-            );
-        }
+        column = column.children(
+            self.planning
+                .map(|plan| planning_document(plan, self.choice.view)),
+        );
         column = column.children(self.aside);
         if let Some(notice) = self.notice {
             column = column.child(
@@ -223,6 +302,8 @@ impl Composer<'_> {
         }
         if let Some(context) = self.context {
             return center(column.children(chips).child(dock_shell(
+                self.mode,
+                focused,
                 context,
                 self.attachments,
                 self.voice,
@@ -232,40 +313,72 @@ impl Composer<'_> {
         }
         center(
             column
-                .children(self.attachments)
                 .children(chips)
-                .children(self.voice)
-                .child(field)
+                .child(
+                    self.mode
+                        .shell(focused)
+                        .debug_selector(|| "composer-field".into())
+                        .children(self.attachments)
+                        .children(self.voice)
+                        .child(field),
+                )
                 .child(footer),
         )
     }
 }
 
+fn planning_document(plan: &ev_protocol::PlanningState, view: &Entity<SessionView>) -> gpui::Div {
+    let view = view.clone();
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .pb_1()
+        .text_xs()
+        .child(
+            div()
+                .text_color(if plan.enabled {
+                    theme::planning()
+                } else {
+                    theme::faint()
+                })
+                .child(if plan.enabled { "Plan mode" } else { "Plan" }),
+        )
+        .child(
+            clickable("planning-document")
+                .debug_selector(|| "planning-document".into())
+                .text_color(theme::muted())
+                .hover(|s| s.text_color(theme::planning()))
+                .on_click(move |_, _, cx| view.update(cx, SessionView::open_plan))
+                .child(plan.path.clone()),
+        )
+}
+
 /// One shared outline joins the reference panel to the main session's input.
 fn dock_shell(
+    mode: Mode,
+    focused: bool,
     context: AnyElement,
     attachments: Option<AnyElement>,
     voice: Option<AnyElement>,
     field: gpui::Div,
     footer: gpui::Div,
 ) -> gpui::Div {
-    div()
+    mode.shell(focused)
         .debug_selector(|| "context-dock-shell".into())
-        .w_full()
-        .min_w_0()
-        .rounded(px(12.))
-        .border_1()
-        .border_color(theme::border())
+        .px_0()
+        .py_0()
         .overflow_hidden()
         .child(context)
         .child(
             div()
                 .px_3()
-                .pb_2()
+                .py_3()
                 .children(attachments)
                 .children(voice)
-                .child(field.border_0())
-                .child(footer.mt_0()),
+                .child(field)
+                .child(footer),
         )
 }
 
@@ -304,22 +417,6 @@ fn chips(chips: &Chips, view: &Entity<SessionView>, cx: &gpui::App) -> Option<gp
                     .text_xs()
                     .text_color(theme::faint())
                     .child(crate::shortcuts::hints::review(cx)),
-            )
-        }
-        Chips::Next(text) => {
-            let view = view.clone();
-            let text = text.to_string();
-            let line = text.lines().next().unwrap_or_default().to_string();
-            row.child(
-                chip("chip-next", false)
-                    .min_w_0()
-                    .text_color(theme::faint())
-                    .hover(|c| c.bg(theme::hover()).text_color(theme::muted()))
-                    .on_click(move |_, _, cx| {
-                        let text = text.clone();
-                        view.update(cx, |v, cx| v.use_next(&text, cx));
-                    })
-                    .child(div().min_w_0().truncate().child(line)),
             )
         }
         Chips::Commands { items: [], .. } => row.child(
@@ -372,45 +469,6 @@ fn chips(chips: &Chips, view: &Entity<SessionView>, cx: &gpui::App) -> Option<gp
                 .h_full()
                 .w(px(40.))
                 .bg(fade),
-        ),
-    )
-}
-
-/// A suggested direction stays outside the dock; it never sends without editing.
-fn next_step(chips: &Chips, view: &Entity<SessionView>) -> Option<gpui::Div> {
-    let Chips::Next(text) = chips else {
-        return None;
-    };
-    let text = text.to_string();
-    let line = text.lines().next().unwrap_or_default().to_string();
-    let view = view.clone();
-    Some(
-        div().mb_3().child(
-            clickable("dock-next-step")
-                .debug_selector(|| "dock-next-step".into())
-                .flex()
-                .items_center()
-                .gap_2()
-                .min_w_0()
-                .py_1()
-                .text_sm()
-                .text_color(theme::muted())
-                .hover(|row| row.text_color(theme::accent()))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(theme::faint())
-                        .child("Continue with"),
-                )
-                .child(div().min_w_0().truncate().child(line))
-                .child(icons::icon(Icon::ArrowUpRight, 13., theme::accent()))
-                .on_click(move |_, window, cx| {
-                    view.update(cx, |view, cx| {
-                        view.use_next(&text, cx);
-                        view.focus_box(window, cx);
-                    });
-                }),
         ),
     )
 }
@@ -703,13 +761,18 @@ fn control_status(control: &Control) -> Option<String> {
     }
 }
 
+enum Hint {
+    Text(SharedString),
+    Dictation,
+}
+
 /// Who has control, the keys, and the send button.
 fn footer(
     control: &Control,
     empty: bool,
     send: OnClick,
     pickers: gpui::Div,
-    hint: SharedString,
+    hint: Hint,
 ) -> gpui::Div {
     let status = control_status(control).map(SharedString::from);
     let taking = matches!(*control, Control::Other(_));
@@ -771,16 +834,31 @@ fn footer(
                         .child(status)
                 })),
         )
-        .child(
-            div()
+        .child(match hint {
+            Hint::Text(text) => div()
                 .debug_selector(|| "composer-shortcut-hint".into())
                 .pl_3()
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(theme::faint())
-                .child(hint),
-        )
+                .child(text)
+                .into_any_element(),
+            Hint::Dictation => div()
+                .id("composer-dictation-hint")
+                .debug_selector(|| "composer-dictation-hint".into())
+                .size(px(28.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .tooltip(|_, cx| {
+                    cx.new(|_| crate::cards::Tip("Hold left Option-Space to dictate"))
+                        .into()
+                })
+                .child(icons::icon(Icon::Mic, 15., theme::faint()))
+                .into_any_element(),
+        })
         .child(div().ml_auto().flex_none().max_w_full().child(button))
 }
 
@@ -793,41 +871,26 @@ pub fn stack(top: &str, below: &str) -> String {
     }
 }
 
-/// The box: an open line between two rules, with a prompt mark, as a
-/// terminal agent's input reads.
-pub fn field(editor: &Entity<Editor>) -> gpui::Div {
-    field_with_height(editor, 220.)
+/// A regular input, also used while a new session is being prepared.
+pub fn field(editor: &Entity<Editor>, window: &Window, cx: &gpui::App) -> gpui::Div {
+    let focused = editor.read(cx).focus_handle(cx).is_focused(window);
+    Mode::Compose
+        .shell(focused)
+        .child(input_row(editor, Mode::Compose, 220.))
 }
 
-fn field_with_height(editor: &Entity<Editor>, height: f32) -> gpui::Div {
-    div()
-        .flex()
-        .flex_col()
-        .border_t_1()
-        .border_b_1()
-        .border_color(theme::border())
-        .child(
-            div()
-                .flex()
-                .items_start()
-                .py_3()
-                .child(div().h(px(22.)).flex().items_center().child(icons::icon(
-                    Icon::ChevronRight,
-                    14.,
-                    theme::faint(),
-                )))
-                .child(
-                    div()
-                        .id("composer-text")
-                        .ml_2()
-                        .text_size(px(theme::TEXT))
-                        .flex_1()
-                        .min_w_0()
-                        .max_h(px(height))
-                        .overflow_y_scroll()
-                        .child(editor.clone()),
-                ),
-        )
+fn input_row(editor: &Entity<Editor>, mode: Mode, height: f32) -> gpui::Div {
+    mode.row().child(
+        div()
+            .id("composer-text")
+            .debug_selector(|| "composer-text".into())
+            .text_size(px(theme::TEXT))
+            .flex_1()
+            .min_w_0()
+            .max_h(px(height))
+            .overflow_y_scroll()
+            .child(editor.clone()),
+    )
 }
 
 /// Centers the composer's column at the foot of the main pane.
@@ -846,6 +909,146 @@ pub fn center(column: gpui::Div) -> AnyElement {
 mod tests {
     use super::*;
     use gpui::{Context, IntoElement, Render, TestAppContext, Window};
+
+    #[test]
+    fn modes_follow_exact_commands_then_active_session_state() {
+        for text in [
+            "",
+            "hello",
+            "/go",
+            "/goalkeeper",
+            "/planner",
+            " /goal objective",
+        ] {
+            assert_eq!(Mode::of(text, false, false), Mode::Compose, "{text:?}");
+            assert_eq!(Mode::of(text, false, true), Mode::Goal, "{text:?}");
+            assert_eq!(Mode::of(text, true, true), Mode::Plan, "{text:?}");
+        }
+        for text in ["/goal", "/goal objective", "/goal\nmultiline objective"] {
+            assert_eq!(Mode::of(text, true, true), Mode::Goal);
+        }
+        for text in ["/plan", "/plan on", "/plan off"] {
+            assert_eq!(Mode::of(text, false, true), Mode::Plan);
+        }
+    }
+
+    #[test]
+    fn modes_have_distinct_icons_names_and_palette_accents() {
+        let modes = [Mode::Compose, Mode::Search, Mode::Goal, Mode::Plan];
+        for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
+            theme::set_appearance(appearance);
+            for (i, mode) in modes.iter().enumerate() {
+                for other in &modes[i + 1..] {
+                    assert_ne!(mode.label(), other.label());
+                    assert_ne!(mode.icon(), other.icon());
+                    assert_ne!(mode.color(), other.color());
+                }
+            }
+        }
+        theme::set_appearance(gpui::WindowAppearance::Light);
+    }
+
+    struct FieldFixture {
+        editor: Entity<Editor>,
+        mode: Mode,
+        attachment: bool,
+    }
+
+    impl Render for FieldFixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w_full().child(
+                self.mode
+                    .shell(false)
+                    .debug_selector(|| "test-shell".into())
+                    .when(self.attachment, |shell| {
+                        shell.child(
+                            div()
+                                .debug_selector(|| "test-attachment".into())
+                                .h(px(24.))
+                                .child("screenshot.png"),
+                        )
+                    })
+                    .child(input_row(&self.editor, self.mode, 220.)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn modes_share_geometry_and_contain_multiline_text_and_attachments(cx: &mut TestAppContext) {
+        let (fixture, cx) = cx.add_window_view(|_, cx| FieldFixture {
+            editor: cx.new(|cx| Editor::new("Send a message", cx)),
+            mode: Mode::Compose,
+            attachment: false,
+        });
+        for width in [240., 624., 900.] {
+            cx.simulate_resize(gpui::size(px(width), px(400.)));
+            let mut initial = None;
+            for mode in [Mode::Compose, Mode::Search, Mode::Goal, Mode::Plan] {
+                fixture.update(cx, |fixture, cx| {
+                    fixture.mode = mode;
+                    cx.notify();
+                });
+                cx.update(|window, cx| window.draw(cx).clear());
+                let shell = cx.debug_bounds("test-shell").unwrap();
+                let text = cx.debug_bounds("composer-text").unwrap();
+                let icon = cx.debug_bounds("composer-mode-icon").unwrap();
+                assert_eq!(shell.size.width, px(width));
+                assert!(text.left() > icon.right());
+                assert!(text.right() < shell.right());
+                if let Some(bounds) = initial {
+                    assert_eq!((shell, text, icon), bounds);
+                } else {
+                    initial = Some((shell, text, icon));
+                }
+            }
+            fixture.update(cx, |fixture, cx| {
+                fixture.attachment = true;
+                fixture.editor.update(cx, |editor, cx| {
+                    editor.set_text(&"many lines\n".repeat(40), cx);
+                });
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            let shell = cx.debug_bounds("test-shell").unwrap();
+            let attachment = cx.debug_bounds("test-attachment").unwrap();
+            let text = cx.debug_bounds("composer-text").unwrap();
+            assert!(attachment.top() > shell.top());
+            assert!(attachment.bottom() <= text.top());
+            assert!(text.bottom() < shell.bottom());
+            assert!(text.size.height <= px(220.));
+            fixture.update(cx, |fixture, cx| {
+                fixture.attachment = false;
+                fixture
+                    .editor
+                    .update(cx, |editor, cx| editor.set_text("", cx));
+                cx.notify();
+            });
+        }
+    }
+
+    struct DictationFooter;
+    impl Render for DictationFooter {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            footer(
+                &Control::Mine,
+                true,
+                Box::new(|_, _, _| {}),
+                div(),
+                Hint::Dictation,
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn empty_dictation_hint_is_an_icon_not_a_sentence(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| DictationFooter);
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("composer-shortcut-hint").is_none());
+        let mic = cx.debug_bounds("composer-dictation-hint").unwrap();
+        let send = cx.debug_bounds("composer-send-button").unwrap();
+        assert_eq!(mic.size.width, px(28.));
+        assert!(mic.right() <= send.left());
+    }
 
     #[test]
     fn retained_control_copy_does_not_claim_presence() {
@@ -870,7 +1073,7 @@ mod tests {
                 div()
                     .debug_selector(|| "composer-picker-actions".into())
                     .child("Model"),
-                "Ctrl+Enter".into(),
+                Hint::Text("Ctrl+Enter".into()),
             )
         }
     }
@@ -937,7 +1140,7 @@ mod tests {
                     open: None,
                     view: &self.view,
                 }),
-                "Enter to send, Cmd+Enter to queue".into(),
+                Hint::Text("Enter to send, Cmd+Enter to queue".into()),
             );
             if self.inset {
                 div().w_full().child(center(body)).into_any_element()

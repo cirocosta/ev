@@ -6,15 +6,15 @@ use std::sync::Arc;
 
 use ev_protocol::{Entry, Item};
 use gpui::{
-    AnyElement, Bounds, BoxShadow, Context, Entity, Focusable, KeyDownEvent, ListOffset,
-    ParentElement, Pixels, Styled, Subscription, Task, Window, div, point, prelude::*, px,
+    AnyElement, Bounds, Context, Entity, Focusable, KeyDownEvent, ListOffset, ParentElement,
+    Pixels, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 
 use super::rows::{row_entry, stream_key};
 use super::search;
 use super::{Folds, Row, SessionView};
 use crate::editor::{Editor, EditorEvent};
-use crate::{icons, theme};
+use crate::{composer::Mode, theme};
 
 #[derive(Clone)]
 pub(super) struct Reading {
@@ -572,53 +572,35 @@ impl SessionView {
         let state = self.feed_search.as_ref()?;
         let view = view.clone();
         let (model, effort) = self.picked();
-        let field = div()
+        let field = Mode::Search
+            .shell(state.editing)
             .debug_selector(|| "feed-search-field".into())
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .py_3()
-            .rounded_lg()
-            .bg(theme::ground())
-            .border_1()
-            .border_color(if state.editing {
-                gpui::Rgba {
-                    a: 0.3,
-                    ..theme::link()
-                }
-            } else {
-                theme::border()
-            })
-            .when(state.editing, |element| {
-                element.shadow(vec![BoxShadow {
-                    color: gpui::Hsla::from(theme::link()).opacity(0.1),
-                    offset: point(px(0.), px(1.)),
-                    blur_radius: px(8.),
-                    spread_radius: px(0.),
-                }])
-            })
             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                 view.update(cx, |view, cx| view.start_feed_search(window, cx));
             })
-            .child(icons::icon(icons::Icon::Search, 16., theme::muted()))
             .child(
-                div()
-                    .id("feed-search-query")
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(theme::TEXT))
-                    .font_family(theme::MONO)
-                    .max_h(px(44.))
-                    .overflow_y_scroll()
-                    .child(state.editor.clone()),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .font_family(theme::MONO)
-                    .text_color(theme::muted())
-                    .child(self.feed_search_count(state)),
+                Mode::Search
+                    .row()
+                    .child(
+                        div()
+                            .id("feed-search-query")
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(theme::TEXT))
+                            .max_h(px(44.))
+                            .overflow_y_scroll()
+                            .child(state.editor.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_family(theme::MONO)
+                            .text_color(theme::muted())
+                            .flex_none()
+                            .max_w(gpui::relative(0.5))
+                            .truncate()
+                            .child(self.feed_search_count(state)),
+                    ),
             );
         let hint = if state.editing && state.committed.is_some() {
             "Enter keep, Esc restore search"
@@ -630,7 +612,7 @@ impl SessionView {
         Some(crate::composer::center(
             div()
                 .w_full()
-                .max_w(px(theme::MEASURE))
+                .max_w(px(theme::READING_MEASURE))
                 .flex()
                 .flex_col()
                 .gap_2()
