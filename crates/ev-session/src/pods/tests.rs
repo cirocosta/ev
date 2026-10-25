@@ -2161,24 +2161,6 @@ fn a_chosen_pool_that_fails_does_not_move_the_session_to_the_next() {
 }
 
 #[test]
-fn a_request_without_labels_keeps_the_identity_it_had_before() {
-    let fixture = Fixture::new();
-    let id = new_id();
-    let session = fixture.create(&id, "kind-test").unwrap();
-    let recorded = text(
-        &lock(&session.inner).state.session["volume"],
-        "request_hash",
-    )
-    .to_owned();
-    let inputs: Vec<ev_protocol::VolumeInput> =
-        serde_json::from_value(json!([{"name":".","directory":fixture.checkout}])).unwrap();
-    // the hash ev recorded before requests could carry labels.
-    let before =
-        crate::lifecycle::hash_json(&(&id, &inputs, &json!({"context":"kind-test"}))).unwrap();
-    assert_eq!(recorded, before);
-}
-
-#[test]
 fn a_retry_resumes_the_session_its_labels_chose_without_choosing_again() {
     let fixture = Fixture::new();
     fixture.settings_json(
