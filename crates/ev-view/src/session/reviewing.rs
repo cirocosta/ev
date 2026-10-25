@@ -517,6 +517,7 @@ mod tests {
             view.apply(batch, cx);
             let turns = view.turn_entries();
             view.folds.open.extend(turns);
+            view.folds.full.insert(super::super::Key::top(0, 1));
             view.relayout(true);
             view
         })

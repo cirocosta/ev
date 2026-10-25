@@ -266,6 +266,7 @@ impl Search {
 }
 
 struct Frame {
+    clip: Option<Bounds<Pixels>>,
     /// The scope's id.
     id: ElementId,
     /// Whether this scope paints highlights: only its texts then get an
@@ -508,6 +509,11 @@ impl Selection {
         } else {
             len
         };
+        if let Some(clip) = frame.clip {
+            let visible = frame.texts[leaf].visible_bytes(clip);
+            return from.max(boundary(&frame.texts[leaf].text, visible.start))
+                ..to.min(boundary(&frame.texts[leaf].text, visible.end));
+        }
         from..to
     }
 
@@ -539,11 +545,20 @@ impl Selection {
 
     fn position(&self, at: Point<Pixels>) -> Option<Position> {
         let mut frame = self.0.borrow_mut();
+        let clip = frame.clip;
+        let at = clip.map_or(at, |clip| {
+            point(
+                at.x.clamp(clip.left(), clip.right()),
+                at.y.clamp(clip.top(), clip.bottom() - px(0.5)),
+            )
+        });
         let (leaf, text) = frame
             .texts
             .iter_mut()
             .enumerate()
-            .filter(|(_, text)| text.placed)
+            .filter(|(_, text)| {
+                text.placed && clip.is_none_or(|clip| text.layout.bounds().intersects(&clip))
+            })
             .min_by(|(_, a), (_, b)| {
                 distance(a.layout.bounds(), at).total_cmp(&distance(b.layout.bounds(), at))
             })?;
@@ -845,6 +860,16 @@ pub struct Scope {
     id: ElementId,
     selection: Selection,
     child: AnyElement,
+    clip_height: Option<Pixels>,
+}
+
+impl Scope {
+    /// Restrict selection to an intentionally folded document, not a scroll viewport.
+    #[must_use]
+    pub fn clip_height(mut self, height: Option<Pixels>) -> Self {
+        self.clip_height = height;
+        self
+    }
 }
 
 /// A selection over the texts `build` draws, its state kept under `id`;
@@ -862,6 +887,7 @@ pub fn scope_as_search(
 ) -> Scope {
     let selection = Selection(
         Rc::new(RefCell::new(Frame {
+            clip: None,
             lit: lit(&id),
             id: id.clone(),
             state: None,
@@ -876,6 +902,7 @@ pub fn scope_as_search(
         id,
         selection,
         child,
+        clip_height: None,
     }
 }
 
@@ -926,6 +953,11 @@ impl Element for Scope {
         window: &mut Window,
         cx: &mut App,
     ) -> Hitbox {
+        self.selection.0.borrow_mut().clip = self.clip_height.map(|height| {
+            let mut clip = bounds;
+            clip.size.height = height.min(bounds.size.height);
+            clip
+        });
         let state = window.with_element_state(
             id.expect("selection scope has an id"),
             |state: Option<Rc<RefCell<State>>>, _| {
@@ -1330,6 +1362,38 @@ mod tests {
         drag(cx, at(&selected, 0, 0), at(&selected, 0, 1));
         cx.simulate_keystrokes("cmd-c");
         assert_eq!(clipboard(cx), Some("a".into()));
+    }
+
+    #[gpui::test]
+    fn explicit_fold_clip_limits_drag_and_copy_without_changing_source(cx: &mut TestAppContext) {
+        let (view, cx) = fixture(cx);
+        let selected = selection(&view, cx);
+        let bounds = selected.0.borrow().texts[0].layout.bounds();
+        let height = selected.0.borrow().texts[0].layout.line_height();
+        selected.0.borrow_mut().clip =
+            Some(Bounds::new(bounds.origin, size(bounds.size.width, height)));
+        let bottom = selected.position(point(px(400.), px(400.))).unwrap();
+        assert_eq!(
+            bottom.leaf, 0,
+            "drag cannot reach the hidden second paragraph"
+        );
+        let state = selected.0.borrow().state.clone().unwrap();
+        state.borrow_mut().anchor = Position::default();
+        state.borrow_mut().end = bottom;
+        let copied = selected.copied();
+        assert!(!copied.contains("last paragraph"));
+        assert!(!copied.contains("second line"));
+        assert_eq!(
+            selected.texts(0..selected.len())[1].0.as_ref(),
+            "last paragraph",
+            "full source stays intact"
+        );
+        selected.0.borrow_mut().clip = None;
+        assert_eq!(
+            selected.position(point(px(400.), px(400.))).unwrap().leaf,
+            1,
+            "normal scroll selection is unchanged"
+        );
     }
 
     #[gpui::test]

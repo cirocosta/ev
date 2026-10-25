@@ -304,6 +304,24 @@ impl SessionView {
         cx.notify();
     }
 
+    pub(crate) fn text_disclosure_changed(&mut self, key: Key, cx: &mut Context<Self>) {
+        let row = self.rows.iter().position(|(row, _)| match row {
+            Row::Item(e, i) | Row::Nested(e, i) => {
+                key.call.is_none() && (*e, *i) == (key.entry, key.item)
+            }
+            Row::Stream(e, usize::MAX) => key.call.is_none() && *e == key.entry,
+            Row::Child(call, Step::Item(e, i) | Step::Nested(e, i)) => {
+                key.call == Some(*call) && (*e, *i) == (key.entry, key.item)
+            }
+            _ => false,
+        });
+        if let Some(ix) = row {
+            self.splice(ix..ix + 1, &self.rows[ix..=ix]);
+            self.keep_tail();
+        }
+        cx.notify();
+    }
+
     /// Shows all of a long prompt or of a call's output, or only its start.
     pub fn toggle_full(&mut self, key: Key, cx: &mut Context<Self>) {
         flip(&mut self.folds.full, key);
@@ -393,6 +411,10 @@ impl SessionView {
             self.folds.calls.insert(Key::top(key.0, key.1));
         }
         self.folds.open.insert(key.0);
+        if matches!(self.transcript.entries.get(key.0), Some(Entry::Turn(turn)) if matches!(turn.items.get(key.1), Some(Item::Assistant { .. })))
+        {
+            self.folds.full.insert(Key::top(key.0, key.1));
+        }
         if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.0)
             && let Some((start, _)) = find_run_with(
                 &self.transcript,

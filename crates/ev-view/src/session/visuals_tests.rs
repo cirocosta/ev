@@ -163,7 +163,12 @@ fn chat_svg_expands_beyond_inline_cap_and_stays_inside_resized_window(cx: &mut T
     draw(cx);
     let inline = cx.debug_bounds("svg-expand").unwrap();
     assert!(inline.size.height <= px(600.));
-    cx.simulate_click(inline.center(), Modifiers::default());
+    let clip = cx.debug_bounds("answer-clip").unwrap();
+    assert_eq!(clip.size.height, px(crate::cards::disclosure::CAP));
+    cx.simulate_click(
+        point(inline.center().x, clip.center().y),
+        Modifiers::default(),
+    );
     draw(cx);
     view.read_with(cx, |view, _| assert!(view.diagram_preview.is_some()));
     let panel = cx.debug_bounds("chat-diagram-panel").unwrap();
@@ -291,6 +296,7 @@ fn failed_svg_and_svg_source_are_not_expansion_targets(cx: &mut TestAppContext) 
 fn feed_wheel_yields_within_last_row_and_resumes_only_at_bottom(cx: &mut TestAppContext) {
     let text = "a long answer on its own line\n".repeat(200);
     let (view, cx) = session(cx, &text);
+    view.update(cx, |view, cx| view.toggle_full(Key::top(0, 0), cx));
     view.read_with(cx, |view, _| view.keep_tail());
     draw(cx);
     draw(cx);
@@ -421,6 +427,7 @@ fn saved_thread_opens_at_last_question_but_short_turns_follow_the_end(cx: &mut T
             }).collect();
             view.transcript = Transcript::from_events(&events);
             view.folds.open.extend(view.turn_entries());
+            if long { view.folds.full.insert(Key::top(0, 1)); }
             view.relayout(true);
             view.opening = super::listing::Opening::Pending;
             view.at_tail.set(true);

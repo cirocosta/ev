@@ -182,7 +182,7 @@ impl SessionView {
                 _ => None,
             })
             .and_then(|item| match item {
-                Item::Tool(tool) => crate::tools::timing::completed(tool.result.as_ref()),
+                Item::Tool(tool) => process_timing(process, tool.result.as_ref()),
                 _ => None,
             });
         terminal.update(cx, |terminal, cx| {
@@ -324,6 +324,20 @@ fn copy_text(transcript: &Transcript, process: &ShellProcess) -> String {
         }
     }
     text
+}
+
+fn process_timing(
+    process: &ShellProcess,
+    result: Option<&ev_protocol::ToolResult>,
+) -> Option<String> {
+    if process
+        .observations
+        .iter()
+        .any(|observation| observation.running == Some(true))
+    {
+        return None;
+    }
+    crate::tools::timing::completed(result)
 }
 
 #[cfg(test)]

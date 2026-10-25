@@ -471,6 +471,10 @@ fn streaming_and_committed_multiblock_markdown_keep_the_same_geometry(cx: &mut T
     let session = session(&events[..4], cx);
     session.update(cx, |session, _| {
         session.streamed.text = text.into();
+        session
+            .folds
+            .full
+            .insert(super::super::rows::stream_key(&session.transcript).unwrap());
         session.restream();
     });
     let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
@@ -507,6 +511,7 @@ fn streaming_and_committed_multiblock_markdown_keep_the_same_geometry(cx: &mut T
             .height;
         columns.push((column.left(), column.size.width));
     }
+    streamed_height -= cx.debug_bounds("stream-less").unwrap().size.height;
     session.update(cx, |session, _| {
         session.streamed.text.clear();
         session.transcript = Transcript::from_events(&events[..5]);
@@ -529,7 +534,9 @@ fn streaming_and_committed_multiblock_markdown_keep_the_same_geometry(cx: &mut T
     let committed = cx.debug_bounds("readability-selected-row").unwrap();
     let column = cx.debug_bounds("transcript-column").unwrap();
     // separate list rows round to physical pixels independently.
-    assert!((streamed_height - committed.size.height).abs() <= px(1.));
+    let footer = cx.debug_bounds("answer-body").unwrap().size.height
+        - cx.debug_bounds("answer-clip").unwrap().size.height;
+    assert!((streamed_height - (committed.size.height - footer)).abs() <= px(1.));
     for streamed in columns {
         assert_eq!(streamed, (column.left(), column.size.width));
     }

@@ -10,7 +10,9 @@ use crate::diff::{self, Diff};
 
 mod activity_view;
 mod browser;
+mod sessions;
 pub use browser::{BrowserNode, BrowserSnapshot, browser_snapshot};
+pub use sessions::{SessionResult, session_result};
 pub mod present;
 pub(crate) mod timing;
 pub use activity_view::{Machine, activity_run_tally, machines, shell_action, shell_hint};
@@ -410,6 +412,13 @@ fn full_hint(call: &ToolCall, home: bool, cwd: &str) -> String {
         .find(|a| !a.is_empty())
         .unwrap_or_default()
         .to_string(),
+        "session_self" => String::new(),
+        "session_list" => match argument(call, "scope") {
+            "machine" => format!("on {}", argument(call, "machine"))
+                .trim_end()
+                .to_string(),
+            _ => "task tree".into(),
+        },
         "browser" => browser_hint(call),
         "computer" => computer_hint(call),
         "glob_files" => in_path(argument(call, "pattern"), &path()),
@@ -1142,6 +1151,8 @@ pub fn verb(name: &str) -> &str {
         "grep_files" => "Searched",
         "subagent" => "Delegated",
         "codemode" => "Ran program",
+        "session_self" => "Read session identity",
+        "session_list" => "Listed sessions",
         "machines" => "Listed machines",
         "mcp_search" => "Searched tools",
         "mcp_select_tool" => "Selected",
