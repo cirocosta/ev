@@ -26,6 +26,8 @@ struct Request {
     inputs: Vec<VolumeInput>,
     #[serde(default)]
     settings: RequestSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pod: Option<ev_protocol::PodRequest>,
 }
 
 impl Manager {
@@ -33,17 +35,22 @@ impl Manager {
         Volumes::open(self.state_directory()?.join("volumes")).map_err(store_error)
     }
 
+    /// Create a session from inputs; `progress` hears each slow step.
     pub fn create_volumes(
         &self,
         raw: Value,
         environment: Vec<String>,
         cancellation: &CancellationToken,
+        progress: &(dyn Fn(&str) + Sync),
     ) -> Result<Arc<Session>> {
         let request: Request = serde_json::from_value(raw)?;
         validate_id(&request.id)?;
         // the identity is what was asked for, not the defaults a client
         // filled in, so rerunning the same command resumes the session.
-        let hash = hash_json(&(&request.id, &request.inputs))?;
+        let hash = match &request.pod {
+            Some(pod) => hash_json(&(&request.id, &request.inputs, pod))?,
+            None => hash_json(&(&request.id, &request.inputs))?,
+        };
         let existing = {
             let _operation = lock(&self.operations);
             self.existing_volumes(&request.id, &hash)?
@@ -52,6 +59,13 @@ impl Manager {
             session
         } else {
             let inputs = self.resolve_inputs(&request.inputs, cancellation)?;
+            // reach the cluster before anything is copied or recorded, and
+            // outside the manager's lock.
+            let pod = request
+                .pod
+                .as_ref()
+                .map(|pod| self.plan_pod(&request.id, pod))
+                .transpose()?;
             let _operation = lock(&self.operations);
             if let Some(session) = self.existing_volumes(&request.id, &hash)? {
                 session
@@ -73,6 +87,9 @@ impl Manager {
                 };
                 let mut description =
                     json!({"id":request.id,"cwd":cwd,"settings":settings,"volume":volume});
+                if let Some(pod) = &pod {
+                    description["pod"] = json!(pod);
+                }
                 if let Some(repository) = repository {
                     description["repository"] = json!(repository);
                 }
@@ -101,7 +118,7 @@ impl Manager {
             }
             owner.saving = true;
         }
-        let result = self.compose(&session, cancellation);
+        let result = self.compose(&session, cancellation, progress);
         {
             let mut owner = lock(&session.inner);
             owner.saving = false;
@@ -147,9 +164,13 @@ impl Manager {
                     "the server records an input's endpoint and branch",
                 ));
             }
-            if request.resource.is_empty() == request.volume.is_empty() {
+            let sources = [&request.resource, &request.volume, &request.directory]
+                .iter()
+                .filter(|source| !source.is_empty())
+                .count();
+            if sources != 1 {
                 return Err(SessionError::invalid(
-                    "an input names either a resource or a volume",
+                    "an input names one resource, volume or directory",
                 ));
             }
         }
@@ -159,6 +180,27 @@ impl Manager {
         let volumes = self.volume_store()?;
         let mut inputs = Vec::new();
         for request in requests {
+            if !request.directory.is_empty() {
+                self.check_directory(&request.directory)?;
+                // record the directory as it resolves now, without .. or
+                // links, so a retry copies the same place.
+                let directory = Path::new(&request.directory)
+                    .canonicalize()
+                    .ok()
+                    .filter(|path| path.is_absolute() && path.is_dir())
+                    .ok_or_else(|| {
+                        SessionError::invalid(format!(
+                            "{} is not a directory on the server",
+                            request.directory
+                        ))
+                    })?;
+                inputs.push(VolumeInput {
+                    name: request.name.clone(),
+                    directory: directory.to_string_lossy().into_owned(),
+                    ..VolumeInput::default()
+                });
+                continue;
+            }
             if request.resource.is_empty() {
                 if !request.commit.is_empty() {
                     return Err(SessionError::invalid("volume inputs have no commit"));
@@ -219,6 +261,11 @@ impl Manager {
                         "close session {owner} before using its volume"
                     )));
                 }
+                Ok(_) if !self.pod_settled(owner)? => {
+                    return Err(SessionError::conflict(format!(
+                        "close session {owner} again to copy its pod's workspace back first"
+                    )));
+                }
                 Ok(_) => {}
                 Err(error) if error.code == ErrorCode::NotFound => {}
                 Err(error) => return Err(error),
@@ -251,7 +298,12 @@ impl Manager {
         Ok(None)
     }
 
-    fn compose(&self, session: &Session, cancellation: &CancellationToken) -> Result<()> {
+    fn compose(
+        &self,
+        session: &Session,
+        cancellation: &CancellationToken,
+        progress: &(dyn Fn(&str) + Sync),
+    ) -> Result<()> {
         let (description, ready) = {
             let owner = lock(&session.inner);
             (
@@ -266,7 +318,7 @@ impl Manager {
         if ready {
             return self.verify_volume(&description);
         }
-        let result = self.fill(session, &description, cancellation);
+        let result = self.fill(session, &description, cancellation, progress);
         if let Err(error) = &result {
             let mut owner = lock(&session.inner);
             if owner.broken.is_none() {
@@ -289,6 +341,7 @@ impl Manager {
         session: &Session,
         description: &Value,
         cancellation: &CancellationToken,
+        progress: &(dyn Fn(&str) + Sync),
     ) -> Result<()> {
         let spec: SessionVolume = serde_json::from_value(description["volume"].clone())?;
         let id = text(description, "id");
@@ -305,6 +358,13 @@ impl Manager {
         if let Stage::Staged(mut staged) = stage {
             for input in &spec.inputs {
                 let to = Path::new(if input.name == "." { "" } else { &input.name });
+                if !input.directory.is_empty() {
+                    progress(&format!("Copying {}", input.directory));
+                    staged
+                        .copy_dir(Path::new(&input.directory), to, &cancelled)
+                        .map_err(store_error)?;
+                    continue;
+                }
                 if input.resource.is_empty() {
                     let reader = volumes.reader(&input.volume).map_err(store_error)?;
                     self.check_settled(reader.volume())?;
@@ -339,6 +399,10 @@ impl Manager {
             }
             staged.publish().map_err(store_error)?;
         }
+        let pod_uid = match crate::pods::session_pod(description) {
+            Some(pod) => self.start_pod(&pod, &spec.handle, progress, &cancelled)?,
+            None => String::new(),
+        };
         let discovery =
             ev_store::instructions::discover_managed(&cwd, &self.config.config_directory)
                 .map_err(store_error)?;
@@ -353,7 +417,13 @@ impl Manager {
             &mut owner,
             "workspace_ready",
             "workspace_ready",
-            json!({"id":id,"path":cwd,"instructions":discovery.instructions,"instruction_sources":discovery.instruction_sources,"skills":skills.catalog}),
+            {
+                let mut ready = json!({"id":id,"path":cwd,"instructions":discovery.instructions,"instruction_sources":discovery.instruction_sources,"skills":skills.catalog});
+                if !pod_uid.is_empty() {
+                    ready["pod_uid"] = json!(pod_uid);
+                }
+                ready
+            },
             AppendClass::Normal,
         )
     }

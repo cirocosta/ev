@@ -154,7 +154,7 @@ pub(crate) fn volumes(app: App, request: Value, environment: Vec<String>) -> Res
     prepared(
         app,
         "Pulling inputs and composing the session volume",
-        move |cancel| Ok(manager.create_volumes(request, environment, cancel)?.info()),
+        move |cancel| Ok(manager.create_volumes(request, environment, cancel, &|_| {})?.info()),
     )
 }
 

@@ -177,6 +177,10 @@ impl Session {
         self.save_file_at(client, request, Some(root))
     }
     pub fn save_file(self: &Arc<Self>, client: &str, request: Value) -> Result<Value> {
+        {
+            let owner = lock(&self.inner);
+            crate::pods::refuse_open_pod(&owner.state.session, owner.state.closed)?;
+        }
         self.save_file_at(client, request, None)
     }
     #[expect(
@@ -318,6 +322,13 @@ impl Session {
     }
     pub fn changes(&self) -> Result<Value> {
         let events = self.events();
+        // a pod reports its own edits; never read a server file it names.
+        let confined = {
+            let owner = lock(&self.inner);
+            owner.state.session["pod"]
+                .is_object()
+                .then(|| crate::PathBuf::from(text(&owner.state.session, "cwd")))
+        };
         let mut edits: BTreeMap<String, (Value, usize, usize, String, bool)> = BTreeMap::new();
         let mut order = Vec::new();
         for event in &events {
@@ -331,7 +342,11 @@ impl Session {
                 continue;
             };
             let path = text(edit, "path");
-            if path.is_empty() {
+            if path.is_empty()
+                || confined
+                    .as_ref()
+                    .is_some_and(|root| !resolves_within(root, Path::new(path)))
+            {
                 continue;
             }
             if let Some(entry) = edits.get_mut(path) {
@@ -399,9 +414,33 @@ fn short_hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))[..16].into()
 }
 
+/// Whether `path`, followed through any links, stays below `root`; a path
+/// that no longer exists is judged by its name.
+fn resolves_within(root: &Path, path: &Path) -> bool {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    match path.canonicalize() {
+        Ok(real) => real.starts_with(&root),
+        Err(_) => ev_tools::worker::inside(&root, path),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pod_paths_are_judged_after_following_links() {
+        let dir = std::env::temp_dir().join(format!("ev-links-{}", crate::new_id()));
+        let root = dir.join("work");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(dir.join("secret"), "x").unwrap();
+        std::os::unix::fs::symlink(&dir, root.join("cfg")).unwrap();
+        assert!(resolves_within(&root, &root.join("src")));
+        assert!(!resolves_within(&root, &root.join("cfg/secret")));
+        assert!(resolves_within(&root, &root.join("gone.txt")));
+        assert!(!resolves_within(&root, &dir.join("secret")));
+        fs::remove_dir_all(&dir).unwrap();
+    }
     #[test]
     fn version_detects_replacement_with_identical_bytes() {
         let dir = std::env::temp_dir().join(format!("ev-nativefile-{}", new_id()));

@@ -12,6 +12,7 @@ ev-tools = { path = "../ev-tools" }
 ev-browser = { path = "../ev-browser" }
 ev-mcp = { path = "../ev-mcp" }
 ev-store = { path = "../ev-store" }
+ev-remote = { path = "../ev-remote" }
 ev-validate = { path = "../ev-validate" }
 flume = "0.11"
 serde.workspace = true

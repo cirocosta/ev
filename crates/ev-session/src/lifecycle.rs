@@ -165,6 +165,7 @@ impl Manager {
             }
         }
         let source_state = validate_history(&source_events)?;
+        crate::pods::refuse_open_fork(header, &source_state)?;
         self.verify_lifecycle_binding(&source_state.session, source_state.workspace.as_ref())?;
         // a fork writes to the source's volume; no copy of it may be running.
         let _hold = if input.is_none() {
@@ -408,6 +409,19 @@ impl Manager {
             return session.close_aside(client);
         }
         session.approve_archive_review(client, review, keep)?;
+        if lock(&session.inner).state.session["pod"].is_object() {
+            if keep {
+                return Err(SessionError::invalid(
+                    "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
+                ));
+            }
+            // close first so no tool writes while the pod's workspace comes
+            // back; the archive completes only after it has.
+            drop(operation);
+            session.close(client)?;
+            self.finish_pod(&session, force)?;
+            return session.close_with_archive(client, Some(false));
+        }
         let owns_workspace = lock(&session.inner).state.session["workspace"].is_object();
         if keep || !owns_workspace {
             if owns_workspace {
@@ -603,6 +617,7 @@ impl Manager {
         // removing a large volume's data must not hold up other sessions.
         drop(operation);
         drop(lifecycle);
+        self.delete_pod(&description);
         if let Some(retired) = retired {
             retired.remove().map_err(store_error)?;
         }
@@ -1385,7 +1400,7 @@ fn rewrite_fork_header(
     }
     // a fork shares the source's directory, as with any other fork; the
     // volume stays owned by the source.
-    for field in ["aside", "parent", "routine", "workspace", "volume"] {
+    for field in ["aside", "parent", "routine", "workspace", "volume", "pod"] {
         object.remove(field);
     }
     Ok(())

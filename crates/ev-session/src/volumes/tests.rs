@@ -50,6 +50,7 @@ impl Fixture {
             json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
             Vec::new(),
             &CancellationToken::new(),
+            &|_| {},
         )
     }
 
