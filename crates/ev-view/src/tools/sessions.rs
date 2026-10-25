@@ -5,9 +5,22 @@ use serde_json::Value;
 #[derive(Debug)]
 pub struct SessionResult {
     pub heading: String,
-    pub rows: Vec<String>,
+    pub rows: Vec<SessionRow>,
+    pub listing: bool,
     pub notices: Vec<String>,
     pub preview_rows: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SessionRow {
+    pub label: String,
+    pub value: String,
+}
+fn fact(label: &str, value: impl Into<String>) -> SessionRow {
+    SessionRow {
+        label: label.into(),
+        value: value.into(),
+    }
 }
 
 pub fn session_result(call: &ToolCall, result: Option<&ToolResult>) -> Option<SessionResult> {
@@ -32,9 +45,9 @@ fn identity(value: &Value) -> Option<SessionResult> {
     let machine = string(&identity["machine"])?;
     let cwd = string(&value["cwd"])?;
     let mut rows = vec![
-        format!("Session {session}"),
-        format!("Machine: {machine}"),
-        format!("Directory: {cwd}"),
+        fact("Session", field(&session, 12)),
+        fact("Machine", machine),
+        fact("Directory", cwd),
     ];
     for (key, label) in [
         ("provider", "Provider"),
@@ -42,23 +55,24 @@ fn identity(value: &Value) -> Option<SessionResult> {
         ("permissions", "Permissions"),
     ] {
         if let Some(text) = value[key].as_str() {
-            rows.push(format!("{label}: {}", field(text, 120)));
+            rows.push(fact(label, field(text, 120)));
         }
     }
     if let (Some(active), Some(max)) = (
         value["active_children"].as_u64(),
         value["max_active_children"].as_u64(),
     ) {
-        rows.push(format!("Active children: {active} / {max}"));
+        rows.push(fact("Active children", format!("{active} / {max}")));
     }
     if let Some(path) = value["workspace"]["path"].as_str() {
-        rows.push(format!("Workspace: {}", field(path, 160)));
+        rows.push(fact("Workspace", field(path, 160)));
     }
     if let Some(parent) = value["parent"]["session"].as_str() {
-        rows.push(format!("Parent: {}", field(parent, 12)));
+        rows.push(fact("Parent", field(parent, 12)));
     }
     Some(SessionResult {
         heading: "Session identity".into(),
+        listing: false,
         preview_rows: rows.len(),
         rows,
         notices: Vec::new(),
@@ -104,11 +118,9 @@ fn listing(value: &Value) -> Option<SessionResult> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("local");
             if let Some(error) = row["error"].as_str() {
-                return Some(format!(
-                    "{} · {} · Error: {}",
-                    field(id, 12),
-                    field(machine, 40),
-                    field(error, 140)
+                return Some(fact(
+                    &format!("Session {}", field(id, 12)),
+                    format!("{} · Error: {}", field(machine, 40), field(error, 140)),
                 ));
             }
             let title = row["title"].as_str()?;
@@ -123,25 +135,28 @@ fn listing(value: &Value) -> Option<SessionResult> {
                 .rev()
                 .collect::<Vec<_>>()
                 .join("/");
-            Some(format!(
-                "{} · {} · {} · {} · {}",
-                field(
+            Some(fact(
+                &field(
                     if title.is_empty() {
                         "Untitled session"
                     } else {
                         title
                     },
-                    100
+                    100,
                 ),
-                field(status, 24),
-                field(machine, 40),
-                field(&short, 80),
-                field(id, 12)
+                format!(
+                    "{} · {} · {} · {}",
+                    field(status, 24),
+                    field(machine, 40),
+                    field(&short, 80),
+                    field(id, 12)
+                ),
             ))
         })
         .collect::<Option<Vec<_>>>()?;
     Some(SessionResult {
         heading: format!("{} sessions returned · {scope}", rows.len()),
+        listing: true,
         rows,
         notices,
         preview_rows: 5,
@@ -197,7 +212,8 @@ mod tests {
         ], "has_more":true, "next_after":12, "future":{}});
         let shown = parse("session_list", &value).unwrap();
         assert_eq!(shown.heading, "2 sessions returned · tree");
-        assert!(shown.rows[0].contains("Build · active · remote · repo/src"));
+        assert_eq!(shown.rows[0].label, "Build");
+        assert!(shown.rows[0].value.contains("active · remote · repo/src"));
         assert!(shown.notices.iter().any(|s| s.contains("unverified")));
         assert!(shown.notices.iter().any(|s| s.contains("next offset 12")));
         assert!(shown.notices.iter().any(|s| s.contains("1 member errors")));
@@ -219,8 +235,8 @@ mod tests {
     #[test]
     fn session_identity_uses_real_schema_and_ignores_unknown_fields() {
         let shown = parse("session_self", &serde_json::json!({"session":{"machine":"mac", "session":"abc"}, "cwd":"/work", "provider":"codex", "model":"model", "permissions":"full-access", "active_children":2, "max_active_children":8, "future":true})).unwrap();
-        assert!(shown.rows.contains(&"Provider: codex".to_string()));
-        assert!(shown.rows.contains(&"Active children: 2 / 8".to_string()));
+        assert!(shown.rows.contains(&fact("Provider", "codex")));
+        assert!(shown.rows.contains(&fact("Active children", "2 / 8")));
         assert!(parse("session_self", &serde_json::json!({"session":"abc"})).is_none());
     }
     #[test]
@@ -253,12 +269,12 @@ mod tests {
     fn structured_fields_are_bounded_and_self_permissions_remain_visible() {
         let text = "large\n".repeat(1000);
         let shown = parse("session_list", &serde_json::json!({"scope":"machine", "sessions":[{"session":"a".repeat(32), "title":text, "status":"active", "cwd":text, "machine":text}], "has_more":false,"next_after":1})).unwrap();
-        assert!(shown.rows[0].chars().count() < 300);
-        assert!(!shown.rows[0].contains('\n'));
+        assert!((shown.rows[0].label.chars().count() + shown.rows[0].value.chars().count()) < 300);
+        assert!(!shown.rows[0].label.contains('\n') && !shown.rows[0].value.contains('\n'));
         let shown = parse("session_self", &serde_json::json!({"session":{"session":"s","machine":"m"},"cwd":"c","provider":"p","model":"m","permissions":"full-access","active_children":2,"max_active_children":8})).unwrap();
         assert_eq!(shown.preview_rows, shown.rows.len());
-        assert!(shown.rows.contains(&"Permissions: full-access".into()));
-        assert!(shown.rows.contains(&"Active children: 2 / 8".into()));
+        assert!(shown.rows.contains(&fact("Permissions", "full-access")));
+        assert!(shown.rows.contains(&fact("Active children", "2 / 8")));
     }
     #[test]
     fn session_headers_are_readable() {

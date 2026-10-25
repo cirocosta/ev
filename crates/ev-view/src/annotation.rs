@@ -225,6 +225,7 @@ impl Editor {
             .items_center()
             .gap_2()
             .p_3()
+            .text_color(rgb(0x00f1_f4f8))
             .child(
                 div()
                     .flex()
@@ -254,12 +255,9 @@ impl Editor {
                     .flatten()
                     .map(|error| div().px_2().text_color(rgb(0x00ff_aaaa)).child(error)),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(0x00aa_b3c2))
-                    .child("A Arrow · R Rectangle · Cmd/Ctrl Z Undo · Shift Z Redo · Esc Cancel"),
-            )
+            .child(div().text_xs().text_color(if self.inline { crate::theme::muted() } else { rgb(0x00aa_b3c2) }).child(
+                "A Arrow · R Rectangle · Cmd/Ctrl Z Undo · Cmd/Ctrl Shift Z Redo · Esc Cancel",
+            ))
     }
 
     fn enabled(&self, control: Control) -> bool {
@@ -297,13 +295,21 @@ impl Editor {
             .px_2()
             .py_1()
             .rounded_md()
-            .text_sm()
-            .bg(rgb(if self.selected(control) {
+            .text_size(px(12.))
+            .text_color(rgb(if !enabled {
+                0x0098_a2b3
+            } else if matches!(control, Control::Done) {
+                0x0017_1b24
+            } else {
+                0x00f1_f4f8
+            }))
+            .bg(rgb(if matches!(control, Control::Done) {
+                0x00f1_f4f8
+            } else if self.selected(control) {
                 0x0046_536b
             } else {
                 0x0026_2c38
-            }))
-            .opacity(if enabled { 1. } else { 0.35 });
+            }));
         if let Some(icon) = control.icon() {
             button = button.child(icons::icon(icon, 16., rgb(0x00ff_ffff)));
         }

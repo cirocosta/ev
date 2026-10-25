@@ -18,19 +18,59 @@ pub(super) fn body(
         .flex_col()
         .gap_1p5()
         .min_w_0()
-        .child(crate::selection::plain(result.heading.clone()))
+        .when(result.listing, |body| {
+            body.child(
+                div()
+                    .text_color(theme::text())
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(result.heading.clone()),
+            )
+        })
         .children(result.notices.iter().map(|notice| {
             div()
-                .text_color(theme::danger())
+                .text_color(theme::muted())
                 .child(crate::selection::plain(notice.clone()))
         }))
-        .children(
-            result
-                .rows
-                .iter()
-                .take(count)
-                .map(|row| div().min_w_0().child(crate::selection::plain(row.clone()))),
-        )
+        .children(result.rows.iter().take(count).map(|row| {
+            if result.listing {
+                div()
+                    .min_w_0()
+                    .py_0p5()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(theme::text())
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(crate::selection::plain(row.label.clone())),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(theme::faint())
+                            .child(crate::selection::plain(row.value.clone())),
+                    )
+            } else {
+                div()
+                    .flex()
+                    .min_w_0()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(88.))
+                            .flex_none()
+                            .text_color(theme::faint())
+                            .child(row.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme::text())
+                            .child(crate::selection::plain(row.value.clone())),
+                    )
+            }
+        }))
         .when(result.rows.len() > result.preview_rows, |details| {
             let mouse = view.clone();
             let keyboard = view.clone();
@@ -78,6 +118,9 @@ impl gpui::RenderOnce for Original {
         let focus = view.update(cx, |v, cx| v.raw_output_focus(key, cx));
         let keyboard = view.clone();
         link_button(hashed("sessions-raw", key))
+            .flex()
+            .items_center()
+            .gap_1()
             .track_focus(&focus)
             .tab_index(0)
             .on_key_down(move |event, _, cx| {

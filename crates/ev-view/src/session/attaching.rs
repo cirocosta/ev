@@ -662,6 +662,32 @@ impl SessionView {
         cx.notify();
     }
 
+    /// opens offline fixture bytes through the normal preview and annotation paths.
+    pub(crate) fn preview_study(
+        &mut self,
+        bytes: Vec<u8>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.open_preview(
+            Preview {
+                name: "Synthetic layout example.png".into(),
+                size: bytes.len() as u64,
+                width: 1440,
+                height: 800,
+                image: None,
+                thumb: None,
+                id: 0,
+                source: None,
+                target: None,
+                error: None,
+            },
+            window,
+        );
+        Self::decode_preview(id, cx, move || Ok(bytes));
+        cx.notify();
+    }
+
     /// Opens a chip's image in the preview.
     pub fn preview_pending(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.attaching.pending.iter().find(|p| p.key == key) else {
@@ -840,6 +866,7 @@ impl SessionView {
                 .gap_2()
                 .flex_wrap()
                 .justify_center()
+                .text_size(px(12.))
                 .children(
                     [
                         ("Arrow", Tool::Arrow, Color::Red),
@@ -855,7 +882,8 @@ impl SessionView {
                             .px_2()
                             .py_1()
                             .rounded_md()
-                            .bg(gpui::white().opacity(0.15))
+                            .bg(theme::hover())
+                            .text_color(theme::text())
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             })
@@ -870,6 +898,110 @@ impl SessionView {
                 )
                 .into_any_element(),
         )
+    }
+
+    fn preview_caption(preview: &Preview, view: &Entity<Self>) -> AnyElement {
+        let dismiss = view.clone();
+        let dismiss_keys = view.clone();
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .id("preview-caption")
+                            .debug_selector(|| "preview-caption".into())
+                            .truncate()
+                            .text_sm()
+                            .text_color(theme::text())
+                            .child(preview.name.clone()),
+                    )
+                    .child(div().text_xs().text_color(theme::muted()).child(format!(
+                        "{} · {}×{}",
+                        theme::bytes(preview.size),
+                        preview.width,
+                        preview.height
+                    ))),
+            )
+            .child(
+                clickable("preview-close")
+                    .debug_selector(|| "preview-close".into())
+                    .flex_none()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .hover(|button| button.bg(theme::hover()).text_color(theme::text()))
+                    .focusable()
+                    .tab_index(0)
+                    .on_key_down(move |event, window, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                            dismiss_keys.update(cx, |v, cx| v.close_preview(window, cx));
+                        }
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        dismiss.update(cx, |v, cx| v.close_preview(window, cx));
+                    })
+                    .child("Close"),
+            )
+            .into_any_element()
+    }
+
+    fn preview_panel(
+        &self,
+        preview: &Preview,
+        picture: AnyElement,
+        w: f32,
+        vw: f32,
+        view: &Entity<Self>,
+    ) -> AnyElement {
+        div()
+            .id("preview-panel")
+            .debug_selector(|| "preview-panel".into())
+            .occlude()
+            .flex_none()
+            .w(px((w + 24.).max(620.).min((vw - 32.).max(1.))))
+            .p_3()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_3()
+            .rounded(px(12.))
+            .bg(theme::raised())
+            .text_color(theme::text())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_lg()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(Self::preview_caption(preview, view))
+            .child(picture)
+            .children(preview.error.clone().map(|error| {
+                div()
+                    .w_full()
+                    .text_xs()
+                    .text_color(theme::danger())
+                    .child(error)
+            }))
+            .child(div().max_w(px((vw - 56.).max(1.))).children(
+                if let Some(markup) = &self.attaching.markup {
+                    Some(markup.toolbar.clone().into_any_element())
+                } else {
+                    self.annotation_tools(preview, view)
+                },
+            ))
+            .into_any_element()
     }
 
     /// The image over the window, when one is open.
@@ -907,21 +1039,7 @@ impl SessionView {
                     image.map(|image| img(image.clone()).w(px(w)).h(px(h)).rounded(px(10.))),
                 )
             });
-        let caption = div()
-            .flex_none()
-            .mt_3()
-            .flex()
-            .items_center()
-            .text_xs()
-            .text_color(gpui::white().opacity(0.85))
-            .child(div().child(preview.name.clone()))
-            .child(div().ml_2().opacity(0.7).child(format!(
-                "{} \u{b7} {}\u{d7}{}",
-                theme::bytes(preview.size),
-                preview.width,
-                preview.height
-            )))
-            .children(preview.error.clone().map(|error| div().ml_3().child(error)));
+        let panel = self.preview_panel(preview, picture.into_any_element(), w, vw, view);
         let scrim = div()
             .id("preview")
             .overflow_y_scroll()
@@ -946,20 +1064,7 @@ impl SessionView {
                 close.update(cx, |v, cx| v.close_preview(window, cx));
             })
             .child(div().flex_1().min_h_0())
-            .child(picture)
-            .child(caption)
-            .child(
-                div()
-                    .flex_none()
-                    .mt_3()
-                    .max_w(px((vw - 32.).max(1.)))
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .children(if let Some(markup) = &self.attaching.markup {
-                        Some(markup.toolbar.clone().into_any_element())
-                    } else {
-                        self.annotation_tools(preview, view)
-                    }),
-            )
+            .child(panel)
             .child(div().flex_1().min_h_0());
         Some(
             deferred(anchored().position(point(px(0.), px(0.))).child(scrim))

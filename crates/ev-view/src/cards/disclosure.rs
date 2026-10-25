@@ -99,7 +99,14 @@ impl Element for Disclosure {
             .flex_col()
             .debug_selector(|| "answer-body".into())
             .child(clip);
-        if overflow.get() {
+        if overflow.get() && self.view.read(cx).text_fold_locked(self.key) {
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(crate::theme::muted())
+                    .child("Finish the comment to collapse this reply"),
+            );
+        } else if overflow.get() {
             let key = self.key;
             let mouse = self.view.clone();
             let keyboard = self.view.clone();

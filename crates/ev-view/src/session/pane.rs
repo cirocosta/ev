@@ -144,7 +144,6 @@ fn draw_transcript(
     // the list fill the column.
     let (moved, left, keys) = (entity.clone(), entity.clone(), entity.clone());
     let pause = entity.clone();
-    let latest = entity.clone();
     div()
         .id("transcript-pane")
         .relative()
@@ -177,32 +176,73 @@ fn draw_transcript(
         })
         .when(
             !view.at_tail.get() && !view.rows.is_empty() && view.feed_search.is_none(),
-            |pane| {
-                pane.child(
-                    div().absolute().bottom_3().right_3().child(
-                        crate::cards::clickable("jump-to-latest")
-                            .debug_selector(|| "jump-to-latest".into())
-                            .px_3()
-                            .py_1()
-                            .rounded_lg()
-                            .shadow_md()
-                            .bg(crate::theme::raised())
-                            .text_sm()
-                            .text_color(crate::theme::text())
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+            |pane| pane.child(latest_control(entity)),
+        )
+        .into_any_element()
+}
+
+fn latest_control(entity: &Entity<SessionView>) -> AnyElement {
+    let latest = entity.clone();
+    let latest_keys = entity.clone();
+    div()
+        .absolute()
+        .bottom_3()
+        .left_0()
+        .w_full()
+        .px(px(crate::theme::READING_INSET))
+        .child(
+            div()
+                .max_w(px(crate::theme::READING_MEASURE))
+                .mx_auto()
+                .flex()
+                .justify_end()
+                .child(
+                    crate::cards::clickable("jump-to-latest")
+                        .debug_selector(|| "jump-to-latest".into())
+                        .h(px(28.))
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(crate::theme::border())
+                        .shadow_sm()
+                        .bg(crate::theme::raised())
+                        .text_size(px(12.))
+                        .text_color(crate::theme::muted())
+                        .hover(|button| button.text_color(crate::theme::text()))
+                        .focusable()
+                        .tab_index(0)
+                        .focus(|button| button.border_color(crate::theme::accent()))
+                        .on_key_down(move |event, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                                 cx.stop_propagation();
-                            })
-                            .on_click(move |_, _, cx| {
-                                latest.update(cx, |view, cx| {
+                                latest_keys.update(cx, |view, cx| {
                                     view.at_tail.set(true);
                                     view.keep_tail();
                                     view.panes.redraw_transcript(cx);
                                 });
-                            })
-                            .child("Jump to latest"),
-                    ),
-                )
-            },
+                            }
+                        })
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            latest.update(cx, |view, cx| {
+                                view.at_tail.set(true);
+                                view.keep_tail();
+                                view.panes.redraw_transcript(cx);
+                            });
+                        })
+                        .child(crate::icons::icon(
+                            crate::icons::Icon::ChevronDown,
+                            12.,
+                            crate::theme::muted(),
+                        ))
+                        .child("Latest"),
+                ),
         )
         .into_any_element()
 }

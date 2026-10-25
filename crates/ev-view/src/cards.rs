@@ -454,7 +454,7 @@ pub const MARK_CENTER: f32 = 6.;
 /// edits, and so on.
 fn tool_icon(name: &str) -> Icon {
     match name {
-        "shell" => Icon::Terminal,
+        "shell" | "experiment" => Icon::Terminal,
         "read_file" => Icon::FileText,
         "write_file" | "edit_file" => Icon::FilePen,
         "glob_files" => Icon::Folder,

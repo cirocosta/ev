@@ -180,6 +180,19 @@ async fn open_pending(view: &Entity<SessionView>, cx: &mut VisualTestContext) ->
     }
     assert!(cx.debug_bounds("preview-annotate").is_none());
     let before = cx.debug_bounds("preview-image").unwrap();
+    let panel = cx
+        .debug_bounds("preview-panel")
+        .expect("opaque modal panel");
+    let caption = cx.debug_bounds("preview-caption").unwrap();
+    assert!(panel.left() <= before.left() && panel.right() >= before.right());
+    assert!(panel.top() <= caption.top() && panel.bottom() >= before.bottom());
+    click(cx, "preview-caption");
+    view.read_with(cx, |v, _| {
+        assert!(
+            v.attaching.preview.is_some(),
+            "caption click stays inside modal"
+        );
+    });
     click(cx, "preview-Arrow");
     assert_eq!(cx.debug_bounds("preview-image").unwrap().size, before.size);
     assert!(cx.debug_bounds("preview").is_some());
