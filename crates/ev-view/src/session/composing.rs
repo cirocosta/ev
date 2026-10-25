@@ -1293,46 +1293,6 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn an_older_server_lists_its_models_without_provider_headings(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
-            view.transcript.state.session.settings.model = "old-a".into();
-            view.replayed = true;
-            view
-        });
-        cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
-        view.update(cx, |view, cx| {
-            view.models.models = vec!["old-a".into(), "old-b".into()];
-            view.models.providers.clear();
-            view.open_picker(Some(Picker::Model), cx);
-        });
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
-        assert!(cx.debug_bounds("model-option--old-b").is_some());
-        assert!(cx.debug_bounds("model-provider-").is_none());
-        let row = cx.debug_bounds("model-option--old-b").unwrap();
-        cx.simulate_click(row.center(), gpui::Modifiers::default());
-        view.update(cx, |view, _| {
-            assert_eq!(view.change().model, "old-b");
-            assert_eq!(
-                view.change().provider,
-                "",
-                "no provider for an older server"
-            );
-        });
-    }
-
     #[test]
     fn model_picker_refreshes_open_slash_suggestions_for_provider() {
         let mut cx = gpui::TestAppContext::single();

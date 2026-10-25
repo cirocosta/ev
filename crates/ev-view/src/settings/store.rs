@@ -66,26 +66,6 @@ pub fn path() -> Result<PathBuf> {
         .ok_or("Cannot locate home directory")?;
     std::path::absolute(dir.join("settings.json")).map_err(|e| e.to_string())
 }
-// the local catalog offers choices, not a provider capability guarantee.
-#[cfg(test)]
-fn models(settings: &Path) -> Vec<String> {
-    #[derive(serde::Deserialize)]
-    struct Model {
-        id: String,
-    }
-    let entries = settings
-        .parent()
-        .and_then(|dir| fs::read(dir.join("models.json")).ok())
-        .and_then(|bytes| serde_json::from_slice::<Vec<Model>>(&bytes).ok())
-        .unwrap_or_default();
-    let mut models = Vec::new();
-    for entry in entries {
-        if !entry.id.trim().is_empty() && !models.contains(&entry.id) {
-            models.push(entry.id);
-        }
-    }
-    models
-}
 pub fn load(path: PathBuf) -> Result<Snapshot> {
     let bytes = read(&path)?;
     decode(path, bytes)
@@ -562,21 +542,6 @@ mod tests {
         );
         fs::write(&path, br#"{"notification_sounds":"no"}"#).unwrap();
         assert!(load(path.clone()).is_err());
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-    #[test]
-    fn local_catalog_is_optional_and_deduplicated() {
-        let path = fixture();
-        assert_eq!(models(&path), Vec::<String>::new());
-        let catalog = path.with_file_name("models.json");
-        fs::write(
-            &catalog,
-            br#"[{"id":"custom","context_tokens":123},{"id":""},{"id":"custom"},{"id":"other"}]"#,
-        )
-        .unwrap();
-        assert_eq!(models(&path), ["custom", "other"]);
-        fs::write(&catalog, "not json").unwrap();
-        assert_eq!(models(&path), Vec::<String>::new());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
     #[test]

@@ -600,7 +600,6 @@ fn pickers(choice: &Choice) -> gpui::Div {
                     .ml_1(),
             );
         let available = match which {
-            Picker::Model if choice.models.providers.is_empty() => !choice.models.models.is_empty(),
             Picker::Model => choice.models.providers.iter().any(|p| !p.models.is_empty()),
             Picker::Effort => !choice.efforts.is_empty(),
         };
@@ -644,18 +643,11 @@ fn provider_label(provider: &str) -> &str {
 }
 
 fn model_menu(choice: &Choice) -> gpui::Div {
-    // servers that predate providers list one provider's models: no heading.
-    let legacy = choice.models.providers.is_empty();
-    let groups: Vec<(&str, &[String])> = if legacy {
-        vec![(choice.provider, &choice.models.models)]
-    } else {
-        choice
-            .models
-            .providers
-            .iter()
-            .map(|p| (p.name.as_str(), p.models.as_slice()))
-            .collect()
-    };
+    let groups = choice
+        .models
+        .providers
+        .iter()
+        .map(|p| (p.name.as_str(), p.models.as_slice()));
     let mut row = 0;
     menu_surface(choice.view).child(
         div()
@@ -668,14 +660,13 @@ fn model_menu(choice: &Choice) -> gpui::Div {
             .overflow_y_scroll()
             .children(
                 groups
-                    .into_iter()
                     .filter(|(_, models)| !models.is_empty())
                     .map(|(provider, models)| {
                         div()
                             .flex_none()
                             .flex()
                             .flex_col()
-                            .children((!legacy).then(|| {
+                            .child(
                                 div()
                                     .px_3()
                                     .pt_2()
@@ -683,8 +674,8 @@ fn model_menu(choice: &Choice) -> gpui::Div {
                                     .text_xs()
                                     .text_color(theme::faint())
                                     .debug_selector(move || format!("model-provider-{provider}"))
-                                    .child(provider_label(provider).to_string())
-                            }))
+                                    .child(provider_label(provider).to_string()),
+                            )
                             .children(models.iter().map(|model| {
                                 row += 1;
                                 model_row(choice, provider, model, row)
