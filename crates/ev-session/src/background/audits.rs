@@ -56,6 +56,7 @@ impl Background {
                 since,
                 ..Default::default()
             };
+            let events: Vec<Value> = events.iter().map(|event| Value::clone(event)).collect();
             let result = if let Some(auditor) = &self.manager.config.auditor {
                 auditor.audit(&events, &goal, cancel)
             } else {
@@ -95,7 +96,7 @@ impl Background {
 
 struct AuditTarget {
     marker: String,
-    events: Vec<Value>,
+    events: Vec<std::sync::Arc<Value>>,
     objective: String,
     since: u64,
 }
@@ -140,10 +141,10 @@ fn audit_target(session: &crate::Session) -> Option<AuditTarget> {
     })
 }
 
-fn trusted_objective(records: &[Value], start: usize) -> String {
+fn trusted_objective(records: &[impl std::borrow::Borrow<Value>], start: usize) -> String {
     records[start..]
         .iter()
-        .filter_map(|event| event.get("message"))
+        .filter_map(|event| event.borrow().get("message"))
         .find_map(|message| {
             if text(message, "role") != "user"
                 || text(message, "input").is_empty()
@@ -156,7 +157,7 @@ fn trusted_objective(records: &[Value], start: usize) -> String {
                 return None;
             }
             records.iter().find_map(|event| {
-                let input = event.get("input")?;
+                let input = event.borrow().get("input")?;
                 (text(input, "id") == text(message, "input")
                     && text(input, "text") == text(message, "text"))
                 .then(|| text(input, "text").to_owned())

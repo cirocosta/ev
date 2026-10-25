@@ -221,6 +221,7 @@ impl Session {
                 return;
             }
         }
+        let events: Vec<Value> = events.iter().map(|event| Value::clone(event)).collect();
         let result = if let Some(auditor) = &self.config.auditor {
             auditor.audit(&events, &goal, cancel)
         } else {

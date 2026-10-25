@@ -152,7 +152,10 @@ mod tests {
             json!({"role":"assistant","text":"interrupted secret","interrupted":true}),
             json!({"role":"user","text":"current request"}),
             json!({"role":"assistant","text":"current answer"}),
-        ];
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect();
         let context = state.voice_handoff("remote");
         assert!(context.contains("Session s on remote, in /work"));
         assert!(context.contains("Goal (working): finish port"));
@@ -169,7 +172,7 @@ mod tests {
             ..AuthoritativeState::default()
         };
         state.view.title = "界".repeat(2000);
-        state.message_records = vec![json!({"role":"user","text":"世".repeat(10000)})];
+        state.message_records = vec![json!({"role":"user","text":"世".repeat(10000)}).into()];
         let context = state.voice_handoff("");
         assert!(context.len() <= 8192);
         assert!(context.starts_with("Session s on this machine"));

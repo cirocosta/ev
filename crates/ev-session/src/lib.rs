@@ -310,10 +310,10 @@ impl Manager {
         *lock(&session.manager) = Some(self.downgrade());
         {
             let mut owner = lock(&session.inner);
-            for event in &owner.journal.records.clone() {
-                owner
-                    .state
-                    .apply(event)
+            let Inner { journal, state, .. } = &mut *owner;
+            for event in &journal.records {
+                state
+                    .apply_shared(event)
                     .map_err(|e| SessionError::invalid(e.to_string()))?;
             }
             if text(&owner.state.session, "id") != id {
@@ -614,7 +614,8 @@ impl Session {
         text(&lock(&self.inner).state.session, "cwd").to_owned()
     }
     pub fn events(&self) -> Vec<Value> {
-        lock(&self.inner).journal.records.clone()
+        let records = lock(&self.inner).journal.records.clone();
+        records.iter().map(|event| Value::clone(event)).collect()
     }
     pub fn shells(&self) -> Vec<ev_tools::shell::Info> {
         let tools = self.tools.get().cloned();
@@ -1042,10 +1043,12 @@ impl Session {
         if !payload.is_empty() {
             event[payload] = value;
         }
+        // the journal, the retained messages, and subscribers share one value.
+        let event = Arc::new(event);
         let encoded = owner.journal.encode_checked(&event, class)?;
         let prepared = owner
             .state
-            .prepare(&event)
+            .prepare_shared(&event)
             .map_err(|e| SessionError::invalid(e.to_string()))?;
         if let Err(error) = owner.journal.append_encoded(encoded) {
             if owner.journal.pending() {
@@ -1073,12 +1076,12 @@ impl Session {
         clippy::unused_self,
         reason = "publication remains on the session owning subscriber lifetimes"
     )]
-    fn broadcast(&self, owner: &mut Inner, event: Value) {
+    fn broadcast(&self, owner: &mut Inner, event: impl Into<Arc<Value>>) {
         if owner.subscribers.is_empty() {
             return;
         }
+        let event = event.into();
         let persisted = event["seq"].as_u64().unwrap_or(0) > 0;
-        let event = Arc::new(event);
         owner
             .subscribers
             .retain(|_, sender| match sender.try_send(Arc::clone(&event)) {
@@ -1098,7 +1101,7 @@ impl Session {
         if let Some(event) = owner.journal.retry()? {
             owner
                 .state
-                .apply(&event)
+                .apply_shared(&event)
                 .map_err(|e| SessionError::invalid(e.to_string()))?;
             if text(&event, "type") == "message" && text(&event["message"], "role") == "assistant" {
                 owner.partial.clear();

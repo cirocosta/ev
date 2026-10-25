@@ -239,7 +239,9 @@ impl Manager {
             if let Some(error) = &owner.broken {
                 return Err(error.clone());
             }
-            return Ok(owner.journal.records.clone());
+            let records = owner.journal.records.clone();
+            drop(owner);
+            return Ok(records.iter().map(|event| Value::clone(event)).collect());
         }
         let path = self.path(id);
         let journal = Journal::open(&path).map_err(|error| {
@@ -249,8 +251,12 @@ impl Manager {
                 SessionError::not_found()
             }
         })?;
-        validate_history(&journal.records)?;
-        Ok(journal.records.clone())
+        validate_records(&journal.records)?;
+        Ok(journal
+            .records
+            .iter()
+            .map(|event| Value::clone(event))
+            .collect())
     }
 
     fn load_branch(&self, id: &str, run_pending: bool) -> Result<Arc<Session>> {
@@ -258,7 +264,7 @@ impl Manager {
             return self.load_locked(id);
         }
         let journal = Journal::open(&self.path(id))?;
-        let state = validate_history(&journal.records)?;
+        let state = validate_records(&journal.records)?;
         let session = Session::new(
             self.config.clone(),
             journal,
@@ -545,7 +551,7 @@ impl Manager {
                 Err(_) if !self.path(id).exists() => return Ok(()),
                 Err(error) => return Err(error),
             };
-            let state = validate_history(&journal.records)?;
+            let state = validate_records(&journal.records)?;
             let session = Session::new(self.config.clone(), journal, Vec::new());
             lock(&session.inner).state = state;
             *lock(&session.manager) = Some(self.downgrade());
@@ -1237,6 +1243,16 @@ pub(crate) fn validate_history(events: &[Value]) -> Result<AuthoritativeState> {
     for event in events {
         state
             .apply(event)
+            .map_err(|error| SessionError::invalid(error.to_string()))?;
+    }
+    Ok(state)
+}
+/// [`validate_history`] of journal records, which the state then shares.
+pub(crate) fn validate_records(records: &[Arc<Value>]) -> Result<AuthoritativeState> {
+    let mut state = AuthoritativeState::default();
+    for event in records {
+        state
+            .apply_shared(event)
             .map_err(|error| SessionError::invalid(error.to_string()))?;
     }
     Ok(state)

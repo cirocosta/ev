@@ -89,7 +89,9 @@ impl Session {
         let start = usize::try_from(owner.state.compact["start"].as_u64().unwrap_or(0))
             .unwrap_or(usize::MAX);
         let active = skill_bodies(
-            &owner.state.message_records[start.min(owner.state.message_records.len())..],
+            owner.state.message_records[start.min(owner.state.message_records.len())..]
+                .iter()
+                .map(|record| &**record),
         );
         for (path, body) in bodies {
             if delivered.contains_key(&path) && active.get(&path) == Some(&body) {
@@ -140,9 +142,9 @@ fn check_cancel(cancel: &AtomicBool) -> Result<()> {
         Ok(())
     }
 }
-fn skill_bodies(messages: &[Value]) -> BTreeMap<String, String> {
+fn skill_bodies<'a>(messages: impl IntoIterator<Item = &'a Value>) -> BTreeMap<String, String> {
     messages
-        .iter()
+        .into_iter()
         .filter_map(|message| {
             let path = text(message, "skill");
             (!path.is_empty()).then(|| (path.into(), text(message, "text").into()))

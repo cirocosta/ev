@@ -605,7 +605,7 @@ impl Session {
                         .as_array()
                         .is_some_and(|calls| calls.iter().any(|call| text(call, "name") == "shell"))
             })
-            .cloned()
+            .map(|message| Value::clone(message))
             .collect()
     }
     fn compact(

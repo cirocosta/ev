@@ -448,7 +448,7 @@ fn quantity(value: &str) -> Option<u64> {
 }
 
 /// The pod UID that `workspace_ready` recorded.
-pub(crate) fn recorded_uid(records: &[Value]) -> Option<String> {
+pub(crate) fn recorded_uid(records: &[std::sync::Arc<Value>]) -> Option<String> {
     records
         .iter()
         .rev()

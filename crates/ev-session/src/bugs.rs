@@ -556,7 +556,12 @@ impl Session {
                 "bug report boundary exceeds its journal",
             ));
         }
-        Ok((report, owner.journal.records[..through].to_vec()))
+        let records = owner.journal.records[..through].to_vec();
+        drop(owner);
+        Ok((
+            report,
+            records.iter().map(|event| Value::clone(event)).collect(),
+        ))
     }
     fn change_bug(&self, change: Value) -> Result<()> {
         self.append(

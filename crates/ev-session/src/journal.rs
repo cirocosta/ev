@@ -6,6 +6,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
+    sync::Arc,
 };
 
 pub const MAX_LOG_BYTES: u64 = 64 << 20;
@@ -28,7 +29,7 @@ impl AppendClass {
 
 #[must_use]
 pub(crate) struct EncodedRecord<'event> {
-    event: &'event Value,
+    event: &'event Arc<Value>,
     bytes: Vec<u8>,
     class: AppendClass,
 }
@@ -65,7 +66,8 @@ impl Storage for File {
 pub(crate) struct Journal {
     storage: Box<dyn Storage>,
     pub size: u64,
-    pub records: Vec<Value>,
+    /// Shared with the authority's retained messages and with subscribers.
+    pub records: Vec<Arc<Value>>,
     /// The file offset where each record ends, so replay can copy the
     /// journaled bytes instead of cloning and encoding records again.
     ends: Vec<u64>,
@@ -106,7 +108,12 @@ impl Journal {
         })
     }
     pub fn snapshot(path: &Path) -> Result<Vec<Value>> {
-        read_records(&open_bounded(path)?).map(|(records, _, _)| records)
+        let mut records = Vec::new();
+        scan(&open_bounded(path)?, |event| {
+            records.push(event);
+            Ok(())
+        })?;
+        Ok(records)
     }
     /// Pass each record of a journal to `each` without retaining them.
     pub fn fold(path: &Path, each: impl FnMut(Value) -> Result<()>) -> Result<()> {
@@ -158,7 +165,7 @@ impl Journal {
     }
     pub fn encode_checked<'event>(
         &self,
-        event: &'event Value,
+        event: &'event Arc<Value>,
         class: AppendClass,
     ) -> Result<EncodedRecord<'event>> {
         let bytes = encode(event)?;
@@ -188,15 +195,15 @@ impl Journal {
     pub fn append_encoded(&mut self, record: EncodedRecord<'_>) -> Result<()> {
         self.check_pending()?;
         self.check_capacity(record.bytes.len(), record.class)?;
-        self.commit(record.event.clone(), record.bytes)
+        self.commit(Arc::clone(record.event), record.bytes)
     }
     pub fn append(&mut self, event: Value, class: AppendClass) -> Result<()> {
         self.check_pending()?;
         let bytes = encode(&event)?;
         self.check_capacity(bytes.len(), class)?;
-        self.commit(event, bytes)
+        self.commit(Arc::new(event), bytes)
     }
-    fn commit(&mut self, event: Value, bytes: Vec<u8>) -> Result<()> {
+    fn commit(&mut self, event: Arc<Value>, bytes: Vec<u8>) -> Result<()> {
         self.pending = Some(bytes);
         self.write_pending()?;
         self.records.push(event);
@@ -223,14 +230,14 @@ impl Journal {
     pub fn pending(&self) -> bool {
         self.pending.is_some()
     }
-    pub fn retry(&mut self) -> Result<Option<Value>> {
+    pub fn retry(&mut self) -> Result<Option<Arc<Value>>> {
         let Some(bytes) = self.pending.as_ref() else {
             return Ok(None);
         };
-        let event: Value = serde_json::from_slice(bytes)?;
+        let event = Arc::new(serde_json::from_slice::<Value>(bytes)?);
         self.storage.truncate(self.size)?;
         self.write_pending()?;
-        self.records.push(event.clone());
+        self.records.push(Arc::clone(&event));
         self.ends.push(self.size);
         Ok(Some(event))
     }
@@ -280,10 +287,10 @@ fn private_options(options: &mut OpenOptions) {
     }
 }
 
-fn read_records(file: &File) -> Result<(Vec<Value>, Vec<u64>, u64)> {
+fn read_records(file: &File) -> Result<(Vec<Arc<Value>>, Vec<u64>, u64)> {
     let mut records = Vec::new();
     let (ends, size) = scan(file, |event| {
-        records.push(event);
+        records.push(Arc::new(event));
         Ok(())
     })?;
     Ok((records, ends, size))
@@ -392,8 +399,8 @@ mod tests {
     #[test]
     fn finalization_can_spend_only_the_reserved_headroom() {
         let bytes = Arc::new(Mutex::new(Vec::new()));
-        let event = serde_json::json!({"seq":1,"type":"close"});
-        let record_size = u64::try_from(serde_json::to_vec(&event).unwrap().len()).unwrap() + 1;
+        let event = Arc::new(serde_json::json!({"seq":1,"type":"close"}));
+        let record_size = u64::try_from(serde_json::to_vec(&*event).unwrap().len()).unwrap() + 1;
         let mut journal = Journal {
             storage: Box::new(FaultFile {
                 bytes: bytes.clone(),
@@ -411,7 +418,11 @@ mod tests {
         assert_eq!(journal.size, MAX_LOG_BYTES);
         let written = bytes.lock().unwrap().len();
         assert!(journal.encode_checked(&event, AppendClass::Normal).is_err());
-        assert!(journal.append(event.clone(), AppendClass::Normal).is_err());
+        assert!(
+            journal
+                .append(Value::clone(&event), AppendClass::Normal)
+                .is_err()
+        );
         assert_eq!(bytes.lock().unwrap().len(), written);
         assert!(!journal.pending());
         let encoded = journal
@@ -429,7 +440,7 @@ mod tests {
         let written = bytes.lock().unwrap().len();
         for class in [AppendClass::Normal, AppendClass::Finalization] {
             assert!(journal.encode_checked(&event, class).is_err());
-            assert!(journal.append(event.clone(), class).is_err());
+            assert!(journal.append(Value::clone(&event), class).is_err());
         }
         assert_eq!(journal.size, MAX_LOG_BYTES + ENDING_HEADROOM);
         assert_eq!(bytes.lock().unwrap().len(), written);
@@ -440,11 +451,13 @@ mod tests {
     fn held_encoded_record_rechecks_current_capacity_without_writing() {
         let storage = FaultFile::default();
         let bytes = storage.bytes.clone();
-        let event = serde_json::json!({"seq":1,"type":"close"});
+        let event = Arc::new(serde_json::json!({"seq":1,"type":"close"}));
         let record_size = u64::try_from(encode(&event).unwrap().len()).unwrap();
         let mut journal = memory_journal(MAX_LOG_BYTES - record_size, storage);
         let encoded = journal.encode_checked(&event, AppendClass::Normal).unwrap();
-        journal.append(event.clone(), AppendClass::Normal).unwrap();
+        journal
+            .append(Value::clone(&event), AppendClass::Normal)
+            .unwrap();
         let before = bytes.lock().unwrap().clone();
         let error = journal.append_encoded(encoded).unwrap_err();
         assert_eq!(error.code, ErrorCode::Conflict);
@@ -457,15 +470,17 @@ mod tests {
     fn pending_record_precedes_capacity_checks_for_both_append_paths() {
         let storage = FaultFile::default();
         let bytes = storage.bytes.clone();
-        let event = serde_json::json!({"seq":1,"type":"close"});
+        let event = Arc::new(serde_json::json!({"seq":1,"type":"close"}));
         let record_size = u64::try_from(encode(&event).unwrap().len()).unwrap();
         let mut journal = memory_journal(MAX_LOG_BYTES - record_size, storage);
         let encoded = journal.encode_checked(&event, AppendClass::Normal).unwrap();
-        journal.append(event.clone(), AppendClass::Normal).unwrap();
+        journal
+            .append(Value::clone(&event), AppendClass::Normal)
+            .unwrap();
         journal.fail_next_sync();
         assert!(
             journal
-                .append(event.clone(), AppendClass::Finalization)
+                .append(Value::clone(&event), AppendClass::Finalization)
                 .is_err()
         );
         let pending = journal.pending.clone();
@@ -477,7 +492,9 @@ mod tests {
         );
         let error = journal.append_encoded(encoded).unwrap_err();
         assert_eq!(error.code, ErrorCode::Unavailable);
-        let error = journal.append(event, AppendClass::Normal).unwrap_err();
+        let error = journal
+            .append(Arc::unwrap_or_clone(event), AppendClass::Normal)
+            .unwrap_err();
         assert_eq!(error.code, ErrorCode::Unavailable);
         assert_eq!(journal.pending, pending);
         assert_eq!(journal.size, MAX_LOG_BYTES);
@@ -502,19 +519,21 @@ mod tests {
         ] {
             let bytes = storage.bytes.clone();
             let mut journal = memory_journal(0, storage);
-            let mut event =
-                serde_json::json!({"seq":1,"type":"future","text":"original\nquoted \"value\""});
-            let expected = event.clone();
+            let mut event = Arc::new(
+                serde_json::json!({"seq":1,"type":"future","text":"original\nquoted \"value\""}),
+            );
+            let expected = Value::clone(&event);
             let encoded_bytes = encode(&event).unwrap();
             let encoded = journal.encode_checked(&event, AppendClass::Normal).unwrap();
             assert!(journal.append_encoded(encoded).is_err());
             assert_eq!(journal.size, 0);
             assert_eq!(journal.records.len(), 0);
             assert_eq!(journal.pending.as_ref().unwrap(), &encoded_bytes);
-            event["text"] = serde_json::json!("changed after failed write");
-            assert_eq!(journal.retry().unwrap(), Some(expected.clone()));
+            Arc::make_mut(&mut event)["text"] = serde_json::json!("changed after failed write");
+            assert_eq!(journal.retry().unwrap().as_deref(), Some(&expected));
             assert_eq!(*bytes.lock().unwrap(), encoded_bytes);
-            assert_eq!(journal.records, vec![expected]);
+            assert_eq!(journal.records.len(), 1);
+            assert_eq!(*journal.records[0], expected);
             assert_eq!(journal.size, u64::try_from(encoded_bytes.len()).unwrap());
             assert!(!journal.pending());
         }
@@ -546,11 +565,20 @@ mod tests {
             #[cfg(test)]
             fail_sync: false,
         };
-        let event = serde_json::json!({"seq":1,"type":"session","future":{"secret":"preserved"}});
-        assert!(journal.append(event.clone(), AppendClass::Normal).is_err());
+        let event =
+            Arc::new(serde_json::json!({"seq":1,"type":"session","future":{"secret":"preserved"}}));
+        assert!(
+            journal
+                .append(Value::clone(&event), AppendClass::Normal)
+                .is_err()
+        );
         assert_eq!(journal.records.len(), 0);
         assert!(journal.pending());
-        assert!(journal.append(event.clone(), AppendClass::Normal).is_err());
+        assert!(
+            journal
+                .append(Value::clone(&event), AppendClass::Normal)
+                .is_err()
+        );
         assert_eq!(journal.retry().unwrap(), Some(event));
         assert_eq!(
             bytes

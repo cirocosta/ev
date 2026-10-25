@@ -30,11 +30,12 @@ impl Task {
             activities: Vec::new(),
         }
     }
-    pub fn observe(&mut self, records: &[Value]) {
+    pub fn observe(&mut self, records: &[impl std::borrow::Borrow<Value>]) {
         if self.outcome.is_some() {
             return;
         }
         for event in &records[self.cursor.min(records.len())..] {
+            let event = event.borrow();
             match text(event, "type") {
                 "turn.start" => self.current = text(&event["turn_start"], "id").into(),
                 "message" => self.message(&event["message"]),

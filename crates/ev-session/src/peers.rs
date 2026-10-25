@@ -14,7 +14,7 @@ use ev_protocol::peer::{
     PeerPage, PeerRecord, PeerSummary,
 };
 use std::fmt::Write as _;
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, atomic::Ordering};
 
 #[cfg(test)]
 mod tests;
@@ -67,7 +67,7 @@ impl Manager {
     fn passive<T>(
         &self,
         id: &str,
-        read: impl FnOnce(&AuthoritativeState, &[Value]) -> T,
+        read: impl FnOnce(&AuthoritativeState, &[Arc<Value>]) -> T,
     ) -> Result<T> {
         validate_id(id)?;
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
@@ -81,13 +81,16 @@ impl Manager {
         if !self.path(id).is_file() {
             return Err(SessionError::not_found());
         }
-        let records = Journal::snapshot(&self.path(id))?;
+        let mut records = Vec::new();
         let mut state = AuthoritativeState::default();
-        for event in &records {
+        Journal::fold(&self.path(id), |event| {
+            let event = Arc::new(event);
             state
-                .apply(event)
+                .apply_shared(&event)
                 .map_err(|e| SessionError::invalid(e.to_string()))?;
-        }
+            records.push(event);
+            Ok(())
+        })?;
         // companions keep their journals outside the session directory.
         if text(&state.session, "id") != id || state.delete.is_some() {
             return Err(SessionError::not_found());
@@ -185,7 +188,7 @@ impl Manager {
         let mut state = AuthoritativeState::default();
         for event in &journal.records {
             state
-                .apply(event)
+                .apply_shared(event)
                 .map_err(|e| SessionError::invalid(e.to_string()))?;
         }
         if text(&state.session, "id") != id {
@@ -350,7 +353,7 @@ fn info_summary(info: &Value) -> PeerSummary {
 
 /// Public records after `after`, bounded by count and encoded bytes. The
 /// cursor also passes events that have no public projection.
-fn project(records: &[Value], after: u64, limit: usize) -> (Vec<PeerRecord>, u64, bool) {
+fn project(records: &[Arc<Value>], after: u64, limit: usize) -> (Vec<PeerRecord>, u64, bool) {
     let start = usize::try_from(after)
         .unwrap_or(usize::MAX)
         .min(records.len());
@@ -380,7 +383,7 @@ fn project(records: &[Value], after: u64, limit: usize) -> (Vec<PeerRecord>, u64
 
 /// The public projection of one message event, without replay, arguments,
 /// facts, or attachment bytes.
-pub(crate) fn public_record(records: &[Value], index: usize) -> Option<PeerRecord> {
+pub(crate) fn public_record(records: &[Arc<Value>], index: usize) -> Option<PeerRecord> {
     let event = &records[index];
     if text(event, "type") != "message" {
         return None;
@@ -441,7 +444,7 @@ pub(crate) fn origin(m: &Value) -> &'static str {
     }
 }
 
-fn tool_name(records: &[Value], index: usize, call: &str) -> String {
+fn tool_name(records: &[Arc<Value>], index: usize, call: &str) -> String {
     // a result follows its call within the same turn.
     for event in records[..index].iter().rev() {
         if text(event, "type") == "turn.start" {

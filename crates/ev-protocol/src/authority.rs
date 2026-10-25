@@ -8,6 +8,8 @@ mod wire;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,7 +25,7 @@ pub struct AuthoritativeState {
     pub turn: Option<String>,
     pub messages: Vec<model::Message>,
     /// Full durable message payloads, including host facts and provenance.
-    pub message_records: Vec<Value>,
+    pub message_records: Vec<MessageRecord>,
     pub queue: Vec<Input>,
     pub approval: Option<Value>,
     pub question: Option<Value>,
@@ -66,6 +68,52 @@ pub struct AuthoritativeState {
     diagram_request_seq: u64,
 }
 
+/// A retained message payload. A journal owner applies events it keeps with
+/// [`AuthoritativeState::apply_shared`], so the record is the `message` of that
+/// shared event rather than a copy; a change copies it first.
+#[derive(Debug, Clone)]
+pub struct MessageRecord(Retained);
+#[derive(Debug, Clone)]
+enum Retained {
+    Event(Arc<Value>),
+    Message(Value),
+}
+impl Deref for MessageRecord {
+    type Target = Value;
+    fn deref(&self) -> &Value {
+        match &self.0 {
+            Retained::Event(event) => &event["message"],
+            Retained::Message(message) => message,
+        }
+    }
+}
+impl DerefMut for MessageRecord {
+    fn deref_mut(&mut self) -> &mut Value {
+        if let Retained::Event(event) = &self.0 {
+            self.0 = Retained::Message(event["message"].clone());
+        }
+        match &mut self.0 {
+            Retained::Message(message) => message,
+            Retained::Event(_) => unreachable!("copied above"),
+        }
+    }
+}
+impl From<Value> for MessageRecord {
+    fn from(message: Value) -> Self {
+        Self(Retained::Message(message))
+    }
+}
+impl PartialEq for MessageRecord {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+impl PartialEq<Value> for MessageRecord {
+    fn eq(&self, other: &Value) -> bool {
+        **self == *other
+    }
+}
+
 /// One received peer mail and whether a message delivered it to the model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Inbound {
@@ -92,6 +140,8 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Debug)]
 pub struct PreparedEvent<'a> {
     raw: &'a Value,
+    /// The journal's shared copy of `raw`, which retained records reference.
+    shared: Option<&'a Arc<Value>>,
     event: Event,
     message: Option<model::Message>,
     parent_seq: u64,
@@ -105,6 +155,12 @@ impl AuthoritativeState {
         self.apply_prepared(prepared)
     }
 
+    /// [`Self::apply`] for an event the caller keeps: retained records share it.
+    pub fn apply_shared(&mut self, raw: &Arc<Value>) -> std::result::Result<(), AuthorityError> {
+        let prepared = self.prepare_shared(raw)?;
+        self.apply_prepared(prepared)
+    }
+
     /// Commit an admitted event after durability. A different intervening event
     /// invalidates admission; stale preparations never mutate the projection.
     pub fn apply_prepared(
@@ -113,6 +169,7 @@ impl AuthoritativeState {
     ) -> std::result::Result<(), AuthorityError> {
         let PreparedEvent {
             raw,
+            shared,
             event,
             message,
             parent_seq,
@@ -130,7 +187,7 @@ impl AuthoritativeState {
         if matches!(event.kind.as_str(), "mail" | "mail.sent") {
             self.retain_mail(raw, &event.kind);
         } else {
-            self.retain(raw, &event, message);
+            self.retain(raw, shared, &event, message);
         }
         self.last_seq = seq;
         self.turn.clone_from(&self.view.turn);
@@ -184,10 +241,21 @@ impl AuthoritativeState {
             .map_err(|error| fail(error.message))?;
         Ok(PreparedEvent {
             raw,
+            shared: None,
             event,
             message,
             parent_seq: self.last_seq,
         })
+    }
+
+    /// [`Self::prepare`] for an event the caller keeps once it is durable.
+    pub fn prepare_shared<'a>(
+        &self,
+        raw: &'a Arc<Value>,
+    ) -> std::result::Result<PreparedEvent<'a>, AuthorityError> {
+        let mut prepared = self.prepare(raw)?;
+        prepared.shared = Some(raw);
+        Ok(prepared)
     }
 
     pub fn seen(&self, id: &str) -> bool {
@@ -650,7 +718,13 @@ impl AuthoritativeState {
         Ok(())
     }
 
-    fn retain(&mut self, raw: &Value, e: &Event, message: Option<model::Message>) {
+    fn retain(
+        &mut self,
+        raw: &Value,
+        shared: Option<&Arc<Value>>,
+        e: &Event,
+        message: Option<model::Message>,
+    ) {
         match e.kind.as_str() {
             "session" => {
                 self.session = raw["session"].clone();
@@ -710,7 +784,10 @@ impl AuthoritativeState {
                     self.voice_pending.clear();
                 }
                 self.remember_message(record);
-                self.message_records.push(record.clone());
+                self.message_records.push(shared.map_or_else(
+                    || MessageRecord::from(record.clone()),
+                    |event| MessageRecord(Retained::Event(Arc::clone(event))),
+                ));
                 self.messages.push(message);
             }
             "file.edit" => {
@@ -895,8 +972,9 @@ impl AuthoritativeState {
     }
 
     fn push_synthetic(&mut self, message: model::Message) {
-        self.message_records
-            .push(serde_json::to_value(&message).expect("message is serializable"));
+        self.message_records.push(MessageRecord::from(
+            serde_json::to_value(&message).expect("message is serializable"),
+        ));
         self.messages.push(message);
     }
     fn remember_message(&mut self, m: &Value) {
