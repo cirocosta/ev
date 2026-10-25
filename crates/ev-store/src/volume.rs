@@ -529,7 +529,8 @@ fn export(directory: &Path, skip: &BTreeSet<PathBuf>, live: bool, out: impl Writ
     builder.follow_symlinks(false);
     // keep modification times: Git's index and build tools rely on them.
     builder.mode(tar::HeaderMode::Complete);
-    if let Err(error) = append_tree(&mut builder, directory, Path::new(""), skip, live) {
+    let root = stdfs::canonicalize(directory)?;
+    if let Err(error) = append_tree(&mut builder, &root, directory, Path::new(""), skip, live) {
         // dropping the builder writes a trailer; refuse it.
         failed.set(true);
         return Err(error);
@@ -765,6 +766,7 @@ fn finish(to: &File, mode: u32, metadata: &stdfs::Metadata) -> Result<()> {
 
 fn append_tree<W: Write>(
     builder: &mut tar::Builder<W>,
+    root: &Path,
     source: &Path,
     name: &Path,
     skip: &BTreeSet<PathBuf>,
@@ -790,11 +792,9 @@ fn append_tree<W: Write>(
             builder
                 .append_dir(&path, &from)
                 .map_err(Error::from)
-                .and_then(|()| append_tree(builder, &from, &path, skip, live))
+                .and_then(|()| append_tree(builder, root, &from, &path, skip, live))
         } else if kind.is_symlink() {
-            builder
-                .append_path_with_name(&from, &path)
-                .map_err(Error::from)
+            append_symlink(builder, root, &from, &path)
         } else if kind.is_file() {
             append_file(builder, &from, &path, live)
         } else {
@@ -812,6 +812,38 @@ fn append_tree<W: Write>(
 /// Append a file with exactly the size its header records, so a file that
 /// grows or shrinks while it is read fails the export instead of misframing
 /// the archive.
+/// Relocate absolute links into the exported tree; outside links retain
+/// their targets so the importer can apply its strict or checkout policy.
+fn append_symlink<W: Write>(
+    builder: &mut tar::Builder<W>,
+    root: &Path,
+    from: &Path,
+    path: &Path,
+) -> Result<()> {
+    let target = stdfs::read_link(from)?;
+    let target = if let Ok(inside) = target.strip_prefix(root)
+        && inside
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        let mut relative = PathBuf::new();
+        for _ in path.parent().unwrap_or(Path::new("")).components() {
+            relative.push("..");
+        }
+        relative.push(inside);
+        if relative.as_os_str().is_empty() {
+            relative.push(".");
+        }
+        relative
+    } else {
+        target
+    };
+    let mut header = tar::Header::new_gnu();
+    header.set_metadata_in_mode(&stdfs::symlink_metadata(from)?, tar::HeaderMode::Complete);
+    builder.append_link(&mut header, path, target)?;
+    Ok(())
+}
+
 fn append_file<W: Write>(
     builder: &mut tar::Builder<W>,
     from: &Path,
