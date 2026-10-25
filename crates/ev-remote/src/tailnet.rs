@@ -144,17 +144,6 @@ impl Daemon {
             machine: machine.name,
         })
     }
-
-    /// Tagged machines and unauthenticated callers have no user and are denied.
-    pub fn same_owner(&self, remote: &str) -> Result<bool, Error> {
-        let self_ = self
-            .machines()?
-            .into_iter()
-            .find(|machine| machine.self_)
-            .ok_or_else(|| Error("tailscale reported no self machine".into()))?;
-        let caller = self.who_is(remote)?;
-        Ok(self_.user != 0 && caller.user == self_.user)
-    }
 }
 
 #[derive(Debug, Default, Deserialize)]
