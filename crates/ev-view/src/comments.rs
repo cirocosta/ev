@@ -466,7 +466,9 @@ pub fn split_suggestion(text: &str) -> (String, String) {
     let end = text[body_start..]
         .find("```")
         .map_or(text.len(), |n| body_start + n);
-    let suggested = text[body_start..end].trim_end_matches('\n').to_string();
+    let suggested = text[body_start..end]
+        .trim_end_matches(['\r', '\n'])
+        .to_string();
     let after = text.get(end + 3..).unwrap_or_default();
     let comment = format!("{}\n{}", text[..start].trim_end(), after.trim_start())
         .trim()
@@ -505,6 +507,16 @@ mod tests {
         assert_eq!(
             split_suggestion(&joined(&c)),
             (c.comment.clone(), c.suggestion.clone())
+        );
+    }
+
+    #[test]
+    fn a_crlf_suggestion_keeps_no_stray_carriage_return() {
+        let (comment, suggested) =
+            split_suggestion("Use a guard.\r\n```suggestion\r\nif x {\r\n}\r\n```\r\nthanks");
+        assert_eq!(
+            (comment.as_str(), suggested.as_str()),
+            ("Use a guard.\nthanks", "if x {\r\n}")
         );
     }
 
