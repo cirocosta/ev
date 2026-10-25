@@ -36,11 +36,11 @@ use crate::{
     FocusHandle, InspectorElementId, LayoutId, Pixels, Point, Size, Style, Window,
     util::FluentBuilder,
 };
-use derive_more::{Deref, DerefMut};
 pub(crate) use smallvec::SmallVec;
 use std::{
     any::{Any, type_name},
     fmt::{self, Debug, Display},
+    hash::{Hash, Hasher},
     mem, panic,
 };
 
@@ -271,20 +271,67 @@ impl<C: RenderOnce> IntoElement for Component<C> {
     }
 }
 
-/// A globally unique identifier for an element, used to track state across frames.
-#[derive(Deref, DerefMut, Default, Debug, Eq, PartialEq, Hash)]
-pub struct GlobalElementId(pub(crate) SmallVec<[ElementId; 32]>);
+/// An element's identity across frames: a hash of the ids of the element
+/// and of its ancestors that have one. It is eight bytes and copies for
+/// free; two elements at different paths could share one only through a
+/// 64-bit hash collision.
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq, Hash)]
+pub struct GlobalElementId(pub(crate) u64);
 
 impl Display for GlobalElementId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, element_id) in self.0.iter().enumerate() {
-            if i > 0 {
-                write!(f, ".")?;
-            }
-            write!(f, "{}", element_id)?;
-        }
-        Ok(())
+        write!(f, "{:016x}", self.0)
     }
+}
+
+/// The ids of the element being drawn and of its ancestors, with the
+/// identity of each prefix, so an element's identity costs one hash of
+/// its own id on top of its parent's.
+#[derive(Clone, Default)]
+pub(crate) struct ElementIdStack {
+    ids: SmallVec<[ElementId; 32]>,
+    hashes: SmallVec<[u64; 32]>,
+}
+
+impl ElementIdStack {
+    pub(crate) fn push(&mut self, id: ElementId) {
+        let parent = self.hashes.last().copied().unwrap_or(0x243F_6A88_85A3_08D3);
+        let mut hasher = collections::FxHasher::default();
+        id.hash(&mut hasher);
+        self.hashes.push(mix(parent, hasher.finish()));
+        self.ids.push(id);
+    }
+
+    pub(crate) fn pop(&mut self) {
+        self.ids.pop();
+        self.hashes.pop();
+    }
+
+    /// The identity of the innermost element pushed.
+    pub(crate) fn global_id(&self) -> GlobalElementId {
+        GlobalElementId(self.hashes.last().copied().unwrap_or_default())
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.ids.clear();
+        self.hashes.clear();
+    }
+}
+
+/// Combines a parent identity with a child id's hash. The finalizer
+/// (splitmix64's) spreads every input bit, so identities from structured
+/// ids, such as siblings numbered in order, collide only by chance.
+fn mix(parent: u64, id: u64) -> u64 {
+    let mut x = parent.rotate_left(32) ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
 }
 
 trait ElementObject {
@@ -353,7 +400,7 @@ impl<E: Element> Drawable<E> {
             ElementDrawPhase::Start => {
                 let global_id = self.element.id().map(|element_id| {
                     window.element_id_stack.push(element_id);
-                    GlobalElementId(window.element_id_stack.clone())
+                    window.element_id_stack.global_id()
                 });
 
                 let inspector_id;
@@ -361,7 +408,7 @@ impl<E: Element> Drawable<E> {
                 {
                     inspector_id = self.element.source_location().map(|source| {
                         let path = crate::InspectorElementPath {
-                            global_id: GlobalElementId(window.element_id_stack.clone()),
+                            global_id: window.element_id_stack.global_id(),
                             source_location: source,
                         };
                         window.build_inspector_element_id(path)
@@ -412,7 +459,10 @@ impl<E: Element> Drawable<E> {
             } => {
                 if let Some(element_id) = self.element.id() {
                     window.element_id_stack.push(element_id);
-                    debug_assert_eq!(global_id.as_ref().unwrap().0, window.element_id_stack);
+                    debug_assert_eq!(
+                        *global_id.as_ref().unwrap(),
+                        window.element_id_stack.global_id()
+                    );
                 }
 
                 let bounds = window.layout_bounds(layout_id);
@@ -461,7 +511,10 @@ impl<E: Element> Drawable<E> {
             } => {
                 if let Some(element_id) = self.element.id() {
                     window.element_id_stack.push(element_id);
-                    debug_assert_eq!(global_id.as_ref().unwrap().0, window.element_id_stack);
+                    debug_assert_eq!(
+                        *global_id.as_ref().unwrap(),
+                        window.element_id_stack.global_id()
+                    );
                 }
 
                 window.next_frame.dispatch_tree.set_active_node(node_id);
@@ -765,5 +818,51 @@ impl Element for Empty {
         _window: &mut Window,
         _cx: &mut App,
     ) {
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+
+    fn id_of(path: &[ElementId]) -> GlobalElementId {
+        let mut stack = ElementIdStack::default();
+        for id in path {
+            stack.push(id.clone());
+        }
+        stack.global_id()
+    }
+
+    #[test]
+    fn identities_follow_the_whole_path() {
+        let a = [ElementId::Name("row".into()), ElementId::Integer(3)];
+        assert_eq!(id_of(&a), id_of(&a));
+        assert_ne!(id_of(&a), id_of(&a[..1]));
+        assert_ne!(
+            id_of(&a),
+            id_of(&[ElementId::Integer(3), ElementId::Name("row".into())])
+        );
+        let mut stack = ElementIdStack::default();
+        stack.push(a[0].clone());
+        let parent = stack.global_id();
+        stack.push(a[1].clone());
+        stack.pop();
+        assert_eq!(stack.global_id(), parent);
+    }
+
+    #[test]
+    fn structured_paths_do_not_collide() {
+        // lists of numbered rows under numbered sections, two levels deep.
+        let mut seen = collections::HashSet::default();
+        for section in 0..300 {
+            for row in 0..300 {
+                let path = [
+                    ElementId::Integer(section),
+                    ElementId::Integer(row),
+                    ElementId::Name("cell".into()),
+                ];
+                assert!(seen.insert(id_of(&path)), "{section}.{row}");
+            }
+        }
     }
 }
