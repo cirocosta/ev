@@ -572,7 +572,7 @@ fn send_reports_each_recipient_and_retries_with_frozen_evidence() {
     assert_eq!(received.len(), 1);
     let mail: Mail = serde_json::from_value(received[0]["mail"].clone()).unwrap();
     assert_eq!(mail.evidence[0].digest, evidence.digest);
-    assert!(mail.context().contains("Shared evidence"));
+    assert!(mail.context().contains("Evidence the sender cites"));
     // the child was idle and stays idle.
     assert_eq!(kinds(&child, "turn.start").len(), 0);
 }
