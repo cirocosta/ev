@@ -407,8 +407,8 @@ pub fn health(client: Client) -> Receiver<Health> {
             reports = !matches!(report, Ok(None));
             let update = Health {
                 build,
-                providers,
                 host,
+                providers,
                 report,
                 activity,
             };

@@ -37,16 +37,13 @@ fn git_head(root: &str, path: &str) -> Option<String> {
     }
     // resolve once: a concurrent commit cannot mix a tree from one HEAD with
     // content from another. Object reads run no filters, textconv, or helpers.
-    let head = match run(&["rev-parse", "--verify", "HEAD^{commit}"]) {
-        Ok(head) => head,
-        Err(_) => {
-            // an unborn branch has no tree; failed/timeout discovery is not an
-            // empty baseline unless the symbolic branch is demonstrably absent.
-            let branch = run(&["symbolic-ref", "-q", "HEAD"]).ok()?;
-            let branch = std::str::from_utf8(&branch).ok()?.trim();
-            let refs = run(&["for-each-ref", "--format=%(objectname)", "--", branch]).ok()?;
-            return refs.is_empty().then(String::new);
-        }
+    let Ok(head) = run(&["rev-parse", "--verify", "HEAD^{commit}"]) else {
+        // an unborn branch has no tree; failed/timeout discovery is not an
+        // empty baseline unless the symbolic branch is demonstrably absent.
+        let branch = run(&["symbolic-ref", "-q", "HEAD"]).ok()?;
+        let branch = std::str::from_utf8(&branch).ok()?.trim();
+        let refs = run(&["for-each-ref", "--format=%(objectname)", "--", branch]).ok()?;
+        return refs.is_empty().then(String::new);
     };
     let head = std::str::from_utf8(&head).ok()?.trim();
     let prefix = run(&["rev-parse", "--show-prefix"]).ok()?;

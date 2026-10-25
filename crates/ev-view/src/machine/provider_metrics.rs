@@ -1,4 +1,6 @@
 //! Server-owned provider call metrics. No journal reconstruction or client samples.
+// display ratios and approximate durations need no exact wide-integer precision.
+#![allow(clippy::cast_precision_loss)]
 
 use crate::{feed, projects, theme};
 use gpui::{
@@ -182,7 +184,7 @@ impl ProviderMetrics {
             p99: Some(21.),
             buckets: (0..30)
                 .map(|i| {
-                    let rate = (i % 7 + 2) as f64 * (index + 1) as f64;
+                    let rate = f64::from(i % 7 + 2) * (index + 1) as f64;
                     Bucket {
                         label: format!(
                             "Synthetic bucket {i} · {rate:.1} calls/min · 2.5% errors · median 4.2s"
@@ -210,6 +212,10 @@ impl ProviderMetrics {
                 f64::max,
             )
     }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "normalized chart heights use subpixel precision"
+    )]
     fn chart(&self, row: &Row, index: usize, top: f64) -> Div {
         let mut chart = div()
             .w(px(if self.expanded { 240. } else { 110. }))
@@ -248,6 +254,10 @@ impl ProviderMetrics {
 }
 
 impl Render for ProviderMetrics {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep the declarative controls and table layout adjacent"
+    )]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = self
             .controls
@@ -411,7 +421,7 @@ fn control(id: impl Into<gpui::ElementId>, focus: &gpui::FocusHandle) -> gpui::S
         .track_focus(focus)
         .tab_index(0)
         .on_mouse_down(gpui::MouseButton::Left, move |_, window, _| {
-            clicked.focus(window)
+            clicked.focus(window);
         })
         .cursor_pointer()
         .border_1()
@@ -423,7 +433,7 @@ fn cell(text: String, width: f32) -> Div {
     div()
         .min_w_0()
         .when(width > 0., |d| d.w(px(width)).flex_none())
-        .when(width == 0., |d| d.flex_1())
+        .when(width == 0., gpui::Styled::flex_1)
         .truncate()
         .child(text)
 }
@@ -484,12 +494,12 @@ mod tests {
         cx.simulate_click(start.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         cx.update(|window, cx| {
-            assert!(entity.read(cx).controls.as_ref().unwrap()[0].is_focused(window))
+            assert!(entity.read(cx).controls.as_ref().unwrap()[0].is_focused(window));
         });
         cx.simulate_keystrokes("tab");
         cx.run_until_parked();
         cx.update(|window, cx| {
-            assert!(entity.read(cx).controls.as_ref().unwrap()[1].is_focused(window))
+            assert!(entity.read(cx).controls.as_ref().unwrap()[1].is_focused(window));
         });
         cx.simulate_keystrokes("enter");
         cx.simulate_event(gpui::KeyUpEvent {
@@ -578,7 +588,7 @@ mod tests {
             assert!(!view.received);
             view.accept(feed::ProviderMetricsUpdate {
                 window: "15m",
-                result: Ok(Default::default()),
+                result: Ok(ev_client::ProviderMetrics::default()),
             });
             assert!(!view.received);
         });
@@ -594,7 +604,7 @@ mod tests {
                     observed_seconds: 10,
                     ..Default::default()
                 },
-                Default::default(),
+                ev_client::ProviderMetricBucket::default(),
             ],
             ..Default::default()
         };
@@ -610,7 +620,7 @@ mod tests {
         let mut view = view();
         view.accept(feed::ProviderMetricsUpdate {
             window: "15m",
-            result: Ok(Default::default()),
+            result: Ok(ev_client::ProviderMetrics::default()),
         });
         view.accept(feed::ProviderMetricsUpdate {
             window: "15m",
@@ -620,7 +630,7 @@ mod tests {
         view.window = "1h";
         view.accept(feed::ProviderMetricsUpdate {
             window: "15m",
-            result: Ok(Default::default()),
+            result: Ok(ev_client::ProviderMetrics::default()),
         });
         assert!(view.error.is_some());
     }
