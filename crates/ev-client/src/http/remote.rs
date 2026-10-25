@@ -84,10 +84,19 @@ pub(super) fn send(
     }
     let mut progress = None;
     if let Some(body) = body {
+        let length = body.source.len();
+        let content = match body.source {
+            super::Source::Bytes(bytes) => reqwest::Body::from(bytes.to_vec()),
+            // streamed from the file, never held in memory.
+            super::Source::File(file, _) => {
+                reqwest::Body::from(tokio::fs::File::from_std(file.try_clone()?))
+            }
+        };
         request = request
             .header("Content-Type", body.content_type)
-            .body(body.bytes.to_vec());
-        progress = Some((body.progress, body.bytes.len()));
+            .header("Content-Length", length)
+            .body(content);
+        progress = Some((body.progress, usize::try_from(length).unwrap_or(usize::MAX)));
     }
     // header, read-idle, and total timeouts are distinct. A healthy event
     // stream has no total deadline and remains open across keep-alives.
@@ -193,6 +202,31 @@ mod tests {
                 return head;
             }
         }
+    }
+
+    #[test]
+    fn remote_file_bodies_stream_with_their_length() {
+        let mut file = tempfile::tempfile().unwrap();
+        let data = vec![7u8; 200_000];
+        file.write_all(&data).unwrap();
+        std::io::Seek::rewind(&mut file).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = super::super::echo_body_once(listener);
+        let head = Head {
+            method: "PUT",
+            path: "/v1/volumes/h",
+            client: "test",
+            unless: None,
+        };
+        let body = Body {
+            content_type: "application/x-tar",
+            source: super::super::Source::File(&file, data.len() as u64),
+            progress: &mut |_| {},
+        };
+        let wait = (Duration::from_secs(5), Duration::from_secs(5));
+        send(&origin, "token", &head, Some(body), wait, None).unwrap();
+        assert_eq!(server.join().unwrap(), data);
     }
 
     #[test]
