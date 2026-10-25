@@ -423,12 +423,15 @@ impl App {
         )?;
         if let Some(volume) = &session.volume {
             // the volume outlives the session; say where its work is.
-            let from = match (&session.pod, args.flag("discard-workspace")) {
-                (Some(_), true) => "the pod's changes were discarded; ",
-                (Some(_), false) => "copied the pod's workspace back; ",
-                (None, _) => "",
+            let discarded = if session.pod.is_some() && args.flag("discard-workspace") {
+                "the pod's changes were discarded; "
+            } else {
+                ""
             };
-            eprintln!("ev: {from}volume {} at {}", volume.handle, session.cwd);
+            eprintln!(
+                "ev: {discarded}the session's files are in volume {} at {}",
+                volume.handle, session.cwd
+            );
             // a copied checkout's commits go back the way Git moves commits.
             for input in &volume.inputs {
                 let mut copy = PathBuf::from(&session.cwd);
