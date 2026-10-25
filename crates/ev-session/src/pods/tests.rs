@@ -1200,3 +1200,42 @@ fn live_docker_pods_survive_restarts_and_interrupted_closes() {
     assert_ne!(uid(&session), first);
     settled(&id, &session);
 }
+
+/// Needs Docker with `buildpack-deps:stable`, and a static worker in
+/// `EV_POD_WORKER`.
+#[test]
+#[ignore = "needs Docker and a static worker"]
+fn live_docker_pods_let_the_images_own_user_run_git() {
+    // the workspace belongs to root, which git distrusts for other users.
+    let image = "ev-live-user:test";
+    let mut build = std::process::Command::new("docker")
+        .args(["build", "--quiet", "--tag", image, "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(
+        &mut build.stdin.take().unwrap(),
+        b"FROM buildpack-deps:stable\nUSER 1234:1234\n",
+    )
+    .unwrap();
+    assert!(build.wait().unwrap().success());
+    let fixture = Fixture::docker(image);
+    let id = new_id();
+    let session = fixture.create(&id, "default").unwrap();
+    let result = session.toolset().execute(
+        &call(
+            "shell",
+            json!({"action":"run","command":"id -u; git init -q && git add . && git status --short"}),
+        ),
+        &AtomicBool::new(false),
+    );
+    assert!(!result.failed, "{}", result.text);
+    let output: Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(output["output"], "1234\nA  src/lib.rs\n", "{}", result.text);
+    fixture
+        .manager
+        .archive(&id, "client", false, false)
+        .unwrap();
+    docker(&["image", "rm", image]);
+}
