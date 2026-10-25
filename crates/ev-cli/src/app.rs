@@ -421,6 +421,29 @@ impl App {
             args.flag("keep-workspace"),
             args.flag("discard-workspace"),
         )?;
+        if let Some(volume) = &session.volume {
+            // the volume outlives the session; say where its work is.
+            let from = match (&session.pod, args.flag("discard-workspace")) {
+                (Some(_), true) => "the pod's changes were discarded; ",
+                (Some(_), false) => "copied the pod's workspace back; ",
+                (None, _) => "",
+            };
+            eprintln!("ev: {from}volume {} at {}", volume.handle, session.cwd);
+            // a copied checkout's commits go back the way Git moves commits.
+            for input in &volume.inputs {
+                let mut copy = PathBuf::from(&session.cwd);
+                if input.name != "." {
+                    copy.push(&input.name);
+                }
+                if !input.directory.is_empty() && copy.join(".git").is_dir() {
+                    eprintln!(
+                        "ev: to take its commits: git -C {} fetch {} HEAD",
+                        input.directory,
+                        copy.display()
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
