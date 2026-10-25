@@ -14,6 +14,13 @@ pub(crate) struct Disclosure {
     child: Option<AnyElement>,
     body: Option<AnyElement>,
     view: Entity<SessionView>,
+    clip_bounds: Option<crate::selection::ClipBounds>,
+}
+impl Disclosure {
+    pub(crate) fn clip_bounds(mut self, bounds: crate::selection::ClipBounds) -> Self {
+        self.clip_bounds = Some(bounds);
+        self
+    }
 }
 pub(crate) fn less(key: Key, view: &Entity<SessionView>) -> AnyElement {
     let mouse = view.clone();
@@ -47,6 +54,7 @@ pub(crate) fn markdown(
         child: Some(child),
         body: None,
         view: view.clone(),
+        clip_bounds: None,
     }
 }
 impl IntoElement for Disclosure {
@@ -82,6 +90,8 @@ impl Element for Disclosure {
         let probe = Probe {
             child: self.child.take().expect("layout requested once"),
             overflow: overflow.clone(),
+            clip_bounds: self.clip_bounds.clone(),
+            full: self.full,
             key: self.key,
             view: self.view.clone(),
         };
@@ -158,6 +168,8 @@ impl Element for Disclosure {
 struct Probe {
     child: AnyElement,
     overflow: Rc<Cell<bool>>,
+    clip_bounds: Option<crate::selection::ClipBounds>,
+    full: bool,
     key: Key,
     view: Entity<SessionView>,
 }
@@ -194,6 +206,11 @@ impl Element for Probe {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some(shared) = &self.clip_bounds {
+            let mut clip = bounds;
+            clip.size.height = clip.size.height.min(px(CAP));
+            shared.set((!self.full).then_some(clip));
+        }
         let overflow = bounds.size.height > px(CAP);
         if self.overflow.replace(overflow) != overflow {
             let view = self.view.clone();
