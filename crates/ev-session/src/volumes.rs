@@ -542,7 +542,7 @@ impl Manager {
 /// What Git ignores in `directory`, relative to it, with an ignored directory
 /// named once: build output and caches that would make a copy huge. Nothing
 /// is ignored outside a Git checkout or when Git fails.
-fn ignored(directory: &Path) -> BTreeSet<PathBuf> {
+pub(crate) fn ignored(directory: &Path) -> BTreeSet<PathBuf> {
     let Ok(output) = std::process::Command::new("git")
         .arg("-C")
         .arg(directory)

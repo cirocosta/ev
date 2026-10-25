@@ -234,17 +234,27 @@ impl Manager {
         let state = canonical(self.state_directory()?);
         let config = canonical(&self.config.config_directory);
         let home = canonical(&self.config.user_home);
-        let overlaps =
-            |other: &std::path::Path| path.starts_with(other) || other.starts_with(&path);
-        if path == std::path::Path::new("/")
-            || home.starts_with(&path)
-            || overlaps(&state)
-            || overlaps(&config)
-        {
-            return Err(SessionError::invalid(format!(
-                "copying {} would take ev's own state or your whole home directory; run from a project directory or name one with --input .=dir:PATH",
+        let refuse = |what: String| {
+            Err(SessionError::invalid(format!(
+                "copying {} would take {what}; run from a project directory or name one with --input .=dir:PATH",
                 path.display()
-            )));
+            )))
+        };
+        if path == std::path::Path::new("/") || home.starts_with(&path) {
+            return refuse("your whole home directory".into());
+        }
+        // state below the directory is fine when Git ignores it, since the
+        // copy leaves ignored paths out.
+        let ignored = crate::volumes::ignored(&path);
+        let copied = |other: &std::path::Path| {
+            other
+                .strip_prefix(&path)
+                .is_ok_and(|inside| !inside.ancestors().any(|at| ignored.contains(at)))
+        };
+        for (other, what) in [(&state, "ev's state"), (&config, "ev's configuration")] {
+            if path.starts_with(other) || copied(other) {
+                return refuse(format!("{what} in {}", other.display()));
+            }
         }
         Ok(())
     }
