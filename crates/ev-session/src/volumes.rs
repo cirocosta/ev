@@ -157,6 +157,7 @@ impl Manager {
 
     /// Pull every resource version the request names, like pulling images
     /// before running a container.
+    #[allow(clippy::too_many_lines)] // keep input validation beside source resolution.
     fn resolve_inputs(
         &self,
         requests: &[VolumeInput],
@@ -171,9 +172,11 @@ impl Manager {
                     "input names are unique letters, digits, dots, underscores or dashes, or . for a sole input",
                 ));
             }
-            if !request.endpoint.is_empty() || !request.branch.is_empty() {
+            if request.resource.is_empty()
+                && (!request.endpoint.is_empty() || !request.branch.is_empty())
+            {
                 return Err(SessionError::invalid(
-                    "the server records an input's endpoint and branch",
+                    "only resource inputs accept endpoint and branch preconditions",
                 ));
             }
             let sources = [&request.resource, &request.volume, &request.directory]
@@ -234,6 +237,14 @@ impl Manager {
                 return Err(SessionError::invalid("resource inputs have no path"));
             }
             let definition = catalog.get(&request.resource).map_err(store_error)?;
+            if (!request.endpoint.is_empty() && request.endpoint != definition.repository)
+                || (!request.branch.is_empty() && request.branch != definition.base_branch)
+            {
+                return Err(SessionError::conflict(format!(
+                    "resource {} changed; select the input again",
+                    request.resource
+                )));
+            }
             // a pinned commit already pulled needs no fetch.
             let cached = !request.commit.is_empty()
                 && cached_version(&volumes, &definition, &request.commit)

@@ -34,7 +34,9 @@ impl Catalog {
             if data.aliases.contains_key(&alias) {
                 continue;
             }
-            let digest = Sha256::digest(format!("ev-legacy-project:{alias}").as_bytes());
+            let digest = Sha256::digest(
+                format!("ev-legacy-project:{alias}:{}", definition.identity()).as_bytes(),
+            );
             let id = crate::hex(&digest[..16]);
             if data.projects.contains_key(&id) {
                 return Err(Error::Conflict("legacy project identity collision".into()));
@@ -101,11 +103,11 @@ impl Catalog {
             .remove(id)
             .ok_or_else(|| Error::NotFound("no such organizational project".into()))
     }
-    pub fn put(&self, next: WorkProject, previous: Option<WorkProject>) -> Result<()> {
+    pub fn put(&self, next: WorkProject, previous: Option<&WorkProject>) -> Result<()> {
         validate(&next)?;
         let _lock = self.lock()?;
         let mut data = self.read()?;
-        if data.projects.get(&next.id) != previous.as_ref() {
+        if data.projects.get(&next.id) != previous {
             return Err(Error::Conflict(
                 "project changed; reload the catalog and retry".into(),
             ));
@@ -124,8 +126,11 @@ impl Catalog {
         data.projects.remove(&previous.id);
         self.write(&data)
     }
+    pub fn legacy_projects(&self) -> Result<BTreeMap<String, String>> {
+        Ok(self.read()?.repositories)
+    }
     pub fn legacy_project(&self, repository: &str) -> Result<Option<String>> {
-        Ok(self.read()?.repositories.get(repository).cloned())
+        Ok(self.legacy_projects()?.get(repository).cloned())
     }
 }
 fn validate(project: &WorkProject) -> Result<()> {
@@ -149,6 +154,30 @@ fn validate(project: &WorkProject) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn legacy_ids_distinguish_repositories_across_servers() {
+        let root = tempfile::tempdir().unwrap();
+        let migrate = |directory: &str, repository: &str| {
+            let home = root.path().join(directory);
+            std::fs::create_dir(&home).unwrap();
+            let settings = home.join("settings.json");
+            std::fs::write(&settings, serde_json::json!({"projects":{"app":{"repository":repository,"base_branch":"main"}}}).to_string()).unwrap();
+            let legacy = crate::project::Catalog::open(settings).unwrap();
+            Catalog::open(home.join("catalog/catalog.json"), &legacy)
+                .unwrap()
+                .list()
+                .unwrap()
+                .pop()
+                .unwrap()
+                .id
+        };
+        let first = migrate("first", "https://example.com/one.git");
+        let same = migrate("same", "https://example.com/one");
+        let other = migrate("other", "https://example.com/two.git");
+        assert_eq!(first, same);
+        assert_ne!(first, other, "an alias is not a global project identity");
+    }
+
+    #[test]
     fn legacy_mapping_and_cas_are_durable_without_rewriting_settings() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
@@ -166,9 +195,9 @@ mod tests {
         let mut next = first.clone();
         next.name = "renamed".into();
         next.description = Some("notes".into());
-        store.put(next.clone(), Some(first.clone())).unwrap();
+        store.put(next.clone(), Some(first)).unwrap();
         assert!(matches!(
-            store.put(next.clone(), Some(first.clone())),
+            store.put(next.clone(), Some(first)),
             Err(Error::Conflict(_))
         ));
         let reopened = Catalog::open(root.path().join("catalog/catalog.json"), &legacy).unwrap();

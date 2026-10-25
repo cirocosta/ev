@@ -324,6 +324,7 @@ fn desktop_sdk_roundtrips_files_memory_catalog_routines_and_session_metadata() {
             .contains(&"note.txt".to_owned())
     );
     assert!(client.file(&session.id, "../home/settings.json").is_err());
+    desktop_work_projects(&client);
     desktop_memory_catalog_routines(&client, &session.id, &cwd);
     desktop_watch_and_provider_settings(&client);
     client.archive(&session.id, false, false).unwrap();
@@ -338,6 +339,37 @@ fn desktop_sdk_roundtrips_files_memory_catalog_routines_and_session_metadata() {
         "closed"
     );
     checked(command(root).arg("stop").output().unwrap());
+}
+
+fn desktop_work_projects(client: &Client) {
+    let original = ev_client::WorkProject {
+        id: ev_client::new_input_id(),
+        name: "Research".into(),
+        description: Some("No Git resource required".into()),
+    };
+    assert_eq!(client.work_projects().unwrap(), []);
+    assert_eq!(client.put_work_project(&original, None).unwrap(), original);
+    assert!(client.put_work_project(&original, None).is_err());
+    let edited = ev_client::WorkProject {
+        name: "Planning".into(),
+        ..original.clone()
+    };
+    client.put_work_project(&edited, Some(&original)).unwrap();
+    assert_eq!(client.work_projects().unwrap(), vec![edited.clone()]);
+    assert!(client.remove_work_project(&original).is_err());
+    let create = ev_client::Create {
+        id: ev_client::new_input_id(),
+        general: true,
+        project_id: Some(original.id.clone()),
+        ..ev_client::Create::default()
+    };
+    let session = client.create(&create).unwrap();
+    assert_eq!(session.project_id.as_deref(), Some(original.id.as_str()));
+    client.remove_work_project(&edited).unwrap();
+    assert_eq!(client.work_projects().unwrap(), []);
+    assert_eq!(client.create(&create).unwrap().id, session.id);
+    client.claim(&session.id).unwrap();
+    client.archive(&session.id, false, false).unwrap();
 }
 
 fn desktop_memory_catalog_routines(client: &Client, session: &str, cwd: &Path) {

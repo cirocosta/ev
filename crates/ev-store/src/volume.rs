@@ -681,6 +681,7 @@ fn sync_tree(path: &Path) -> Result<()> {
 #[derive(Default)]
 struct Copier {
     /// Set once cloning fails, so later files skip the attempt.
+    #[cfg(target_os = "linux")]
     no_reflink: bool,
     cloned: bool,
     copied: bool,

@@ -1703,7 +1703,8 @@ pub struct PodRequest {
 /// a commit of a configured Git resource, a directory of a volume, or a
 /// directory on the server. A request names `resource` and an optional
 /// `commit`; the server records the resolved `commit` with the resource's
-/// `endpoint` and `branch`.
+/// `endpoint` and `branch`. Requests may supply those two fields as optional
+/// preconditions on the configured resource, never as alternate fetch targets.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct VolumeInput {

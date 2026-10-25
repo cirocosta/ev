@@ -84,7 +84,7 @@ impl Client {
                 &self.id,
                 Some(http::Body {
                     content_type: "application/json",
-                    bytes: &bytes,
+                    source: http::Source::Bytes(&bytes),
                     progress: &mut |_| {},
                 }),
                 (HEAD_TIMEOUT, HEAD_TIMEOUT),
