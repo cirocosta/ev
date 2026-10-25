@@ -648,6 +648,17 @@ impl Buffer {
         if step.patches.len() < 2 {
             return false;
         }
+        // a step that changes the text's length cannot cancel: most do,
+        // and this spares a copy of the whole text for each of them.
+        let (removed, inserted) = step.patches.iter().flat_map(|patch| &patch.edits).fold(
+            (0, 0),
+            |(removed, inserted), edit| {
+                (removed + edit.removed.len(), inserted + edit.inserted.len())
+            },
+        );
+        if removed != inserted {
+            return false;
+        }
         let mut text = self.text.clone();
         for patch in step.patches.iter().rev() {
             let (range, replacement) = patch.replacement(&text, true);
