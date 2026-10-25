@@ -73,7 +73,7 @@ connection, rerun the same command with `--id SESSION_ID`.
 | --- | --- |
 | `shell`, `experiment`, `read_file`, `write_file`, `edit_file`, `glob_files`, `grep_files` | Model calls and credentials |
 | Background shells, which survive a server restart | The journal, approvals, plans, questions, code mode |
-| The pod's own environment variables, plus the server account's Git name and email | Skill text, instructions, and the session volume |
+| The pod's own environment variables, the server account's Git name and email, and `OMP_NUM_THREADS` set to the CPU limit, so `nproc` honors it | Skill text, instructions, and the session volume |
 
 Pod sessions have no `subagent` tool and no browser, desktop, or MCP tools,
 because those run on the server and would escape the pod. A skill's text is
