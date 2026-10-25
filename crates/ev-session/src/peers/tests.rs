@@ -419,6 +419,27 @@ fn final_answer_boundary_extends_the_turn_for_arriving_mail() {
 }
 
 #[test]
+fn mail_alone_cannot_extend_a_turn_without_bound() {
+    let fixture = Fixture::new();
+    let recipient = fixture.session("bounded", &new_id(), None);
+    let script = fixture.script("bounded");
+    script.hold.store(true, Ordering::Release);
+    recipient.submit("client", input("work")).unwrap();
+    wait(|| !script.requests().is_empty());
+    for key in 0..25 {
+        let message = mail(&new_id(), &format!("k{key}"), &id_of(&recipient), "ping");
+        fixture.manager.receive_mail(&message).unwrap();
+    }
+    script.hold.store(false, Ordering::Release);
+    idle_after_turns(&recipient, 1);
+    // one batch fills the turn's allowance; the rest waits for a later turn.
+    assert_eq!(script.requests().len(), 2);
+    let owner = lock(&recipient.inner);
+    assert_eq!(owner.state.turn_mail_deliveries(), 20);
+    assert_eq!(owner.state.pending_mail().count(), 5);
+}
+
+#[test]
 fn unrelated_access_needs_required_approval_even_in_full_access() {
     let fixture = Fixture::new();
     let parent = fixture.session("parent", &new_id(), None);

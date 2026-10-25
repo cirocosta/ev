@@ -25,6 +25,10 @@ pub(crate) const MAX_EDGES: usize = 128;
 /// Mail one steering boundary delivers.
 const DELIVERY_COUNT: usize = 20;
 const DELIVERY_BYTES: usize = 64 << 10;
+/// Mail delivered into one turn. Each delivery can extend a running turn, so
+/// two sessions answering each other would otherwise never stop; later mail
+/// waits, visible to `session_attention`, for the next turn.
+const TURN_MAIL: usize = 20;
 
 /// The name other machines use for this server; empty without discovery.
 pub(crate) fn machine_name(config: &crate::Config) -> String {
@@ -244,9 +248,10 @@ impl Session {
     pub(crate) fn deliver_mail(&self, owner: &mut Inner) -> Result<bool> {
         let mut bytes = 0;
         let mut batch = Vec::new();
+        let room = TURN_MAIL.saturating_sub(owner.state.turn_mail_deliveries());
         for mail in owner.state.pending_mail() {
             let context = mail.context();
-            if batch.len() == DELIVERY_COUNT
+            if batch.len() == DELIVERY_COUNT.min(room)
                 || (!batch.is_empty() && bytes + context.len() > DELIVERY_BYTES)
             {
                 break;

@@ -788,6 +788,15 @@ impl AuthoritativeState {
         }
     }
 
+    /// Peer mail delivered into the current turn, which bounds how long mail
+    /// alone can keep a turn going.
+    pub fn turn_mail_deliveries(&self) -> usize {
+        self.message_records[self.turn_messages.min(self.message_records.len())..]
+            .iter()
+            .filter(|record| present(record, "mail"))
+            .count()
+    }
+
     /// The undelivered mail a safe boundary may deliver, oldest first.
     pub fn pending_mail(&self) -> impl Iterator<Item = &peer::Mail> {
         self.inbox.iter().filter(|m| !m.delivered).map(|m| &m.mail)
