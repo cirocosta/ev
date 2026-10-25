@@ -33,11 +33,19 @@ where
     }
 
     pub fn insert(&mut self, new_bounds: Bounds<U>) -> u32 {
+        self.insert_spanning(new_bounds, 1) + 1
+    }
+
+    /// Inserts `new_bounds` as one leaf over `span` orders above the
+    /// highest order it intersects, and returns that highest order: a
+    /// sealed scene chunk whose own orders run from 1 to `span` takes
+    /// those orders above the base it returns.
+    pub fn insert_spanning(&mut self, new_bounds: Bounds<U>, span: u32) -> u32 {
         // If the tree is empty, make the root the new leaf.
         if self.root.is_none() {
-            let new_node = self.push_leaf(new_bounds, 1);
+            let new_node = self.push_leaf(new_bounds, span);
             self.root = Some(new_node);
-            return 1;
+            return 0;
         }
 
         // Search for the best place to add the new leaf based on heuristics.
@@ -91,7 +99,7 @@ where
             max_intersecting_ordering = cmp::max(max_intersecting_ordering, *sibling_ordering);
         }
 
-        let ordering = max_intersecting_ordering + 1;
+        let ordering = max_intersecting_ordering + span;
         let new_node = self.push_leaf(new_bounds, ordering);
         let new_parent = self.push_internal(sibling, new_node);
 
@@ -125,7 +133,7 @@ where
             *max_ordering = ordering;
         }
 
-        ordering
+        max_intersecting_ordering
     }
 
     fn find_max_ordering(&self, index: usize, bounds: &Bounds<U>, mut max_ordering: u32) -> u32 {
