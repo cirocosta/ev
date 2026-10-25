@@ -39,8 +39,10 @@ session requests, and Git project session requests (`POST /v1/project-sessions`)
 accept optional `project_id`. It must exist at first admission; retain it with
 the session ID across retries. The journal header records it, session summaries
 expose it, and forks inherit it. Retries of accepted sessions still work after
-catalog deletion. Omission preserves historical request hashes. A session without
-`project_id` is ungrouped; the server does not infer a project from its repository.
+catalog deletion. A retry that names a different project, or omits it, is refused:
+a volume session's request identity hashes its ID, inputs, pod request, and
+`project_id` together. A session without `project_id` is ungrouped; the server
+does not infer a project from its repository.
 
 The catalog persists in `$EV_STATE/project-catalog/catalog.json`.
 

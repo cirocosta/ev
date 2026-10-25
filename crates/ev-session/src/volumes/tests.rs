@@ -447,7 +447,7 @@ fn directory_copies_leave_out_what_git_ignores() {
 }
 
 #[test]
-fn organizational_project_volume_identity_and_legacy_hash_are_preserved() {
+fn organizational_project_is_part_of_the_volume_request_identity() {
     let fixture = Fixture::new();
     let catalog = fixture.manager.work_projects().unwrap();
     let project = ev_protocol::WorkProject {
@@ -457,10 +457,10 @@ fn organizational_project_volume_identity_and_legacy_hash_are_preserved() {
     };
     catalog.put(project.clone(), None).unwrap();
     let id = new_id();
-    let legacy = fixture.create(&id, &json!([])).unwrap();
+    let plain = fixture.create(&id, &json!([])).unwrap();
     assert_eq!(
-        header(&legacy).request_hash,
-        hash_json(&(&id, Vec::<VolumeInput>::new())).unwrap()
+        header(&plain).request_hash,
+        hash_json(&json!({"id":id,"inputs":[],"pod":null,"project_id":null})).unwrap()
     );
     let mut request = json!({"id":new_id(),"inputs":[],"project_id":project.id,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}});
     let create = |request| {

@@ -32,6 +32,28 @@ struct Request {
     pod: Option<ev_protocol::PodRequest>,
 }
 
+/// What a volume session request asks for, hashed as its retry identity.
+#[derive(Serialize)]
+struct Identity<'a> {
+    id: &'a str,
+    inputs: &'a [VolumeInput],
+    pod: Option<&'a ev_protocol::PodRequest>,
+    project_id: Option<&'a str>,
+}
+
+impl Request {
+    /// The identity is what was asked for, not the defaults a client filled
+    /// in, so rerunning the same command resumes the session.
+    fn identity_hash(&self) -> Result<String> {
+        hash_json(&Identity {
+            id: &self.id,
+            inputs: &self.inputs,
+            pod: self.pod.as_ref(),
+            project_id: self.project_id.as_deref(),
+        })
+    }
+}
+
 impl Manager {
     pub fn volume_store(&self) -> Result<Volumes> {
         Volumes::open(self.state_directory()?.join("volumes")).map_err(store_error)
@@ -61,14 +83,7 @@ impl Manager {
             .transpose()?;
         // the identity is what was asked for, not the defaults a client
         // filled in, so rerunning the same command resumes the session.
-        let legacy_hash = match &request.pod {
-            Some(pod) => hash_json(&(&request.id, &request.inputs, pod))?,
-            None => hash_json(&(&request.id, &request.inputs))?,
-        };
-        let hash = match &request.project_id {
-            Some(project) => hash_json(&(&legacy_hash, project))?,
-            None => legacy_hash,
-        };
+        let hash = request.identity_hash()?;
         let existing = {
             let _operation = lock(&self.operations);
             self.existing_volumes(&request.id, &hash)?
