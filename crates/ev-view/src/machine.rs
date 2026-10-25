@@ -326,7 +326,7 @@ impl MachineView {
                 self.build_disconnected = false;
                 self.client = server.client;
                 self.provider_metrics.update(cx, |metrics, cx| {
-                    metrics.set_client(self.client.clone(), cx)
+                    metrics.set_client(self.client.clone(), cx);
                 });
                 self.memory
                     .update(cx, |panel, cx| panel.set_client(self.client.clone(), cx));
@@ -1103,7 +1103,7 @@ mod tests {
                 },
                 cx,
             );
-            assert!(view.providers.as_ref().unwrap().is_empty());
+            assert_eq!(view.providers.as_ref().unwrap().as_slice(), []);
             assert!(!view.providers_stale);
         });
     }

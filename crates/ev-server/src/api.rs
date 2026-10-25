@@ -437,7 +437,7 @@ fn dispatch(
             })))
         }
         ("GET", ["v1", "provider-metrics"]) => {
-            let window = match query.get("window").map(String::as_str).unwrap_or("15m") {
+            let window = match query.get("window").map_or("15m", String::as_str) {
                 "15m" => 900,
                 "1h" => 3600,
                 _ => {
@@ -1879,7 +1879,7 @@ mod tests {
             home: app.config.config_dir.clone(),
             codex_home: app.config.config_dir.join("isolated-codex"),
             version: "test".into(),
-            environment: Default::default(),
+            environment: std::collections::BTreeMap::default(),
         };
         let id = provider_id.clone();
         let result = tokio::task::spawn_blocking(move || {

@@ -97,6 +97,11 @@ enum OpenFrom {
     Skill(String),
 }
 
+struct HeadRefresh {
+    identity: (u64, gpui::EntityId),
+    again: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Files {
     target: Option<Target>,
@@ -108,8 +113,7 @@ pub(super) struct Files {
     editor: Option<Entity<FileEditor>>,
     version: String,
     generation: u64,
-    head_refresh: Option<(u64, gpui::EntityId)>,
-    head_refresh_again: bool,
+    head_refresh: Option<HeadRefresh>,
     operation: Operation,
     access: Access,
     focus: bool,
@@ -480,13 +484,16 @@ impl SessionView {
         else {
             return;
         };
-        if self.files.head_refresh.is_some() {
-            self.files.head_refresh_again = true;
+        if let Some(refresh) = &mut self.files.head_refresh {
+            refresh.again = true;
             return;
         }
         let generation = self.files.generation;
         let identity = (generation, editor.entity_id());
-        self.files.head_refresh = Some(identity);
+        self.files.head_refresh = Some(HeadRefresh {
+            identity,
+            again: false,
+        });
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -502,10 +509,15 @@ impl SessionView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if view.files.head_refresh != Some(identity) {
+                if view
+                    .files
+                    .head_refresh
+                    .as_ref()
+                    .is_none_or(|refresh| refresh.identity != identity)
+                {
                     return;
                 }
-                view.files.head_refresh = None;
+                let again = view.files.head_refresh.take().unwrap().again;
                 if view.files.generation == generation
                     && view.files.editor.as_ref() == Some(&editor)
                 {
@@ -514,7 +526,7 @@ impl SessionView {
                         editor.update(cx, |editor, cx| editor.set_git_head(file.git_head, cx));
                     }
                 }
-                if std::mem::take(&mut view.files.head_refresh_again) {
+                if again {
                     view.refresh_file_git_head(cx);
                 }
             });

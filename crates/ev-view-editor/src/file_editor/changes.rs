@@ -43,8 +43,8 @@ impl Changes {
 }
 
 impl FileEditor {
-    #[cfg(test)]
-    pub(crate) fn git_head(&self) -> Option<&str> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn git_head(&self) -> Option<&str> {
         self.changes.head.as_deref()
     }
 
@@ -331,7 +331,7 @@ mod tests {
             assert_eq!(
                 e.changes.marker(0, e.buffer.revision()).kind,
                 Kind::Modified
-            )
+            );
         });
         editor.update(cx, |e, cx| e.sync_command("ctrl-r", cx));
         cx.run_until_parked();
@@ -365,7 +365,7 @@ mod tests {
             assert_eq!(
                 e.changes.marker(0, e.buffer.revision()).kind,
                 Kind::Modified
-            )
+            );
         });
         editor.update(cx, |e, cx| {
             e.set_git_head(Some("another".into()), cx);
@@ -438,9 +438,12 @@ mod tests {
 
     #[test]
     fn large_separated_edits_use_anchors_with_bounded_work() {
-        let head = (0..20_000)
-            .map(|i| format!("line {i}\n"))
-            .collect::<String>();
+        use std::fmt::Write as _;
+
+        let head = (0..20_000).fold(String::new(), |mut text, i| {
+            writeln!(text, "line {i}").unwrap();
+            text
+        });
         let draft = head
             .replace("line 100\n", "changed\n")
             .replace("line 19000\n", "added\nline 19000\n");
@@ -488,6 +491,6 @@ mod tests {
         );
         assert_eq!(budget, 16);
         assert!(result.iter().all(|m| *m == Marker::default()));
-        assert!(markers("a", &"b".repeat(MAX_BYTES + 1)).is_empty());
+        assert_eq!(markers("a", &"b".repeat(MAX_BYTES + 1)), []);
     }
 }

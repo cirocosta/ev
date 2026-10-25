@@ -306,6 +306,10 @@ needs 20 successes and p99 needs 100. Cancellations are separate from errors.
 Metrics are bounded in memory and reset on server restart. External Claude Code
 runtime calls are not instrumented. Missing observations remain gaps, not zeros.
 
+Synthetic native previews: [files, light](images/session-read-activity-light.png),
+[files, dark](images/session-read-activity-dark.png), and
+[machine metrics](images/machine-provider-metrics.png).
+
 The machine's **Running commands** section groups activity by owning session.
 Command details can include the PID, elapsed time, memory, CPU time, and live
 process-group count. A command can remain **In background** after its original

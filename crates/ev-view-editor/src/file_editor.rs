@@ -1313,7 +1313,7 @@ impl FileEditorElement {
         let focus = editor.focus.clone();
         let first = editor.first_line;
         let current_row = editor.buffer.row(editor.cursor());
-        let markers: Vec<_> = (first..first + editor.visible_rows + 1)
+        let markers: Vec<_> = (first..=first + editor.visible_rows)
             .map(|row| editor.changes.marker(row, editor.buffer.revision()))
             .collect();
         window.handle_input(

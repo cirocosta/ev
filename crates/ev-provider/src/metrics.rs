@@ -308,7 +308,7 @@ mod tests {
         );
         assert_eq!(row.p99_ms, Some(250));
         assert_eq!(row.buckets.len(), 15);
-        assert!(c.snapshot(3660, 3600).rows.is_empty());
+        assert_eq!(c.snapshot(3660, 3600).rows, []);
         assert_eq!(Bucket::default().percentile(50, 1), None);
         let mut b = Bucket::default();
         b.hist[0] = 19;
@@ -358,7 +358,7 @@ mod tests {
     }
     struct Fake;
     impl Provider for Fake {
-        fn model(&self) -> &str {
+        fn model(&self) -> &'static str {
             "metrics-test-model"
         }
         fn complete(
