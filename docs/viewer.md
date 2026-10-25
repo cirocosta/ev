@@ -171,7 +171,7 @@ observations, and other tools have different presentations; read the actual resu
 when a summary does not explain a failure.
 
 Use `/fold` to collapse turns and `/unfold` to expand them. `/timeline` toggles the
-timeline. Follow a child-session activity link to inspect delegated work in its
+[timeline](timeline.md). Follow a child-session activity link to inspect delegated work in its
 own session. See [Tools](tools.md) for execution and permission boundaries.
 
 Click a rendered Mermaid or SVG diagram in chat to inspect it in a window-sized

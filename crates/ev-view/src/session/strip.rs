@@ -11,13 +11,15 @@ use super::SessionView;
 use crate::flame;
 use crate::timeline;
 
+type Cached = ((bool, Option<flame::Range>), Rc<flame::Model>);
+
 /// Whether the timeline panel shows, and what it draws.
 #[derive(Default)]
 pub(super) struct Strip {
     pub(super) open: bool,
     /// The model the panel draws, and whether it holds the graph rather
     /// than the chart.
-    model: RefCell<Option<(bool, Rc<flame::Model>)>>,
+    model: RefCell<Option<Cached>>,
     /// The finished turns the timeline laid out, kept across rebuilds.
     memo: RefCell<flame::Memo>,
 }
@@ -26,7 +28,7 @@ impl Strip {
     /// Drops the model, so the next frame builds it again from what it
     /// can keep of this one.
     pub(super) fn drop_model(&self) {
-        if let Some((false, model)) = self.model.take() {
+        if let Some((_, model)) = self.model.take() {
             self.memo.borrow_mut().recycle(model);
         }
     }
@@ -82,6 +84,7 @@ impl SessionView {
     }
 
     pub(super) fn toggle_timeline(&mut self, cx: &mut Context<Self>) {
+        self.panel.cancel_gesture();
         self.strip.open = !self.strip.open;
         self.strip.drop_model();
         self.sync_children(cx);
@@ -95,20 +98,25 @@ impl SessionView {
         }
         let mut cache = self.strip.model.borrow_mut();
         let graph = self.panel.graph;
-        if cache.as_ref().is_none_or(|(built, _)| *built != graph) {
+        let key = (graph, self.panel.range());
+        if cache.as_ref().is_none_or(|(built, _)| *built != key) {
+            if let Some((_, model)) = cache.take() {
+                self.strip.memo.borrow_mut().recycle(model);
+            }
             let children = self.flame_children();
             let now = chrono::Utc::now().fixed_offset();
             let _trace = crate::perf::span(c"flame build");
             let memo = &mut self.strip.memo.borrow_mut();
-            let model = flame::build_within(
+            let model = flame::build_selected(
                 &self.transcript,
                 &children,
                 now,
                 memo,
                 graph,
                 Some(LAY_BUDGET),
+                self.panel.range(),
             );
-            *cache = Some((graph, Rc::new(model)));
+            *cache = Some((key, Rc::new(model)));
         }
         cache.as_ref().map(|(_, model)| Rc::clone(model))
     }
@@ -127,7 +135,7 @@ impl SessionView {
         let detail = self.panel.detail(&model, |span| {
             span.detail(&self.transcript, &self.flame_children())
         });
-        Some(timeline::render(&self.panel, &model, detail, view))
+        Some(timeline::render(&self.panel, &model, detail, view, window))
     }
 
     /// What a frame of the timeline's layout notifies: the bar, the

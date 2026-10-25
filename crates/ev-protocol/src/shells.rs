@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use rustc_hash::FxHashMap;
 
@@ -14,6 +15,7 @@ pub struct Shells {
     processes: FxHashMap<ShellLocation, ShellProcess>,
     locations: FxHashMap<ShellLocation, ShellLocation>,
     ids: FxHashMap<String, ShellLocation>,
+    observed_backgrounds: BTreeSet<ShellLocation>,
     revision: u64,
     last_changed_entry: Option<usize>,
 }
@@ -68,6 +70,13 @@ struct Observation {
 impl Shells {
     pub fn process(&self, at: ShellLocation) -> Option<&ShellProcess> {
         self.processes.get(self.locations.get(&at)?)
+    }
+
+    /// Processes observed running at least once, including those later completed.
+    pub fn observed_backgrounds(&self) -> impl Iterator<Item = &ShellProcess> {
+        self.observed_backgrounds
+            .iter()
+            .filter_map(|at| self.processes.get(at))
     }
 
     pub fn revision(&self) -> u64 {
@@ -139,6 +148,7 @@ impl Shells {
             // rejected observations leave the original tool result visible as an ordinary row.
             if origin == at {
                 self.processes.remove(&at);
+                self.observed_backgrounds.remove(&at);
             }
             if self.locations.remove(&at).is_some() {
                 self.changed(origin);
@@ -148,6 +158,9 @@ impl Shells {
         let process = self.processes.get_mut(&origin).unwrap();
         if process.id != id {
             process.id = id.to_string();
+        }
+        if observation.running == Some(true) {
+            self.observed_backgrounds.insert(origin);
         }
         process.observations.push(observation);
         if !self.ids.contains_key(id.as_ref()) {

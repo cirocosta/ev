@@ -38,6 +38,8 @@ pub struct Transcript {
     /// Tool items that code-mode programs made, by entry and item, with the
     /// id of each program's call. Entries and items stay their usual size.
     nested: Vec<((usize, usize), String)>,
+    /// the configured model when each turn began, unaffected by later settings.
+    turn_models: Vec<(usize, String)>,
 }
 
 /// Where a subagent call is, by entry and item, the delegation it
@@ -336,6 +338,16 @@ impl Transcript {
             .binary_search_by_key(&(entry, item), |(at, _)| *at)
             .ok()
             .map(|i| self.nested[i].1.as_str())
+    }
+
+    /// The historical model setting for this turn, absent when it was not recorded.
+    pub fn turn_model(&self, entry: usize) -> Option<&str> {
+        let index = self
+            .turn_models
+            .binary_search_by_key(&entry, |(at, _)| *at)
+            .ok()?;
+        let model = self.turn_models[index].1.as_str();
+        (!model.is_empty()).then_some(model)
     }
 
     /// A recorded source's visible item, including an input's delivered message
@@ -850,6 +862,10 @@ impl Transcript {
     }
 
     fn start_turn(&mut self, start: Time, id: String) {
+        self.turn_models.push((
+            self.entries.len(),
+            self.state.session.settings.model.clone(),
+        ));
         self.entries.push(Entry::Turn(Turn {
             id,
             start,

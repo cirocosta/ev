@@ -23,6 +23,28 @@ All content is synthetic. It uses the real transcript fold, feed application,
 row cache, terminal surface, search, and original-observation controls—not a
 second simulated conversation renderer.
 
+## Timeline replay
+
+Run the same disconnected production view with a timed fixture:
+
+```sh
+EV_STATE="$(mktemp -d /tmp/ev-timeline-study.XXXXXX)" cargo run -p ev-view -- timeline-demo
+```
+
+Choose **Replay**. This opens the timeline and delivers synthetic measured model
+calls, nested code-mode reads/shell/edits, overlapping tools, a folded gap between
+turns, and a background process observed again in a later turn. Nothing shown is
+executed. The last process remains **running when last observed**; the viewer
+makes no live process queries.
+
+Drag directly across the chart to select a slice, switch to **Graph**, and drag
+the bottom divider to reveal its nested frames. Select the failed process observation to
+inspect its recorded test totals, or select an edit for its path and change counts.
+[The timeline guide](timeline.md) describes the controls
+and timing qualifications.
+
+![Native aggregate graph for a synthetic selected range](images/ev-view-timeline-graph.png)
+
 ## Design and review
 
 Each process owns one inline, selectable transcript on a transparent background
