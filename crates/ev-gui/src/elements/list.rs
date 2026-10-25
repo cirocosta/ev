@@ -9,16 +9,18 @@
 
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Edges, Element, EntityId,
-    FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement,
-    Overflow, Pixels, Point, ScrollDelta, ScrollWheelEvent, Size, Style, StyleRefinement, Styled,
-    Window, point, px, size,
+    FocusHandle, FocusId, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement,
+    Overflow, PaintIndex, Pixels, Point, PrepaintStateIndex, ScrollDelta, ScrollWheelEvent, Size,
+    Style, StyleRefinement, Styled, Window, point, px, size,
 };
-use collections::VecDeque;
+use collections::{FxHashMap, FxHashSet, VecDeque};
 use refineable::Refineable as _;
+use smallvec::SmallVec;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 use sum_tree::{Bias, Dimensions, SumTree};
 
 type RenderItemFn = dyn FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static;
+type RowKeyFn = dyn Fn(usize, &mut App) -> Option<u64> + 'static;
 
 /// Construct a new list element
 pub fn list(
@@ -28,6 +30,7 @@ pub fn list(
     List {
         state,
         render_item: Box::new(render_item),
+        row_key: None,
         style: StyleRefinement::default(),
         sizing_behavior: ListSizingBehavior::default(),
     }
@@ -37,11 +40,22 @@ pub fn list(
 pub struct List {
     state: ListState,
     render_item: Box<RenderItemFn>,
+    row_key: Option<Box<RowKeyFn>>,
     style: StyleRefinement,
     sizing_behavior: ListSizingBehavior,
 }
 
 impl List {
+    /// Lets the list reuse a row it drew in the last frame instead of
+    /// rendering it again: `key` names each row's content, and a row whose
+    /// key, position, and width are unchanged, and that nothing it read has
+    /// changed since, is drawn as it was. The key must change whenever what
+    /// the row shows does; a row returns `None` to always render.
+    pub fn row_keys(mut self, key: impl Fn(usize, &mut App) -> Option<u64> + 'static) -> Self {
+        self.row_key = Some(Box::new(key));
+        self
+    }
+
     /// Set the sizing behavior for the list.
     pub fn with_sizing_behavior(mut self, behavior: ListSizingBehavior) -> Self {
         self.sizing_behavior = behavior;
@@ -71,6 +85,49 @@ struct StateInner {
     scroll_handler: Option<Box<dyn FnMut(&ListScrollEvent, &mut Window, &mut App)>>,
     scrollbar_drag_start_height: Option<Pixels>,
     measuring_behavior: ListMeasuringBehavior,
+    /// Rows drawn in the last frame that a later frame may reuse, by index.
+    retained: FxHashMap<usize, RetainedRow>,
+}
+
+/// A row the last frame drew, and what reusing it needs: where it was,
+/// the ranges of that frame it drew into, and what it read.
+struct RetainedRow {
+    key: u64,
+    origin: Point<Pixels>,
+    list_bounds: Bounds<Pixels>,
+    size: Size<Pixels>,
+    prepaint: Range<PrepaintStateIndex>,
+    paint: Range<PaintIndex>,
+    accessed: FxHashSet<EntityId>,
+    focus: SmallVec<[FocusId; 2]>,
+}
+
+/// A keyed row in this frame: retained from the last one, or drawn anew
+/// and recorded so the next frame may retain it.
+struct RowFrame {
+    key: u64,
+    reused: bool,
+    volatile: bool,
+    origin: Point<Pixels>,
+    accessed: FxHashSet<EntityId>,
+    focus: SmallVec<[FocusId; 2]>,
+    prepaint: Range<PrepaintStateIndex>,
+    paint: Range<PaintIndex>,
+}
+
+impl RowFrame {
+    fn new(key: u64) -> Self {
+        RowFrame {
+            key,
+            reused: false,
+            volatile: false,
+            origin: Point::default(),
+            accessed: FxHashSet::default(),
+            focus: SmallVec::new(),
+            prepaint: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
+            paint: PaintIndex::default()..PaintIndex::default(),
+        }
+    }
 }
 
 /// Whether the list is scrolling from top to bottom or bottom to top.
@@ -142,8 +199,10 @@ struct LayoutItemsResponse {
 
 struct ItemLayout {
     index: usize,
-    element: AnyElement,
+    /// None for a row to reuse from the last frame, if it is where it was.
+    element: Option<AnyElement>,
     size: Size<Pixels>,
+    row: Option<RowFrame>,
 }
 
 /// Frame state used by the [List] element after layout.
@@ -225,6 +284,7 @@ impl ListState {
             reset: false,
             scrollbar_drag_start_height: None,
             measuring_behavior: ListMeasuringBehavior::default(),
+            retained: FxHashMap::default(),
         })));
         this.splice(0..0, item_count);
         this
@@ -601,12 +661,32 @@ impl StateInner {
         self.items = SumTree::from_iter(measured_items, ());
     }
 
+    /// Whether the row at `ix`, keyed `key`, can be reused as the last
+    /// frame drew it, as far as can be told before its position is known.
+    fn reusable(&self, ix: usize, key: u64, window: &Window) -> bool {
+        let Some(row) = self.retained.get(&ix) else {
+            return false;
+        };
+        let focused = window.focus.is_some_and(|focus| row.focus.contains(&focus));
+        // the row under the mouse may change with hover, presses, and
+        // tooltips, which its view learns of but the list does not.
+        let under_mouse = Bounds::new(row.origin, row.size).contains(&window.mouse_position());
+        row.key == key
+            && !window.refreshing
+            && !focused
+            && !under_mouse
+            && !row.accessed.iter().any(|entity| {
+                window.notified_entities.contains(entity) || window.dirty_views.contains(entity)
+            })
+    }
+
     fn layout_items(
         &mut self,
         available_width: Option<Pixels>,
         available_height: Pixels,
         padding: &Edges<Pixels>,
         render_item: &mut RenderItemFn,
+        row_key: Option<&RowKeyFn>,
         window: &mut Window,
         cx: &mut App,
     ) -> LayoutItemsResponse {
@@ -638,17 +718,39 @@ impl StateInner {
             // Use the previously cached height and focus handle if available
             let mut size = item.size();
 
-            // If we're within the visible area or the height wasn't cached, render and measure the item's element
-            if visible_height < available_height || size.is_none() {
-                let item_index = scroll_top.item_ix + ix;
-                let mut element = render_item(item_index, window, cx);
-                let element_size = element.layout_as_root(available_item_space, window, cx);
+            let item_index = scroll_top.item_ix + ix;
+            let visible = visible_height < available_height;
+            let key = row_key
+                .filter(|_| visible)
+                .and_then(|row_key| row_key(item_index, cx));
+            if let (Some(key), Some(retained_size)) = (key, size)
+                && self.reusable(item_index, key, window)
+            {
+                // drawn as the last frame drew it, if prepaint finds it where it was.
+                item_layouts.push_back(ItemLayout {
+                    index: item_index,
+                    element: None,
+                    size: retained_size,
+                    row: Some(RowFrame::new(key)),
+                });
+                if item.contains_focused(window, cx) {
+                    rendered_focused_item = true;
+                }
+            } else if visible || size.is_none() {
+                // If we're within the visible area or the height wasn't cached, render and measure the item's element
+                let mut row = key.map(RowFrame::new);
+                let (element, element_size) = record_row(row.as_mut(), window, cx, |window, cx| {
+                    let mut element = render_item(item_index, window, cx);
+                    let size = element.layout_as_root(available_item_space, window, cx);
+                    (element, size)
+                });
                 size = Some(element_size);
-                if visible_height < available_height {
+                if visible {
                     item_layouts.push_back(ItemLayout {
                         index: item_index,
-                        element,
+                        element: Some(element),
                         size: element_size,
+                        row,
                     });
                     if item.contains_focused(window, cx) {
                         rendered_focused_item = true;
@@ -686,8 +788,9 @@ impl StateInner {
                     });
                     item_layouts.push_front(ItemLayout {
                         index: item_index,
-                        element,
+                        element: Some(element),
                         size: element_size,
+                        row: None,
                     });
                     if item.contains_focused(window, cx) {
                         rendered_focused_item = true;
@@ -762,8 +865,9 @@ impl StateInner {
                     let size = element.layout_as_root(available_item_space, window, cx);
                     item_layouts.push_back(ItemLayout {
                         index: item_index,
-                        element,
+                        element: Some(element),
                         size,
+                        row: None,
                     });
                     break;
                 }
@@ -784,9 +888,13 @@ impl StateInner {
         padding: Edges<Pixels>,
         autoscroll: bool,
         render_item: &mut RenderItemFn,
+        row_key: Option<&RowKeyFn>,
         window: &mut Window,
         cx: &mut App,
     ) -> Result<LayoutItemsResponse, ListOffset> {
+        // a retry after an autoscroll request draws every row anew: the
+        // first try took the last frame's state of the rows it reused.
+        let row_key = row_key.filter(|_| autoscroll);
         window.transact(|window| {
             match self.measuring_behavior {
                 ListMeasuringBehavior::Measure(has_measured) if !has_measured => {
@@ -800,6 +908,7 @@ impl StateInner {
                 bounds.size.height,
                 &padding,
                 render_item,
+                row_key,
                 window,
                 cx,
             );
@@ -811,10 +920,59 @@ impl StateInner {
             if bounds.size.height > padding.top + padding.bottom {
                 let mut item_origin = bounds.origin + Point::new(px(0.), padding.top);
                 item_origin.y -= layout_response.scroll_top.offset_in_item;
+                let available_item_space = size(
+                    AvailableSpace::Definite(bounds.size.width),
+                    AvailableSpace::MinContent,
+                );
                 for item in &mut layout_response.item_layouts {
-                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                        item.element.prepaint_at(item_origin, window, cx);
-                    });
+                    let retained = item
+                        .element
+                        .is_none()
+                        .then(|| self.retained.get(&item.index))
+                        .flatten()
+                        .filter(|row| row.origin == item_origin && row.list_bounds == bounds);
+                    if let (Some(retained), Some(row)) = (retained, item.row.as_mut()) {
+                        let start = window.prepaint_index();
+                        window.reuse_prepaint(retained.prepaint.clone());
+                        cx.entities.extend_accessed(&retained.accessed);
+                        row.prepaint = start..window.prepaint_index();
+                        row.reused = true;
+                        row.accessed.clone_from(&retained.accessed);
+                        row.focus.clone_from(&retained.focus);
+                    } else {
+                        if item.element.is_none() {
+                            // not where the last frame drew it: render it anew.
+                            let index = item.index;
+                            let (element, _) =
+                                record_row(item.row.as_mut(), window, cx, |window, cx| {
+                                    let mut element = render_item(index, window, cx);
+                                    let size =
+                                        element.layout_as_root(available_item_space, window, cx);
+                                    (element, size)
+                                });
+                            item.element = Some(element);
+                        }
+                        let element = item.element.as_mut().unwrap();
+                        let start = window.prepaint_index();
+                        record_row(item.row.as_mut(), window, cx, |window, cx| {
+                            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                                element.prepaint_at(item_origin, window, cx);
+                            });
+                        });
+                        if let Some(row) = item.row.as_mut() {
+                            let end = window.prepaint_index();
+                            row.focus.extend(
+                                window
+                                    .next_frame
+                                    .dispatch_tree
+                                    .focus_ids(start.dispatch_tree_index..end.dispatch_tree_index),
+                            );
+                            row.prepaint = start..end;
+                        }
+                    }
+                    if let Some(row) = item.row.as_mut() {
+                        row.origin = item_origin;
+                    }
 
                     if let Some(autoscroll_bounds) = window.take_autoscroll()
                         && autoscroll
@@ -902,6 +1060,28 @@ impl StateInner {
     }
 }
 
+/// Runs `f` for a keyed row, recording what it reads and whether it asks
+/// its view for later invalidation; an unkeyed row just runs.
+fn record_row<R>(
+    row: Option<&mut RowFrame>,
+    window: &mut Window,
+    cx: &mut App,
+    f: impl FnOnce(&mut Window, &mut App) -> R,
+) -> R {
+    let Some(row) = row else {
+        return f(window, cx);
+    };
+    let host = window.hover_view();
+    window.begin_row_recording();
+    let (result, accessed) = cx.every_accessed_entity(|cx| f(window, cx));
+    row.volatile |= window.end_row_recording();
+    // the view the list is in renders every row; its own changes are what
+    // the keys describe.
+    row.accessed
+        .extend(accessed.into_iter().filter(|entity| *entity != host));
+    result
+}
+
 impl std::fmt::Debug for ListItem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -965,6 +1145,7 @@ impl Element for List {
                         available_height,
                         &padding,
                         &mut self.render_item,
+                        None,
                         window,
                         cx,
                     );
@@ -1042,16 +1223,31 @@ impl Element for List {
         let padding = style
             .padding
             .to_pixels(bounds.size.into(), window.rem_size());
-        let layout =
-            match state.prepaint_items(bounds, padding, true, &mut self.render_item, window, cx) {
-                Ok(layout) => layout,
-                Err(autoscroll_request) => {
-                    state.logical_scroll_top = Some(autoscroll_request);
-                    state
-                        .prepaint_items(bounds, padding, false, &mut self.render_item, window, cx)
-                        .unwrap()
-                }
-            };
+        let layout = match state.prepaint_items(
+            bounds,
+            padding,
+            true,
+            &mut self.render_item,
+            self.row_key.as_deref(),
+            window,
+            cx,
+        ) {
+            Ok(layout) => layout,
+            Err(autoscroll_request) => {
+                state.logical_scroll_top = Some(autoscroll_request);
+                state
+                    .prepaint_items(
+                        bounds,
+                        padding,
+                        false,
+                        &mut self.render_item,
+                        self.row_key.as_deref(),
+                        window,
+                        cx,
+                    )
+                    .unwrap()
+            }
+        };
 
         state.last_layout_bounds = Some(bounds);
         state.last_padding = Some(padding);
@@ -1068,12 +1264,53 @@ impl Element for List {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let current_view = window.current_view();
+        let current_view = window.hover_view();
+        let mut state = self.state.0.borrow_mut();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for item in &mut prepaint.layout.item_layouts {
-                item.element.paint(window, cx);
+                let start = window.paint_index();
+                match (item.row.as_mut(), item.element.as_mut()) {
+                    (Some(row), _) if row.reused => {
+                        window.reuse_paint(state.retained[&item.index].paint.clone());
+                        row.paint = start..window.paint_index();
+                    }
+                    (Some(row), Some(element)) => {
+                        window.begin_row_recording();
+                        // a chunk of its own, so reusing it later is one insert.
+                        window.paint_chunk(|window| element.paint(window, cx));
+                        row.volatile |= window.end_row_recording();
+                        row.paint = start..window.paint_index();
+                    }
+                    (None, Some(element)) => element.paint(window, cx),
+                    (_, None) => {}
+                }
             }
         });
+        // what the next frame may reuse: this frame's keyed rows, but not
+        // those that asked their view for later invalidation.
+        let mut retained = std::mem::take(&mut state.retained);
+        retained.clear();
+        for item in &mut prepaint.layout.item_layouts {
+            let Some(row) = item.row.take() else { continue };
+            if row.volatile {
+                continue;
+            }
+            retained.insert(
+                item.index,
+                RetainedRow {
+                    key: row.key,
+                    origin: row.origin,
+                    list_bounds: bounds,
+                    size: item.size,
+                    prepaint: row.prepaint,
+                    paint: row.paint,
+                    accessed: row.accessed,
+                    focus: row.focus,
+                },
+            );
+        }
+        state.retained = retained;
+        drop(state);
 
         let list_state = self.state.clone();
         let height = bounds.size.height;
@@ -1188,6 +1425,125 @@ mod test {
     use gpui::{ScrollDelta, ScrollWheelEvent};
 
     use crate::{self as gpui, TestAppContext};
+
+    mod retention {
+        use crate::{
+            self as gpui, AppContext as _, Context, Element as _, Entity, IntoElement,
+            ListAlignment, ListState, Render, Styled, TestAppContext, VisualTestContext, Window,
+            div, list, point, px,
+        };
+        use std::{cell::RefCell, rc::Rc};
+
+        struct Counter(u64);
+
+        /// Five 10px rows; row 3 shows `counter`. Records which rows render.
+        struct Rows {
+            state: ListState,
+            keys: Rc<RefCell<Vec<Option<u64>>>>,
+            rendered: Rc<RefCell<Vec<usize>>>,
+            counter: Entity<Counter>,
+        }
+
+        impl Render for Rows {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let (rendered, keys, counter) = (
+                    self.rendered.clone(),
+                    self.keys.clone(),
+                    self.counter.clone(),
+                );
+                list(self.state.clone(), move |ix, _, cx| {
+                    rendered.borrow_mut().push(ix);
+                    let height = if ix == 3 {
+                        10. + counter.read(cx).0 as f32 * 0.
+                    } else {
+                        10.
+                    };
+                    div().h(px(height)).w_full().into_any()
+                })
+                .row_keys(move |ix, _| keys.borrow().get(ix).copied().flatten())
+                .w_full()
+                .h_full()
+            }
+        }
+
+        fn setup(
+            cx: &mut TestAppContext,
+        ) -> (
+            &mut VisualTestContext,
+            Rc<RefCell<Vec<Option<u64>>>>,
+            Rc<RefCell<Vec<usize>>>,
+            Entity<Counter>,
+        ) {
+            let keys = Rc::new(RefCell::new((1..=5).map(Some).collect::<Vec<_>>()));
+            let rendered = Rc::new(RefCell::new(Vec::new()));
+            let counter = cx.new(|_| Counter(0));
+            let (_, cx) = cx.add_window_view({
+                let (keys, rendered, counter) = (keys.clone(), rendered.clone(), counter.clone());
+                move |_, _| Rows {
+                    state: ListState::new(5, ListAlignment::Top, px(0.)),
+                    keys,
+                    rendered,
+                    counter,
+                }
+            });
+            // keep the mouse off the rows, whose hover the list cannot see.
+            cx.simulate_mouse_move(point(px(500.), px(500.)), None, crate::Modifiers::none());
+            (cx, keys, rendered, counter)
+        }
+
+        /// Draws, and returns every row rendered since the last call: an
+        /// update that notifies may already have drawn the window.
+        fn draw(cx: &mut VisualTestContext, rendered: &RefCell<Vec<usize>>) -> Vec<usize> {
+            cx.update(|window, cx| window.draw(cx).clear());
+            let mut rows = std::mem::take(&mut *rendered.borrow_mut());
+            rows.sort_unstable();
+            rows.dedup();
+            rows
+        }
+
+        #[gpui::test]
+        fn unchanged_rows_are_drawn_without_rendering(cx: &mut TestAppContext) {
+            let (cx, keys, rendered, _) = setup(cx);
+            // the window drew every row when it opened.
+            assert_eq!(draw(cx, &rendered), [0, 1, 2, 3, 4]);
+            assert_eq!(draw(cx, &rendered), Vec::<usize>::new());
+            keys.borrow_mut()[2] = Some(99);
+            assert_eq!(draw(cx, &rendered), [2]);
+            // a row without a key always renders.
+            keys.borrow_mut()[1] = None;
+            assert_eq!(draw(cx, &rendered), [1]);
+            assert_eq!(draw(cx, &rendered), [1]);
+        }
+
+        #[gpui::test]
+        fn a_row_renders_again_when_what_it_read_changes(cx: &mut TestAppContext) {
+            let (cx, _, rendered, counter) = setup(cx);
+            draw(cx, &rendered);
+            assert_eq!(draw(cx, &rendered), Vec::<usize>::new());
+            counter.update(cx, |counter, cx| {
+                counter.0 += 1;
+                cx.notify();
+            });
+            assert_eq!(draw(cx, &rendered), [3]);
+            assert_eq!(draw(cx, &rendered), Vec::<usize>::new());
+        }
+
+        #[gpui::test]
+        fn the_row_under_the_mouse_renders_again(cx: &mut TestAppContext) {
+            let (cx, _, rendered, _) = setup(cx);
+            draw(cx, &rendered);
+            cx.simulate_mouse_move(point(px(5.), px(25.)), None, crate::Modifiers::none());
+            assert_eq!(draw(cx, &rendered), [2]);
+        }
+
+        #[gpui::test]
+        fn a_refresh_renders_every_row(cx: &mut TestAppContext) {
+            let (cx, _, rendered, _) = setup(cx);
+            draw(cx, &rendered);
+            cx.update(|window, _| window.refreshing = true);
+            assert_eq!(draw(cx, &rendered), [0, 1, 2, 3, 4]);
+        }
+    }
 
     #[gpui::test]
     fn test_reset_after_paint_before_scroll(cx: &mut TestAppContext) {

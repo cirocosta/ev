@@ -713,7 +713,7 @@ pub(crate) struct PrepaintStateIndex {
     hitboxes_index: usize,
     tooltips_index: usize,
     deferred_draws_index: usize,
-    dispatch_tree_index: usize,
+    pub(crate) dispatch_tree_index: usize,
     accessed_element_states_index: usize,
     line_layout_index: LineLayoutIndex,
 }
@@ -873,6 +873,8 @@ pub struct Window {
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
     next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
+    /// Entities notified since the last frame, for this frame's draw.
+    pub(crate) notified_entities: FxHashSet<EntityId>,
     focus_listeners: SubscriberSet<(), AnyWindowFocusListener>,
     pub(crate) focus_lost_listeners: SubscriberSet<(), AnyObserver>,
     default_prevented: bool,
@@ -896,6 +898,9 @@ pub struct Window {
     pub(crate) animation_now: u32,
     pub(crate) last_input_timestamp: Rc<Cell<Instant>>,
     pub(crate) refreshing: bool,
+    /// List rows being recorded for reuse, innermost last: whether each
+    /// has asked for later invalidation through its view.
+    pub(crate) row_recordings: Vec<Cell<bool>>,
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
@@ -1270,6 +1275,7 @@ impl Window {
             element_id_stack: Default::default(),
             text_style_stack: Vec::new(),
             rendered_entity_stack: Vec::new(),
+            row_recordings: Vec::new(),
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
@@ -1281,6 +1287,7 @@ impl Window {
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
             dirty_views: FxHashSet::default(),
+            notified_entities: FxHashSet::default(),
             focus_listeners: SubscriberSet::new(),
             focus_lost_listeners: SubscriberSet::new(),
             default_prevented: true,
@@ -1986,6 +1993,7 @@ impl Window {
         }
         self.draw_roots(cx);
         self.dirty_views.clear();
+        self.notified_entities.clear();
         self.next_frame.window_active = self.active.get();
 
         // Register requested input handler with the platform window.
@@ -2059,6 +2067,9 @@ impl Window {
 
     fn invalidate_entities(&mut self) {
         let mut views = self.invalidator.take_views();
+        // every entity notified since the last frame, views or not: what a
+        // retained list row read may be any of them.
+        self.notified_entities.clone_from(&views);
         for entity in views.drain() {
             self.mark_view_dirty(entity);
         }
@@ -3490,7 +3501,37 @@ impl Window {
     /// Get the entity ID for the currently rendering view
     pub fn current_view(&self) -> EntityId {
         self.invalidator.debug_assert_paint_or_prepaint();
+        // whoever asks may notify the view later for a change of its own,
+        // such as an image that loads: a list row being recorded for reuse
+        // would miss it, so it is not reused.
+        if let Some(volatile) = self.row_recordings.last() {
+            volatile.set(true);
+        }
         self.rendered_entity_stack.last().copied().unwrap()
+    }
+
+    /// The view being drawn, for state that changes only with the mouse:
+    /// hover, presses, and tooltips. A list never reuses the row under the
+    /// mouse, so asking does not keep a row from being reused.
+    pub(crate) fn hover_view(&self) -> EntityId {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        self.rendered_entity_stack.last().copied().unwrap()
+    }
+
+    /// Starts recording a list row for reuse in the next frame.
+    pub(crate) fn begin_row_recording(&mut self) {
+        self.row_recordings.push(Cell::new(false));
+    }
+
+    /// Ends the row recording begun last, and returns whether something in
+    /// the row needs its view to draw it again later, so it cannot be reused.
+    pub(crate) fn end_row_recording(&mut self) -> bool {
+        let volatile = self.row_recordings.pop().is_some_and(|v| v.get());
+        // a row inside another row makes the outer one volatile too.
+        if volatile && let Some(outer) = self.row_recordings.last() {
+            outer.set(true);
+        }
+        volatile
     }
 
     pub(crate) fn with_rendered_view<R>(

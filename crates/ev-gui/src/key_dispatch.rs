@@ -158,6 +158,11 @@ impl DispatchTree {
         self.view_node_ids.clear();
     }
 
+    /// The focus ids of the nodes in `range`, as a list row records them.
+    pub fn focus_ids(&self, range: std::ops::Range<usize>) -> impl Iterator<Item = FocusId> + '_ {
+        self.nodes[range].iter().filter_map(|node| node.focus_id)
+    }
+
     pub fn len(&self) -> usize {
         self.nodes.len()
     }

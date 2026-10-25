@@ -812,7 +812,7 @@ impl Element for InteractiveText {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let current_view = window.current_view();
+        let current_view = window.hover_view();
         let text_layout = self.text.layout().clone();
         window.with_element_state::<InteractiveTextState, _>(
             global_id.unwrap(),

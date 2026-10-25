@@ -805,6 +805,22 @@ impl App {
         (result, entities_accessed_in_callback)
     }
 
+    /// Every entity `callback` reads, even those read earlier in the frame,
+    /// which [`App::detect_accessed_entities`] leaves out; the frame still
+    /// learns of all of them.
+    pub(crate) fn every_accessed_entity<R>(
+        &mut self,
+        callback: impl FnOnce(&mut App) -> R,
+    ) -> (R, FxHashSet<EntityId>) {
+        let outer = std::mem::take(&mut *self.entities.accessed_entities.borrow_mut());
+        let result = callback(self);
+        let mut accessed = self.entities.accessed_entities.borrow_mut();
+        let inner = std::mem::replace(&mut *accessed, outer);
+        accessed.extend(inner.iter().copied());
+        drop(accessed);
+        (result, inner)
+    }
+
     pub(crate) fn record_entities_accessed(
         &mut self,
         window_handle: AnyWindowHandle,

@@ -1943,7 +1943,7 @@ impl Interactivity {
                         });
 
                         let was_hovered = hitbox.is_hovered(window);
-                        let current_view = window.current_view();
+                        let current_view = window.hover_view();
                         window.on_mouse_event({
                             let hitbox = hitbox.clone();
                             move |_: &MouseMoveEvent, phase, window, cx| {
@@ -2071,7 +2071,7 @@ impl Interactivity {
         {
             let hitbox = hitbox.clone();
             let was_hovered = hitbox.is_hovered(window);
-            let current_view = window.current_view();
+            let current_view = window.hover_view();
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                 let hovered = hitbox.is_hovered(window);
                 if phase == DispatchPhase::Capture && hovered != was_hovered {
@@ -2214,7 +2214,7 @@ impl Interactivity {
                     let hitbox = hitbox.clone();
                     // the pending press is this element's own state: repaint
                     // its view, not every view in the window.
-                    let current_view = window.current_view();
+                    let current_view = window.hover_view();
                     move |event: &MouseUpEvent, phase, window, cx| match phase {
                         // Clear the pending mouse down during the capture phase,
                         // so that it happens even if another event handler stops
@@ -2323,7 +2323,7 @@ impl Interactivity {
                 .get_or_insert_with(Default::default)
                 .clone();
             // the pressed style is this element's: repaint its view only.
-            let current_view = window.current_view();
+            let current_view = window.hover_view();
             if active_state.borrow().is_clicked() {
                 window.on_mouse_event(move |_: &MouseUpEvent, phase, _window, cx| {
                     if phase == DispatchPhase::Capture {
@@ -2395,7 +2395,7 @@ impl Interactivity {
 
         if let Some(group_hitbox) = group_hitbox {
             let was_hovered = group_hitbox.is_hovered(window);
-            let current_view = window.current_view();
+            let current_view = window.hover_view();
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                 let hovered = group_hitbox.is_hovered(window);
                 if phase == DispatchPhase::Capture && hovered != was_hovered {
@@ -2418,7 +2418,7 @@ impl Interactivity {
             let restrict_scroll_to_axis = style.restrict_scroll_to_axis;
             let line_height = window.line_height();
             let hitbox = hitbox.clone();
-            let current_view = window.current_view();
+            let current_view = window.hover_view();
             window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                     let mut scroll_offset = scroll_offset.borrow_mut();
@@ -2664,7 +2664,7 @@ pub(crate) fn register_tooltip_mouse_handlers(
     window: &mut Window,
 ) {
     // the view that paints the element, and so asks for its tooltip.
-    let view = window.current_view();
+    let view = window.hover_view();
     window.on_mouse_event({
         let active_tooltip = active_tooltip.clone();
         let build_tooltip = build_tooltip.clone();
