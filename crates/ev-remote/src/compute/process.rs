@@ -206,10 +206,10 @@ fn name(command: &Command) -> String {
 /// shared [`Child`], which signals nothing once the child is reaped, so
 /// a process that reused its pid is never killed.
 struct Watchdog {
-    activity: std::sync::Arc<Activity>,
-    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    activity: Arc<Activity>,
+    done: Arc<std::sync::atomic::AtomicBool>,
     /// It killed the process for running past its limit.
-    fired: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    fired: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// When a watched stream last moved, in milliseconds since it started.
@@ -234,12 +234,12 @@ impl Activity {
 impl Watchdog {
     fn start(child: Arc<Mutex<Child>>, limit: Duration) -> Self {
         use std::sync::atomic::Ordering;
-        let activity = std::sync::Arc::new(Activity {
+        let activity = Arc::new(Activity {
             start: Instant::now(),
             last: std::sync::atomic::AtomicU64::new(0),
         });
-        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
         {
             let (activity, done, fired) = (activity.clone(), done.clone(), fired.clone());
             std::thread::spawn(move || {
@@ -276,6 +276,7 @@ impl Drop for Watchdog {
     }
 }
 
+/// The shared child, even if a thread panicked while holding it.
 fn locked(child: &Mutex<Child>) -> MutexGuard<'_, Child> {
     child.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -283,7 +284,7 @@ fn locked(child: &Mutex<Child>) -> MutexGuard<'_, Child> {
 /// Records progress on every read.
 struct Touching<R> {
     inner: R,
-    activity: std::sync::Arc<Activity>,
+    activity: Arc<Activity>,
 }
 
 impl<R: Read> Read for Touching<R> {
