@@ -387,7 +387,27 @@ impl Kubectl {
             None,
         )
         .map(drop)
-        .map_err(|error| Error(format!("cannot reach context {}: {error}", pod.context)))
+        .map_err(|error| {
+            // a mistyped context is the common case; name the real ones.
+            let known = self
+                .run(pod, &["config", "get-contexts", "--output", "name"], None)
+                .map(|names| {
+                    String::from_utf8_lossy(&names)
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            let known = if known.is_empty() {
+                String::new()
+            } else {
+                format!("; contexts: {known}")
+            };
+            Error(format!(
+                "cannot reach context {}: {error}{known}",
+                pod.context
+            ))
+        })
     }
 
     /// The pod's UID, or `None` when it does not exist.
@@ -757,6 +777,7 @@ fn failure(stderr: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
 
     #[test]
     fn manifests_are_hardened_and_mount_the_workspace_at_its_server_path() {
@@ -811,6 +832,40 @@ mod tests {
         assert_eq!(
             failure(b"warning\nError from server (Forbidden): pods is forbidden\n\n"),
             "Error from server (Forbidden): pods is forbidden"
+        );
+    }
+
+    #[test]
+    fn an_unknown_context_names_the_known_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("kubectl");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\ncase \"$*\" in\n*get-contexts*) printf 'kind-ev\\nprod\\n' ;;\n*) echo 'error: context \"kind-nope\" does not exist' >&2; exit 1 ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let pod = Pod {
+            context: "kind-nope".into(),
+            namespace: "ev".into(),
+            name: "ev-abc".into(),
+            image: "rust:1".into(),
+            session: "abc".into(),
+            workspace: "/work".into(),
+            limits: Limits::default(),
+            environment: BTreeMap::new(),
+            mounts: BTreeMap::new(),
+        };
+        let worker = Worker {
+            path: Some("/ev".into()),
+            bundle: String::new(),
+        };
+        let error = Kubectl::new(&program).check(&pod, &worker).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .ends_with("does not exist; contexts: kind-ev, prod"),
+            "{error}"
         );
     }
 }
