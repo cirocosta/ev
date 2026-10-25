@@ -382,12 +382,14 @@ fn paint_line(
                             layout.font_size,
                         )?;
                     } else {
-                        window.paint_glyph(
+                        let born = window.glyph_born(glyph.index);
+                        window.paint_glyph_born(
                             glyph_origin + baseline_offset,
                             run.font_id,
                             glyph.id,
                             layout.font_size,
                             color,
+                            born,
                         )?;
                     }
                 }

@@ -918,7 +918,9 @@ impl Default for TransformationMatrix {
 #[repr(C)]
 pub(crate) struct MonochromeSprite {
     pub order: DrawOrder,
-    pub pad: u32, // align to 8 bytes
+    /// When the glyph appeared, by [`crate::animation_clock`], for the
+    /// shader to fade it in; 0 for one that shows whole.
+    pub born: u32,
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub color: Hsla,

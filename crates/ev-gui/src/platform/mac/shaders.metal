@@ -640,7 +640,8 @@ vertex MonochromeSpriteVertexOutput monochrome_sprite_vertex(
     constant Size_DevicePixels *viewport_size
     [[buffer(SpriteInputIndex_ViewportSize)]],
     constant Size_DevicePixels *atlas_size
-    [[buffer(SpriteInputIndex_AtlasTextureSize)]]) {
+    [[buffer(SpriteInputIndex_AtlasTextureSize)]],
+    constant uint2 *clock [[buffer(SpriteInputIndex_Clock)]]) {
   float2 unit_vertex = unit_vertices[unit_vertex_id];
   MonochromeSprite sprite = sprites[sprite_id];
   float4 device_position =
@@ -649,6 +650,11 @@ vertex MonochromeSpriteVertexOutput monochrome_sprite_vertex(
                                                  sprite.content_mask.bounds, sprite.transformation);
   float2 tile_position = to_tile_position(unit_vertex, sprite.tile, atlas_size);
   float4 color = hsla_to_rgba(sprite.color);
+  // a glyph that appeared a moment ago fades in, easing out.
+  if (sprite.born != 0) {
+    float t = saturate(float(int(clock->x) - int(sprite.born)) / float(clock->y));
+    color.a *= t * (2.0 - t);
+  }
   return MonochromeSpriteVertexOutput{
       device_position,
       tile_position,

@@ -887,6 +887,13 @@ pub struct Window {
     active: Rc<Cell<bool>>,
     hovered: Rc<Cell<bool>>,
     pub(crate) needs_present: Rc<Cell<bool>>,
+    /// Until when, by [`crate::animation_clock`], a glyph painted fades
+    /// in: the window presents its frame again until then.
+    pub(crate) fade_until: Rc<Cell<u32>>,
+    /// The text whose lines are being painted, and where the line starts.
+    glyph_reveal: Option<(Rc<crate::Reveal>, usize)>,
+    /// The animation clock when this frame began.
+    pub(crate) animation_now: u32,
     pub(crate) last_input_timestamp: Rc<Cell<Instant>>,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
@@ -1015,6 +1022,7 @@ impl Window {
         let active = Rc::new(Cell::new(platform_window.is_active()));
         let hovered = Rc::new(Cell::new(platform_window.is_hovered()));
         let needs_present = Rc::new(Cell::new(false));
+        let fade_until = Rc::new(Cell::new(0_u32));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let last_input_timestamp = Rc::new(Cell::new(Instant::now()));
 
@@ -1047,6 +1055,7 @@ impl Window {
             let needs_present = needs_present.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let last_input_timestamp = last_input_timestamp.clone();
+            let fade_until = fade_until.clone();
             move |request_frame_options| {
                 let due = next_frame_callbacks.take();
                 if !due.is_empty() {
@@ -1065,9 +1074,12 @@ impl Window {
                 let after_input = active.get()
                     && !request_frame_options.steady_refresh
                     && last_input_timestamp.get().elapsed() < Duration::from_secs(1);
+                // a frame shown again advances the fades its glyphs draw on the GPU.
+                let fading = crate::animation_clock() < fade_until.get();
                 let present = request_frame_options.require_presentation
                     || needs_present.get()
-                    || after_input;
+                    || after_input
+                    || fading;
 
                 if invalidator.is_dirty() || request_frame_options.force_render {
                     measure("frame duration", || {
@@ -1098,6 +1110,7 @@ impl Window {
                     || !next_frame_callbacks.borrow().is_empty()
                     || needs_present.get()
                     || after_input
+                    || crate::animation_clock() < fade_until.get()
             }
         }));
         invalidator.set_wake(platform_window.frame_requester());
@@ -1282,6 +1295,9 @@ impl Window {
             active,
             hovered,
             needs_present,
+            fade_until: fade_until.clone(),
+            glyph_reveal: None,
+            animation_now: 0,
             last_input_timestamp,
             refreshing: false,
             activation_observers: SubscriberSet::new(),
@@ -1957,6 +1973,7 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        self.animation_now = crate::animation_clock();
         self.invalidate_entities();
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());
@@ -3016,6 +3033,44 @@ impl Window {
         font_size: Pixels,
         color: Hsla,
     ) -> Result<()> {
+        self.paint_glyph_born(origin, font_id, glyph_id, font_size, color, 0)
+    }
+
+    /// When the glyph at byte `index` of the line being painted appeared,
+    /// for it to fade in, or 0: text painted without a [`crate::Reveal`]
+    /// shows whole. A glyph still fading keeps the window presenting until
+    /// its fade ends.
+    pub(crate) fn glyph_born(&mut self, index: usize) -> u32 {
+        let Some((reveal, offset)) = &self.glyph_reveal else {
+            return 0;
+        };
+        let born = reveal.born(offset + index, self.animation_now);
+        if born != 0 {
+            let until = born + crate::FADE_MS;
+            if until > self.fade_until.get() {
+                self.fade_until.set(until);
+            }
+        }
+        born
+    }
+
+    /// Paints the lines that follow as the text at `offset` of `reveal`,
+    /// or without fading for none.
+    pub(crate) fn set_glyph_reveal(&mut self, reveal: Option<(Rc<crate::Reveal>, usize)>) {
+        self.glyph_reveal = reveal;
+    }
+
+    /// Paints a glyph as [`Window::paint_glyph`] does, that appeared at
+    /// `born` by [`crate::animation_clock`] and fades in from then.
+    pub(crate) fn paint_glyph_born(
+        &mut self,
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        color: Hsla,
+        born: u32,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let element_opacity = self.element_opacity();
@@ -3063,7 +3118,7 @@ impl Window {
             let content_mask = self.content_mask().scale(scale_factor);
             self.next_frame.scene.insert_sprite(MonochromeSprite {
                 order: 0,
-                pad: 0,
+                born,
                 bounds,
                 content_mask,
                 color: color.opacity(element_opacity),
@@ -3184,7 +3239,7 @@ impl Window {
 
         self.next_frame.scene.insert_primitive(MonochromeSprite {
             order: 0,
-            pad: 0,
+            born: 0,
             bounds: svg_bounds
                 .map_origin(|origin| origin.round())
                 .map_size(|size| size.ceil()),

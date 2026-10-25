@@ -150,9 +150,17 @@ pub struct StyledText {
     runs: Option<Vec<TextRun>>,
     delayed_highlights: Option<Vec<(Range<usize>, HighlightStyle)>>,
     layout: TextLayout,
+    reveal: Option<Rc<crate::Reveal>>,
 }
 
 impl StyledText {
+    /// Fades in the parts of the text as `reveal` says they appeared, as
+    /// streamed text does.
+    pub fn reveal(mut self, reveal: Rc<crate::Reveal>) -> Self {
+        self.reveal = Some(reveal);
+        self
+    }
+
     /// Construct a new styled text element from the given string.
     pub fn new(text: impl Into<SharedString>) -> Self {
         StyledText {
@@ -160,6 +168,7 @@ impl StyledText {
             runs: None,
             delayed_highlights: None,
             layout: TextLayout::default(),
+            reveal: None,
         }
     }
 
@@ -295,7 +304,8 @@ impl Element for StyledText {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.layout.paint(&self.text, window, cx)
+        self.layout
+            .paint_revealed(&self.text, self.reveal.clone(), window, cx)
     }
 }
 
@@ -461,6 +471,17 @@ impl TextLayout {
     }
 
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
+        self.paint_revealed(text, None, window, cx);
+    }
+
+    /// Paints the text, fading in its parts as `reveal` says they appeared.
+    fn paint_revealed(
+        &self,
+        text: &str,
+        reveal: Option<Rc<crate::Reveal>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let element_state = self.0.borrow();
         let element_state = element_state
             .as_ref()
@@ -474,7 +495,11 @@ impl TextLayout {
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let text_style = window.text_style();
+        let mut line_start = 0;
         for line in element_state.lines() {
+            if let Some(reveal) = &reveal {
+                window.set_glyph_reveal(Some((reveal.clone(), line_start)));
+            }
             line.paint_background(
                 line_origin,
                 line_height,
@@ -494,6 +519,10 @@ impl TextLayout {
             )
             .log_err();
             line_origin.y += line.size(line_height).height;
+            line_start += line.len() + 1;
+        }
+        if reveal.is_some() {
+            window.set_glyph_reveal(None);
         }
     }
 
@@ -927,5 +956,45 @@ impl IntoElement for InteractiveText {
 
     fn into_element(self) -> Self::Element {
         self
+    }
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use crate::{
+        self as gpui, Context, IntoElement, ParentElement as _, Render, Reveal, TestAppContext,
+        Window, div,
+    };
+    use std::rc::Rc;
+
+    struct Empty;
+
+    impl Render for Empty {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child("")
+        }
+    }
+
+    /// A glyph of a line takes when its byte of the text appeared, by the
+    /// line's start in the text; one that finished fading, or of text
+    /// without a reveal, shows whole; the window presents until the fades end.
+    #[gpui::test]
+    fn glyphs_take_when_their_bytes_appeared(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Empty);
+        cx.update(|window, _| {
+            let now = 10_000;
+            window.animation_now = now;
+            let reveal = Rc::new(Reveal(vec![(4, now - 50), (12, now - 10)]));
+            // the second line starts at byte 8 of the text.
+            window.set_glyph_reveal(Some((reveal, 8)));
+            assert_eq!(window.glyph_born(0), now - 50);
+            assert_eq!(window.glyph_born(3), now - 50);
+            assert_eq!(window.glyph_born(4), now - 10);
+            assert_eq!(window.fade_until.get(), now - 10 + crate::FADE_MS);
+            window.set_glyph_reveal(Some((Rc::new(Reveal(vec![(0, now - 500)])), 0)));
+            assert_eq!(window.glyph_born(0), 0);
+            window.set_glyph_reveal(None);
+            assert_eq!(window.glyph_born(0), 0);
+        });
     }
 }

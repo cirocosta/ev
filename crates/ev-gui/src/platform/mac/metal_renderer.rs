@@ -1065,6 +1065,13 @@ impl MetalRenderer {
             mem::size_of_val(&texture_size) as u64,
             &texture_size as *const Size<DevicePixels> as *const _,
         );
+        // glyphs fade in by the time they are drawn.
+        let clock = [crate::animation_clock(), crate::FADE_MS];
+        command_encoder.set_vertex_bytes(
+            SpriteInputIndex::Clock as u64,
+            mem::size_of_val(&clock) as u64,
+            clock.as_ptr() as *const _,
+        );
         command_encoder.set_fragment_buffer(
             SpriteInputIndex::Sprites as u64,
             Some(&instance_buffer.metal_buffer),
@@ -1433,6 +1440,8 @@ enum SpriteInputIndex {
     ViewportSize = 2,
     AtlasTextureSize = 3,
     AtlasTexture = 4,
+    /// The animation clock and how long a fade lasts, in milliseconds.
+    Clock = 5,
 }
 
 #[repr(C)]

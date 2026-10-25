@@ -106,7 +106,7 @@ fn paint(scene: &mut Scene, op: &Op) {
         }),
         Op::Sprite(id, bounds, tile) => scene.insert_sprite(MonochromeSprite {
             order: 0,
-            pad: 0,
+            born: 0,
             bounds: *bounds,
             content_mask: everywhere(),
             color: Hsla {
