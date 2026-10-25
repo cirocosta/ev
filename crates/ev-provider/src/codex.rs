@@ -21,6 +21,13 @@ pub struct Config {
     pub version: String,
 }
 pub(crate) const COMPACTION_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Request bodies at least this large go out compressed with zstd: a
+/// request carries the whole conversation, often hundreds of kilobytes
+/// of text that compresses about fourfold.
+const COMPRESS_FROM: usize = 32 << 10;
+/// Cleared for the rest of the process once the endpoint refuses a
+/// compressed body, which is then sent again as it is.
+static COMPRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 const COMPACTION_MAX_ATTEMPTS: usize = 3;
 
 pub struct Codex {
@@ -118,28 +125,48 @@ impl Codex {
         } else {
             &self.client
         };
+        let json = serde_json::to_vec(&body)?;
+        let compressed = if json.len() >= COMPRESS_FROM {
+            Some(zstd::bulk::compress(&json, 3).map_err(Error::Io)?)
+        } else {
+            None
+        };
         for attempt in 1..=max_attempts {
             let mut state = Stream::new(&self.config.model, progress, start, compact);
-            let send = client
-                .post(&self.endpoint)
-                .bearer_auth(&credentials.token)
-                .header("Accept", "text/event-stream")
-                .header("Content-Type", "application/json")
-                .header(
-                    "User-Agent",
-                    format!("cirocosta/ev/{}", self.config.version),
-                )
-                .header("OpenAI-Beta", "responses=experimental")
-                .header("originator", "ev")
-                .header("chatgpt-account-id", &credentials.account)
-                .header("session-id", &request.session);
-            let send = if compact {
-                send.header("x-codex-beta-features", "remote_compaction_v2")
-            } else {
-                send
+            let request = |zstd: bool| {
+                let send = client
+                    .post(&self.endpoint)
+                    .bearer_auth(&credentials.token)
+                    .header("Accept", "text/event-stream")
+                    .header("Content-Type", "application/json")
+                    .header(
+                        "User-Agent",
+                        format!("cirocosta/ev/{}", self.config.version),
+                    )
+                    .header("OpenAI-Beta", "responses=experimental")
+                    .header("originator", "ev")
+                    .header("chatgpt-account-id", &credentials.account)
+                    .header("session-id", &request.session);
+                let send = if compact {
+                    send.header("x-codex-beta-features", "remote_compaction_v2")
+                } else {
+                    send
+                };
+                match &compressed {
+                    Some(compressed) if zstd => send
+                        .header("Content-Encoding", "zstd")
+                        .body(compressed.clone()),
+                    _ => send.body(json.clone()),
+                }
             };
             let result=async {
-                let response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=send.json(&body).send()=>r?};
+                let zstd = compressed.is_some() && COMPRESS.load(std::sync::atomic::Ordering::Relaxed);
+                let mut response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=request(zstd).send()=>r?};
+                if zstd && matches!(response.status().as_u16(), 400 | 415) {
+                    // an endpoint that cannot read the encoding reads the body as it is.
+                    COMPRESS.store(false, std::sync::atomic::Ordering::Relaxed);
+                    response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=request(false).send()=>r?};
+                }
                 let status=response.status().as_u16();
                 if status!=200 {
                     let delay=response.headers().get("Retry-After").and_then(|s|s.to_str().ok()).and_then(|s|s.parse::<u64>().ok()).map(|n|Duration::from_secs(n.min(10)));

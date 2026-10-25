@@ -613,6 +613,52 @@ fn codex_fixture(temp: &Scratch, address: &str) -> codex::Codex {
     .with_test_endpoint(address)
     .unwrap()
 }
+#[test]
+fn codex_compresses_large_bodies_and_falls_back_when_refused() {
+    let temp = Scratch::new();
+    let done = event(
+        json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":1,"output_tokens":1}}}),
+    );
+    let (address, handle, _) = server(vec![
+        (200, done.clone()),
+        (415, "{}".into()),
+        (200, done.clone()),
+        (200, done),
+    ]);
+    let provider = codex_fixture(&temp, &address);
+    let request = Request {
+        instructions: "a long instruction file ".repeat(4096),
+        ..Request::default()
+    };
+    for _ in 0..3 {
+        provider
+            .complete(&request, &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+    }
+    let sent: Vec<(bool, Value)> = handle
+        .join()
+        .unwrap()
+        .iter()
+        .map(|raw| {
+            let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
+            let zstd = head.contains("content-encoding: zstd");
+            let body = if zstd {
+                zstd::decode_all(&raw[split..]).unwrap()
+            } else {
+                raw[split..].to_vec()
+            };
+            (zstd, serde_json::from_slice(&body).unwrap())
+        })
+        .collect();
+    // the refused body goes again as it is, and later ones stay plain.
+    assert_eq!(
+        sent.iter().map(|(zstd, _)| *zstd).collect::<Vec<_>>(),
+        [true, true, false, false]
+    );
+    assert!(sent.iter().all(|(_, body)| body == &sent[0].1));
+    assert_eq!(sent[0].1["instructions"], request.instructions);
+}
 fn checkpoint() -> String {
     event(
         json!({"type":"response.completed","response":{"output":[{"type":"compaction","encrypted_content":"checkpoint"}],"usage":{"input_tokens":10,"output_tokens":2}}}),
