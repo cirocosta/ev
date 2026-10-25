@@ -57,7 +57,18 @@ pub(crate) fn all(root: &str) -> Result<Value, ServerError> {
     ) {
         let mut names = BTreeSet::new();
         let mut truncated = false;
+        // the index still lists tracked paths removed from the worktree; one
+        // more listing names them, where a check per file would cost a stat
+        // each and fail on odd trees.
+        let deleted = git(root, &["ls-files", "-z", "--deleted"]).unwrap_or_default();
+        let deleted: BTreeSet<&[u8]> = deleted
+            .split(|b| *b == 0)
+            .filter(|n| !n.is_empty())
+            .collect();
         for name in bytes.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+            if deleted.contains(name) {
+                continue;
+            }
             let name = std::str::from_utf8(name)
                 .map_err(|_| ServerError::invalid("workspace contains a non-UTF-8 file name"))?;
             if names.len() == MAX_PATHS {
@@ -209,6 +220,8 @@ fn git_status(root: &str, path: &str) -> Result<BTreeMap<String, String>, Server
     let Ok(bytes) = git(
         root,
         &[
+            // a directory named like pathspec magic, as :notes, is a path.
+            "--literal-pathspecs",
             "status",
             "--porcelain=v1",
             "-z",
@@ -219,6 +232,18 @@ fn git_status(root: &str, path: &str) -> Result<BTreeMap<String, String>, Server
     ) else {
         return Ok(result);
     };
+    // only a listing with changes needs the workspace's place in the
+    // checkout; when it cannot be read, report nothing, as before.
+    if bytes.is_empty() {
+        return Ok(result);
+    }
+    let Ok(prefix) = git(root, &["rev-parse", "--show-prefix"]) else {
+        return Ok(result);
+    };
+    let Ok(prefix) = std::str::from_utf8(&prefix) else {
+        return Ok(result);
+    };
+    let prefix = prefix.strip_suffix('\n').unwrap_or_default();
     let mut records = bytes.split(|b| *b == 0);
     while let Some(record) = records.next() {
         if record.len() < 4 {
@@ -226,14 +251,26 @@ fn git_status(root: &str, path: &str) -> Result<BTreeMap<String, String>, Server
         }
         let status = String::from_utf8_lossy(&record[..2]).trim().to_owned();
         let name = String::from_utf8_lossy(&record[3..]);
+        // porcelain paths are repository-relative, even in a nested workspace.
+        let Some(name) = name.strip_prefix(prefix) else {
+            continue;
+        };
         let relative = if path.is_empty() {
-            name.as_ref()
+            name
         } else {
             let Some(relative) = name.strip_prefix(path).and_then(|s| s.strip_prefix('/')) else {
                 continue;
             };
             relative
         };
+        // Git names an untracked directory once; all it holds is untracked,
+        // and listing each file would walk large untracked trees.
+        if relative.is_empty() && status == "??" {
+            for name in &allowed {
+                result.insert(name.clone(), status.clone());
+            }
+            continue;
+        }
         let first = relative.split('/').next().unwrap_or_default();
         if allowed.contains(first) {
             result.insert(first.to_owned(), status);
@@ -311,6 +348,62 @@ pub(crate) fn repository(root: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Git runs as from the server's blocking threads.
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    fn sh(dir: &std::path::Path, script: &str) {
+        let status = std::process::Command::new("sh")
+            .args(["-c", script])
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "{script}");
+    }
+
+    #[test]
+    fn git_status_handles_untracked_dirs_magic_names_and_nesting() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let repo = tempfile::tempdir().unwrap();
+        sh(
+            repo.path(),
+            "git init -q && mkdir -p new/deep ':notes' app/src && echo a > new/deep/a && echo b > new/b && echo n > ':notes/n' && echo t > app/src/t && git -c user.name=t -c user.email=t@t add app && git -c user.name=t -c user.email=t@t commit -qm init && echo changed > app/src/t",
+        );
+        let root = repo.path().to_str().unwrap();
+        // children of a directory Git reports once are all untracked.
+        let new = git_status(root, "new").unwrap();
+        assert_eq!(new.get("deep").map(String::as_str), Some("??"));
+        assert_eq!(new.get("b").map(String::as_str), Some("??"));
+        // a name like pathspec magic is a path.
+        let notes = git_status(root, ":notes").unwrap();
+        assert_eq!(notes.get("n").map(String::as_str), Some("??"));
+        // a workspace nested in a checkout sees its own changes.
+        let nested = repo.path().join("app");
+        let nested = git_status(nested.to_str().unwrap(), "").unwrap();
+        assert_eq!(nested.get("src").map(String::as_str), Some("M"));
+    }
+
+    #[test]
+    fn the_picker_omits_deleted_tracked_files() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let repo = tempfile::tempdir().unwrap();
+        sh(
+            repo.path(),
+            "git init -q && echo a > kept && echo b > gone && git add . && rm gone",
+        );
+        let listed = all(repo.path().to_str().unwrap()).unwrap().to_string();
+        assert!(listed.contains("kept"), "{listed}");
+        assert!(!listed.contains("gone"), "{listed}");
+    }
+
     #[test]
     fn refuses_links_and_parent_paths() {
         let root = tempfile::tempdir().unwrap();
