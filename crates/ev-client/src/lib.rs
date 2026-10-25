@@ -6,6 +6,8 @@
 //! Calls block, so the viewer runs them on threads of their own.
 
 mod catalog;
+mod work_projects;
+pub use work_projects::WorkProject;
 mod children;
 #[cfg(test)]
 mod general_tests;
@@ -263,7 +265,10 @@ pub struct SessionInfo {
     pub aside: Option<ev_protocol::Aside>,
     #[serde(default)]
     pub aside_closing: bool,
-    /// A project-free chat with a server-allocated working directory.
+    /// Explicit association, or the stable effective mapping for legacy sessions.
+    #[serde(default)]
+    pub project_id: Option<String>,
+    /// A chat with a server-allocated working directory.
     #[serde(default)]
     pub general: bool,
     /// The managed workspace the session runs in, from servers with
@@ -414,6 +419,9 @@ pub struct PlanProgress {
 /// defaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Create {
+    /// Optional organizational project, independent of execution resources.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub id: String,
     pub cwd: String,
     /// Execution environment supplied only to a trusted local server.
@@ -859,6 +867,9 @@ impl Client {
 
     /// Starts a session, or answers the one with the same id.
     pub fn create(&self, request: &Create) -> Result<SessionInfo, Error> {
+        if request.project_id.is_some() {
+            self.require_project_catalog()?;
+        }
         if request.general {
             if !request.cwd.is_empty() {
                 return Err(Error::Invalid(
@@ -877,6 +888,11 @@ impl Client {
             }
         }
         let info: SessionInfo = self.send(SESSIONS, request)?;
+        if request.project_id.is_some() && info.project_id != request.project_id {
+            return Err(Error::Decode(
+                "session project does not match request; retry with the same ID".into(),
+            ));
+        }
         if request.general
             && (!info.general
                 || info.id != request.id

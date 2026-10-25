@@ -57,15 +57,68 @@ impl Manager {
         environment: Vec<String>,
         settings: Settings,
     ) -> Result<Arc<Session>> {
+        self.create_general_in_project(id, environment, settings, None)
+    }
+
+    pub fn work_projects(&self) -> Result<ev_store::work_project::Catalog> {
+        let legacy = Catalog::open(self.config.config_directory.join("settings.json"))
+            .map_err(store_error)?;
+        ev_store::work_project::Catalog::open(
+            self.state_directory()?.join("project-catalog/catalog.json"),
+            &legacy,
+        )
+        .map_err(store_error)
+    }
+
+    /// Apply only a derived mapping; never rewrite historical journals.
+    pub fn associate_legacy_project(&self, info: &mut Value) -> Result<()> {
+        if let Some(id) = self.effective_project_id(info)? {
+            info["project_id"] = json!(id);
+        }
+        Ok(())
+    }
+
+    fn effective_project_id(&self, info: &Value) -> Result<Option<String>> {
+        if let Some(id) = info["project_id"].as_str() {
+            return Ok(Some(id.into()));
+        }
+        let repository = ["repository", "repo"]
+            .iter()
+            .find_map(|key| info[*key].as_str().filter(|s| !s.is_empty()))
+            .or_else(|| info["workspace"]["repository"].as_str())
+            .or_else(|| info["discovery"]["repository"].as_str());
+        repository.map_or(Ok(None), |repo| {
+            self.work_projects()?
+                .legacy_project(repo)
+                .map_err(store_error)
+        })
+    }
+
+    pub fn create_general_in_project(
+        &self,
+        id: &str,
+        environment: Vec<String>,
+        settings: Settings,
+        project_id: Option<&str>,
+    ) -> Result<Arc<Session>> {
         validate_id(id)?;
         let _operation = lock(&self.operations);
         if let Some(existing) = self.existing_lifecycle(id)? {
-            if !existing.info()["general"].as_bool().unwrap_or(false) {
+            let info = existing.info();
+            if info["project_id"].as_str() != project_id {
+                return Err(SessionError::invalid(
+                    "session id belongs to a different project association",
+                ));
+            }
+            if !info["general"].as_bool().unwrap_or(false) {
                 return Err(SessionError::invalid(
                     "session id belongs to a different creation mode",
                 ));
             }
             return Ok(existing);
+        }
+        if let Some(id) = project_id {
+            self.work_projects()?.get(id).map_err(store_error)?;
         }
         let general = private_directory(&self.config.directory, "general")?;
         let cwd = private_directory(&general, id)?;
@@ -78,7 +131,11 @@ impl Manager {
             &self.config.config_directory,
             true,
         );
-        self.create_raw_locked(json!({"id":id,"cwd":cwd,"settings":serde_json::to_value(settings)?,"general":true,"instructions":discovery.instructions,"instruction_sources":discovery.instruction_sources,"skills":skills.catalog}), environment)
+        let mut description = json!({"id":id,"cwd":cwd,"settings":serde_json::to_value(settings)?,"general":true,"instructions":discovery.instructions,"instruction_sources":discovery.instruction_sources,"skills":skills.catalog});
+        if let Some(id) = project_id {
+            description["project_id"] = json!(id);
+        }
+        self.create_raw_locked(description, environment)
     }
 
     pub fn fork(&self, source: &str, target: &str, seq: u64) -> Result<Arc<Session>> {
@@ -174,6 +231,9 @@ impl Manager {
             None
         };
         let mut events = fork_events(&source_events, target, seq)?;
+        if let Some(id) = self.effective_project_id(header)? {
+            events[0]["session"]["project_id"] = json!(id);
+        }
         if let Some(input) = input {
             let description = &mut events[0]["session"];
             let display_cwd = text(description, "cwd").to_owned();
@@ -1728,6 +1788,85 @@ mod tests {
             &fork,
             &fixture.manager.fork(&id, &target, boundary).unwrap()
         ));
+    }
+
+    #[test]
+    fn organizational_project_is_durable_and_inherited_with_retry_identity() {
+        let fixture = Fixture::new();
+        let project = ev_protocol::WorkProject {
+            id: new_id(),
+            name: "work".into(),
+            description: None,
+        };
+        let catalog = fixture.manager.work_projects().unwrap();
+        catalog.put(project.clone(), None).unwrap();
+        let id = new_id();
+        let session = fixture
+            .manager
+            .create_general_in_project(&id, Vec::new(), settings(), Some(&project.id))
+            .unwrap();
+        assert_eq!(session.events()[0]["session"]["project_id"], project.id);
+        let typed: ev_protocol::Session =
+            serde_json::from_value(session.events()[0]["session"].clone()).unwrap();
+        assert_eq!(typed.project_id.as_deref(), Some(project.id.as_str()));
+        assert_eq!(fixture.manager.list().unwrap()[0]["project_id"], project.id);
+        let boundary = transcript(&session);
+        let fork = fixture.manager.fork(&id, &new_id(), boundary).unwrap();
+        assert_eq!(fork.info()["project_id"], project.id);
+        assert!(
+            fixture
+                .manager
+                .create_general(&id, Vec::new(), settings())
+                .is_err()
+        );
+        assert!(
+            fixture
+                .manager
+                .create_general_in_project(&new_id(), Vec::new(), settings(), Some(&new_id()))
+                .is_err()
+        );
+        catalog.remove(&project).unwrap();
+        // an accepted identity survives deletion of its catalog entry.
+        assert!(Arc::ptr_eq(
+            &session,
+            &fixture
+                .manager
+                .create_general_in_project(&id, Vec::new(), settings(), Some(&project.id))
+                .unwrap()
+        ));
+        let path = fixture.manager.path(&id);
+        let events = Journal::snapshot(&path).unwrap();
+        assert_eq!(
+            validate_history(&events).unwrap().session["project_id"],
+            project.id
+        );
+    }
+
+    #[test]
+    fn legacy_repository_project_mapping_does_not_rewrite_history() {
+        let fixture = Fixture::new();
+        fs::write(fixture.manager.config.config_directory.join("settings.json"),
+            br#"{"projects":{"old-name":{"repository":"https://example.com/app.git","base_branch":"main"}}}"#).unwrap();
+        let session = fixture.manager.create_raw_locked(json!({"id":new_id(),"cwd":fixture.root,"settings":settings(),"repository":"example.com/app"}), Vec::new()).unwrap();
+        let original = session.events();
+        let project = fixture
+            .manager
+            .work_projects()
+            .unwrap()
+            .list()
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(project.name, "old-name");
+        assert_eq!(fixture.manager.list().unwrap()[0]["project_id"], project.id);
+        let boundary = transcript(&session);
+        let fork = fixture
+            .manager
+            .fork(text(&session.info(), "id"), &new_id(), boundary)
+            .unwrap();
+        assert_eq!(fork.info()["project_id"], project.id);
+        assert_eq!(session.events()[0], original[0]);
+        assert!(original[0]["session"].get("project_id").is_none());
     }
 
     #[test]

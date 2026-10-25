@@ -14,6 +14,8 @@ use crate::{Client, Error, HEAD_TIMEOUT, SILENCE, SessionInfo, answer, encode, e
 /// them resumes the recorded session, whatever `settings` say then.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VolumeSessionCreate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub id: String,
     pub inputs: Vec<VolumeInput>,
     pub settings: ev_protocol::Settings,
@@ -151,6 +153,7 @@ impl Client {
             ));
         }
         Ok(VolumeSessionCreate {
+            project_id: None,
             id: crate::new_input_id(),
             inputs,
             settings: info.defaults,
@@ -165,8 +168,17 @@ impl Client {
         request: &VolumeSessionCreate,
         mut progress: impl FnMut(Option<&str>) -> ControlFlow<()>,
     ) -> Result<SessionInfo, Error> {
+        if request.project_id.is_some() {
+            self.require_project_catalog()?;
+        }
         let body = self.post_stream(VOLUME_SESSIONS, &encode(request)?, ATTEMPT)?;
-        read_stream(body, &request.id, &mut progress, ready)
+        let info = read_stream(body, &request.id, &mut progress, ready)?;
+        if request.project_id.is_some() && info.project_id != request.project_id {
+            return Err(Error::Decode(
+                "session project does not match request; retry with the same ID".into(),
+            ));
+        }
+        Ok(info)
     }
 }
 

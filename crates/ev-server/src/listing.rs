@@ -15,6 +15,7 @@ pub(crate) fn sessions(app: &App) -> Result<Vec<Value>, ServerError> {
     infos
         .into_iter()
         .map(|mut info| {
+            app.sessions.associate_legacy_project(&mut info)?;
             let id = info["id"].as_str().unwrap_or_default();
             let result = app.results.get("jev", id).ok().flatten();
             if let Some(verdict) = verdict(&info, result.as_ref(), enabled, now) {

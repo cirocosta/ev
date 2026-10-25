@@ -341,13 +341,26 @@ pub struct InstructionSource {
     pub text: String,
 }
 
+/// An organizational project. Its identity is independent of Git resources.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkProject {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 /// The first event of a log.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Session {
     #[serde(default)]
     pub aside: Option<Aside>,
-    /// The server allocated this project-free chat's directory.
+    /// Explicit organizational association; absent on historical journals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// The server allocated this session's directory.
     #[serde(default)]
     pub general: bool,
     #[serde(default)]

@@ -414,6 +414,7 @@ fn dispatch(
                 "label-refresh",
                 "projects",
                 "project-management",
+                "project-catalog",
                 "provider-settings",
                 ev_client::PEERS_CAPABILITY,
             ];
@@ -501,7 +502,7 @@ fn dispatch(
                 json!({"now":now,"since":since,"sessions":sessions}),
             ))
         }
-        (_, ["v1", "projects" | "memory", ..]) => {
+        (_, ["v1", "projects" | "project-catalog" | "memory", ..]) => {
             require_client(client)?;
             crate::stores::dispatch(app, method, &fields, query, client, body)
         }
@@ -588,6 +589,7 @@ fn create(app: &App, client: &str, body: &[u8]) -> Result<Response, ServerError>
             "id",
             "cwd",
             "general",
+            "project_id",
             "env",
             "provider",
             "model",
@@ -628,8 +630,18 @@ fn create(app: &App, client: &str, body: &[u8]) -> Result<Response, ServerError>
         }
         return Ok(json_response(
             app.sessions
-                .create_general(&request.id, environment, settings)?
+                .create_general_in_project(
+                    &request.id,
+                    environment,
+                    settings,
+                    request.project_id.as_deref(),
+                )?
                 .info(),
+        ));
+    }
+    if request.project_id.is_some() {
+        return Err(ServerError::invalid(
+            "project_id requires general or volume session creation",
         ));
     }
     Ok(json_response(
@@ -973,6 +985,7 @@ struct Create {
     id: String,
     cwd: String,
     general: bool,
+    project_id: Option<String>,
     env: Vec<String>,
     provider: String,
     model: String,
@@ -1096,6 +1109,40 @@ mod tests {
                 "{code:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn organizational_project_catalog_cas_and_general_association() {
+        let (_root, app) = fixture(true);
+        let id = "a".repeat(32);
+        let project = json!({"id":id,"name":"Work","description":"independent of Git"});
+        let path = format!("/v1/project-catalog/{id}");
+        let body = json!({"definition":project,"previous":null}).to_string();
+        assert_eq!(
+            request(app.clone(), "PUT", &path, &body).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            request(app.clone(), "PUT", &path, &body).await.status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            value(request(app.clone(), "GET", "/v1/project-catalog", "").await).await,
+            json!([project])
+        );
+        let create = json!({"id":"b".repeat(32),"general":true,"project_id":id}).to_string();
+        let response = request(app.clone(), "POST", "/v1/sessions", &create).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(value(response).await["project_id"], id);
+        let missing =
+            json!({"id":"c".repeat(32),"general":true,"project_id":"d".repeat(32)}).to_string();
+        assert_eq!(
+            request(app.clone(), "POST", "/v1/sessions", &missing)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        app.sessions.shutdown().unwrap();
     }
 
     #[tokio::test]

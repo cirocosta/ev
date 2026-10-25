@@ -1164,6 +1164,9 @@ fn check_session(s: &Value) -> Result<()> {
     if id.is_empty() {
         return Err("missing session".into());
     }
+    if present(s, "project_id") && !hex(text(s, "project_id"), 32) {
+        return Err("invalid organizational project identity".into());
+    }
     if flag(s, "general")
         && ["parent", "workspace", "discovery"]
             .iter()

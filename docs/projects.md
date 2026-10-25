@@ -9,6 +9,37 @@ start a session from one or more repositories next to a scratch directory, use
 [volumes](volumes.md): each project is also a resource that `--input` names.
 See [sessions](sessions.md) for ordinary conversations and resuming work.
 
+## Organizational catalog
+
+Organizational projects group work independently of Git repositories. They have
+an immutable 32-lowercase-hex `id`, a `name`, and an optional `description`.
+Selecting one does not select a repository or change repository-scoped memory.
+The Git resource definitions and CLI workflows below remain compatible.
+
+Servers advertising `project-catalog` expose `GET /v1/project-catalog` and
+`GET /v1/project-catalog/{id}`. Create or edit with
+`PUT /v1/project-catalog/{id}` and `{"definition":{...},"previous":null}` for a
+new entry, or the exact previous entry for an edit. Delete with
+`DELETE /v1/project-catalog/{id}` and `{"previous":{...}}`. Stale edits return
+409. Catalog removal never removes sessions or execution files.
+`ev-client` exposes `WorkProject`, `work_projects`, `put_work_project`, and
+`remove_work_project` separately from the Git resource API.
+
+General session requests (`POST /v1/sessions` with `general:true`) and volume
+session requests accept optional `project_id`. It must exist at first admission;
+retain it with the session ID across retries. The journal header records it,
+session summaries expose it, and forks inherit it. Retries of accepted sessions
+still work after catalog deletion. Omission preserves historical request hashes.
+
+The catalog persists under `$EV_STATE/project-catalog/`. On first access, existing legacy Git
+aliases are imported once without rewriting settings or historical journals. Each
+alias retains its name and a deterministic stable identity. If several aliases
+name one normalized repository, the first alias in lexical order imported for
+that repository permanently supplies its effective association. Later Git
+resources do not create organizational projects, and Git definition changes do
+not retarget that mapping. Explicit
+session association wins. Deleted entries are not resurrected by legacy import.
+
 ## Configure a project
 
 Configure the project on the machine that will execute the session. That machine
