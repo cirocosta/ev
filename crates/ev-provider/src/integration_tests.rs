@@ -226,7 +226,6 @@ fn codex_cli_login_is_read_only_and_full_output_replays() {
     assert_eq!(response.message.phase, "final_answer");
     assert_eq!(response.message.replay.unwrap().provider, "codex-output");
     assert_eq!(fs::read(temp.0.join("auth.json")).unwrap(), auth);
-    assert!(!temp.0.join("ev/codex-auth.json").exists());
     handle.join().unwrap();
 }
 #[derive(Default)]

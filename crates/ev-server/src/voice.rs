@@ -44,10 +44,7 @@ impl Service {
             .unwrap_or_default();
         let codex_home =
             std::env::var_os("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from);
-        let codex = ev_provider::auth::CodexAuth {
-            home: app.config.config_dir.clone(),
-            codex_home,
-        };
+        let codex = ev_provider::auth::CodexAuth { codex_home };
         let host = Arc::new(Host {
             sessions: app.sessions.clone(),
             targets: app.targets.clone(),

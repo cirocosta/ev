@@ -120,7 +120,7 @@ fn voice_auth_respects_captured_connection_logout_before_reading_credentials() {
         .unwrap();
     let auth = Auth {
         providers: store,
-        codex: ev_provider::auth::CodexAuth { home, codex_home },
+        codex: ev_provider::auth::CodexAuth { codex_home },
         connection,
     };
     let error = auth

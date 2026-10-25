@@ -30,10 +30,9 @@ can use each model. The provider can reject an unavailable model.
 Install the Codex CLI and run `codex login` on the execution host. In ev's
 provider settings, choose **Automatic** for the Codex connection.
 
-When ev has no owned login file, it reads `CODEX_HOME/auth.json`, or
-`~/.codex/auth.json` when `CODEX_HOME` is unset. It does not rewrite that
-external file. If its login expires or is rejected, run `codex login` again.
-An ev-owned `EV_HOME/codex-auth.json` takes precedence when present.
+ev reads `CODEX_HOME/auth.json`, or `~/.codex/auth.json` when `CODEX_HOME` is
+unset. It does not refresh or rewrite that file. If the login expires or is
+rejected, run `codex login` again.
 
 ### Claude
 

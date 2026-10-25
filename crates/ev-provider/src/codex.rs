@@ -105,13 +105,11 @@ impl Codex {
                 .push(json!({"type":"compaction_trigger"}));
         }
         let auth = CodexAuth {
-            home: self.config.home.clone(),
             codex_home: self.config.codex_home.clone(),
         };
-        let mut credentials = auth.credentials_async(false, cancel).await?;
+        let credentials = auth.credentials(false, cancel)?;
         let mut metrics = Stats::default();
         let start = Instant::now();
-        let mut refreshed = false;
         let mut usage = Usage::default();
         let max_attempts = if request.single_attempt {
             1
@@ -204,21 +202,10 @@ impl Codex {
                     } else {
                         error
                     };
-                    let unauthorized = matches!(&error, Error::Provider { status: 401, .. });
-                    if unauthorized && !refreshed {
-                        credentials = auth
-                            .credentials_async(true, cancel)
-                            .await
-                            .map_err(|error| error.with_usage(usage))?;
-                        refreshed = true;
-                        if attempt == max_attempts {
-                            return Err(Error::Credentials(
-                                "Codex credentials refreshed; retry the request".into(),
-                            )
-                            .with_usage(usage));
-                        }
-                        metrics.retries += 1;
-                        continue;
+                    if matches!(&error, Error::Provider { status: 401, .. }) {
+                        // the codex cli owns its login; ev cannot refresh it.
+                        let error = auth.credentials(true, cancel).err().unwrap_or(error);
+                        return Err(error.with_usage(usage));
                     }
                     if attempt == max_attempts {
                         return Err(error.with_usage(usage));

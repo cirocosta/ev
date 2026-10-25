@@ -34,7 +34,6 @@ impl Auth {
             providers,
             connection,
             codex: CodexAuth {
-                home: paths.config.clone(),
                 codex_home: paths.codex.clone(),
             },
         })
@@ -114,7 +113,7 @@ mod tests {
         let auth = Auth {
             providers,
             connection,
-            codex: CodexAuth { home, codex_home },
+            codex: CodexAuth { codex_home },
         };
         let error = auth
             .credentials_cancellable(true, &AtomicBool::new(true))

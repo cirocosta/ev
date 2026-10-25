@@ -344,31 +344,15 @@ impl Store {
         }
         if c.adapter == "codex" {
             // listing only checks local metadata; it never refreshes tokens or performs network I/O.
-            let owned = self.home.join("codex-auth.json");
-            let (value, external) = match private_read(&owned, 64 << 10) {
-                Ok(b) => (b, false),
-                Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => (
-                    private_read(&self.codex_home.join("auth.json"), 64 << 10)?,
-                    true,
-                ),
-                Err(e) => return Err(e),
-            };
+            let value = private_read(&self.codex_home.join("auth.json"), 64 << 10)?;
             let value: Value = serde_json::from_slice(&value)
                 .map_err(|_| Error::Credentials("check the Codex subscription login".into()))?;
-            if value["logged_out"].as_bool() == Some(true) {
-                return Err(Error::Credentials(
-                    "check the Codex subscription login".into(),
-                ));
-            }
-            let token = if external {
-                value["tokens"]["access_token"].as_str()
-            } else {
-                value["access_token"].as_str()
-            }
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| {
-                Error::Credentials("run codex login to configure the subscription".into())
-            })?;
+            let token = value["tokens"]["access_token"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| {
+                    Error::Credentials("run codex login to configure the subscription".into())
+                })?;
             return Ok(("subscription".into(), token.into()));
         }
         if c.adapter == "claude" {
