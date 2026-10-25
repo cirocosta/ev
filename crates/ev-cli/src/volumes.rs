@@ -44,12 +44,19 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         }
         args.get("id").clone_into(&mut request.id);
     }
+    let mut image = args.get("image").to_owned();
     if args.has("pod") && inputs.is_empty() {
         eprintln!(
             "ev: copying {} into the pod; use --input to choose other inputs",
             cwd.display()
         );
         let directory = cwd.canonicalize()?;
+        if image.is_empty()
+            && let Some((file, named)) = crate::devcontainer::image(&directory)
+        {
+            eprintln!("ev: using image {named} from {file}; --image overrides it");
+            image = named;
+        }
         inputs.push(if local {
             VolumeInput {
                 name: ".".into(),
@@ -64,7 +71,7 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
     if args.has("pod") {
         request.pod = Some(ev_client::PodRequest {
             context: args.get("pod").to_owned(),
-            image: args.get("image").to_owned(),
+            image,
         });
     }
     session_settings(client, args, &mut request.settings)?;

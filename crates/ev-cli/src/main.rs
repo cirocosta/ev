@@ -1,5 +1,6 @@
 mod app;
 mod args;
+mod devcontainer;
 mod dictate;
 mod paths;
 mod selection;
