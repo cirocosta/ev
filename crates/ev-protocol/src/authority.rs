@@ -26,13 +26,10 @@ pub struct AuthoritativeState {
     pub messages: Vec<model::Message>,
     /// Full durable message payloads, including host facts and provenance.
     pub message_records: Vec<MessageRecord>,
-    pub queue: Vec<Input>,
     pub approval: Option<Value>,
     pub question: Option<Value>,
     pub closed: bool,
     pub compact: Value,
-    pub meta: Value,
-    pub plan: Option<Value>,
     pub ended: Option<Value>,
     pub ended_time: Option<Time>,
     pub created: Option<Time>,
@@ -191,7 +188,6 @@ impl AuthoritativeState {
         }
         self.last_seq = seq;
         self.turn.clone_from(&self.view.turn);
-        self.queue = self.view.queue().to_vec();
         self.closed = self.view.closed;
         if self.view.approval.is_none() {
             self.approval = None;
@@ -203,12 +199,6 @@ impl AuthoritativeState {
         } else if event.kind == "question" {
             self.question = Some(raw["question"].clone());
         }
-        self.meta = serde_json::to_value(&self.view.meta).expect("metadata is serializable");
-        self.plan = self
-            .view
-            .plan
-            .as_ref()
-            .map(|plan| serde_json::to_value(plan).expect("plan is serializable"));
         // passive mail arrival is not session activity; its delivery is.
         if !matches!(
             event.kind.as_str(),
@@ -256,6 +246,24 @@ impl AuthoritativeState {
         let mut prepared = self.prepare(raw)?;
         prepared.shared = Some(raw);
         Ok(prepared)
+    }
+
+    /// Accepted inputs a turn has not delivered yet, oldest first.
+    pub fn queue(&self) -> &[Input] {
+        self.view.queue()
+    }
+
+    /// Session metadata as JSON, derived when read rather than per event.
+    pub fn meta(&self) -> Value {
+        serde_json::to_value(&self.view.meta).expect("metadata is serializable")
+    }
+
+    /// The latest plan as JSON.
+    pub fn plan(&self) -> Option<Value> {
+        self.view
+            .plan
+            .as_ref()
+            .map(|plan| serde_json::to_value(plan).expect("plan is serializable"))
     }
 
     pub fn seen(&self, id: &str) -> bool {
@@ -433,7 +441,7 @@ impl AuthoritativeState {
             "archive.review" => self.check_review(payload(raw, "review")?),
             "delete" => {
                 payload(raw, "delete")?;
-                if !self.closed || self.turn.is_some() || !self.queue.is_empty() {
+                if !self.closed || self.turn.is_some() || !self.queue().is_empty() {
                     return Err("only closed idle sessions can be deleted".into());
                 }
                 Ok(())
@@ -1820,7 +1828,7 @@ mod tests {
         );
         assert!(s.apply(&invalid).is_err());
         assert_eq!(s.last_seq, before.last_seq);
-        assert_eq!(s.queue, before.queue);
+        assert_eq!(s.queue(), before.queue());
         assert_eq!(s.messages, before.messages);
         assert!(s.seen("in"));
         apply(
@@ -1829,7 +1837,7 @@ mod tests {
             "message",
             json!({"role":"user","text":"hi","input":"in"}),
         );
-        assert_eq!(s.queue, [] as [Input; 0]);
+        assert_eq!(s.queue(), [] as [Input; 0]);
     }
 
     #[test]
@@ -2207,7 +2215,7 @@ mod go_reference {
                     .cloned()
                     .map(|value| serde_json::from_value(value).unwrap())
                     .collect();
-                assert_eq!(s.queue, expected_queue, "{context}");
+                assert_eq!(s.queue(), expected_queue, "{context}");
                 let expected_memory: Vec<crate::Fact> = list(step, "memory")
                     .iter()
                     .cloned()

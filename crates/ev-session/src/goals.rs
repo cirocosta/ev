@@ -145,7 +145,7 @@ impl Session {
         let (goal, events, turn, revision) = {
             let mut owner = lock(&self.inner);
             if owner.state.turn.is_some()
-                || !owner.state.queue.is_empty()
+                || !owner.state.queue().is_empty()
                 || owner
                     .state
                     .view
@@ -234,7 +234,7 @@ impl Session {
         if owner.stopping
             || owner.broken.is_some()
             || owner.state.turn.is_some()
-            || !owner.state.queue.is_empty()
+            || !owner.state.queue().is_empty()
             || owner
                 .state
                 .view

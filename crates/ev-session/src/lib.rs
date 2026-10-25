@@ -923,7 +923,7 @@ impl Session {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
         if owner.state.turn.is_some()
-            || !owner.state.queue.is_empty()
+            || !owner.state.queue().is_empty()
             || owner.saving
             || owner
                 .state
@@ -1145,7 +1145,7 @@ impl Session {
         Ok(())
     }
     fn discard_pending(&self, owner: &mut Inner, reason: &str) -> Result<()> {
-        for input in owner.state.queue.clone() {
+        for input in owner.state.queue().to_vec() {
             self.append(
                 owner,
                 "discard",
@@ -1245,7 +1245,7 @@ fn summarize(
         object.insert("repo".into(), repository.clone());
     }
     object.insert("title".into(), json!(state.view.title));
-    object.insert("meta".into(), state.meta.clone());
+    object.insert("meta".into(), state.meta());
     object.insert("updated".into(), json!(state.updated));
     object.insert("created".into(), json!(state.created));
     object.insert("controller".into(), json!(controller));
@@ -1280,8 +1280,8 @@ fn summarize(
     if let Some(question) = &state.question {
         object.insert("question".into(), question.clone());
     }
-    if let Some(plan) = &state.plan {
-        object.insert("plan".into(), plan.clone());
+    if let Some(plan) = state.plan() {
+        object.insert("plan".into(), plan);
     }
     if let Some(workspace) = &state.workspace {
         object.insert("provisioning".into(), workspace.clone());

@@ -35,7 +35,7 @@ impl Session {
             || owner.stopping
             || owner.saving
             || owner.broken.is_some()
-            || (owner.state.queue.is_empty() && !Self::has_delegation_result(&owner))
+            || (owner.state.queue().is_empty() && !Self::has_delegation_result(&owner))
             || owner.state.view.compaction_paused.is_some()
         {
             return;
@@ -69,7 +69,7 @@ impl Session {
             );
             return;
         }
-        if let Some(input) = owner.state.queue.first().cloned()
+        if let Some(input) = owner.state.queue().first().cloned()
             && let Err(error) = self.deliver(&mut owner, &input)
         {
             let _ = self.end_turn(
@@ -151,7 +151,7 @@ impl Session {
         let mut owner = lock(&self.inner);
         let inputs: Vec<_> = owner
             .state
-            .queue
+            .queue()
             .iter()
             .filter(|i| i.mode == "steer")
             .cloned()
@@ -166,7 +166,7 @@ impl Session {
     pub(crate) fn pending_steer(&self) -> bool {
         lock(&self.inner)
             .state
-            .queue
+            .queue()
             .iter()
             .any(|i| i.mode == "steer")
     }

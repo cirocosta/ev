@@ -269,7 +269,7 @@ fn restart_closes_unknown_tool_outcomes_and_discards_queued_input() {
                 AppendClass::Normal,
             )
             .unwrap();
-        let queued = owner.state.queue[0].clone();
+        let queued = owner.state.queue()[0].clone();
         session
             .append(
                 &mut owner,
@@ -308,7 +308,7 @@ fn restart_closes_unknown_tool_outcomes_and_discards_queued_input() {
             .any(|e| text(&e["turn_end"], "status") == "interrupted")
     );
     assert_eq!(text(&session.info(), "status"), "idle");
-    assert_eq!(lock(&session.inner).state.queue.len(), 0);
+    assert_eq!(lock(&session.inner).state.queue().len(), 0);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

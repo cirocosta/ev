@@ -1372,7 +1372,7 @@ fn finish_fork(events: &mut Vec<Value>, time: &Value) -> Result<()> {
             json!({"id":turn,"status":"interrupted"}),
         )?;
     }
-    for input in state.queue.clone() {
+    for input in state.queue().to_vec() {
         branch_event(
             events,
             &mut state,

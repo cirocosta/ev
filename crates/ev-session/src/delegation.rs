@@ -244,7 +244,7 @@ impl Session {
                 // steering input and peer mail both wait for the next boundary.
                 if state.terminal()
                     || cancel.load(Ordering::Acquire)
-                    || owner.state.queue.iter().any(|i| i.mode == "steer")
+                    || owner.state.queue().iter().any(|i| i.mode == "steer")
                     || owner.state.pending_mail().next().is_some()
                     || Instant::now() > until
                 {

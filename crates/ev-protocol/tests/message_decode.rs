@@ -42,7 +42,10 @@ fn shared_events_are_retained_without_a_copy() {
         "type":"message","message":{"role":"user","text":"journaled"}}));
     state.apply_shared(&event).unwrap();
     let record = state.message_records.last_mut().unwrap();
-    assert!(std::ptr::eq(&raw const **record, &raw const event["message"]));
+    assert!(std::ptr::eq(
+        &raw const **record,
+        &raw const event["message"]
+    ));
     // a change to the retained record leaves the journaled event as written.
     record["text"] = json!("repaired");
     assert_eq!(state.message_records[0]["text"], "repaired");

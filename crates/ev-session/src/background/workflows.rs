@@ -69,7 +69,7 @@ impl Background {
             }
             let input = &owner.state.session["routine"]["input"];
             if owner.state.turn.is_some()
-                || !owner.state.queue.is_empty()
+                || !owner.state.queue().is_empty()
                 || (input.is_object() && !owner.state.seen(text(input, "id")))
             {
                 return Ok(true);
