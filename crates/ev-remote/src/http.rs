@@ -171,6 +171,7 @@ pub(crate) fn get(
             let size = usize::from_str_radix(size.split(';').next().unwrap_or("").trim(), 16)
                 .map_err(|_| Error("invalid daemon HTTP chunk".into()))?;
             if size == 0 {
+                trailers(&mut reader)?;
                 break;
             }
             if body.len().saturating_add(size) > limit {
@@ -198,6 +199,17 @@ pub(crate) fn get(
         }
     }
     Ok((status, body))
+}
+
+/// The body ends with the trailer section's blank line; a stream cut
+/// before it is truncated.
+fn trailers(reader: &mut impl BufRead) -> Result<(), Error> {
+    for _ in 0..64 {
+        if line(reader, 8192)?.is_empty() {
+            return Ok(());
+        }
+    }
+    Err(Error("too many daemon HTTP trailers".into()))
 }
 
 fn line(reader: &mut impl BufRead, limit: usize) -> Result<String, Error> {
@@ -298,5 +310,18 @@ mod tests {
             .is_err()
         );
         assert!(response(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n12", 4).is_err());
+    }
+
+    #[test]
+    fn chunked_bodies_must_end_with_their_trailer_section() {
+        let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n".to_vec();
+        for cut in [&b"0\r\n"[..], b"0\r\nX-Trailer: 1\r\n"] {
+            let mut truncated = head.clone();
+            truncated.extend_from_slice(cut);
+            assert!(response(&truncated, 3).is_err(), "{cut:?}");
+        }
+        let mut trailed = head;
+        trailed.extend_from_slice(b"0\r\nX-Trailer: 1\r\n\r\n");
+        assert_eq!(response(&trailed, 3).unwrap(), (200, b"abc".to_vec()));
     }
 }
