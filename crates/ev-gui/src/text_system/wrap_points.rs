@@ -271,4 +271,50 @@ mod tests {
         };
         assert!(WrapPoints::new(&layout, text).is_none());
     }
+
+    // the same comparison with CoreText's glyphs: kerning, ligatures,
+    // marks, font fallback, and right-to-left runs.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn wraps_like_the_glyph_walk_with_core_text() {
+        use crate::{FontRun, MacTextSystem, PlatformTextSystem, font};
+
+        let fonts = MacTextSystem::new();
+        let font_ids = [
+            fonts.font_id(&font("Helvetica")).unwrap(),
+            fonts.font_id(&font("Menlo")).unwrap(),
+        ];
+        let texts = [
+            "The quick brown fox jumps over the lazy dog, office affine fluffy.",
+            "averyveryverylongwordthatneedsahardbreak   trailing   ",
+            "你好世界，这是一个测试。日本語のテキストも折り返します。",
+            "café naïve résumé e\u{301}e\u{301} Привет мир",
+            "emoji 😀👩‍👩‍👧 flags 🇯🇵🇧🇷 mixed",
+            "שלום עולם and مرحبا بالعالم mixed with English",
+        ];
+        let mut wrapped = 0;
+        for text in texts {
+            for font_id in font_ids {
+                let runs = [FontRun {
+                    len: text.len(),
+                    font_id,
+                }];
+                let layout = fonts.layout_line(text, px(16.), &runs);
+                let Some(points) = WrapPoints::new(&layout, text) else {
+                    continue;
+                };
+                let mut width = px(0.);
+                while width <= layout.width + px(10.) {
+                    for max_lines in [None, Some(2)] {
+                        let walk = layout.compute_wrap_boundaries(text, width, max_lines);
+                        let fast = points.boundaries(&layout, width, max_lines);
+                        assert_eq!(walk, fast, "{text:?} at {width:?}, {max_lines:?}");
+                        wrapped += walk.len();
+                    }
+                    width += px(3.25);
+                }
+            }
+        }
+        assert!(wrapped > 1000, "only {wrapped} wraps");
+    }
 }
