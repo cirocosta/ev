@@ -340,7 +340,7 @@ impl Palette {
             self.items.extend(items);
         }
         let text = self.text.clone();
-        self.rank(&text);
+        self.rank(&text, false);
         self.selected = if let Some(identity) = selected {
             let found = self
                 .shown
@@ -369,16 +369,26 @@ impl Palette {
 
     fn filter(&mut self, query: &str) {
         query.clone_into(&mut self.text);
-        self.rank(query);
+        self.rank(query, true);
         self.disarmed = false;
         self.selected = (!self.shown.is_empty()).then_some(0);
         self.reveal();
     }
 
-    fn rank(&mut self, text: &str) {
+    fn rank(&mut self, text: &str, restrict: bool) {
         let (scope, query) = scoped_query(text);
-        self.effective_scope = scope.unwrap_or(self.scope);
-        self.parsed = Query::new(query);
+        let effective_scope = scope.unwrap_or(self.scope);
+        let parsed = Query::new(query);
+        // with unchanged candidates/scope, a strict normalized suffix only
+        // strengthens the last token or adds requirements. Empty suggestions
+        // exclude targets that nonempty queries must search again.
+        let narrow = restrict
+            && effective_scope == self.effective_scope
+            && !self.parsed.text.is_empty()
+            && parsed.text.len() > self.parsed.text.len()
+            && parsed.text.starts_with(&self.parsed.text);
+        self.effective_scope = effective_scope;
+        self.parsed = parsed;
         let empty = self.parsed.text.is_empty();
         let candidates = self.items.iter().enumerate().filter(|(_, item)| {
             let scope = item.scope();
@@ -397,9 +407,16 @@ impl Palette {
             }
         } else {
             self.scored.clear();
-            self.scored.extend(candidates.filter_map(|(i, item)| {
-                search::rank(&item.name_key, &item.key, &self.parsed).map(|rank| (rank, i))
-            }));
+            if narrow {
+                self.scored.extend(self.shown.iter().filter_map(|&i| {
+                    let item = &self.items[i];
+                    search::rank(&item.name_key, &item.key, &self.parsed).map(|rank| (rank, i))
+                }));
+            } else {
+                self.scored.extend(candidates.filter_map(|(i, item)| {
+                    search::rank(&item.name_key, &item.key, &self.parsed).map(|rank| (rank, i))
+                }));
+            }
             self.scored.sort_unstable();
             self.shown.clear();
             self.shown.extend(self.scored.iter().map(|&(_, i)| i));
@@ -526,7 +543,8 @@ impl Root {
                 .enumerate()
                 .map(|(i, key)| (key, i))
                 .collect();
-            let mut sessions = Vec::new();
+            let mut sessions = Vec::with_capacity(entries.len());
+            let mut project_labels = std::collections::HashMap::new();
             for (position, (machine, s)) in entries.into_iter().enumerate() {
                 let title = s.display_title();
                 let title = if title.trim().is_empty() {
@@ -534,18 +552,29 @@ impl Root {
                 } else {
                     title.to_string()
                 };
-                let project = super::listing::project_name(&projects.of(s));
-                let detail = format!("{project} · {machine}");
+                let project = project_labels
+                    .entry(projects.key(s))
+                    .or_insert_with_key(|key| super::listing::project_name(key));
+                let mut detail = String::with_capacity(project.len() + machine.len() + 4);
+                detail.push_str(project);
+                detail.push_str(" · ");
+                detail.push_str(machine);
                 let key = (machine.to_string(), s.id.clone());
                 let worker = s.parent.is_some();
-                let context: SharedString = format!(
-                    "{project} · {machine} · {}{}\n{}\n{}",
-                    s.status,
-                    if worker { " · worker" } else { "" },
-                    s.cwd,
-                    s.id
-                )
-                .into();
+                let mut context = String::with_capacity(
+                    detail.len() + s.status.len() + s.cwd.len() + s.id.len() + 16,
+                );
+                context.push_str(&detail);
+                context.push_str(" · ");
+                context.push_str(&s.status);
+                if worker {
+                    context.push_str(" · worker");
+                }
+                for part in [&s.cwd, &s.id] {
+                    context.push('\n');
+                    context.push_str(part);
+                }
+                let context: SharedString = context.into();
                 let hide_default =
                     self.selected.as_ref() == Some(&key) || super::listing::archived(s);
                 let order = (

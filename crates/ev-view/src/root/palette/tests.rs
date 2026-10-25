@@ -656,3 +656,54 @@ fn mixed_refreshes_keep_partition_and_never_rearm_removed_files(cx: &mut gpui::T
         assert_eq!(labels(palette), ["three"]);
     });
 }
+
+#[gpui::test]
+fn restrictive_query_extensions_agree_with_full_scans(cx: &mut gpui::TestAppContext) {
+    let mut hidden = session(3, "foobar barman");
+    hidden.hide_default = true;
+    let (palette, cx) = cx.add_window_view(|window, cx| {
+        Palette::new(
+            vec![
+                session(1, "foo bar"),
+                session(2, "foo barman"),
+                hidden,
+                session(4, "İtem État"),
+                file_item("foo/bar.rs".into()),
+            ],
+            Mode::Everything,
+            window,
+            cx,
+        )
+    });
+    palette.update(cx, |palette, cx| {
+        for query in [
+            "",
+            "f",
+            "foo",
+            "foo b",
+            "foo bar",
+            "foo barman",
+            "foo",
+            "bar foo",
+            "file:f",
+            "file:foo",
+            "file:foo b",
+            "session:i",
+            "session:i\u{307}",
+            "session:i\u{307}t",
+            "",
+            "foobar",
+        ] {
+            palette.filter(query);
+            let narrowed = palette.shown.clone();
+            palette.rank(query, false);
+            assert_eq!(palette.shown, narrowed, "full scan for {query:?}");
+        }
+        // Replacing candidates always invalidates the restricted source.
+        palette.filter("session:missing");
+        palette.replace_items(vec![session(5, "missing destination")], false, cx);
+        assert_eq!(labels(palette), ["missing destination"]);
+        palette.filter("session:missing dest");
+        assert_eq!(labels(palette), ["missing destination"]);
+    });
+}

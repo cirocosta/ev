@@ -279,7 +279,7 @@ impl Keys {
     }
 
     /// The project of `s`, borrowed when the session names it.
-    fn key<'a>(&'a self, s: &'a SessionInfo) -> Cow<'a, str> {
+    pub(super) fn key<'a>(&'a self, s: &'a SessionInfo) -> Cow<'a, str> {
         if let Some(id) = &s.project_id {
             return Cow::Owned(format!("{PROJECT_PREFIX}{id}"));
         }

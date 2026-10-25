@@ -7,7 +7,9 @@ pub(super) fn fold(text: &str) -> String {
     if text.is_ascii() {
         text.to_ascii_lowercase()
     } else {
-        text.chars().flat_map(char::to_lowercase).collect()
+        let mut folded = String::with_capacity(text.len());
+        folded.extend(text.chars().flat_map(char::to_lowercase));
+        folded
     }
 }
 
