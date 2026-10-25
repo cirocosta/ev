@@ -53,7 +53,7 @@ impl Observation {
         }
     }
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct Info {
     pub id: String,
     pub command: String,

@@ -154,7 +154,8 @@ pub trait Host {
 pub const MAX_DATA: usize = 2 << 20;
 
 /// What a program reads as a nested result's `data`.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Data {
     /// The presentation text, when it is JSON; otherwise null.
     #[default]
