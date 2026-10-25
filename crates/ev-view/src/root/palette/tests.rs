@@ -1,5 +1,66 @@
 use super::*;
 
+struct Activations {
+    sessions: Vec<Key>,
+    _subscription: gpui::Subscription,
+}
+
+fn held_click_refresh(cx: &mut gpui::TestAppContext, items: Vec<Item>, expected: &[Key]) {
+    let (palette, cx) = cx.add_window_view(|window, cx| {
+        Palette::new(
+            vec![session(1, "one"), session(2, "two"), session(3, "three")],
+            Mode::Everything,
+            window,
+            cx,
+        )
+    });
+    let activations = cx.new(|cx| Activations {
+        sessions: Vec::new(),
+        _subscription: cx.subscribe(&palette, |this: &mut Activations, _, event, _| {
+            if let PaletteEvent::Run(Target::Session(key)) = event {
+                this.sessions.push(key.clone());
+            }
+        }),
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let point = cx.debug_bounds("palette-row-1").unwrap().center();
+    cx.simulate_mouse_down(point, gpui::MouseButton::Left, gpui::Modifiers::default());
+    palette.update(cx, |palette, cx| palette.replace_items(items, false, cx));
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.simulate_mouse_up(point, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.run_until_parked();
+    activations.read_with(cx, |activations, _| {
+        assert_eq!(activations.sessions.as_slice(), expected);
+    });
+}
+
+#[gpui::test]
+fn held_click_does_not_activate_a_reordered_replacement(cx: &mut gpui::TestAppContext) {
+    held_click_refresh(
+        cx,
+        vec![session(2, "two"), session(1, "one"), session(3, "three")],
+        &[],
+    );
+}
+
+#[gpui::test]
+fn held_click_does_not_activate_a_removed_targets_replacement(cx: &mut gpui::TestAppContext) {
+    held_click_refresh(cx, vec![session(1, "one"), session(3, "three")], &[]);
+}
+
+#[gpui::test]
+fn held_click_still_activates_the_same_target_after_renaming(cx: &mut gpui::TestAppContext) {
+    held_click_refresh(
+        cx,
+        vec![
+            session(1, "one"),
+            session(2, "renamed"),
+            session(3, "three"),
+        ],
+        &[("mac".into(), format!("{:032x}", 2))],
+    );
+}
+
 fn palette_root(cx: &mut gpui::TestAppContext) -> (Entity<Root>, &mut gpui::VisualTestContext) {
     let (_, rx) = async_channel::unbounded();
     cx.add_window_view(|_, cx| {

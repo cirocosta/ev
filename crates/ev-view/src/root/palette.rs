@@ -77,6 +77,17 @@ impl Item {
         }
     }
 
+    fn has_identity(&self, identity: &Identity) -> bool {
+        match (&self.target, identity) {
+            (Target::Session(key), Identity::Session(expected)) => key == expected,
+            (Target::Command(name), Identity::Command(expected)) => name == expected,
+            (Target::File(path), Identity::File(expected)) => path == expected,
+            (Target::Action(action), Identity::Action(expected)) => action.name() == *expected,
+            (Target::Machine(name), Identity::Machine(expected)) => name == expected,
+            _ => false,
+        }
+    }
+
     fn scope(&self) -> Scope {
         match self.target {
             Target::Session(_) => Scope::Sessions,
@@ -308,7 +319,7 @@ impl Palette {
             let found = self
                 .shown
                 .iter()
-                .position(|&i| self.items[i].identity() == identity);
+                .position(|&i| self.items[i].has_identity(&identity));
             self.disarmed |= found.is_none();
             found
         } else if self.disarmed {
@@ -431,6 +442,18 @@ impl Palette {
     fn run(&mut self, cx: &mut Context<Self>) {
         if let Some(i) = self.selected.and_then(|at| self.shown.get(at)) {
             cx.emit(PaletteEvent::Run(self.items[*i].target.clone()));
+        }
+    }
+
+    fn pick(&mut self, identity: &Identity, cx: &mut Context<Self>) {
+        if let Some(row) = self
+            .shown
+            .iter()
+            .position(|&i| self.items[i].has_identity(identity))
+        {
+            self.selected = Some(row);
+            self.disarmed = false;
+            self.run(cx);
         }
     }
 
