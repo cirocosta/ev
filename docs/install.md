@@ -138,5 +138,8 @@ make install WORKER_ARTIFACTS="$PWD/workers"
 ```
 
 All four executables must be present. Do not combine prebuilt artifacts with
-`INSTALL_WORKERS=0`. See [Remote access](remote.md) to use the installed bundle.
+`INSTALL_WORKERS=0`. Bundles live in `ev-workers/` next to `ev`; an install
+keeps its bundle and the one before, for a server that still runs the
+previous `ev`, and removes older ones. See [Remote access](remote.md) to use
+the installed bundle.
 For isolated native builds and checks, see [Development](development.md).

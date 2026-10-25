@@ -178,6 +178,7 @@ support.
 | `GET /volumes/{handle}` | One volume, with its `path` and `labels`. |
 | `DELETE /volumes/{handle}` | Removes a volume that no session owns. |
 | `GET /volumes/{handle}/stream` | The volume as a tar stream. |
+| `PUT /volumes/{handle}` | A tar stream such as the one above becomes volume `handle`, labeled `origin=upload`; putting a live handle again returns it. Links out of the tree are dropped, and an upload idle for a minute fails. Needs the `volume-upload` capability. |
 | `POST /volumes/pull` | `{"machine":"NAME","volume":"HANDLE"}`; local socket only. NDJSON progress, then the volume. |
 
 A pod request adds `"pod":{"context":"NAME","image":"IMAGE"}`; see

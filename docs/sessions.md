@@ -39,7 +39,11 @@ ev sessions --status running,approval,question --top-level
 ev sessions --project PROJECT_ALIAS
 ```
 
-Other supported statuses are `idle`, `closed`, and `provisioning`. Explicit-ID
+Other supported statuses are `idle`, `closed`, and `provisioning`.
+`provisioning` means workspace or volume preparation is incomplete, including
+failed preparation, such as a pod that could not start; `provisioning.error`
+in session info holds the failure. `idle` means an open session is ready and
+waiting for input. Times are shown in the local time zone. Explicit-ID
 resume and close commands can search discovered machines when no local match
 exists. Specify `--remote` when you need to select a particular host.
 

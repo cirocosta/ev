@@ -51,8 +51,8 @@ Inspect local work:
 ev sessions --remote local
 ```
 
-`ev restart` refuses when turns, shells, approvals, questions, or provisioning are
-active. Resume the relevant session and let work finish or interrupt it. Detaching
+`ev restart` refuses when turns, shells, approvals, or questions are active.
+A session still provisioning does not hold it; rerun its request afterwards. Resume the relevant session and let work finish or interrupt it. Detaching
 a client does not finish its work. `ev restart --force` replaces the backend
 anyway and interrupts active work.
 
