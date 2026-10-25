@@ -829,6 +829,42 @@ fn a_closed_session_that_restarted_its_pod_can_be_forked() {
 }
 
 #[test]
+fn what_a_command_writes_after_its_turn_is_copied_before_idle_deletion() {
+    let fixture = Fixture::new();
+    let settings = fixture
+        .manager
+        .config
+        .config_directory
+        .join("settings.json");
+    fs::write(
+        &settings,
+        json!({"pods": {"kind-test": {"idle": "2s"}}}).to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+    let session = fixture.create(&new_id(), "kind-test").unwrap();
+    let pod = Fixture::pod(&session);
+    let tools = session.toolset();
+    let never = AtomicBool::new(false);
+    // the command ends after the turn's copy but before the idle time.
+    let started = tools.execute(
+        &call(
+            "shell",
+            json!({"action":"run","command":"sleep 0.5; echo late > late.md","yield_ms":0}),
+        ),
+        &never,
+    );
+    assert!(!started.failed, "{}", started.text);
+    session.submit("client", crate::tests::input("go")).unwrap();
+    crate::tests::done(&session);
+    crate::tests::wait(|| fixture.pods.uid(&pod).unwrap().is_none());
+    tools.close();
+    let read = tools.execute(&call("read_file", json!({"path":"late.md"})), &never);
+    assert!(read.text.starts_with("note:"), "{}", read.text);
+    assert!(read.text.contains("late"), "{}", read.text);
+}
+
+#[test]
 fn idle_pods_are_deleted_and_come_back_on_the_next_call() {
     let fixture = Fixture::new();
     let settings = fixture

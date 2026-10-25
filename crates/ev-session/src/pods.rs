@@ -607,21 +607,22 @@ impl Manager {
     /// copies after it, unless that copy already took its work. A turn that
     /// ran nothing in the pod copies nothing, and a failed copy is retried.
     pub(crate) fn checkpoint_pod(&self, session: &std::sync::Arc<Session>) -> Result<()> {
-        // a command still running may change files after the turn.
-        if session
+        // a command still running may change files after the turn, and
+        // after this copy too, so its work stays pending until it ends.
+        let running = session
             .toolset()
             .shell_list()
             .iter()
-            .any(|shell| shell.running)
-        {
-            session.pod_pending.store(true, Ordering::Release);
-        }
+            .any(|shell| shell.running);
         let _copying = lock(&session.checkpoint);
-        if !session.pod_pending.swap(false, Ordering::AcqRel) {
+        if !session.pod_pending.swap(false, Ordering::AcqRel) && !running {
             return Ok(());
         }
-        self.checkpoint_once(session)
-            .inspect_err(|_| session.pod_pending.store(true, Ordering::Release))
+        let copied = self.checkpoint_once(session);
+        if copied.is_err() || running {
+            session.pod_pending.store(true, Ordering::Release);
+        }
+        copied
     }
 
     fn checkpoint_once(&self, session: &Session) -> Result<()> {
