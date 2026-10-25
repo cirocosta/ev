@@ -201,6 +201,12 @@ struct FactGroup {
     rows: Vec<usize>,
 }
 
+#[derive(Default)]
+struct RevealedPositions {
+    protected: bool,
+    positions: Vec<usize>,
+}
+
 struct GroupReveal {
     open: bool,
     limit: usize,
@@ -238,6 +244,8 @@ pub struct MemoryPanel {
     rows: Vec<Shown>,
     /// Session-only groups, rebuilt with the rows rather than on every frame.
     groups: Vec<FactGroup>,
+    /// id to (group, position), rebuilt with grouped rows.
+    positions: HashMap<String, (usize, usize)>,
     reveals: HashMap<GroupKey, GroupReveal>,
     /// The latest successful edit stays visible until the reader folds it away.
     saved: Option<String>,
@@ -262,6 +270,8 @@ pub struct MemoryPanel {
     busy: HashSet<String>,
     /// Counts the panel's renders, for tests of how often it redraws.
     pub renders: u64,
+    #[cfg(test)]
+    render_row_visits: std::cell::Cell<usize>,
     settling: Option<Task<()>>,
     /// A change arrived while a listing was on its way: list again.
     dirty: bool,
@@ -315,6 +325,7 @@ impl MemoryPanel {
             expanded: HashSet::new(),
             rows: Vec::new(),
             groups: Vec::new(),
+            positions: HashMap::new(),
             reveals: HashMap::new(),
             saved: None,
             proposals: Vec::new(),
@@ -329,6 +340,8 @@ impl MemoryPanel {
             all: false,
             busy: HashSet::new(),
             renders: 0,
+            #[cfg(test)]
+            render_row_visits: std::cell::Cell::new(0),
             settling: None,
             dirty: false,
             forgetting: None,
@@ -378,6 +391,7 @@ impl MemoryPanel {
     fn rebuild_rows(&mut self) {
         self.rows = self.shown();
         self.groups.clear();
+        self.positions.clear();
         if !matches!(self.scope, Scope::Session(_)) {
             return;
         }
@@ -389,18 +403,51 @@ impl MemoryPanel {
             .into_iter()
             .map(|(key, rows)| FactGroup { key, rows })
             .collect();
+        for (group, rows) in self.groups.iter().enumerate() {
+            for (position, &row) in rows.rows.iter().enumerate() {
+                self.positions
+                    .insert(self.rows[row].fact.id.clone(), (group, position));
+            }
+        }
     }
 
-    fn protected(&self, row: usize) -> bool {
-        let id = &self.rows[row].fact.id;
-        self.editing.as_ref().is_some_and(|e| e.id == *id)
-            || self.moving.as_ref() == Some(id)
-            || self.refusal.as_ref().is_some_and(|r| r.id == *id)
-            || self.busy.contains(id)
+    fn protected_ids(&self) -> impl Iterator<Item = &str> {
+        self.editing
+            .as_ref()
+            .map(|e| e.id.as_str())
+            .into_iter()
+            .chain(self.moving.as_deref())
+            .chain(self.refusal.as_ref().map(|r| r.id.as_str()))
+            .chain(self.busy.iter().map(String::as_str))
     }
 
-    fn row_revealed(&self, row: usize) -> bool {
-        self.protected(row) || self.saved.as_ref() == Some(&self.rows[row].fact.id)
+    /// only active feedback ids need resolving, never the hidden rows.
+    fn revealed_positions(&self) -> HashMap<usize, RevealedPositions> {
+        let mut groups = HashMap::<usize, RevealedPositions>::new();
+        for (id, protected) in self
+            .protected_ids()
+            .map(|id| (id, true))
+            .chain(self.saved.as_deref().map(|id| (id, false)))
+        {
+            if let Some(&(group, position)) = self.positions.get(id) {
+                let entry = groups.entry(group).or_default();
+                entry.protected |= protected;
+                entry.positions.push(position);
+            }
+        }
+        for positions in groups.values_mut() {
+            positions.positions.sort_unstable();
+            positions.positions.dedup();
+        }
+        groups
+    }
+
+    fn group_protected(&self, key: &GroupKey) -> bool {
+        self.protected_ids().any(|id| {
+            self.positions
+                .get(id)
+                .is_some_and(|&(group, _)| self.groups[group].key == *key)
+        })
     }
 
     fn reveal_saved(&mut self, fact: &Fact) {
@@ -415,11 +462,12 @@ impl MemoryPanel {
     }
 
     fn clear_saved(&mut self, key: &GroupKey) {
-        if self.groups.iter().find(|g| g.key == *key).is_some_and(|g| {
-            g.rows
-                .iter()
-                .any(|&ix| self.saved.as_ref() == Some(&self.rows[ix].fact.id))
-        }) {
+        if self
+            .saved
+            .as_ref()
+            .and_then(|id| self.positions.get(id))
+            .is_some_and(|&(group, _)| self.groups[group].key == *key)
+        {
             self.saved = None;
         }
     }
@@ -428,7 +476,7 @@ impl MemoryPanel {
         self.reveals
             .get(&group.key)
             .map_or(matches!(group.key, GroupKey::Project(_)), |r| r.open)
-            || group.rows.iter().any(|&row| self.protected(row))
+            || self.group_protected(&group.key)
     }
 
     fn group_limit(&self, key: &GroupKey) -> usize {
@@ -437,19 +485,26 @@ impl MemoryPanel {
 
     fn show_more(&mut self, key: &GroupKey) {
         let limit = self.group_limit(key);
-        let Some(group) = self.groups.iter().find(|group| group.key == *key) else {
+        let Ok(ix) = self.groups.binary_search_by(|group| group.key.cmp(key)) else {
             return;
         };
-        // protected rows already show; count only genuinely hidden facts.
-        let next = group
-            .rows
-            .iter()
-            .enumerate()
-            .skip(limit)
-            .filter(|(_, row)| !self.row_revealed(**row))
-            .take(GROUP_SHOWN)
-            .last()
-            .map_or(limit, |(ix, _)| ix + 1);
+        let group = &self.groups[ix];
+        let positions = self.revealed_positions();
+        let exceptions = positions
+            .get(&ix)
+            .map_or(&[][..], |r| r.positions.as_slice());
+        // advance by three genuinely hidden positions, skipping sparse feedback.
+        let mut next = limit;
+        let mut hidden = 0;
+        let mut last_hidden = limit;
+        while next < group.rows.len() && hidden < GROUP_SHOWN {
+            if exceptions.binary_search(&next).is_err() {
+                hidden += 1;
+                last_hidden = next + 1;
+            }
+            next += 1;
+        }
+        let next = last_hidden;
         let reveal = self
             .reveals
             .entry(key.clone())
@@ -956,24 +1011,44 @@ impl Part {
 impl MemoryPanel {
     /// What the panel draws, in order.
     fn parts(&self) -> Vec<Part> {
+        #[cfg(test)]
+        self.render_row_visits.set(0);
         let mut parts: Vec<Part> = (0..self.proposals.len()).map(Part::Proposal).collect();
         let shown = &self.rows;
         if shown.is_empty() && self.current.is_some() {
             parts.push(Part::Nothing);
         }
         if matches!(self.scope, Scope::Session(_)) {
+            let revealed = self.revealed_positions();
             for (ix, group) in self.groups.iter().enumerate() {
                 parts.push(Part::Group(ix));
-                if !self.group_open(group) {
+                let feedback = revealed.get(&ix);
+                let open = self
+                    .reveals
+                    .get(&group.key)
+                    .map_or(matches!(group.key, GroupKey::Project(_)), |r| r.open)
+                    || feedback.is_some_and(|r| r.protected);
+                if !open {
                     continue;
                 }
                 let limit = self.group_limit(&group.key);
-                let mut visible = 0;
-                for (position, &row) in group.rows.iter().enumerate() {
-                    if position < limit || self.row_revealed(row) {
-                        parts.push(Part::Row(row));
-                        visible += 1;
-                    }
+                let prefix = limit.min(group.rows.len());
+                let exceptions = feedback.map_or(&[][..], |r| r.positions.as_slice());
+                let tail = exceptions
+                    .iter()
+                    .copied()
+                    .filter(|&position| position >= prefix);
+                let mut visible = prefix;
+                parts.extend(group.rows[..prefix].iter().copied().map(|row| {
+                    #[cfg(test)]
+                    self.render_row_visits.set(self.render_row_visits.get() + 1);
+                    Part::Row(row)
+                }));
+                for position in tail {
+                    #[cfg(test)]
+                    self.render_row_visits.set(self.render_row_visits.get() + 1);
+                    parts.push(Part::Row(group.rows[position]));
+                    visible += 1;
                 }
                 let hidden = group.rows.len() - visible;
                 if hidden > 0 || limit > GROUP_SHOWN {
@@ -1043,12 +1118,7 @@ impl MemoryPanel {
             .on_click(move |_, _, cx| {
                 view.update(cx, |panel, cx| {
                     // never unmount a focused editor or hide its mutation feedback.
-                    if panel
-                        .groups
-                        .iter()
-                        .find(|g| g.key == key)
-                        .is_some_and(|g| g.rows.iter().any(|&row| panel.protected(row)))
-                    {
+                    if panel.group_protected(&key) {
                         return;
                     }
                     panel.clear_saved(&key);

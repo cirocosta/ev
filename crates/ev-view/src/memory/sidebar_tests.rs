@@ -378,3 +378,60 @@ fn closing_groups_keeps_panel_errors_undo_and_add_reachable() {
     assert!(parts.contains(&Part::Add));
     assert_eq!(visible(&panel), Vec::<String>::new());
 }
+
+#[gpui::test]
+fn large_groups_render_only_prefixes_and_sparse_feedback(cx: &mut TestAppContext) {
+    let facts: Vec<_> = (0..10_000)
+        .flat_map(|i| {
+            [
+                fact(&format!("p{i}"), LEVEL_PROJECT, "a"),
+                fact(&format!("m{i}"), LEVEL_MACHINE, ""),
+                fact(&format!("s{i}"), LEVEL_SESSION, "s"),
+            ]
+        })
+        .collect();
+    let view = cx.new(|cx| {
+        let mut panel = panel(facts);
+        panel.start_edit("m9999".into(), "draft", cx);
+        panel
+            .busy
+            .extend(["p9998".into(), "m9999".into(), "absent".into()]);
+        panel.moving = Some("p9997".into());
+        panel.refusal = Some(Refusal {
+            id: "m9998".into(),
+            text: "refused".into(),
+        });
+        panel.saved = Some("p9999".into());
+        panel
+    });
+    view.update(cx, |panel, _| {
+        assert_eq!(
+            visible(panel),
+            [
+                "p0", "p1", "p2", "p9997", "p9998", "p9999", "m0", "m1", "m2", "m9998", "m9999",
+            ]
+        );
+        assert_eq!(panel.render_row_visits.get(), 11);
+        let parts = panel.parts();
+        assert!(parts.contains(&Part::GroupControls(0, 9994)));
+        assert!(parts.contains(&Part::GroupControls(1, 9995)));
+        assert!(!parts.iter().any(|p| matches!(p, Part::GroupControls(2, _))));
+        assert_eq!(
+            panel
+                .revealed_positions()
+                .values()
+                .map(|r| r.positions.len())
+                .sum::<usize>(),
+            5
+        );
+        assert!(panel.group_protected(&GroupKey::Machine));
+        panel.clear_saved(&GroupKey::Machine);
+        assert_eq!(panel.saved.as_deref(), Some("p9999"));
+        panel.clear_saved(&GroupKey::Project("a".into()));
+        assert!(panel.saved.is_none());
+        panel.show_more(&GroupKey::Project("a".into()));
+        assert_eq!(panel.group_limit(&GroupKey::Project("a".into())), 6);
+        assert_eq!(visible(panel).len(), 13);
+        assert_eq!(panel.render_row_visits.get(), 13);
+    });
+}
