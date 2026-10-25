@@ -116,10 +116,10 @@ struct Ui<'a> {
 /// Where a session works: its directory, or for a pod session the pod,
 /// since the directory there is a copy only the pod changes.
 fn place(session: &SessionInfo) -> String {
-    session.pod.as_ref().map_or_else(
-        || session.cwd.clone(),
-        |pod| format!("pod {}/{} on {}", pod.namespace, pod.name, pod.context),
-    )
+    session
+        .pod
+        .as_ref()
+        .map_or_else(|| session.cwd.clone(), ev_protocol::SessionPod::place)
 }
 
 pub fn run(

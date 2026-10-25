@@ -1,4 +1,5 @@
-//! `ev pod`: a shell in a pod session's pod, to look at what the agent does.
+//! `ev pod`: a shell in a pod session's pod or container, to look at what
+//! the agent does.
 use std::ffi::OsStr;
 use std::process::{Command, Output, Stdio};
 
@@ -14,19 +15,25 @@ pub fn arguments(input: &[String]) -> Result<Args> {
     Ok(args)
 }
 
+/// A failed exec ends sh, so pick the shell before exec.
+const LOGIN: &str =
+    "cd \"$1\" && if command -v bash >/dev/null; then exec bash -l; else exec sh; fi";
+
 pub fn open(session: &SessionInfo, remote: bool) -> Result<()> {
+    if session
+        .pod
+        .as_ref()
+        .is_some_and(|pod| pod.provider == ev_remote::compute::DOCKER)
+    {
+        let docker = std::env::var_os("EV_DOCKER").unwrap_or_else(|| "docker".into());
+        return container(session, remote, &docker);
+    }
     let kubectl = std::env::var_os("EV_KUBECTL").unwrap_or_else(|| "kubectl".into());
     shell(session, remote, &kubectl)
 }
 
 fn shell(session: &SessionInfo, remote: bool, kubectl: &OsStr) -> Result<()> {
-    if session.status == "closed" {
-        return Err(Error::Message(format!("session {} is closed", session.id)));
-    }
-    let pod = session
-        .pod
-        .as_ref()
-        .ok_or_else(|| Error::Message(format!("session {} has no pod", session.id)))?;
+    let pod = pod(session)?;
     if remote {
         let contexts =
             output(Command::new(kubectl).args(["config", "get-contexts", "-o", "name"]))?;
@@ -73,12 +80,69 @@ fn shell(session: &SessionInfo, remote: bool, kubectl: &OsStr) -> Result<()> {
         "--",
         "sh",
         "-c",
-        // a failed exec ends sh, so pick the shell before exec.
-        "cd \"$1\" && if command -v bash >/dev/null; then exec bash -l; else exec sh; fi",
+        LOGIN,
         "sh",
         &session.cwd,
     ]))?
     .wait()?;
+    exited(status)
+}
+
+/// A shell in a container session's container, on this machine's engine.
+fn container(session: &SessionInfo, remote: bool, docker: &OsStr) -> Result<()> {
+    let pod = pod(session)?;
+    // any machine has some engine under that context name; only the
+    // server's is the session's.
+    if remote {
+        return Err(Error::Message(format!(
+            "session {}'s container runs on the remote server's Docker engine; run ev pod on that machine",
+            session.id
+        )));
+    }
+    let filter = format!("name=^/{}$", pod.name);
+    let found = output(Command::new(docker).args([
+        "--context",
+        &pod.context,
+        "container",
+        "ls",
+        "--all",
+        "--quiet",
+        "--filter",
+        &filter,
+    ]))?;
+    if found.status.success() && found.stdout.iter().all(u8::is_ascii_whitespace) {
+        return Err(Error::Message(format!(
+            "session {} has no container now; its next tool call starts one",
+            session.id
+        )));
+    }
+    let status = ev_remote::pod::spawn(Command::new(docker).args([
+        "--context",
+        &pod.context,
+        "exec",
+        "-it",
+        &pod.name,
+        "sh",
+        "-c",
+        LOGIN,
+        "sh",
+        &session.cwd,
+    ]))?
+    .wait()?;
+    exited(status)
+}
+
+fn pod(session: &SessionInfo) -> Result<&ev_protocol::SessionPod> {
+    if session.status == "closed" {
+        return Err(Error::Message(format!("session {} is closed", session.id)));
+    }
+    session
+        .pod
+        .as_ref()
+        .ok_or_else(|| Error::Message(format!("session {} has no pod", session.id)))
+}
+
+fn exited(status: std::process::ExitStatus) -> Result<()> {
     if status.success() {
         Ok(())
     } else {
@@ -86,7 +150,7 @@ fn shell(session: &SessionInfo, remote: bool, kubectl: &OsStr) -> Result<()> {
     }
 }
 
-/// kubectl's output; the spawn retries while its file is busy, as when
+/// The program's output; the spawn retries while its file is busy, as when
 /// kubectl is being replaced.
 fn output(command: &mut Command) -> std::io::Result<Output> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -178,6 +242,44 @@ mod tests {
         assert!(
             arguments.contains("exec\n-it\nev-test\n--container\nwork\n"),
             "{arguments}"
+        );
+    }
+
+    #[test]
+    fn container_sessions_open_a_shell_through_docker_on_this_machine_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("args");
+        let (_scripts, docker) = script(&format!(
+            "case \"$*\" in\n*' ls '*) echo c1 ;;\n*) printf '%s\\n' \"$@\" > '{}'; exit 37 ;;\nesac",
+            log.display()
+        ));
+        let mut session = session();
+        if let Some(pod) = session.pod.as_mut() {
+            pod.provider = "docker".into();
+            pod.context = "colima".into();
+        }
+        let refused = container(&session, true, docker.as_os_str()).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("remote server's Docker engine"),
+            "{refused}"
+        );
+        assert!(matches!(
+            container(&session, false, docker.as_os_str()),
+            Err(Error::Child(37))
+        ));
+        let arguments = fs::read_to_string(&log).unwrap();
+        assert!(
+            arguments.starts_with("--context\ncolima\nexec\n-it\nev-test\nsh\n-c\n"),
+            "{arguments}"
+        );
+        assert!(arguments.ends_with("sh\n/work/a b; $HOME\n"), "{arguments}");
+        let (_scripts, empty) = script("exit 0");
+        let error = container(&session, false, empty.as_os_str()).unwrap_err();
+        assert!(
+            error.to_string().contains("has no container now"),
+            "{error}"
         );
     }
 
