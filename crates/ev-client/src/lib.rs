@@ -665,7 +665,14 @@ impl Client {
             .map(|rest| rest.trim_end_matches('/'))
             .filter(|addr| !addr.is_empty() && !addr.contains('/'))
             .ok_or_else(|| Error::Invalid(format!("unsupported server URL {url:?}")))?;
-        Ok(Self::new(Endpoint::Tcp(addr.to_string()), id))
+        // an address needs its port; HTTP's default is 80.
+        let parsed = url::Url::parse(&format!("http://{addr}"))
+            .map_err(|_| Error::Invalid(format!("unsupported server URL {url:?}")))?;
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| Error::Invalid(format!("unsupported server URL {url:?}")))?;
+        let port = parsed.port_or_known_default().unwrap_or(80);
+        Ok(Self::new(Endpoint::Tcp(format!("{host}:{port}")), id))
     }
 
     /// Connects to an explicitly saved HTTP or HTTPS origin. Credentials and
@@ -1402,6 +1409,22 @@ fn discovery_machines(local: &Client, fresh: bool) -> Result<Vec<Machine>, Error
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tailnet_urls_use_the_default_http_port() {
+        for (url, address) in [
+            ("http://127.0.0.1", "127.0.0.1:80"),
+            ("http://127.0.0.1:8080/", "127.0.0.1:8080"),
+            ("http://[::1]", "[::1]:80"),
+            ("http://box.tail.ts.net:9000", "box.tail.ts.net:9000"),
+        ] {
+            let client = Client::from_url(url, "test").unwrap();
+            assert!(
+                matches!(&client.endpoint, Endpoint::Tcp(a) if a == address),
+                "{url}"
+            );
+        }
+    }
 
     fn serve_discovery(
         replies: Vec<(&'static str, u16, &'static str)>,
