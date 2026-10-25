@@ -95,7 +95,14 @@ pub(crate) fn grep(
         data,
         GREP_BATCH,
         |relative, path| {
-            if include.as_ref().is_some_and(|m| !m.matches(relative)) {
+            // a single file searched names itself "."; filter by its name.
+            let named = if relative == "." {
+                path.file_name()
+                    .map_or(relative.into(), |name| name.to_string_lossy())
+            } else {
+                relative.into()
+            };
+            if include.as_ref().is_some_and(|m| !m.matches(&named)) {
                 return Ok(vec![]);
             }
             let Ok(text) = crate::files::read_text_limit(path, 4 << 20) else {
@@ -159,7 +166,8 @@ fn glob_matcher(pattern: &str) -> Result<Matcher> {
     if pattern.is_empty() {
         return Err(ToolError("empty pattern".into()));
     }
-    let mut expression = String::from("^");
+    // dot-all: `**` crosses directories whose names hold a newline.
+    let mut expression = String::from("(?s)^");
     let mut characters = pattern.chars().peekable();
     while let Some(c) = characters.next() {
         match c {
@@ -210,11 +218,12 @@ fn collect(
     let mut pending: Vec<(String, PathBuf)> = Vec::with_capacity(batch);
     let mut take = |pending: &mut Vec<(String, PathBuf)>| -> Result<bool> {
         for found in match_all(pending, workers, &matching)? {
-            if !found.is_empty() {
+            if !found.is_empty() && lines.len() < limit {
                 facts.files += 1;
             }
             lines.extend(found);
-            if lines.len() >= limit {
+            // an exact fit is complete unless another match exists.
+            if lines.len() > limit {
                 facts.limited = true;
                 return Ok(false);
             }
@@ -304,8 +313,13 @@ fn walk(
     cancelled: &AtomicBool,
     visit: &mut impl FnMut(&str, &Path) -> Result<bool>,
 ) -> Result<()> {
-    // a missing or unreadable root is an error rather than no matches.
-    fs::symlink_metadata(root)?;
+    // a missing or unreadable root is an error rather than no matches. An
+    // explicit root that is a link is followed; links below it are not.
+    let root = if fs::symlink_metadata(root)?.file_type().is_symlink() {
+        &fs::canonicalize(root)?
+    } else {
+        root
+    };
     let walker = ignore::WalkBuilder::new(root)
         .hidden(false)
         .git_global(false)
