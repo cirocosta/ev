@@ -8,7 +8,7 @@ use gpui::{AnyElement, Context, Entity, Subscription};
 use super::SessionView;
 use super::steering::{Outcome, has_control};
 use crate::commands::{self, Command, Pick, Suggestion};
-use crate::composer::{self, Chips, Choice, Composer, Picker, Waiting};
+use crate::composer::{self, Chips, Choice, Composer, Mode, Picker, Waiting};
 use crate::editor::{Editor, EditorEvent};
 use crate::review;
 /// What a second Enter does while another client has control: take
@@ -476,12 +476,6 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Puts the session's next step in the box, to edit before sending.
-    pub fn use_next(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.set_box(text, cx);
-        cx.notify();
-    }
-
     pub(super) fn command(
         &mut self,
         command: Command,
@@ -868,16 +862,14 @@ impl SessionView {
     }
 
     /// The chips over the box: the commands that match it, the draft
-    /// review, or the session's next step.
-    fn chips(&self, empty: bool) -> Chips<'_> {
-        let next = self.label.as_ref().map_or("", |l| l.next.trim());
+    /// review. Session-generated next-message suggestions are not displayed.
+    fn chips(&self) -> Chips<'_> {
         match &self.slash.items {
             Some(items) => Chips::Commands {
                 items,
                 at: self.slash.at,
             },
             None if self.draft_count() > 0 => Chips::Review(self.draft_count()),
-            None if empty && !next.is_empty() => Chips::Next(next),
             None => Chips::None,
         }
     }
@@ -899,7 +891,7 @@ impl SessionView {
         let chips = if self.dictation.is_some() {
             Chips::None
         } else {
-            self.chips(empty)
+            self.chips()
         };
         let voice = if self.is_recorded_aside() {
             None
@@ -915,6 +907,15 @@ impl SessionView {
         );
         Composer {
             editor: &self.editor,
+            mode: Mode::of(
+                self.editor.read(cx).text(),
+                self.transcript
+                    .state
+                    .planning
+                    .as_ref()
+                    .is_some_and(|plan| plan.enabled),
+                self.goal_status().is_some_and(crate::goal::Stand::active),
+            ),
             choice: Choice {
                 model: &model,
                 effort: &effort,
@@ -952,6 +953,7 @@ impl SessionView {
         }
         .render(
             Box::new(cx.listener(|view, _, _, cx| view.send(false, true, cx))),
+            window,
             cx,
         )
     }
@@ -973,6 +975,101 @@ mod tests {
     use super::*;
     use gpui::AppContext as _;
     use serde_json::json;
+
+    #[gpui::test]
+    fn production_composers_align_and_compact_empty_footer_keeps_controls(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{px, size};
+        cx.update(|cx| {
+            let mut panes = crate::layout::Panes::of(cx);
+            panes.inspector_open = false;
+            cx.set_global(panes);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.replayed = true;
+            view.transcript.state.session.settings.model = "a-long-model-name".into();
+            view.transcript.state.session.settings.effort = "high".into();
+            view
+        });
+        for width in [280., 460., 1200.] {
+            cx.simulate_resize(size(px(width), px(600.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear());
+            let compose = cx.debug_bounds("composer-field").unwrap();
+            let icon = cx.debug_bounds("composer-mode-icon").unwrap();
+            let footer = cx.debug_bounds("composer-footer").unwrap();
+            assert!(footer.top() >= compose.bottom());
+            let mut controls = vec![
+                "composer-picker-Model",
+                "composer-picker-Effort",
+                "composer-send-button",
+            ];
+            if cfg!(target_os = "macos") {
+                assert!(cx.debug_bounds("composer-shortcut-hint").is_none());
+                controls.push("composer-dictation-hint");
+            }
+            for selector in controls {
+                let bounds = cx.debug_bounds(selector).unwrap();
+                assert!(bounds.size.width > px(0.), "{selector}: {bounds:?}");
+                assert!(
+                    bounds.left() >= footer.left() && bounds.right() <= footer.right(),
+                    "{selector}: {bounds:?}, {footer:?}"
+                );
+            }
+            cx.update(|window, cx| view.update(cx, |view, cx| view.start_feed_search(window, cx)));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear());
+            let search = cx.debug_bounds("feed-search-field").unwrap();
+            let search_icon = cx.debug_bounds("composer-mode-icon").unwrap();
+            assert_eq!(compose.size.width, search.size.width);
+            assert!(search.size.height <= px(70.));
+            assert_eq!(compose.left(), search.left());
+            assert_eq!(icon.left(), search_icon.left());
+            view.update(cx, SessionView::cancel_feed_search);
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn next_message_suggestions_are_gone_but_commands_and_reviews_remain(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let view = cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            )
+        });
+        view.update(cx, |view, cx| {
+            view.label = Some(ev_client::Label {
+                next: "Do the next thing".into(),
+                ..Default::default()
+            });
+            view.set_box("", cx);
+            assert!(matches!(view.chips(), Chips::None));
+            view.set_box("/", cx);
+            assert!(matches!(view.chips(), Chips::Commands { .. }));
+            view.set_box("", cx);
+            view.toggle_draft("anchor");
+            assert!(matches!(view.chips(), Chips::Review(1)));
+            assert_eq!(view.label.as_ref().unwrap().next, "Do the next thing");
+        });
+    }
 
     #[test]
     fn new_general_clears_cwd_and_preserves_picked_settings() {

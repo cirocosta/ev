@@ -1158,9 +1158,9 @@ mod tests {
         right.update(cx, |view, cx| view.prefill("right draft", cx));
         cx.run_until_parked();
         cx.update(|window, cx| left.read(cx).focus_box(window, cx));
-        let composer = cx.debug_bounds("session-composer").unwrap();
+        let text = cx.debug_bounds("composer-text").unwrap();
         cx.simulate_click(
-            gpui::point(composer.left() + px(24.), composer.top() + px(20.)),
+            gpui::point(text.left() + px(1.), text.top() + px(10.)),
             gpui::Modifiers::default(),
         );
         cx.run_until_parked();

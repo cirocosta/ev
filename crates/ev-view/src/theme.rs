@@ -204,6 +204,11 @@ pub fn danger() -> Rgba {
     pick(|p| p.danger)
 }
 
+/// Planning's violet accent, distinct from search and goal in both palettes.
+pub fn planning() -> Rgba {
+    rgb(if is_dark() { 0x00b3_9ddb } else { 0x0070_50a0 })
+}
+
 /// What needs the reader: a calm blue that holds in both palettes.
 pub fn attention() -> Rgba {
     pick(|p| p.attention)

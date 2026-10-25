@@ -14,6 +14,10 @@ use crate::theme;
 #[path = "preview_fixture.rs"]
 mod fixture;
 
+#[path = "composer_preview.rs"]
+mod composers;
+pub use composers::open as open_composers;
+
 /// Opens a real native window, without connecting to a session server.
 pub fn open(cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(1120.), px(860.)), cx);

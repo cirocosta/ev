@@ -104,6 +104,15 @@ fn main() {
         ["terminal-demo"] | ["terminal-demo", "--feed"] => terminal_demo::open(),
         ["dump", rest @ ..] => dump_command(rest),
         #[cfg(feature = "perf")]
+        ["composer-preview"] => {
+            Application::new()
+                .with_assets(icons::Assets)
+                .run(|cx: &mut App| {
+                    setup(cx);
+                    session::preview::open_composers(cx);
+                });
+        }
+        #[cfg(feature = "perf")]
         ["feed-preview"] => {
             Application::new()
                 .with_assets(icons::Assets)

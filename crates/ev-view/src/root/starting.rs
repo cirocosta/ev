@@ -360,7 +360,7 @@ impl Render for Starting {
                     column()
                         .debug_selector(|| "setup-composer-column".into())
                         .children(self.queued_row(cx))
-                        .child(composer::field(&self.editor))
+                        .child(composer::field(&self.editor, window, cx))
                         .child(
                             div()
                                 .pt_2()
