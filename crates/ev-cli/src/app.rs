@@ -414,14 +414,22 @@ impl App {
                 "close requires one session ID and one workspace disposition".into(),
             ));
         }
-        let (client, session, _) = self.locate(&args, &args.words[0])?;
+        let (client, session, machine) = self.locate(&args, &args.words[0])?;
         client.claim(&session.id)?;
         client.archive(
             &session.id,
             args.flag("keep-workspace"),
             args.flag("discard-workspace"),
         )?;
-        if let Some(volume) = &session.volume {
+        if let Some(volume) = &session.volume
+            && !machine.is_empty()
+        {
+            // a path on another machine means nothing here.
+            eprintln!(
+                "ev: the session's files are in volume {} on {machine}; to bring them here: ev volumes pull {machine} {}",
+                volume.handle, volume.handle
+            );
+        } else if let Some(volume) = &session.volume {
             // the volume outlives the session; say where its work is.
             let discarded = if session.pod.is_some() && args.flag("discard-workspace") {
                 "the pod's changes were discarded; "

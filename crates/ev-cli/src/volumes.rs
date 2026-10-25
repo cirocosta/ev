@@ -37,34 +37,35 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
             }
         }
     }
-    if args.has("pod") && inputs.is_empty() {
-        if !local {
-            return Err(Error::Usage(
-                "a remote --pod session needs --input; this directory is not on that server".into(),
-            ));
-        }
-        eprintln!(
-            "ev: copying {} into the pod; use --input to choose other inputs",
-            cwd.display()
-        );
-        inputs.push(VolumeInput {
-            name: ".".into(),
-            directory: cwd.canonicalize()?.to_string_lossy().into_owned(),
-            ..VolumeInput::default()
-        });
-    }
-    let mut request = client.volume_session_request(inputs)?;
-    if args.has("pod") {
-        request.pod = Some(ev_client::PodRequest {
-            context: args.get("pod").to_owned(),
-            image: args.get("image").to_owned(),
-        });
-    }
+    let mut request = client.volume_session_request(Vec::new())?;
     if args.has("id") {
         if !valid_id(args.get("id")) {
             return Err(Error::Usage("--id takes a full session ID".into()));
         }
         args.get("id").clone_into(&mut request.id);
+    }
+    if args.has("pod") && inputs.is_empty() {
+        eprintln!(
+            "ev: copying {} into the pod; use --input to choose other inputs",
+            cwd.display()
+        );
+        let directory = cwd.canonicalize()?;
+        inputs.push(if local {
+            VolumeInput {
+                name: ".".into(),
+                directory: directory.to_string_lossy().into_owned(),
+                ..VolumeInput::default()
+            }
+        } else {
+            send(client, &directory, &request.id)?
+        });
+    }
+    request.inputs = inputs;
+    if args.has("pod") {
+        request.pod = Some(ev_client::PodRequest {
+            context: args.get("pod").to_owned(),
+            image: args.get("image").to_owned(),
+        });
     }
     session_settings(client, args, &mut request.settings)?;
     eprintln!(
@@ -72,6 +73,17 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         request.id, request.id
     );
     let session = client.create_volume_session(&request, report)?;
+    // the session holds its own copy of a sent directory; drop the upload.
+    if let Some(sent) = request
+        .inputs
+        .iter()
+        .find(|input| input.volume == request.id)
+        && client
+            .volume(&sent.volume)
+            .is_ok_and(|volume| uploaded(&volume))
+    {
+        let _ = client.remove_volume(&sent.volume);
+    }
     if let Some(volume) = &session.volume {
         eprintln!("ev: volume {} at {}", volume.handle, session.cwd);
     }
@@ -82,6 +94,57 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         );
     }
     Ok(session)
+}
+
+/// Whether `volume` came from a client's upload, not from a session or a
+/// pull: only those are reused for a retry and removed after creation.
+fn uploaded(volume: &VolumeInfo) -> bool {
+    volume.labels.get("origin").map(String::as_str) == Some("upload")
+}
+
+/// Upload `directory`, without what Git ignores, as a volume of a server
+/// that cannot see it. The volume is named after the session, so rerunning
+/// with `--id` finds the volume sent before instead of sending another.
+fn send(client: &Client, directory: &std::path::Path, session: &str) -> Result<VolumeInput> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    if directory == std::path::Path::new("/")
+        || home.is_some_and(|home| home.starts_with(directory))
+    {
+        return Err(Error::Usage(format!(
+            "sending {} would send your whole home directory; run from a project directory or name inputs with --input",
+            directory.display()
+        )));
+    }
+    // a retry with --id finds what the first attempt sent, and only that.
+    if let Ok(volume) = client.volume(session)
+        && uploaded(&volume)
+    {
+        return Ok(VolumeInput {
+            name: ".".into(),
+            volume: volume.handle,
+            ..VolumeInput::default()
+        });
+    }
+    let ignored = ev_store::volume::git_ignored(directory);
+    let mut archive = Vec::new();
+    ev_store::volume::export_dir(directory, &ignored, &mut archive)
+        .map_err(|error| Error::Message(error.to_string()))?;
+    let megabytes = archive.len().div_ceil(1 << 20);
+    eprintln!("ev: sending {megabytes} MB to the server");
+    let mut reported = 0;
+    let volume = client.upload_volume(session, &archive, &mut |sent| {
+        // a line per tenth keeps a slow link visible without noise.
+        let tenth = sent * 10 / archive.len().max(1);
+        if tenth > reported && tenth < 10 {
+            reported = tenth;
+            eprintln!("ev: sent {}%", tenth * 10);
+        }
+    })?;
+    Ok(VolumeInput {
+        name: ".".into(),
+        volume: volume.handle,
+        ..VolumeInput::default()
+    })
 }
 
 impl App {
