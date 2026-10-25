@@ -25,7 +25,7 @@ Rust edition, and lint policy live in the root `Cargo.toml`.
 | `ev-store` | Managed project resources, durable memory versions, routine definitions, and notifications. |
 | `ev-server` | HTTP routes, listener admission, host assembly, and service shutdown. |
 | `ev-cli` | The `ev` executable, daemon commands, terminal interaction, and viewer launch. |
-| `ev-remote` | Same-owner Tailscale discovery, SSH workers, and immutable worker bundles. |
+| `ev-remote` | Same-owner Tailscale discovery, SSH workers, kubectl-driven session pods, and immutable worker bundles. |
 | `ev-mcp` | Execution-host MCP configuration, trust, OAuth, and lazy clients. |
 | `ev-browser` | Lazy Chrome startup, session profiles, and CDP control. |
 | `ev-computer` | Session-owned desktop references and macOS desktop helpers. |
@@ -137,7 +137,9 @@ Managed projects record workspace intent and the selected commit before
 materialization. Recovery uses that recorded binding. A volume session records
 its resolved inputs before the server composes its volume, and runs only after
 the volume is published; see [volumes](volumes.md). The volume store in
-`ev-store` knows handles, copies, and labels, not sessions or Git. Forking
+`ev-store` knows handles, copies, and labels, not sessions or Git. A pod
+session keeps its journal and model calls here and sends only core tool calls
+to a worker in its pod; see [pods](pods.md). Forking
 conversation history does not imply an independent filesystem. Subagents have explicit parent ownership;
 background companions keep separate tool-free conversations with bounded budgets.
 Read [projects](projects.md) and [automation](automation.md) for their workflows.
