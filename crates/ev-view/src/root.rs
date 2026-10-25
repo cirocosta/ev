@@ -139,6 +139,7 @@ pub struct Root {
     column_reveal: std::cell::RefCell<Option<Key>>,
     closing_asides: HashSet<Key>,
     persistence: persistence::Persistence,
+    exit_prompt: Option<Task<()>>,
     tab_view: Option<Entity<tabs::Strip>>,
     peer_tab_views: HashMap<u64, Entity<tabs::Strip>>,
     peer_tab_scroll: HashMap<u64, gpui::ScrollHandle>,
@@ -451,6 +452,7 @@ impl Root {
             column_reveal: std::cell::RefCell::default(),
             closing_asides: HashSet::new(),
             persistence: persistence::Persistence::default(),
+            exit_prompt: None,
             closed_tabs: Vec::new(),
             palette: palette::State::Closed,
             tab_view: None,
@@ -618,9 +620,55 @@ impl Root {
             }
             return self.workbench_keep_open(close_window, cx);
         };
-        self.report("failed", "Quit blocked", why, cx);
-        cx.notify();
+        self.confirm_exit(close_window, why, cx);
         true
+    }
+
+    fn confirm_exit(&mut self, close_window: bool, why: &str, cx: &mut Context<Self>) {
+        if self.exit_prompt.is_some() {
+            return;
+        }
+        let Some(window) = self.persistence.window else {
+            self.report("failed", "Quit blocked", why, cx);
+            return;
+        };
+        let detail = format!(
+            "{why}\n\nUnsaved local edits may be lost. Server sessions will continue running."
+        );
+        // schedule after the close hook releases the window borrow.
+        self.exit_prompt = Some(cx.spawn(async move |this, cx| {
+            let answer = window.update(cx, |_, window, cx| {
+                window.activate_window();
+                window.prompt(
+                    gpui::PromptLevel::Warning,
+                    if close_window {
+                        "Close anyway?"
+                    } else {
+                        "Quit anyway?"
+                    },
+                    Some(&detail),
+                    &["Cancel", "Quit Anyway"],
+                    cx,
+                )
+            });
+            let confirmed = match answer {
+                Ok(answer) => answer.await == Ok(1),
+                Err(_) => false,
+            };
+            let _ = this.update(cx, |root, cx| {
+                root.exit_prompt = None;
+                if confirmed {
+                    // explicit consent bypasses client-only guards, never server lifecycle.
+                    if close_window {
+                        cx.defer(move |cx| {
+                            let _ = window.update(cx, |_, window, _| window.remove_window());
+                        });
+                    } else {
+                        cx.quit();
+                    }
+                }
+            });
+        }));
     }
 
     /// Sends operation feedback to the notification surfaces, not the sidebar.
