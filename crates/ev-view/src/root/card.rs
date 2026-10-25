@@ -1891,7 +1891,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        s.ended.as_mut().unwrap().status = "failed".into();
+        s.ended.as_mut().unwrap().status = "error".into();
         assert_eq!(card_status(&s, at(0)).tone, attention::Tone::Running);
         s.status = SESSION_IDLE.into();
         s.ended.as_mut().unwrap().status = "done".into();
@@ -1904,7 +1904,7 @@ mod tests {
         let mut n = crate::notify::tests::note("session/2", "ended:t", 0);
         n.kind = "failed".into();
         n.updated = at(0);
-        s.ended.as_mut().unwrap().status = "failed".into();
+        s.ended.as_mut().unwrap().status = "error".into();
         s.ended.as_mut().unwrap().turn = "t".into();
         assert!(
             !current_notification(&s, &n),

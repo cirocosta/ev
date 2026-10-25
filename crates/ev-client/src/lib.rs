@@ -2289,7 +2289,7 @@ mod tests {
 
     #[test]
     fn decodes_what_waits_in_listings() {
-        let raw = r#"[{"id":"a","cwd":"/w","status":"approval","updated":"2026-10-18T10:00:00Z","model":"m","started":"2026-10-18T09:58:00Z","activity":"running shell","approval":{"id":"p","call_id":"c","tool":"shell","effect":"run make in /w","hint":"make"},"ended":{"time":"2026-10-18T09:00:00Z","status":"failed","error":"boom"}},{"id":"b","cwd":"/w","status":"question","updated":"2026-10-18T10:00:00Z","question":{"id":"q","call_id":"c","questions":[{"question":"Which?","options":[{"title":"x"}]}]}},{"id":"c","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}]"#;
+        let raw = r#"[{"id":"a","cwd":"/w","status":"approval","updated":"2026-10-18T10:00:00Z","model":"m","started":"2026-10-18T09:58:00Z","activity":"running shell","approval":{"id":"p","call_id":"c","tool":"shell","effect":"run make in /w","hint":"make"},"ended":{"time":"2026-10-18T09:00:00Z","status":"error","error":"boom"}},{"id":"b","cwd":"/w","status":"question","updated":"2026-10-18T10:00:00Z","question":{"id":"q","call_id":"c","questions":[{"question":"Which?","options":[{"title":"x"}]}]}},{"id":"c","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}]"#;
         let infos: Vec<SessionInfo> = serde_json::from_str(raw).unwrap();
         let approval = infos[0].approval.as_ref().unwrap();
         assert_eq!(

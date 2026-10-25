@@ -631,7 +631,7 @@ mod tests {
     fn marks_rank_what_needs_the_reader() {
         let seen = Seen::new(at(0));
         let mut failed = session("f", "idle");
-        ended(&mut failed, 9, "failed");
+        ended(&mut failed, 9, "error");
         assert_eq!(mark("m", &failed, Some(&seen)), Mark::Failed);
         assert_eq!(mark("m", &session("a", "approval"), None), Mark::Approval);
         assert_eq!(mark("m", &session("c", "closed"), None), Mark::Quiet);
@@ -659,7 +659,7 @@ mod tests {
             assert_eq!(mark("m", &child, Some(&seen)), expected);
         }
         child.status = "idle".into();
-        ended(&mut child, 8, "failed");
+        ended(&mut child, 8, "error");
         assert_eq!(mark("m", &child, Some(&seen)), Mark::Failed);
         ended(&mut child, 9, "done");
         child.label = Some(ev_client::Label {

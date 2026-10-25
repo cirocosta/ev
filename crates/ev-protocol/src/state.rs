@@ -15,11 +15,11 @@ use crate::event::{
 const TITLE_CHARS: usize = 80;
 
 /// The fold of a session log. It applies the same rules as
-/// `event.State.Apply` in Go, so an event the server would refuse is
+/// [`crate::AuthoritativeState`], so an event the server would refuse is
 /// refused here too; only a type it does not know is stepped over, since
-/// it comes from a newer server. Diagram repair evidence is lenient: Go
-/// validates content hashes; this fold checks transitions and recent references
-/// without retaining or hashing assistant text.
+/// it comes from a newer server. Diagram repair evidence is lenient: the
+/// authority validates content hashes; this fold checks transitions and
+/// recent references without retaining or hashing assistant text.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
     pub aside_closing: bool,
@@ -424,7 +424,7 @@ impl State {
         Self::check_session_event(e)?;
         let session = e.session.as_ref().expect("validated session");
         self.session = (**session).clone();
-        self.session.created.get_or_insert(e.time);
+        self.session.created = Some(e.time);
         Ok(())
     }
 
@@ -493,7 +493,8 @@ impl State {
             child.delivered = true;
         }
         if message.role == crate::ROLE_ASSISTANT {
-            // Go validates content hashes; the viewer retains only event references.
+            // the authority validates content hashes; the viewer retains only
+            // event references.
             self.diagram_latest = e.seq;
             self.diagram_assistants.push(e.seq);
         }

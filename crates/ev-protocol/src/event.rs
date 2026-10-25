@@ -153,10 +153,9 @@ pub const TURN_DONE: &str = "done";
 pub const TURN_INTERRUPTED: &str = "interrupted";
 pub const TURN_FAILED: &str = "error";
 
-/// Whether a turn that ended with `status` failed: Go writes `error`;
-/// older viewers and fixtures say `failed`.
+/// Whether a turn that ended with `status` failed.
 pub fn turn_failed(status: &str) -> bool {
-    status == TURN_FAILED || status == "failed"
+    status == TURN_FAILED
 }
 
 // input delivery modes.
@@ -376,7 +375,7 @@ pub struct Session {
     pub id: String,
     pub cwd: String,
     /// When the session started: the `session` event's time, which the
-    /// fold fills in. Only old logs write it.
+    /// fold fills in; writers leave it out.
     pub created: Option<Time>,
     #[serde(default)]
     pub instructions: String,
@@ -1052,8 +1051,7 @@ impl Plan {
         self.steps.iter().filter(|s| s.status == STEP_DONE).count()
     }
 
-    /// The step in progress, or else the first pending one, as
-    /// `Plan.Progress` names it in Go.
+    /// The step in progress, or else the first pending one.
     pub fn current(&self) -> Option<&Step> {
         let open = |status| self.steps.iter().find(|s| s.status == status);
         open(STEP_IN_PROGRESS).or_else(|| open(STEP_PENDING))
@@ -2161,7 +2159,7 @@ pub struct Observation {
     pub milestones: Vec<Milestone>,
 }
 
-/// the host-derived observer identity matches Go's `CompanionID`.
+/// The host-derived observer identity of a companion for `root`.
 pub fn companion_id(root: &str) -> String {
     derived_id(&[b"ev companion\0", root.as_bytes()])
 }

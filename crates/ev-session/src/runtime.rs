@@ -695,7 +695,7 @@ impl Session {
                 })
                 .count()
                 + 1;
-            self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"implementation":"rust","turn":turn,"started":started,"attempt":attempt,"phase":"started","timeout_ms":timeout_ms,"call":{"start":started}}), AppendClass::Normal)?;
+            self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"turn":turn,"started":started,"attempt":attempt,"phase":"started","timeout_ms":timeout_ms,"call":{"start":started}}), AppendClass::Normal)?;
             (turn, attempt)
         };
         let clock = Instant::now();
@@ -735,7 +735,7 @@ impl Session {
         };
         let mut owner = lock(&self.inner);
         owner.compaction_failed = result.is_err() && !cancel.load(Ordering::Acquire);
-        self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"implementation":"rust","turn":turn,"started":started,"attempt":attempt,"phase":"finished","timeout_ms":timeout_ms,"call":{"start":started,"duration_ms":clock.elapsed().as_millis()},"error":result.as_ref().err().map(ToString::to_string).unwrap_or_default()}), AppendClass::Normal)?;
+        self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"turn":turn,"started":started,"attempt":attempt,"phase":"finished","timeout_ms":timeout_ms,"call":{"start":started,"duration_ms":clock.elapsed().as_millis()},"error":result.as_ref().err().map(ToString::to_string).unwrap_or_default()}), AppendClass::Normal)?;
         result
     }
     fn compact_inner(

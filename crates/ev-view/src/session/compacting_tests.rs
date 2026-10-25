@@ -108,12 +108,12 @@ fn live_and_status_compaction_add_exactly_one_row() {
 
 #[test]
 fn compaction_clears_on_turn_end_disconnect_end_and_reset() {
-    for ending in ["done", "failed", "interrupted", "lost", "ended", "reset"] {
+    for ending in ["done", "error", "interrupted", "lost", "ended", "reset"] {
         with_session(|view, cx| {
             status(view, cx, "compacting");
             assert_indicator(view);
             match ending {
-                "done" | "failed" | "interrupted" => event(
+                "done" | "error" | "interrupted" => event(
                     view,
                     cx,
                     json!({"type":"turn.end","turn_end":{"id":"t","status":ending}}),
@@ -437,7 +437,7 @@ fn pause(view: &mut SessionView, cx: &mut Context<SessionView>) {
     event(
         view,
         cx,
-        json!({"type":"turn.end","turn_end":{"id":"t","status":"failed","reason":"compaction","error":"The provider could not summarize earlier messages."}}),
+        json!({"type":"turn.end","turn_end":{"id":"t","status":"error","reason":"compaction","error":"The provider could not summarize earlier messages."}}),
     );
 }
 
@@ -509,7 +509,7 @@ fn recovery_error_wraps_in_a_narrow_column(cx: &mut gpui::TestAppContext) {
         event(&mut view, cx, json!({"type":"turn.start","turn_start":{"id":"t"}}));
         view.apply(vec![Followed::Signal(Signal::Connected)], cx);
         event(&mut view, cx, json!({"type":"live","live":{}}));
-        event(&mut view, cx, json!({"type":"turn.end","turn_end":{"id":"t","status":"failed","reason":"compaction","error":"The summary request timed out while waiting for the provider. Your earlier messages and tool results remain intact. Check your connection and try again when the service is available."}}));
+        event(&mut view, cx, json!({"type":"turn.end","turn_end":{"id":"t","status":"error","reason":"compaction","error":"The summary request timed out while waiting for the provider. Your earlier messages and tool results remain intact. Check your connection and try again when the service is available."}}));
         view
     });
     let (_, cx) = cx.add_window_view(|_, _| Feed(view.clone()));

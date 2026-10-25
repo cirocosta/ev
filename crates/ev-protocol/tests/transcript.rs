@@ -1048,7 +1048,7 @@ fn compaction_pause_replays_and_clears_only_on_accepted_input() {
         r#"{"time":"2026-10-18T12:00:00Z","seq":1,"type":"session","session":{"id":"s","cwd":"/w"}}"#,
         r#"{"time":"2026-10-18T12:00:00Z","seq":2,"type":"turn.start","turn_start":{"id":"failed-turn"}}"#,
         r#"{"time":"2026-10-18T12:00:00Z","seq":3,"type":"input","input":{"id":"waiting","text":"keep queued","mode":"steer"}}"#,
-        r#"{"time":"2026-10-18T12:00:00Z","seq":4,"type":"turn.end","turn_end":{"id":"failed-turn","status":"failed","reason":"compaction","error":"timeout"}}"#,
+        r#"{"time":"2026-10-18T12:00:00Z","seq":4,"type":"turn.end","turn_end":{"id":"failed-turn","status":"error","reason":"compaction","error":"timeout"}}"#,
     ]);
     let mut transcript = Transcript::from_events(&log);
     assert_eq!(

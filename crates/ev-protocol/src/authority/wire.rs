@@ -60,7 +60,6 @@ struct Call {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct CompactAttempt {
-    implementation: String,
     turn: String,
     started: Option<Time>,
     attempt: i64,

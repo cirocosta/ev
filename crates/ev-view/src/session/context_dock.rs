@@ -214,7 +214,7 @@ impl<'a> Preview<'a> {
         self.status = "Answered";
         if let Some((_, end)) = &turn.end {
             match end.status.as_str() {
-                "failed" => {
+                status if ev_protocol::turn_failed(status) => {
                     self.status = "Reply failed · Open to inspect";
                     self.warning = true;
                 }
@@ -379,7 +379,7 @@ mod tests {
             assert_eq!(view.context_preview().answer, "Streaming answer");
             apply(view, json!({"type":"message","message":{"role":"assistant","text":"Recorded answer"}}), cx);
             apply(view, json!({"type":"message","message":{"role":"assistant","text":"Additional detail"}}), cx);
-            apply(view, json!({"type":"turn.end","turn_end":{"id":"second","status":"failed","error":"fixture failure"}}), cx);
+            apply(view, json!({"type":"turn.end","turn_end":{"id":"second","status":"error","error":"fixture failure"}}), cx);
             let preview = view.context_preview();
             assert_eq!(preview.answer, "Recorded answer\n\nAdditional detail");
             assert!(preview.warning);
