@@ -210,12 +210,15 @@ pub(crate) fn long() -> Rc<Vec<Event>> {
 
 /// Decodes the long session's log as a follow reads it from the server.
 fn session_decode(_: &mut App) -> Vec<Sample> {
-    let log = LONG_LOG.with(Rc::clone);
+    let log: std::sync::Arc<[u8]> = LONG_LOG.with(Rc::clone).as_bytes().into();
     (0..5)
         .map(|_| {
+            // read as a follow reads its response, through a chunk's buffer.
+            let body =
+                std::io::BufReader::with_capacity(64 << 10, std::io::Cursor::new(log.clone()));
             let start = Timer::start();
             let mut events = Vec::new();
-            ev_client::read_events(log.as_bytes(), &mut 0, |e| {
+            ev_client::read_events_pipelined(Box::new(body), &mut 0, |e| {
                 events.push(e);
                 std::ops::ControlFlow::Continue(())
             })
