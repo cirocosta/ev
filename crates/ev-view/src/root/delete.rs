@@ -168,8 +168,13 @@ impl Root {
                 });
             }
             Ok((_, skipped)) => {
-                if let Some(reason) = skipped.first() {
-                    self.report("failed", "Could not delete sessions", reason.clone(), cx);
+                if !skipped.is_empty() {
+                    self.report(
+                        "failed",
+                        "Could not delete sessions",
+                        skipped.join("\n"),
+                        cx,
+                    );
                 }
             }
             Err(e) => self.report("failed", "Could not delete sessions", e, cx),
@@ -500,9 +505,13 @@ fn deletion_notice(plan: &Confirmation, removed: &[Key], failures: &[Failure]) -
     if !plan.skipped.is_empty() {
         let _ = write!(
             notice,
-            "; skipped {} selected session trees. {}",
-            plan.skipped.len(),
-            plan.skipped[0]
+            "; skipped {}.\n{}",
+            count(
+                plan.skipped.len(),
+                "selected session tree",
+                "selected session trees"
+            ),
+            plan.skipped.join("\n")
         );
     }
     if let Some(failure) = failures.first() {
@@ -699,6 +708,28 @@ mod tests {
             assert!(root.deletion.is_some());
             root.prepare_delete(vec![("mac".into(), "missing".into())], cx);
             assert!(root.deletion.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn all_skipped_reasons_are_reported(cx: &mut gpui::TestAppContext) {
+        let root = root(cx);
+        root.update(cx, |root, cx| {
+            let missing = vec![
+                ("mac".into(), "missing-a".into()),
+                ("mac".into(), "missing-b".into()),
+            ];
+            root.prepare_delete(missing.clone(), cx);
+            let notice = last_report(root, cx);
+            assert!(notice.contains("missing-a"));
+            assert!(notice.contains("missing-b"));
+            let mut mixed = missing;
+            mixed.push(("mac".into(), "parent".into()));
+            root.prepare_delete(mixed, cx);
+            let plan = root.deletion.as_ref().unwrap();
+            let notice = deletion_notice(plan, &[plan.targets[0].key.clone()], &[]);
+            assert!(notice.contains("missing-a"));
+            assert!(notice.contains("missing-b"));
         });
     }
 
