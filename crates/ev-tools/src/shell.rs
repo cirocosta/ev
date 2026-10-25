@@ -544,8 +544,11 @@ fn wait_exit(pid: Pid) -> i64 {
 /// `name` as the child's `PATH` finds it, as `execvp` would, or `name`
 /// itself. Given the child's own `PATH`, std spawns a program named by path
 /// with `posix_spawn`, but forks the whole server to look one up.
-fn program(name: &str, directory: &Path, environment: &BTreeMap<String, String>) -> PathBuf {
+pub fn program(name: &str, directory: &Path, environment: &BTreeMap<String, String>) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
+    if name.contains('/') {
+        return name.into();
+    }
     let Some(path) = environment.get("PATH") else {
         return name.into();
     };

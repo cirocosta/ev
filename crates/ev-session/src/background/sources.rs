@@ -234,17 +234,22 @@ fn command(
             "GitHub poll failed; install gh and authenticate with gh auth login --hostname github.com",
         )
     };
-    let child = Command::new("gh")
-        .args(args)
-        .env_clear()
-        .envs(environment)
-        .env("GH_PROMPT_DISABLED", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map_err(|_| failure())?;
+    // no working directory of its own: relative PATH entries are the server's.
+    let child = Command::new(ev_tools::shell::program(
+        "gh",
+        std::path::Path::new(""),
+        environment,
+    ))
+    .args(args)
+    .env_clear()
+    .envs(environment)
+    .env("GH_PROMPT_DISABLED", "1")
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .process_group(0)
+    .spawn()
+    .map_err(|_| failure())?;
     let group = rustix::process::Pid::from_child(&child);
     let mut process = PollProcess { child, group };
     let mut stdout = process.child.stdout.take().ok_or_else(failure)?;

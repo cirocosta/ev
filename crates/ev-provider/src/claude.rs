@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{BufRead, BufReader, Read, Write},
     os::unix::process::CommandExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
     sync::{
         Arc, Mutex,
@@ -58,6 +58,26 @@ impl Signals {
         }
     }
 }
+/// `name` as the child's `PATH` finds it, as `execvp` would, or `name`
+/// itself, as `ev_tools::shell::program` does: std forks the whole server to
+/// look a program up in a child's own `PATH`, but spawns one named by path
+/// with `posix_spawn`.
+fn program(name: &str, directory: &Path, environment: &BTreeMap<String, String>) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    if name.contains('/') {
+        return name.into();
+    }
+    let Some(path) = environment.get("PATH") else {
+        return name.into();
+    };
+    path.split(':')
+        .map(|entry| directory.join(entry).join(name))
+        .find(|candidate| {
+            std::fs::metadata(candidate)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+        .unwrap_or_else(|| name.into())
+}
 pub(crate) fn is_alias(model: &str) -> bool {
     ["default", "opus", "sonnet", "haiku", "fable"].contains(&model)
 }
@@ -87,7 +107,7 @@ impl Claude {
                 "select explicit Claude effort: low, medium, high, xhigh, or max".into(),
             ));
         }
-        let mut command = Command::new(&self.executable);
+        let mut command = Command::new(program(&self.executable, cwd, environment));
         command.args([
             "--print",
             "--input-format",
