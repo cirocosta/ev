@@ -50,7 +50,8 @@ impl Inspector {
                     if prompt.scope == "append" {
                         "Claude Code supplies its own tools; their definitions are not visible to ev.".into()
                     } else {
-                        serde_json::to_string_pretty(&prompt.tools).unwrap_or_default()
+                        let tools: Vec<_> = prompt.tools.iter().map(ev_protocol::Opaque::value).collect();
+                        serde_json::to_string_pretty(&tools).unwrap_or_default()
                     }
                 },
             ),

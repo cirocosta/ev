@@ -667,7 +667,7 @@ impl Session {
                 let tools: Vec<_> = prompt
                     .tools
                     .iter()
-                    .map(|tool| tool["name"].clone())
+                    .map(|tool| tool.value()["name"].take())
                     .collect();
                 json!({
                     "capture":capture,"turn":prompt.turn,"scope":prompt.scope,
@@ -695,10 +695,11 @@ impl Session {
                 let tools: Vec<Value> = prompt.tools[start..end]
                     .iter()
                     .map(|tool| {
+                        let tool = tool.value();
                         let parameters = tool["parameters"].to_string();
                         json!({
                             "name":tool["name"],
-                            "description":ev_tools::cap_at(text(tool,"description"),2048),
+                            "description":ev_tools::cap_at(text(&tool,"description"),2048),
                             "parameters":if parameters.len() <= CONTEXT_ITEM {tool["parameters"].clone()} else {json!({"truncated_bytes":parameters.len()})},
                         })
                     })

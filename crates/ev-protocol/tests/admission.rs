@@ -232,9 +232,8 @@ fn prepared_transition_borrows_record_and_rejects_stale_commit() {
     assert_eq!(state.last_seq, before.last_seq + 1);
     assert_eq!(prompt, original);
     assert_eq!(prompt["prompt"]["tools"][0]["parameters"], schema);
-    let retained = &state.view.prompt.as_ref().unwrap().tools[0]["parameters"];
-    assert_eq!(retained["zero"], json!(0));
-    for key in ["float_zero", "big", "huge", "tiny"] {
+    let retained = &state.view.prompt.as_ref().unwrap().tools[0].value()["parameters"];
+    for key in ["zero", "float_zero", "big", "huge", "tiny"] {
         assert_eq!(retained[key], schema[key]);
     }
 }

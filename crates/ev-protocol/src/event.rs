@@ -302,7 +302,31 @@ pub struct Prompt {
     pub instructions: String,
     pub scope: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<serde_json::Value>,
+    pub tools: Vec<Opaque>,
+}
+
+/// A JSON value kept as its text, which only some readers decode: a
+/// prompt's tool specifications are large, and few readers look inside.
+/// Two are equal when their texts are.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Opaque(pub Box<serde_json::value::RawValue>);
+
+impl Opaque {
+    pub fn get(&self) -> &str {
+        self.0.get()
+    }
+    /// The decoded value; text that is not JSON, which the decoder never
+    /// keeps, is null.
+    pub fn value(&self) -> serde_json::Value {
+        serde_json::from_str(self.get()).unwrap_or_default()
+    }
+}
+
+impl PartialEq for Opaque {
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
+    }
 }
 
 /// A recorded instruction file, not rediscovered from the current filesystem.

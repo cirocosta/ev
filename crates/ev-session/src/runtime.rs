@@ -565,7 +565,15 @@ impl Session {
                 && previous.scope == scope
         });
         let tools = json!(request.tools);
-        if previous.is_some_and(|previous| tools.as_array() == Some(&previous.tools)) {
+        // a recorded tool is the text of its value, as the journal wrote it.
+        if previous.is_some_and(|previous| {
+            tools.as_array().is_some_and(|tools| {
+                tools.len() == previous.tools.len()
+                    && tools.iter().zip(&previous.tools).all(|(tool, recorded)| {
+                        serde_json::to_string(tool).is_ok_and(|text| text == recorded.get())
+                    })
+            })
+        }) {
             return Ok(());
         }
         let mut prompt = json!({"turn":turn,"instructions":request.instructions,"scope":scope});

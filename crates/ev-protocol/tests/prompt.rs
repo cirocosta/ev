@@ -33,7 +33,7 @@ fn prompts_round_trip_and_replay_without_visible_items() {
     assert_eq!(owned.entries, replay.entries);
     assert_eq!(replay.prompts.len(), 2);
     assert_eq!(*replay.prompts[0].2, prompt);
-    assert_eq!(replay.prompts[1].2.tools, [] as [Value; 0]);
+    assert_eq!(replay.prompts[1].2.tools, []);
     assert_eq!(replay.state.prompt.as_ref().unwrap().scope, "append");
     assert_eq!(replay.state.messages, 0);
     assert_eq!(

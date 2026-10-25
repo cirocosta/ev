@@ -1545,7 +1545,8 @@ fn prompt_capture_preserves_numeric_schemas_and_opaque_historical_tools() {
     let recorded = session.events();
     session.capture_prompt(&request, "system").unwrap();
     assert_eq!(session.events(), recorded);
-    // admission retains integer -0 as 0; the raw request still needs a new capture.
+    // admission retains integer -0 as written, so the same request is
+    // captured once.
     let mut integer_zero = request.clone();
     integer_zero.tools[0].parameters["integer_negative_zero"] = serde_json::from_str("-0").unwrap();
     session.capture_prompt(&integer_zero, "system").unwrap();
@@ -1553,18 +1554,17 @@ fn prompt_capture_preserves_numeric_schemas_and_opaque_historical_tools() {
         let owner = lock(&session.inner);
         let previous = owner.state.view.prompt.as_ref().unwrap();
         assert_eq!(
-            previous.tools[0]["parameters"]["integer_negative_zero"],
-            json!(0)
+            previous.tools[0].value()["parameters"]["integer_negative_zero"].to_string(),
+            "-0"
         );
     }
-    let count = session.events().len();
-    session.capture_prompt(&integer_zero, "system").unwrap();
     let events = session.events();
-    assert_eq!(events.len(), count + 1);
     assert_eq!(
         events.last().unwrap()["prompt"]["tools"],
         json!(integer_zero.tools)
     );
+    session.capture_prompt(&integer_zero, "system").unwrap();
+    assert_eq!(session.events(), events);
     let mut unknown = expected[0].clone();
     unknown["future"] = json!({"must_preserve":true});
     for historic in [
