@@ -385,6 +385,35 @@ fn reading_click_pauses_and_jump_to_latest_resumes_stream_follow(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn latest_control_stays_on_the_reading_edge_and_supports_keyboard(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "Recorded reply.");
+    for width in [1800., 680.] {
+        cx.simulate_resize(gpui::size(px(width), px(860.)));
+        view.update(cx, |view, cx| {
+            view.at_tail.set(false);
+            view.panes.redraw_transcript(cx);
+        });
+        draw(cx);
+        let jump = cx.debug_bounds("jump-to-latest").unwrap();
+        let composer = cx.debug_bounds("session-composer").unwrap();
+        assert!(
+            jump.left() >= composer.left() && jump.right() <= composer.right(),
+            "{jump:?} vs {composer:?}"
+        );
+        assert!(jump.size.height <= px(30.));
+        cx.update(|window, _| {
+            window.blur();
+            window.focus_next();
+        });
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            assert!(view.at_tail.get(), "keyboard resumes follow");
+        });
+    }
+}
+
+#[gpui::test]
 fn stop_moves_to_composer_and_remains_reachable_without_it(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "answer");
     view.update(cx, |view, cx| {

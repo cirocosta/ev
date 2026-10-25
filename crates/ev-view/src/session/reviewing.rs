@@ -228,6 +228,11 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(composing.spot.part, review::Part::Block(..)) {
+            self.folds
+                .full
+                .insert(super::Key::top(composing.spot.entry, composing.spot.item));
+        }
         self.reviewing.composing = Some(composing);
         self.reviewing
             .comment_editor
@@ -521,6 +526,42 @@ mod tests {
             view.relayout(true);
             view
         })
+    }
+
+    #[gpui::test]
+    fn block_comment_expands_a_collapsed_answer_before_focusing_the_editor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = long_answer(cx, 4);
+        let key = super::super::Key::top(0, 1);
+        view.update(cx, |v, cx| {
+            v.folds.full.remove(&key);
+            v.relayout(false);
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.compose_at(
+                    Spot {
+                        entry: 0,
+                        item: 1,
+                        part: Part::Block(0, None),
+                    },
+                    None,
+                    false,
+                    window,
+                    cx,
+                );
+            });
+        });
+        view.update(cx, |v, cx| v.toggle_full(key, cx));
+        view.read_with(cx, |v, _| {
+            assert!(v.reviewing.composing.is_some());
+            assert!(
+                v.folds.full.contains(&key),
+                "focused comment controls must not remain inside a clipped answer"
+            );
+        });
     }
 
     /// Opening a comment in the middle of a long answer keeps the reader

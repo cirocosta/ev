@@ -546,6 +546,9 @@ impl Selection {
     fn position(&self, at: Point<Pixels>) -> Option<Position> {
         let mut frame = self.0.borrow_mut();
         let clip = frame.clip;
+        if clip.is_some_and(|clip| clip.size.height <= px(0.) || clip.size.width <= px(0.)) {
+            return None;
+        }
         let at = clip.map_or(at, |clip| {
             point(
                 at.x.clamp(clip.left(), clip.right()),
@@ -956,7 +959,7 @@ impl Element for Scope {
         self.selection.0.borrow_mut().clip = self.clip_height.map(|height| {
             let mut clip = bounds;
             clip.size.height = height.min(bounds.size.height);
-            clip
+            clip.intersect(&window.content_mask().bounds)
         });
         let state = window.with_element_state(
             id.expect("selection scope has an id"),

@@ -412,11 +412,17 @@ fn full_hint(call: &ToolCall, home: bool, cwd: &str) -> String {
         .find(|a| !a.is_empty())
         .unwrap_or_default()
         .to_string(),
+        "experiment" => argument(call, "hypothesis").to_string(),
         "session_self" => String::new(),
         "session_list" => match argument(call, "scope") {
-            "machine" => format!("on {}", argument(call, "machine"))
-                .trim_end()
-                .to_string(),
+            "machine" => format!(
+                "on {}",
+                if argument(call, "machine").is_empty() {
+                    "this machine"
+                } else {
+                    argument(call, "machine")
+                }
+            ),
             _ => "task tree".into(),
         },
         "browser" => browser_hint(call),
@@ -765,6 +771,10 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
                 output,
             }
         }
+        "experiment" => Body::Command {
+            command: argument(call, "command").into(),
+            output: result.and_then(observation).map_or(text, |o| o.output),
+        },
         // a program reads as its source and the value it returned.
         "codemode" => Body::Command {
             command: argument(call, "source").to_string(),
@@ -1143,6 +1153,7 @@ fn memory_verb(action: &str) -> &'static str {
 pub fn verb(name: &str) -> &str {
     match name {
         "shell" => "Ran",
+        "experiment" => "Tested hypothesis",
         "read_file" => "Read",
         "skill" => "Loaded skill",
         "write_file" => "Wrote",
@@ -1251,6 +1262,27 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn experiment_header_does_not_dump_its_json_arguments() {
+        let c = call(
+            "experiment",
+            serde_json::json!({"command":"cargo test -p sample", "hypothesis":"Keyboard focus reaches the disclosure", "expected":"one passing test"}),
+        );
+        assert_eq!(
+            display_hint(&ToolCallItem {
+                call: c.clone(),
+                result: None,
+                child: None,
+                mcp: None,
+                time: "2026-10-25T12:00:00Z".parse().unwrap()
+            }),
+            "Keyboard focus reaches the disclosure"
+        );
+        assert!(
+            matches!(body(&c, None), Body::Command { command, .. } if command == "cargo test -p sample")
+        );
     }
 
     fn call(name: &str, arguments: serde_json::Value) -> ToolCall {

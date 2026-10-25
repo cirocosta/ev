@@ -10,7 +10,7 @@ pub(super) fn label(calls: &[&ToolCallItem]) -> String {
         .iter()
         .all(|c| matches!(c.call.name.as_str(), "shell" | "experiment"))
     {
-        "shell calls"
+        "commands"
     } else {
         "tool calls"
     };
@@ -18,6 +18,12 @@ pub(super) fn label(calls: &[&ToolCallItem]) -> String {
 }
 
 pub(super) fn tally(calls: &[&ToolCallItem]) -> String {
+    if calls
+        .iter()
+        .all(|c| matches!(c.call.name.as_str(), "shell" | "experiment"))
+    {
+        return String::new();
+    }
     if calls.iter().all(|c| c.call.name == "memory") {
         let actions = [
             ("add", "added"),

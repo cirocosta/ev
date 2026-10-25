@@ -323,8 +323,19 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Shows all of a long prompt or of a call's output, or only its start.
+    /// keeps the focused block-comment editor outside a collapsed preview.
+    pub(crate) fn text_fold_locked(&self, key: Key) -> bool {
+        key.call.is_none()
+            && self.reviewing.composing.as_ref().is_some_and(|c| {
+                (c.spot.entry, c.spot.item) == (key.entry, key.item)
+                    && matches!(c.spot.part, crate::review::Part::Block(..))
+            })
+    }
+
     pub fn toggle_full(&mut self, key: Key, cx: &mut Context<Self>) {
+        if self.text_fold_locked(key) {
+            return;
+        }
         flip(&mut self.folds.full, key);
         self.relayout_from(false, key.row_entry());
         cx.notify();

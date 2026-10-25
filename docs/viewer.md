@@ -170,6 +170,8 @@ tool card to inspect the work behind a summary. Shell output, file edits, browse
 observations, and other tools have different presentations; read the actual result
 when a summary does not explain a failure.
 
+See [Compact activity and long replies](viewer-feed.md) for command groups, timings, bounded replies, session results, and **Latest**.
+
 Use `/fold` to collapse turns and `/unfold` to expand them. `/timeline` toggles the
 [timeline](timeline.md). Follow a child-session activity link to inspect delegated work in its
 own session. See [Tools](tools.md) for execution and permission boundaries.
@@ -245,9 +247,11 @@ Paste an image into the message box or drop an image file onto the session. The
 viewer uploads it to that session's server and shows an attachment chip. Wait for
 the upload before sending. Retry a failed upload or remove the attachment.
 
-Open an image to inspect it. When annotating an image, finish or cancel the
-annotation before sending. Sent attachments appear with the message, and tools
-can also return images for inspection.
+Open an image to inspect it. The image, filename, and controls share an opaque
+preview panel. Choose **Arrow**, **Rectangle**, or a color to annotate directly
+in that preview. **Apply** saves the marked image; **Cancel** returns to the
+unmodified preview. Finish or cancel annotation before sending. Sent attachments
+appear with the message, and tools can also return images for inspection.
 
 Supported Mermaid content renders as a diagram. Wide diagrams can scroll
 horizontally to keep labels readable. Inspect the accompanying text or source

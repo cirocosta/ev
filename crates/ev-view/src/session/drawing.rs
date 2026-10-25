@@ -483,12 +483,14 @@ impl SessionView {
                 return div().into_any_element();
             };
             let diagrams = self.diagrams(key, view).grouped(&[kept, tail]);
-            let markdown =
-                crate::selection::scope_as(cards::hashed("answer-selection", key), |selection| {
-                    markdown::render_parts(&[kept, tail], &diagrams.selectable(selection))
-                })
-                .clip_height(Some(px(cards::disclosure::CAP)))
-                .into_any_element();
+            let blocks = Rc::new(kept.iter().chain(tail).cloned().collect::<Vec<_>>());
+            let markdown = collapsed_stream_column(
+                key,
+                blocks,
+                diagrams,
+                self.list_width.get().map_or(px(640.), column_width),
+                self.streamed.text.len() as u64,
+            );
             let markdown =
                 cards::disclosure::markdown(key, false, markdown, view).into_any_element();
             return cards::assistant(ix, &self.streamed.text, markdown, false, None);
@@ -1039,9 +1041,91 @@ fn stream_part(
 }
 
 #[cfg(test)]
+thread_local! { static STREAM_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+fn collapsed_stream_column(
+    key: Key,
+    blocks: Rc<Vec<Block>>,
+    diagrams: markdown::Diagrams,
+    width: Pixels,
+    stamp: u64,
+) -> AnyElement {
+    let estimates = blocks.clone();
+    let count = blocks.len();
+    let mut column = markdown::column::Column::new(
+        cards::hashed("collapsed-stream", key),
+        Some((stamp, width)),
+        None,
+        None,
+    )
+    .guessed(
+        move |b, width| markdown::estimate(&estimates[b], width),
+        markdown::column::Lean::Head,
+        None,
+    );
+    let build: markdown::column::Build = Rc::new(move |b| {
+        #[cfg(test)]
+        STREAM_BUILDS.with(|n| n.set(n.get() + 1));
+        crate::selection::scope_as(
+            cards::hashed("collapsed-stream-selection", (key, b)),
+            |selection| markdown::render(&blocks[b..=b], &diagrams.selectable(selection)),
+        )
+        .clip_height(Some(px(cards::disclosure::CAP)))
+        .into_any_element()
+    });
+    for _ in 0..count {
+        column.later(&build, 0..0);
+    }
+    column.into_any_element()
+}
+
+#[cfg(test)]
 mod selection_identity_tests {
     use super::*;
     use gpui::{AppContext as _, Context, InteractiveElement, MouseButton, Render, TestAppContext};
+
+    struct VirtualStream {
+        tail: usize,
+    }
+    impl Render for VirtualStream {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = format!(
+                "{}tail {}",
+                "Settled paragraph.\n\n".repeat(1000),
+                self.tail
+            );
+            div()
+                .w(px(640.))
+                .max_h(px(240.))
+                .overflow_hidden()
+                .child(collapsed_stream_column(
+                    Key::top(0, 0),
+                    Rc::new(markdown::parse(&text)),
+                    markdown::Diagrams::default(),
+                    px(640.),
+                    self.tail as u64,
+                ))
+        }
+    }
+    #[gpui::test]
+    fn collapsed_stream_tail_update_does_not_build_the_whole_settled_prefix(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, _| VirtualStream { tail: 0 });
+        cx.simulate_resize(gpui::size(px(700.), px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        STREAM_BUILDS.with(|n| n.set(0));
+        view.update(cx, |view, cx| {
+            view.tail += 1;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let built = STREAM_BUILDS.with(std::cell::Cell::get);
+        assert!(
+            built > 0 && built < 500,
+            "built {built} of 1001 blocks for a small tail update"
+        );
+    }
 
     struct AnswerFold {
         view: Entity<SessionView>,

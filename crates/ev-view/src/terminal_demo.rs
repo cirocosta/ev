@@ -16,15 +16,30 @@ use crate::{
     theme,
 };
 
+mod activity;
+
 const FIXTURE: &str = include_str!("../../ev-protocol/tests/fixtures/continuous-shell.jsonl");
 const COMPACT_ROWS: &str = include_str!("terminal_demo/compact-rows.jsonl");
 
 pub fn open(timeline: bool) {
+    open_mode(timeline, false);
+}
+
+pub fn open_activity() {
+    open_mode(false, true);
+}
+
+fn open_mode(timeline: bool, activity: bool) {
     Application::new()
         .with_assets(crate::icons::Assets)
         .run(move |cx| {
             crate::setup(cx);
             crate::layout::init(cx);
+            if activity {
+                let mut panes = crate::layout::Panes::of(cx);
+                panes.inspector_open = false;
+                cx.set_global(panes);
+            }
             crate::shortcuts::init(cx);
             cx.on_action(|_: &crate::Quit, cx| cx.quit());
             cx.set_menus(vec![gpui::Menu {
@@ -54,7 +69,7 @@ pub fn open(timeline: bool) {
                             window.refresh();
                         })
                         .detach();
-                    cx.new(|cx| Host::new(timeline, cx))
+                    cx.new(|cx| Host::new(timeline, activity, cx))
                 },
             )
             .expect("open synthetic session feed");
@@ -67,10 +82,11 @@ struct Host {
     sender: Sender<Followed>,
     playback: Option<Task<()>>,
     timeline: bool,
+    activity: bool,
 }
 
 impl Host {
-    fn new(timeline: bool, cx: &mut Context<Self>) -> Self {
+    fn new(timeline: bool, activity: bool, cx: &mut Context<Self>) -> Self {
         let (sender, receiver) = async_channel::unbounded();
         let identity = ev_client::new_client_id();
         // /dev/null is not a directory: even normal composer/service requests
@@ -89,18 +105,54 @@ impl Host {
                 cx,
             )
         });
-        Self {
+        let mut host = Self {
             session,
             sender,
             playback: None,
             timeline,
+            activity,
+        };
+        if activity {
+            host.replay(cx);
         }
+        host
+    }
+
+    fn section(&mut self, section: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.session.update(cx, |view, cx| match section {
+            "Activity" => view.reveal((0, 0), cx),
+            "Results" => {
+                view.jump(activity::location("identity"), cx);
+                view.jump(activity::location("sessions"), cx);
+                view.reveal(activity::location("identity"), cx);
+            }
+            "Agent" => {
+                let call = activity::location("review");
+                view.jump(call, cx);
+                let mut batch = vec![Followed::Signal(Signal::Connected)];
+                batch.extend(
+                    activity::child()
+                        .into_iter()
+                        .map(|e| Followed::Signal(Signal::Event(Box::new(e)))),
+                );
+                batch.push(Followed::Ended(None));
+                view.child_changed(call, batch, cx);
+                view.reveal(call, cx);
+            }
+            "Image" => view.preview_study(activity::image(), window, cx),
+            _ => {}
+        });
     }
 
     fn replay(&mut self, cx: &mut Context<Self>) {
         // cancel the previous producer before queuing the reset.
         self.playback = None;
-        let events = events(self.timeline);
+        let events = if self.activity {
+            activity::events()
+        } else {
+            events(self.timeline)
+        };
+        let delay = if self.activity { 15 } else { 200 };
         let sender = self.sender.clone();
         self.playback = Some(cx.spawn(async move |this, cx| {
             if sender.send(Followed::Signal(Signal::Reset)).await.is_err() {
@@ -132,7 +184,7 @@ impl Host {
                     live = true;
                 }
                 cx.background_executor()
-                    .timer(Duration::from_millis(200))
+                    .timer(Duration::from_millis(delay))
                     .await;
             }
             let _ = sender.send(live_frame()).await;
@@ -191,6 +243,7 @@ impl Render for Host {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .flex_wrap()
                     .gap_3()
                     .pl(px(100.))
                     .pr_4()
@@ -198,6 +251,21 @@ impl Render for Host {
                     .text_size(px(12.))
                     .text_color(theme::muted())
                     .child("Synthetic session feed — commands are not executed")
+                    .when(self.activity, |bar| {
+                        bar.children(["Activity", "Results", "Agent", "Image"].map(|section| {
+                            div()
+                                .id(section)
+                                .cursor_pointer()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .hover(|button| button.bg(theme::hover()).text_color(theme::text()))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.section(section, window, cx);
+                                }))
+                                .child(section)
+                        }))
+                    })
                     .child(
                         div()
                             .id("synthetic-feed-replay")
