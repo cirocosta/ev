@@ -130,6 +130,7 @@ enum Editing {
 
 // masking, selection, and suggestions are independent editor modes.
 #[allow(clippy::struct_excessive_bools)]
+#[must_use]
 pub struct Editor {
     secret: bool,
     key_context: &'static str,
@@ -211,7 +212,7 @@ impl Editor {
         cx.emit(EditorEvent::EditDraft);
     }
 
-    pub(crate) fn draft_snapshot(&self) -> Option<(u64, String)> {
+    pub fn draft_snapshot(&self) -> Option<(u64, String)> {
         (self.key_context == "Editor Composer"
             && matches!(self.editing, Editing::Enabled)
             && self.provisional_range().is_none())
@@ -219,7 +220,7 @@ impl Editor {
     }
 
     /// compare and replace in the origin's update, never the currently selected chat.
-    pub(crate) fn apply_draft(
+    pub fn apply_draft(
         &mut self,
         revision: u64,
         text: &str,
@@ -570,7 +571,7 @@ impl Editor {
         self.delete_to(start, window, cx);
     }
 
-    pub(crate) fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_text_in_range(None, "\n", window, cx);
     }
 

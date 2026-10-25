@@ -1,0 +1,29 @@
+[package]
+name = "ev-view-ui"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+ev-mermaid.workspace = true
+ev-protocol.workspace = true
+gpui.workspace = true
+unicode-segmentation.workspace = true
+serde_json.workspace = true
+mimalloc = { version = "0.1", default-features = false, optional = true }
+backtrace = { version = "0.3", optional = true }
+profiling = { version = "1.0.18", optional = true }
+tracing-core = { version = "0.1.36", optional = true }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[features]
+test-support = []
+perf = ["dep:mimalloc"]
+alloc-sites = ["perf", "dep:backtrace"]
+trace = ["dep:profiling", "profiling/profile-with-tracing", "dep:tracing-core"]
+
+[lints]
+workspace = true

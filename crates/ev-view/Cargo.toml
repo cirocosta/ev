@@ -6,9 +6,7 @@ publish.workspace = true
 
 [dependencies]
 async-channel.workspace = true
-# call sites of sampled allocations in `ev-view perf`; gpui already
-# depends on it.
-backtrace = { version = "0.3", optional = true }
+ev-view-ui = { path = "../ev-view-ui" }
 chrono.workspace = true
 ev-client.workspace = true
 ev-mermaid.workspace = true
@@ -22,7 +20,6 @@ image = "0.25"
 mimalloc = { version = "0.1", default-features = false }
 # gpui already uses this HTTP stack; blocking workers bound resource requests.
 reqwest = { package = "zed-reqwest", version = "0.12.15-zed", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
-profiling = { version = "1.0.18", optional = true }
 pulldown-cmark.workspace = true
 # gpui already uses this stack; explicit options bound untrusted SVG rendering.
 resvg = { version = "0.45.1", default-features = false, features = ["text"] }
@@ -32,7 +29,6 @@ serde.workspace = true
 # real YAML semantics with native parser and alias budgets; no includes or properties.
 serde-saphyr = { version = "2", default-features = false, features = ["deserialize"] }
 serde_json = { workspace = true, features = ["raw_value"] }
-tracing-core = { version = "0.1.36", optional = true }
 unicode-segmentation.workspace = true
 # bundled incremental grammars cover editor syntax without an LSP or hand lexer.
 tree-sitter = "0.26"
@@ -47,20 +43,21 @@ tree-sitter-bash = "0.25"
 tree-sitter-md = "0.5"
 
 [dev-dependencies]
+ev-view-ui = { path = "../ev-view-ui", features = ["test-support"] }
 # a headless window for the idle and breathing checks
 gpui = { workspace = true, features = ["test-support"] }
 
 [features]
 # the `ev-view perf` command, which make view-perf runs.
-perf = []
+perf = ["ev-view-ui/perf"]
 # `EV_ALLOC_SITES=N ev-view perf`: the call sites of sampled allocations
-# (bench/sites.rs). apart from perf, so its checks cost perf runs nothing.
-alloc-sites = ["perf", "dep:backtrace"]
+# live in ev-view-ui. apart from perf, their checks cost perf runs nothing.
+alloc-sites = ["perf", "ev-view-ui/alloc-sites"]
 # gpui's own spans (draw, present, event dispatch) in EV_VIEW_TRACE
 # traces: routes them to `tracing`, which gpui already builds, and
-# perf/gpui_spans.rs passes them on. off by default: the spans cost
+# ev-view-ui passes them on. off by default: the spans cost
 # frames 0.3-1.3% more instructions even with no trace.
-trace = ["dep:profiling", "profiling/profile-with-tracing", "dep:tracing-core"]
+trace = ["ev-view-ui/trace"]
 
 [lints]
 workspace = true

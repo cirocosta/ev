@@ -38,6 +38,7 @@ struct State {
 /// before it. It also says how the text aligns, which hit testing needs
 /// and which reading the window's text style for every text would cost.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[must_use]
 pub struct Join {
     sep: Sep,
     item: Option<Item>,
@@ -287,14 +288,14 @@ thread_local! {
     static LIT: RefCell<Vec<ElementId>> = const { RefCell::new(Vec::new()) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// The texts each scope held when last drawn, and how they join.
     static DRAWN: RefCell<std::collections::HashMap<ElementId, Texts>> = RefCell::default();
 }
 
 /// The texts the scope `id` held when last drawn, for tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn drawn(id: &ElementId) -> Option<Texts> {
     DRAWN.with(|drawn| drawn.borrow().get(id).cloned())
 }
@@ -338,7 +339,7 @@ pub struct Slot(usize);
 pub struct Selection(Rc<RefCell<Frame>>, Option<Rc<Search>>);
 
 impl Selection {
-    pub(crate) fn searching(&self) -> bool {
+    pub fn searching(&self) -> bool {
         self.1.is_some()
     }
 
@@ -452,6 +453,11 @@ impl Selection {
     /// How many texts it holds so far.
     pub fn len(&self) -> usize {
         self.0.borrow().texts.len()
+    }
+
+    /// Whether it holds no texts.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// Takes the texts at `range` out of hit tests: they were built but
@@ -949,7 +955,7 @@ impl Element for Scope {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         self.child.prepaint(window, cx);
         self.selection.validate();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         DRAWN.with(|drawn| {
             let texts = self.selection.texts(0..self.selection.len());
             drawn.borrow_mut().insert(self.id.clone(), texts);

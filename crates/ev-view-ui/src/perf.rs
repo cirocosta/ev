@@ -162,7 +162,6 @@ thread_local! {
     };
 }
 
-#[cfg(test)]
 pub fn counters() -> Counters {
     COUNTERS.get()
 }

@@ -126,7 +126,7 @@ bundled IBM Plex fonts through an isolated fontconfig configuration:
 ```sh
 scratch="$(mktemp -d)"
 printf '<fontconfig><dir>%s</dir><cachedir>%s</cachedir></fontconfig>\n' \
-  "$PWD/crates/ev-view/assets/fonts" "$scratch/cache" > "$scratch/fonts.conf"
+  "$PWD/crates/ev-view-ui/assets/fonts" "$scratch/cache" > "$scratch/fonts.conf"
 for svg in crates/ev-mermaid/tests/examples/*.svg; do
   FONTCONFIG_FILE="$scratch/fonts.conf" rsvg-convert "$svg" -o "${svg%.svg}.png"
 done

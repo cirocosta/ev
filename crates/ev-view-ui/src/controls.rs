@@ -1,0 +1,114 @@
+//! Reusable controls without application navigation or session ownership.
+
+use crate::{
+    icons::{self, Icon},
+    theme,
+};
+use gpui::{Div, ElementId, IntoElement, MouseButton, Stateful, div, prelude::*, px};
+
+/// A row that clicks: it takes the press, so that a click never starts a
+/// window drag in the bar above.
+pub fn clickable(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// matching controls for the window's left and right panels.
+pub fn panel_toggle(id: &'static str, icon: Icon, open: bool) -> Stateful<Div> {
+    let color = if open { theme::text() } else { theme::muted() };
+    icon_button(id, icon, color).when(open, |button| button.bg(theme::selected()))
+}
+
+/// A quiet icon button, as the panel toggles draw it.
+pub fn icon_button(id: &'static str, icon: Icon, color: gpui::Rgba) -> Stateful<Div> {
+    clickable(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .hover(|button| button.bg(theme::hover()))
+        .child(icons::icon(icon, 13., color))
+}
+
+/// A small label that names a control on hover.
+pub struct Tip(pub &'static str);
+
+impl gpui::Render for Tip {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(theme::raised())
+            .text_xs()
+            .text_color(theme::text())
+            .child(self.0)
+    }
+}
+
+/// A strip that moves the window when dragged and zooms it on a double
+/// click, as a title bar does.
+pub fn drag_region(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .on_mouse_down(MouseButton::Left, |e, window, _| {
+            if e.click_count == 2 {
+                window.titlebar_double_click();
+            } else {
+                window.start_window_move();
+            }
+        })
+}
+
+/// A button of a page: dark and filled when `primary`, else outlined.
+pub fn button(id: impl Into<ElementId>, primary: bool) -> Stateful<Div> {
+    clickable(id)
+        .h(px(30.))
+        .px_3p5()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .rounded(px(8.))
+        .text_size(px(13.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .when(primary, |b| {
+            b.bg(theme::text())
+                .text_color(theme::ground())
+                .hover(|b| b.opacity(0.9))
+        })
+        .when(!primary, |b| {
+            b.border_1()
+                .border_color(theme::border())
+                .bg(theme::raised())
+                .text_color(theme::text())
+                .hover(|b| b.bg(theme::hover()))
+        })
+}
+
+/// A link-colored text that acts in place, such as "Show all", with a
+/// soft fill under the pointer.
+pub fn link_button(id: impl Into<ElementId>) -> Stateful<Div> {
+    clickable(id)
+        .px_1()
+        .rounded_sm()
+        .text_color(theme::link())
+        .hover(|b| b.bg(theme::hover()))
+}
+
+/// A row of a pane that clicks, `height` tall; its hover fill reaches
+/// past the column on both sides, so its text lines up with the rows
+/// around it.
+pub fn row_button(id: impl Into<ElementId>, height: f32) -> Stateful<Div> {
+    clickable(id)
+        .flex()
+        .items_center()
+        .h(px(height))
+        .px_2()
+        .mx(px(-8.))
+        .rounded_md()
+        .hover(|b| b.bg(theme::hover()))
+}

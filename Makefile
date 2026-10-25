@@ -5,6 +5,9 @@ BINDIR ?= $(HOME)/.cargo/bin
 CARGO_TARGET_DIR ?= target
 INSTALL_VIEW ?= view-install
 INSTALL_VALIDATE ?=
+# include component unit tests; Cargo does not run dependency tests.
+VIEW_PACKAGES := -p ev-view -p ev-view-ui
+VIEW_EXCLUDES := --exclude ev-view --exclude ev-view-ui
 # release rebuilds the viewer in about 30s; dist trades minutes per build
 # for slightly faster frames, so packaging opts into it, for ev as well.
 VIEW_PROFILE ?= release
@@ -49,7 +52,7 @@ test: test-install
 	cargo test --workspace
 
 test-short: test-install
-	cargo test --workspace --exclude ev-view
+	cargo test --workspace $(VIEW_EXCLUDES)
 
 test-install:
 	sh scripts/test-install.sh
@@ -80,10 +83,10 @@ view-install: view
 
 view-check:
 	cargo fmt --all --check
-	cargo clippy -p ev-view --all-targets --all-features -- -D warnings
+	cargo clippy $(VIEW_PACKAGES) --all-targets --all-features -- -D warnings
 
 view-test:
-	cargo test -p ev-view
+	cargo test $(VIEW_PACKAGES)
 
 mermaid:
 	cargo build --release -p ev-mermaid --bin ev-mermaid

@@ -71,7 +71,7 @@ fn count(size: usize) {
     });
 }
 
-struct Counting;
+pub struct Counting;
 
 // SAFETY: every call goes to the system allocator unchanged.
 unsafe impl GlobalAlloc for Counting {
@@ -106,6 +106,3 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { MiMalloc.realloc(ptr, layout, new_size) }
     }
 }
-
-#[global_allocator]
-static COUNTING: Counting = Counting;

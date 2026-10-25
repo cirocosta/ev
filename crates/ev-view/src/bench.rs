@@ -18,42 +18,22 @@ use std::fmt::Write as _;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use gpui::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Render, Window, WindowBounds,
-    WindowHandle, WindowOptions, px, size,
-};
+use gpui::{AnyWindowHandle, App, AppContext as _, Entity, Render, Window};
 use serde::{Deserialize, Serialize};
 
 use crate::perf::cpu;
 
-mod alloc;
 #[cfg(test)]
-pub(crate) mod headless;
+pub(crate) use ev_view_ui::bench::headless;
+pub(crate) use ev_view_ui::bench::sites;
+pub use ev_view_ui::bench::{Case, Sample, Timer, WINDOW, close, window};
+
+#[global_allocator]
+static COUNTING: ev_view_ui::bench::alloc::Counting = ev_view_ui::bench::alloc::Counting;
+
 mod history;
 #[cfg(test)]
 mod model_perf;
-#[cfg(feature = "alloc-sites")]
-mod sites;
-/// Without the `alloc-sites` feature, sampling is off and costs the
-/// counting allocator nothing.
-#[cfg(not(feature = "alloc-sites"))]
-mod sites {
-    pub fn start() -> bool {
-        if std::env::var_os("EV_ALLOC_SITES").is_some() {
-            eprintln!("ev-view perf: EV_ALLOC_SITES needs --features alloc-sites");
-            std::process::exit(2);
-        }
-        false
-    }
-    pub const fn on() -> bool {
-        false
-    }
-    pub fn timing(_: bool) {}
-    pub fn report(_: &str, _: bool) {}
-    pub fn alloc(_: usize) {}
-    pub fn realloc(_: usize, _: usize) {}
-    pub fn free() {}
-}
 
 /// How much slower than the baseline a case's p95 may get.
 const TOLERANCE: f64 = 0.30;
@@ -68,10 +48,6 @@ const MAX_SAMPLES: usize = 20;
 /// the case times frames.
 const FRAME_120HZ: Duration = Duration::from_micros(8333);
 const FRAME_60HZ: Duration = Duration::from_micros(16_667);
-/// How many more allocations per sample than the baseline a case may
-/// make, as a fraction and at least in number. Counts repeat exactly
-/// from run to run and at any load, so this only absorbs small drift.
-const ALLOC_TOLERANCE: f64 = 0.01;
 const ALLOC_SLACK: u64 = 4;
 /// How many more instructions per sample than the baseline a case may
 /// retire. Counts hardly move with the load, so they gate where
@@ -87,51 +63,6 @@ const RUNS: usize = 5;
 const MAX_LOAD: f64 = 3.0;
 /// How long to wait for the load to fall before timing anyway.
 const LOAD_WAIT: Duration = Duration::from_secs(30);
-
-/// One thing to time.
-pub struct Case {
-    /// `area.what`, the key in the baseline.
-    pub name: &'static str,
-    /// The p95 a case must stay under, whatever the baseline says.
-    pub budget: Duration,
-    /// Overrides [`TOLERANCE`] for a noisy case.
-    pub tolerance: Option<f64>,
-    /// Overrides [`ALLOC_TOLERANCE`]; `None` reports allocations
-    /// without a gate, for work that a time budget splits into frames.
-    pub alloc_tolerance: Option<f64>,
-    /// Returns one sample per frame or unit of work.
-    pub run: fn(&mut App) -> Vec<Sample>,
-}
-
-impl Case {
-    pub const fn new(name: &'static str, budget_us: u64, run: fn(&mut App) -> Vec<Sample>) -> Self {
-        Self {
-            name,
-            budget: Duration::from_micros(budget_us),
-            tolerance: None,
-            alloc_tolerance: Some(ALLOC_TOLERANCE),
-            run,
-        }
-    }
-
-    /// Allows `fraction` more allocations than the baseline, for work
-    /// that a time budget splits into frames.
-    pub const fn allocs_vary(self, fraction: f64) -> Self {
-        Self {
-            alloc_tolerance: Some(fraction),
-            ..self
-        }
-    }
-
-    /// Reports allocations without a gate, for samples whose work a
-    /// time budget cuts, such as each frame of a layout over frames.
-    pub const fn allocs_ungated(self) -> Self {
-        Self {
-            alloc_tolerance: None,
-            ..self
-        }
-    }
-}
 
 /// What every run times first: the cost under the window cases.
 const WINDOW_CASES: &[Case] = &[Case::new("window.open", 20_000, window_open)];
@@ -830,125 +761,10 @@ fn machine_note() -> String {
     )
 }
 
-/// The size of the window the cases draw in, as the app opens.
-pub const WINDOW: (f32, f32) = (1440., 900.);
-
-/// Opens a hidden window whose root view `build` makes.
-pub fn window<V: Render + 'static>(
-    cx: &mut App,
-    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
-) -> WindowHandle<V> {
-    let bounds = Bounds::centered(None, size(px(WINDOW.0), px(WINDOW.1)), cx);
-    cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            show: false,
-            focus: false,
-            ..Default::default()
-        },
-        |window, cx| build(window, cx),
-    )
-    .expect("open a window")
-}
-
-/// Draws a frame of `window` as GPUI does for the display: render,
-/// layout, prepaint and paint, then drops the frame's elements.
+/// Draws a frame after pending diagram layers have settled.
 pub fn draw(cx: &mut App, window: impl Into<AnyWindowHandle>) -> Sample {
-    // diagram layers a frame asked for are ready by the next, as workers
-    // make them while the app runs; these frames run without its loop.
     crate::diagram::settle(cx);
-    window
-        .into()
-        .update(cx, |_, window, cx| {
-            let start = Timer::start();
-            window.draw(cx).clear();
-            start.stop()
-        })
-        .expect("draw the window")
-}
-
-/// One sample of a case: how long it took and what it allocated.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Sample {
-    pub took: Duration,
-    /// On the thread that timed it: the work of a frame runs there.
-    pub allocs: alloc::Count,
-    /// What that thread retired meanwhile.
-    pub cpu: cpu::Count,
-}
-
-impl std::ops::Add for Sample {
-    type Output = Self;
-
-    fn add(self, other: Self) -> Self {
-        Self {
-            took: self.took + other.took,
-            allocs: self.allocs + other.allocs,
-            cpu: self.cpu + other.cpu,
-        }
-    }
-}
-
-/// The average of a sample that ran its work `n` times.
-impl std::ops::Div<u32> for Sample {
-    type Output = Self;
-
-    fn div(self, n: u32) -> Self {
-        Self {
-            took: self.took / n,
-            allocs: self.allocs / n,
-            cpu: self.cpu / n,
-        }
-    }
-}
-
-impl std::iter::Sum for Sample {
-    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
-        iter.fold(Self::default(), |a, b| a + b)
-    }
-}
-
-impl<'a> std::iter::Sum<&'a Sample> for Sample {
-    fn sum<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
-        iter.copied().sum()
-    }
-}
-
-/// Times one sample of a case and counts what it allocates.
-pub struct Timer {
-    allocs: alloc::Count,
-    cpu: cpu::Count,
-    start: Instant,
-}
-
-impl Timer {
-    pub fn start() -> Self {
-        sites::timing(true);
-        let cpu = cpu::counted();
-        Self {
-            allocs: alloc::counted(),
-            cpu,
-            start: Instant::now(),
-        }
-    }
-
-    pub fn stop(self) -> Sample {
-        let took = self.start.elapsed();
-        sites::timing(false);
-        let allocs = alloc::counted() - self.allocs;
-        Sample {
-            took,
-            allocs,
-            cpu: cpu::counted() - self.cpu,
-        }
-    }
-}
-
-/// Closes a window a case opened.
-pub fn close(cx: &mut App, window: impl Into<AnyWindowHandle>) {
-    let _ = window
-        .into()
-        .update(cx, |_, window, _| window.remove_window());
+    ev_view_ui::bench::draw(cx, window)
 }
 
 /// The first frame of `n` windows whose root views `build` makes, then

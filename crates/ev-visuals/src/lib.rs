@@ -446,12 +446,12 @@ fn allowed_attribute(name: &str) -> bool {
 
 /// The same bundled font faces used by the native viewer.
 const FONTS: [&[u8]; 6] = [
-    include_bytes!("../../ev-view/assets/fonts/IBMPlexSans-Regular.ttf"),
-    include_bytes!("../../ev-view/assets/fonts/IBMPlexSans-Medium.ttf"),
-    include_bytes!("../../ev-view/assets/fonts/IBMPlexSans-SemiBold.ttf"),
-    include_bytes!("../../ev-view/assets/fonts/IBMPlexSans-Italic.ttf"),
-    include_bytes!("../../ev-view/assets/fonts/IBMPlexMono-Regular.ttf"),
-    include_bytes!("../../ev-view/assets/fonts/IBMPlexMono-Medium.ttf"),
+    include_bytes!("../../ev-view-ui/assets/fonts/IBMPlexSans-Regular.ttf"),
+    include_bytes!("../../ev-view-ui/assets/fonts/IBMPlexSans-Medium.ttf"),
+    include_bytes!("../../ev-view-ui/assets/fonts/IBMPlexSans-SemiBold.ttf"),
+    include_bytes!("../../ev-view-ui/assets/fonts/IBMPlexSans-Italic.ttf"),
+    include_bytes!("../../ev-view-ui/assets/fonts/IBMPlexMono-Regular.ttf"),
+    include_bytes!("../../ev-view-ui/assets/fonts/IBMPlexMono-Medium.ttf"),
 ];
 
 /// Validate exactly what preparation accepts, without allocating a raster.
