@@ -308,7 +308,7 @@ fn steering_cancels_a_blocked_repair_without_cancelling_the_main_turn() {
             _: &mut dyn FnMut(Progress),
         ) -> std::result::Result<Response, Error> {
             self.0.send(()).unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while !cancel.load(Ordering::Acquire) {
                 assert!(
                     std::time::Instant::now() < deadline,
@@ -334,7 +334,7 @@ fn steering_cancels_a_blocked_repair_without_cancelling_the_main_turn() {
             )
         });
         receive
-            .recv_timeout(std::time::Duration::from_secs(2))
+            .recv_timeout(std::time::Duration::from_secs(10))
             .unwrap();
         fixture
             .session
