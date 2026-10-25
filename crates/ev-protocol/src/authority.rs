@@ -1323,7 +1323,8 @@ fn check_pod(s: &Value) -> Result<()> {
     // docker reads a mount as comma-separated keys; a path must not add any.
     let docker = text(p, "provider") == "docker";
     let mounts = p["mounts"].as_object().into_iter().flatten();
-    if !p["mounts"].is_null() && !p["mounts"].is_object()
+    // a present key holds an object, as a typed pod reads it.
+    if p.get("mounts").is_some_and(|mounts| !mounts.is_object())
         || entries("mounts") > MAX_POD_ENTRIES
         || mounts.clone().any(|(path, claim)| {
             // a mount over the worker or the workspace would hide them.
@@ -1341,7 +1342,7 @@ fn check_pod(s: &Value) -> Result<()> {
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     };
     let env = p["env"].as_object().into_iter().flatten();
-    if !p["env"].is_null() && !p["env"].is_object()
+    if p.get("env").is_some_and(|env| !env.is_object())
         || entries("env") > MAX_POD_ENTRIES
         || env.clone().any(|(name, value)| {
             !variable(name)
@@ -1352,7 +1353,7 @@ fn check_pod(s: &Value) -> Result<()> {
     {
         return Err("a pod's environment maps variable names to plain text".into());
     }
-    if !p["spec"].is_null()
+    if p.get("spec").is_some()
         && (!p["spec"].is_object()
             || p["spec"].to_string().len() > 64 << 10
             || p["spec"]
@@ -2197,6 +2198,35 @@ mod tests {
                     .is_err(),
                 "{bad}"
             );
+        }
+    }
+
+    #[test]
+    fn a_pods_maps_are_objects_when_present_as_typed_pods_read_them() {
+        let id = "a".repeat(32);
+        let volume = "b".repeat(32);
+        let header = |key: &str, value: Value| {
+            let mut pod = json!({"context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
+                "image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"});
+            pod[key] = value;
+            json!({"id":id,"cwd":format!("/state/volumes/live/{volume}/data"),
+                "volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[]},
+                "pod":pod})
+        };
+        for (key, expected) in [
+            ("mounts", "a pod mounts claims"),
+            ("env", "a pod's environment maps"),
+            ("spec", "a pod's spec may only set"),
+        ] {
+            assert!(check_pod(&header(key, json!({}))).is_ok(), "{key}");
+            for bad in [json!(null), json!([]), json!("x")] {
+                let error = check_pod(&header(key, bad.clone())).unwrap_err();
+                assert!(error.contains(expected), "{key}={bad}: {error}");
+                let typed = serde_json::from_value::<crate::event::SessionPod>(
+                    header(key, bad.clone())["pod"].clone(),
+                );
+                assert!(typed.is_err(), "{key}={bad}");
+            }
         }
     }
 
