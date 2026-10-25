@@ -20,12 +20,12 @@ pub struct Config {
     pub codex_home: PathBuf,
     pub version: String,
 }
-const COMPACTION_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const COMPACTION_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const COMPACTION_MAX_ATTEMPTS: usize = 3;
 
 pub struct Codex {
     config: Config,
-    runtime: tokio::runtime::Runtime,
+    runtime: &'static tokio::runtime::Runtime,
     client: reqwest::Client,
     compaction_client: reqwest::Client,
     endpoint: String,
@@ -36,21 +36,12 @@ impl Codex {
         if config.model.is_empty() {
             return Err(Error::Protocol("missing Codex model".into()));
         }
-        let runtime = crate::runtime()?;
-        let (client, compaction_client) = {
-            let _enter = runtime.enter();
-            (
-                crate::client()?,
-                crate::client_builder()
-                    .read_timeout(COMPACTION_IDLE_TIMEOUT)
-                    .build()?,
-            )
-        };
+        let shared = crate::shared()?;
         Ok(Self {
             config,
-            runtime,
-            client,
-            compaction_client,
+            runtime: &shared.runtime,
+            client: shared.client.clone(),
+            compaction_client: shared.compaction.clone(),
             endpoint: "https://chatgpt.com/backend-api/codex/responses".into(),
             budget: None,
         })

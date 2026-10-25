@@ -39,7 +39,7 @@ impl Config {
 }
 pub struct Chat {
     config: Config,
-    runtime: tokio::runtime::Runtime,
+    runtime: &'static tokio::runtime::Runtime,
     client: reqwest::Client,
 }
 impl Chat {
@@ -52,15 +52,11 @@ impl Chat {
                 "chat completions requires a name, model, and safe endpoint".into(),
             ));
         }
-        let runtime = crate::runtime()?;
-        let client = {
-            let _enter = runtime.enter();
-            crate::client()?
-        };
+        let shared = crate::shared()?;
         Ok(Self {
             config,
-            runtime,
-            client,
+            runtime: &shared.runtime,
+            client: shared.client.clone(),
         })
     }
     pub fn body(&self, request: &Request) -> Result<Value, Error> {

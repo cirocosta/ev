@@ -378,6 +378,38 @@ pub(crate) fn client_builder() -> reqwest::ClientBuilder {
 pub(crate) fn client() -> Result<reqwest::Client, Error> {
     Ok(client_builder().build()?)
 }
+/// The runtime and HTTP clients the model providers share. A session makes
+/// a provider for each turn; with one pool, a turn's first request reuses
+/// the connection an earlier turn left open instead of a new TCP and TLS
+/// handshake. Pooled connections live on the runtime that opened them, so
+/// it outlives every provider.
+pub(crate) struct Shared {
+    pub runtime: tokio::runtime::Runtime,
+    pub client: reqwest::Client,
+    /// For Codex compaction, whose replies may pause for long.
+    pub compaction: reqwest::Client,
+}
+pub(crate) fn shared() -> Result<&'static Shared, Error> {
+    static SHARED: std::sync::OnceLock<Shared> = std::sync::OnceLock::new();
+    if let Some(shared) = SHARED.get() {
+        return Ok(shared);
+    }
+    let runtime = runtime()?;
+    let (client, compaction) = {
+        let _enter = runtime.enter();
+        (
+            client()?,
+            client_builder()
+                .read_timeout(codex::COMPACTION_IDLE_TIMEOUT)
+                .build()?,
+        )
+    };
+    Ok(SHARED.get_or_init(|| Shared {
+        runtime,
+        client,
+        compaction,
+    }))
+}
 pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
     if attempt >= 5 {
         return None;

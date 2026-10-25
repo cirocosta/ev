@@ -801,10 +801,23 @@ fn codex_compaction_cancellation_interrupts_headers_stream_and_backoff() {
             stream.write_all(head.as_bytes()).unwrap();
             std::thread::sleep(Duration::from_millis(50));
             set.store(true, Ordering::Release);
+            // an unfinished reply closes its connection; a whole one may stay
+            // pooled for later requests, but no retry arrives on it.
+            let complete = head.contains("Content-Length: 0");
             stream
-                .set_read_timeout(Some(Duration::from_secs(3)))
+                .set_read_timeout(Some(Duration::from_secs(if complete { 1 } else { 3 })))
                 .unwrap();
-            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+            match stream.read(&mut [0]) {
+                Ok(read) => assert_eq!(read, 0),
+                Err(error) => assert!(
+                    complete
+                        && matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ),
+                    "{error}"
+                ),
+            }
         });
         let provider = codex_fixture(&temp, &address);
         let started = Instant::now();
