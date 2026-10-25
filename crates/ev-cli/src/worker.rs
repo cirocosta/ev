@@ -56,8 +56,11 @@ pub fn run(input: &[String]) -> Result<()> {
             // its marker and no worker; packing again goes on without one.
             let again = packing(socket).exists();
             std::fs::write(packing(socket), b"")?;
-            // a container just started again serves a moment later.
-            wait_for(Path::new(socket), Duration::from_secs(30));
+            // a container just started again serves a moment later; after
+            // a failed pack, no worker may ever serve again.
+            if !again {
+                wait_for(Path::new(socket), Duration::from_secs(30));
+            }
             if let Err(error) = ev_tools::worker::stop(Path::new(socket))
                 && !again
             {
