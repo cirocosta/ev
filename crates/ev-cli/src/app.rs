@@ -192,7 +192,7 @@ impl App {
         if args.has("project") || args.has("project-retry") {
             return self.create_project(client, args);
         }
-        if args.has("input") || args.has("pod") {
+        if args.has("input") || args.has("pod") || args.has("docker") {
             return crate::volumes::create(client, args, self.local_client(client));
         }
         let cwd = self.cwd(client, args)?;
@@ -263,12 +263,12 @@ impl App {
     fn sessions(&self, input: &[String]) -> Result<()> {
         let args = Args::parse(input, &["status"], &["top-level"])?;
         no_words(&args)?;
-        if ["input", "id", "pod", "image"]
+        if ["input", "id", "pod", "docker", "image"]
             .iter()
             .any(|flag| args.has(flag))
         {
             return Err(Error::Usage(
-                "--input, --pod, --image and --id create sessions; ev sessions only lists them"
+                "--input, --pod, --docker, --image and --id create sessions; ev sessions only lists them"
                     .into(),
             ));
         }
@@ -335,10 +335,16 @@ impl App {
                 {
                     continue;
                 }
-                // a pod session runs on its machine's cluster context.
-                let machine = session.pod.as_ref().map_or_else(
+                // a guest session runs on its machine's cluster or Docker
+                // context.
+                let context = session
+                    .pod
+                    .as_ref()
+                    .map(|pod| &pod.context)
+                    .or(session.container.as_ref().map(|c| &c.context));
+                let machine = context.map_or_else(
                     || server.machine.clone(),
-                    |pod| format!("{}/{}", server.machine, pod.context),
+                    |context| format!("{}/{context}", server.machine),
                 );
                 println!(
                     "{}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -439,10 +445,16 @@ impl App {
             );
         } else if let Some(volume) = &session.volume {
             // the volume outlives the session; say where its work is.
-            let discarded = if session.pod.is_some() && args.flag("discard-workspace") {
-                "the pod's changes were discarded; "
-            } else {
-                ""
+            let guest = match (&session.pod, &session.container) {
+                (Some(_), _) => Some("pod"),
+                (None, Some(_)) => Some("container"),
+                (None, None) => None,
+            };
+            let discarded = match guest {
+                Some(noun) if args.flag("discard-workspace") => {
+                    format!("the {noun}'s changes were discarded; ")
+                }
+                _ => String::new(),
             };
             eprintln!(
                 "ev: {discarded}the session's files are in volume {} at {}",
@@ -906,12 +918,12 @@ pub(crate) fn no_words(args: &Args) -> Result<()> {
 }
 fn reject_project(args: &Args, command: &str) -> Result<()> {
     if command != "ask"
-        && ["input", "id", "pod", "image"]
+        && ["input", "id", "pod", "docker", "image"]
             .iter()
             .any(|flag| args.has(flag))
     {
         return Err(Error::Usage(format!(
-            "--input, --pod, --image and --id are unsupported for ev {command}"
+            "--input, --pod, --docker, --image and --id are unsupported for ev {command}"
         )));
     }
     if args.has("project") || args.has("project-retry") || args.has("base") {

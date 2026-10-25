@@ -45,9 +45,18 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         args.get("id").clone_into(&mut request.id);
     }
     let mut image = args.get("image").to_owned();
-    if args.has("pod") && inputs.is_empty() {
+    let guest = if args.has("pod") {
+        Some("pod")
+    } else if args.has("docker") {
+        Some("container")
+    } else {
+        None
+    };
+    if let Some(noun) = guest
+        && inputs.is_empty()
+    {
         // the server names the directory as it copies it.
-        eprintln!("ev: copying this directory into the pod; --input chooses other inputs");
+        eprintln!("ev: copying this directory into the {noun}; --input chooses other inputs");
         let directory = cwd.canonicalize()?;
         if image.is_empty()
             && let Some((file, named)) = crate::devcontainer::image(&directory)
@@ -71,6 +80,11 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
             context: args.get("pod").to_owned(),
             image,
         });
+    } else if args.has("docker") {
+        request.container = Some(ev_client::ContainerRequest {
+            context: args.get("docker").to_owned(),
+            image,
+        });
     }
     session_settings(client, args, &mut request.settings)?;
     eprintln!(
@@ -89,6 +103,12 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
     {
         let _ = client.remove_volume(&sent.volume);
     }
+    announce(&session);
+    Ok(session)
+}
+
+/// Say where a new session's files are and where its tools run.
+fn announce(session: &SessionInfo) {
     if let Some(volume) = &session.volume {
         eprintln!("ev: volume {} at {}", volume.handle, session.cwd);
     }
@@ -98,7 +118,12 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
             pod.namespace, pod.name, pod.context, pod.image
         );
     }
-    Ok(session)
+    if let Some(container) = &session.container {
+        eprintln!(
+            "ev: tools run in container {} on {} ({})",
+            container.name, container.context, container.image
+        );
+    }
 }
 
 /// Whether `volume` came from a client's upload, not from a session or a

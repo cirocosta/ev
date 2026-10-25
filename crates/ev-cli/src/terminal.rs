@@ -113,12 +113,16 @@ struct Ui<'a> {
     shell_output: feed::ShellOutput,
 }
 
-/// Where a session works: its directory, or for a pod session the pod,
-/// since the directory there is a copy only the pod changes.
+/// Where a session works: its directory, or for a pod or container
+/// session its guest, since the directory there is a copy only the guest
+/// changes.
 fn place(session: &SessionInfo) -> String {
-    session.pod.as_ref().map_or_else(
+    if let Some(pod) = &session.pod {
+        return format!("pod {}/{} on {}", pod.namespace, pod.name, pod.context);
+    }
+    session.container.as_ref().map_or_else(
         || session.cwd.clone(),
-        |pod| format!("pod {}/{} on {}", pod.namespace, pod.name, pod.context),
+        |container| format!("container {} on {}", container.name, container.context),
     )
 }
 

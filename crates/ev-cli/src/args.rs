@@ -15,6 +15,7 @@ const COMMON: &[&str] = &[
     "input",
     "id",
     "pod",
+    "docker",
     "image",
 ];
 
@@ -128,23 +129,30 @@ impl Args {
                 "--input builds the session's own volume; it excludes --project and --cwd".into(),
             ));
         }
-        if parsed.has("pod")
+        let guest = parsed.has("pod") || parsed.has("docker");
+        if parsed.has("pod") && parsed.has("docker") {
+            return Err(Error::Usage(
+                "--pod and --docker each choose where tools run; pick one".into(),
+            ));
+        }
+        if guest
             && ["project", "project-retry", "cwd"]
                 .iter()
                 .any(|flag| parsed.has(flag))
         {
             return Err(Error::Usage(
-                "--pod runs the session in its own volume; it excludes --project and --cwd".into(),
+                "--pod and --docker run the session in its own volume; they exclude --project and --cwd"
+                    .into(),
             ));
         }
-        if parsed.has("image") && !parsed.has("pod") {
+        if parsed.has("image") && !guest {
             return Err(Error::Usage(
-                "--image chooses the image of a --pod session".into(),
+                "--image chooses the image of a --pod or --docker session".into(),
             ));
         }
-        if parsed.has("id") && !parsed.has("input") && !parsed.has("pod") {
+        if parsed.has("id") && !parsed.has("input") && !guest {
             return Err(Error::Usage(
-                "--id retries a session with --input or --pod".into(),
+                "--id retries a session with --input, --pod or --docker".into(),
             ));
         }
         if parsed.has("base") && !parsed.has("project") {
@@ -241,5 +249,7 @@ mod tests {
         assert!(parse(&["--pod", "kind-ev", "--cwd", "/tmp"]).is_err());
         assert!(parse(&["--image", "rust:1"]).is_err());
         assert!(parse(&["--pod", "kind-ev", "--image", "rust:1", "--id", "x"]).is_ok());
+        assert!(parse(&["--docker", "default", "--image", "rust:1", "--id", "x"]).is_ok());
+        assert!(parse(&["--docker", "default", "--pod", "kind-ev"]).is_err());
     }
 }
