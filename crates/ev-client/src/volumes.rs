@@ -20,9 +20,12 @@ pub struct VolumeSessionCreate {
     /// Run the session's tools in a pod of this kubeconfig context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pod: Option<PodRequest>,
+    /// Run the session's tools in a container of this Docker context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<ContainerRequest>,
 }
 
-pub use ev_protocol::PodRequest;
+pub use ev_protocol::{ContainerRequest, PodRequest};
 
 const VOLUME_SESSIONS: &str = "/v1/volume-sessions";
 const PULL: &str = "/v1/volumes/pull";
@@ -155,6 +158,7 @@ impl Client {
             inputs,
             settings: info.defaults,
             pod: None,
+            container: None,
         })
     }
 

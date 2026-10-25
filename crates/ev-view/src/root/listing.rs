@@ -416,6 +416,7 @@ mod tests {
             provisioning: None,
             volume: None,
             pod: None,
+            container: None,
             archive: None,
             review: None,
             id: id.into(),

@@ -758,17 +758,22 @@ impl Transcript {
                 .map(describe)
                 .collect::<Vec<_>>()
                 .join(", ");
-            if let Some(pod) = &session.pod {
+            let guest = match (&session.pod, &session.container) {
+                (Some(pod), _) => Some(format!(
+                    "in pod {}/{} on {} ({})",
+                    pod.namespace, pod.name, pod.context, pod.image
+                )),
+                (None, Some(container)) => Some(format!(
+                    "in container {} on {} ({})",
+                    container.name, container.context, container.image
+                )),
+                (None, None) => None,
+            };
+            if let Some(guest) = guest {
                 if !inputs.is_empty() {
                     inputs.push(' ');
                 }
-                let _ = std::fmt::Write::write_fmt(
-                    &mut inputs,
-                    format_args!(
-                        "in pod {}/{} on {} ({})",
-                        pod.namespace, pod.name, pod.context, pod.image
-                    ),
-                );
+                inputs.push_str(&guest);
             }
             self.entries.push(Entry::Setup(Box::new(Setup {
                 start: e.time,

@@ -512,6 +512,23 @@ impl AuthoritativeState {
             {
                 return Err("workspace readiness does not match the session volume".into());
             }
+            // a guest is ready only as the one recorded here; copying back
+            // trusts no other.
+            let pod = text(p, "pod_uid");
+            let container = text(p, "container_id");
+            let guest_ok = if present(&self.session, "pod") {
+                !pod.is_empty()
+                    && pod.len() <= 64
+                    && !pod.chars().any(|c| c.is_whitespace() || c.is_control())
+                    && !present(p, "container_id")
+            } else if present(&self.session, "container") {
+                hex(container, 64) && !present(p, "pod_uid")
+            } else {
+                !present(p, "pod_uid") && !present(p, "container_id")
+            };
+            if !guest_ok {
+                return Err("workspace readiness must name the session's own guest".into());
+            }
             return Ok(());
         }
         match e.kind.as_str() {
@@ -1237,6 +1254,9 @@ fn check_session(s: &Value) -> Result<()> {
     if present(s, "pod") {
         check_pod(s)?;
     }
+    if present(s, "container") {
+        check_container(s)?;
+    }
     if present(s, "discovery") {
         let d = &s["discovery"];
         let root = text(d, "root");
@@ -1333,6 +1353,29 @@ fn check_pod(s: &Value) -> Result<()> {
 
 /// How many claims, and how many variables, a pod may add.
 const MAX_POD_ENTRIES: usize = 32;
+
+/// A container runs a volume session's tools; its name follows the session.
+/// The context and image become arguments of `docker`, so neither may look
+/// like an option.
+fn check_container(s: &Value) -> Result<()> {
+    let c = &s["container"];
+    let plain = |value: &str, limit: usize| {
+        !value.is_empty()
+            && value.len() <= limit
+            && !value.starts_with('-')
+            && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+    };
+    if !present(s, "volume")
+        || present(s, "pod")
+        || !plain(text(c, "context"), 253)
+        || !plain(text(c, "image"), 512)
+        || !plain(text(c, "memory"), 32)
+        || text(c, "name") != format!("ev-{}", text(s, "id"))
+    {
+        return Err("a container runs a volume session and is named after it".into());
+    }
+    Ok(())
+}
 
 /// A volume session runs in its own volume, composed from inputs whose
 /// versions were resolved before the session existed.
@@ -2127,6 +2170,76 @@ mod tests {
         );
         assert!(s.runnable());
         assert_eq!(s.session["instructions"], "found");
+    }
+
+    #[test]
+    fn guests_run_volume_sessions_and_are_ready_only_as_recorded() {
+        let id = "a".repeat(32);
+        let volume = "b".repeat(32);
+        let cwd = format!("/state/volumes/live/{volume}/data");
+        let pod = json!({"context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),"image":"debian","cpu":"2","memory":"4Gi","disk":"20Gi"});
+        let container =
+            json!({"context":"default","name":format!("ev-{id}"),"image":"debian","memory":"4g"});
+        let header = |guest: &str, value: &Value| {
+            let mut header = json!({"id":id,"cwd":cwd,"volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[]}});
+            header[guest] = value.clone();
+            header
+        };
+        let mut both = header("pod", &pod);
+        both["container"] = container.clone();
+        let mut renamed = container.clone();
+        renamed["name"] = json!("ev-other");
+        let mut option = container.clone();
+        option["image"] = json!("--privileged");
+        let mut plain = header("container", &container);
+        plain.as_object_mut().unwrap().remove("volume");
+        for bad in [
+            both,
+            plain,
+            header("container", &renamed),
+            header("container", &option),
+        ] {
+            let mut s = AuthoritativeState::default();
+            assert!(
+                s.apply(&event(&s, "session", "session", bad.clone()))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        let ready = |extra: Value| {
+            let mut ready = json!({"id":id,"path":cwd});
+            for (key, value) in extra.as_object().unwrap() {
+                ready[key] = value.clone();
+            }
+            ready
+        };
+        let uid = json!({"pod_uid":"0f5c3d2e-uid"});
+        let docker = json!({"container_id":"d".repeat(64)});
+        for (guest, value, good, bads) in [
+            ("pod", &pod, uid.clone(), vec![json!({}), docker.clone()]),
+            (
+                "container",
+                &container,
+                docker.clone(),
+                vec![json!({}), uid.clone(), json!({"container_id":"short"})],
+            ),
+        ] {
+            let mut s = AuthoritativeState::default();
+            apply(&mut s, "session", "session", header(guest, value));
+            for bad in bads {
+                let event = event(&s, "workspace_ready", "workspace_ready", ready(bad));
+                assert!(s.apply(&event).is_err(), "{guest}");
+            }
+            apply(&mut s, "workspace_ready", "workspace_ready", ready(good));
+            assert!(s.runnable());
+        }
+        // a plain volume session names no guest.
+        let mut s = AuthoritativeState::default();
+        let mut header = header("pod", &pod);
+        header.as_object_mut().unwrap().remove("pod");
+        apply(&mut s, "session", "session", header);
+        let event = event(&s, "workspace_ready", "workspace_ready", ready(docker));
+        assert!(s.apply(&event).is_err());
     }
 
     #[test]

@@ -360,6 +360,9 @@ pub struct Session {
     /// The pod that runs this session's tools, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pod: Option<SessionPod>,
+    /// The Docker container that runs this session's tools, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<SessionContainer>,
     pub id: String,
     pub cwd: String,
     /// When the session started: the `session` event's time, which the
@@ -1663,6 +1666,28 @@ pub fn overlaps(a: &str, b: &str) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PodRequest {
+    pub context: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub image: String,
+}
+
+/// The Docker container a session's tools run in: a Docker context of the
+/// server, the container's name and image, and its memory limit in Docker's
+/// syntax.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SessionContainer {
+    pub context: String,
+    pub name: String,
+    pub image: String,
+    pub memory: String,
+}
+
+/// A request to run a session's tools in a container of `context`, a Docker
+/// context of the server, with an optional image.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ContainerRequest {
     pub context: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub image: String,

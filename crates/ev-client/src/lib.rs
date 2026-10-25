@@ -23,7 +23,7 @@ pub use peers::PEERS_CAPABILITY;
 mod projects;
 mod volumes;
 pub use ev_protocol::{VolumeInfo, VolumeInput};
-pub use volumes::{PodRequest, VolumeSessionCreate};
+pub use volumes::{ContainerRequest, PodRequest, VolumeSessionCreate};
 pub mod provider_settings;
 mod raw_follow;
 pub use raw_follow::ConnectionStatus;
@@ -278,6 +278,9 @@ pub struct SessionInfo {
     /// The pod that runs the session's tools, when it has one.
     #[serde(default)]
     pub pod: Option<ev_protocol::SessionPod>,
+    /// The Docker container that runs the session's tools, when it has one.
+    #[serde(default)]
+    pub container: Option<ev_protocol::SessionContainer>,
     /// Absent on legacy archives, whose cleanup can still be retried.
     #[serde(default)]
     pub archive: Option<Archive>,
