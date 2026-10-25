@@ -3050,7 +3050,7 @@ impl Window {
                 size: tile.bounds.size.map(Into::into),
             };
             let content_mask = self.content_mask().scale(scale_factor);
-            self.next_frame.scene.insert_primitive(MonochromeSprite {
+            self.next_frame.scene.insert_sprite(MonochromeSprite {
                 order: 0,
                 pad: 0,
                 bounds,

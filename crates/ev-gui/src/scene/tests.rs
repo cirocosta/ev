@@ -104,7 +104,7 @@ fn paint(scene: &mut Scene, op: &Op) {
             border_widths: Edges::all(ScaledPixels(*id as f32)),
             ..Default::default()
         }),
-        Op::Sprite(id, bounds, tile) => scene.insert_primitive(MonochromeSprite {
+        Op::Sprite(id, bounds, tile) => scene.insert_sprite(MonochromeSprite {
             order: 0,
             pad: 0,
             bounds: *bounds,

@@ -261,6 +261,30 @@ impl Scene {
         }
     }
 
+    /// Inserts a glyph or icon sprite as `insert_primitive` does, without
+    /// copying it through `Primitive`: text paints one per glyph.
+    pub fn insert_sprite(&mut self, mut sprite: MonochromeSprite) {
+        let clipped_bounds = sprite.bounds.intersect(&sprite.content_mask.bounds);
+        if clipped_bounds.is_empty() {
+            return;
+        }
+        let recording_operations = self.recording_operations();
+        let recorder = self.recorder();
+        let order = match recorder.layer_stack.last() {
+            Some(order) => *order,
+            None => recorder.bounds_tree.insert(clipped_bounds),
+        };
+        recorder.cover(clipped_bounds, order);
+        sprite.order = order;
+        if recording_operations {
+            self.paint_operations
+                .push(PaintOperation::Primitive(Primitive::MonochromeSprite(
+                    sprite.clone(),
+                )));
+        }
+        self.recorder().primitives.monochrome_sprites.push(sprite);
+    }
+
     /// Starts painting a cached view into a chunk of its own, unless a
     /// layer is open: there every primitive takes the layer's order, so
     /// the view's primitives go into the layer as they are painted.
