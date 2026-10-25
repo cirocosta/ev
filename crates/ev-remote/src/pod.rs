@@ -612,11 +612,13 @@ exit 0
     #[test]
     fn workspace_commands_run_the_worker_through_exec() {
         let (dir, kubectl, pod) = logging_kubectl();
-        assert!(!compute::instance(&kubectl, &pod).unpacked().unwrap());
-        compute::instance(&kubectl, &pod)
-            .unpack(&mut b"archive".as_slice())
-            .unwrap();
-        let (mut child, _, _) = compute::instance(&kubectl, &pod).connect().unwrap();
+        let instance = compute::Instance {
+            provider: &kubectl,
+            pod: &pod,
+        };
+        assert!(!instance.unpacked().unwrap());
+        instance.unpack(&mut b"archive".as_slice()).unwrap();
+        let (mut child, _, _) = instance.connect().unwrap();
         child.wait().unwrap();
         kubectl.delete(&pod).unwrap();
         let exec = "--context kind-ev --namespace ev exec";
@@ -637,7 +639,10 @@ exit 0
         let (dir, kubectl, mut pod) = logging_kubectl();
         pod.home = "/home/dev/.ev/s1".into();
         pod.workspace = "/home/dev/.ev/s1/work".into();
-        let instance = compute::instance(&kubectl, &pod);
+        let instance = compute::Instance {
+            provider: &kubectl,
+            pod: &pod,
+        };
         assert!(!instance.unpacked().unwrap());
         instance.unpack(&mut b"archive".as_slice()).unwrap();
         let (mut child, _, _) = instance.connect().unwrap();
@@ -709,12 +714,15 @@ exit 0
             "printf 'partial archive'; echo 'archive command failed' >&2; exit 7",
         );
         let mut bytes = Vec::new();
-        let error = compute::instance(&kubectl, &pod)
-            .snapshot(&mut |reader| {
-                reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-                Ok(())
-            })
-            .unwrap_err();
+        let error = compute::Instance {
+            provider: &kubectl,
+            pod: &pod,
+        }
+        .snapshot(&mut |reader| {
+            reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap_err();
         assert_eq!(bytes, b"partial archive");
         assert!(
             error.to_string().contains("archive command failed"),
@@ -727,13 +735,16 @@ exit 0
         // exec keeps the sleeper as the child, with no orphan holding stderr.
         let (_dir, kubectl, pod) = streaming_kubectl("printf x; exec sleep 30");
         let started = Instant::now();
-        let error = compute::instance(&kubectl, &pod)
-            .snapshot(&mut |reader| {
-                let mut byte = [0];
-                reader.read_exact(&mut byte).map_err(|e| e.to_string())?;
-                Err("consumer rejected archive".into())
-            })
-            .unwrap_err();
+        let error = compute::Instance {
+            provider: &kubectl,
+            pod: &pod,
+        }
+        .snapshot(&mut |reader| {
+            let mut byte = [0];
+            reader.read_exact(&mut byte).map_err(|e| e.to_string())?;
+            Err("consumer rejected archive".into())
+        })
+        .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(
             error.to_string().contains("consumer rejected archive"),
@@ -752,9 +763,13 @@ exit 0
                     .map_err(|e| e.to_string())?;
                 Ok(())
             };
+            let instance = compute::Instance {
+                provider: &kubectl,
+                pod: &pod,
+            };
             match operation {
-                "pack" => compute::instance(&kubectl, &pod).pack(&mut consume),
-                _ => compute::instance(&kubectl, &pod).snapshot(&mut consume),
+                "pack" => instance.pack(&mut consume),
+                _ => instance.snapshot(&mut consume),
             }
             .unwrap();
             let mut expected = vec![

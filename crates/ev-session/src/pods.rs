@@ -98,13 +98,16 @@ impl Pods for Compute {
         compute::start(self.provider(pod)?, &self.worker, pod, progress, cancelled).map_err(|e| e.0)
     }
     fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> std::result::Result<(), String> {
-        compute::instance(self.provider(pod)?, pod)
-            .unpack(archive)
-            .map_err(|e| e.0)
+        compute::Instance {
+            provider: self.provider(pod)?,
+            pod,
+        }
+        .unpack(archive)
+        .map_err(|e| e.0)
     }
     fn connect(&self, pod: &Pod) -> io::Result<Link> {
         let provider = self.provider(pod).map_err(io::Error::other)?;
-        let (child, stdout, stdin) = compute::instance(provider, pod).connect()?;
+        let (child, stdout, stdin) = compute::Instance { provider, pod }.connect()?;
         Ok(Link {
             reader: Box::new(BufReader::new(stdout)),
             writer: Box::new(stdin),
@@ -119,18 +122,24 @@ impl Pods for Compute {
         pod: &Pod,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
-        compute::instance(self.provider(pod)?, pod)
-            .pack(consume)
-            .map_err(|e| e.0)
+        compute::Instance {
+            provider: self.provider(pod)?,
+            pod,
+        }
+        .pack(consume)
+        .map_err(|e| e.0)
     }
     fn snapshot(
         &self,
         pod: &Pod,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
-        compute::instance(self.provider(pod)?, pod)
-            .snapshot(consume)
-            .map_err(|e| e.0)
+        compute::Instance {
+            provider: self.provider(pod)?,
+            pod,
+        }
+        .snapshot(consume)
+        .map_err(|e| e.0)
     }
     fn delete(&self, pod: &Pod) -> std::result::Result<(), String> {
         self.provider(pod)?.delete(pod).map_err(|e| e.0)

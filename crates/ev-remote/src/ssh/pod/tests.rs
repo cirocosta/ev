@@ -334,7 +334,10 @@ fn create_is_idempotent_and_delete_stops_the_worker_and_removes_the_directory() 
         machine.ssh.uid(&pod).unwrap().as_deref(),
         Some(started.uid.as_str())
     );
-    let instance = compute::instance(&machine.ssh, &pod);
+    let instance = compute::Instance {
+        provider: &machine.ssh,
+        pod: &pod,
+    };
     instance.unpack(&mut b"archive".as_slice()).unwrap();
     assert!(instance.unpacked().unwrap());
     assert!(machine.ssh.exists(&pod).unwrap());

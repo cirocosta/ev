@@ -1,7 +1,7 @@
 //! A session's pod: the instance its tools run in, on any [`Provider`],
 //! such as a Kubernetes cluster, a Docker engine, or a machine over SSH. A
 //! provider creates, finds, and removes pods and runs commands in them; ev
-//! uses every pod the same way through [`Exec`]: [`Instance`] places ev's
+//! uses every pod the same way through [`Instance`], which places ev's
 //! worker, fills the workspace, connects to the worker, and copies the
 //! workspace back.
 mod process;
@@ -160,7 +160,7 @@ pub fn start(
     // fail in seconds, not after an image pull, when no worker exists.
     worker.check()?;
     let uid = provider.create(pod, progress, cancelled)?;
-    let unpacked = instance(provider, pod).place(worker, progress)?;
+    let unpacked = Instance { provider, pod }.place(worker, progress)?;
     Ok(Started { uid, unpacked })
 }
 
@@ -169,28 +169,6 @@ pub fn start(
 pub fn check(provider: &dyn Provider, worker: &Worker, pod: &Pod) -> Result<()> {
     worker.check()?;
     provider.check(pod)
-}
-
-/// The pod as an instance ev runs its worker in.
-pub fn instance<'a>(provider: &'a dyn Provider, pod: &'a Pod) -> Instance<'a, InPod<'a>> {
-    Instance::new(
-        InPod { provider, pod },
-        provider.kind(),
-        &pod.home,
-        &pod.workspace,
-    )
-}
-
-/// Commands in one pod, through its provider.
-pub struct InPod<'a> {
-    provider: &'a dyn Provider,
-    pod: &'a Pod,
-}
-
-impl Exec for InPod<'_> {
-    fn exec(&self, argv: &[&str], stdin: bool) -> Command {
-        self.provider.exec(self.pod, argv, stdin)
-    }
 }
 
 /// Bytes of a Kubernetes quantity such as `20Gi` or `500M`.
@@ -258,45 +236,32 @@ impl From<io::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Runs commands in one instance, such as `kubectl exec` in a pod's
-/// container. Each argument reaches the instance as one argument, unchanged.
-pub trait Exec {
-    /// A command that runs `argv` in the instance, passing its standard
-    /// input through when `stdin` is set. Callers set all three pipes, over
-    /// any the command has.
-    fn exec(&self, argv: &[&str], stdin: bool) -> Command;
+/// A pod as ev uses it, through its provider: its worker in the pod's
+/// home, serving the workspace.
+pub struct Instance<'a> {
+    pub provider: &'a dyn Provider,
+    pub pod: &'a Pod,
 }
 
-/// One instance as ev uses it: its worker in `home`, serving the workspace.
-pub struct Instance<'a, E> {
-    exec: E,
-    /// What progress calls the instance, such as `pod`.
-    kind: &'static str,
-    home: &'a str,
-    workspace: &'a Path,
-}
-
-impl<'a, E: Exec> Instance<'a, E> {
-    pub fn new(exec: E, kind: &'static str, home: &'a str, workspace: &'a Path) -> Self {
-        Self {
-            exec,
-            kind,
-            home,
-            workspace,
-        }
+impl Instance<'_> {
+    /// A command that runs `argv` in the pod, passing its standard input
+    /// through when `stdin` is set. Callers set all three pipes, over any
+    /// the command has.
+    fn exec(&self, argv: &[&str], stdin: bool) -> Command {
+        self.provider.exec(self.pod, argv, stdin)
     }
 
     fn worker(&self) -> String {
-        worker(self.home)
+        worker(&self.pod.home)
     }
 
     fn socket(&self) -> String {
-        socket(self.home)
+        socket(&self.pod.home)
     }
 
     /// Marks a workspace that was filled.
     fn marker(&self) -> String {
-        format!("{}/unpacked", self.home)
+        format!("{}/unpacked", self.pod.home)
     }
 
     /// Place `worker` in the instance unless the same binary is there;
@@ -324,7 +289,10 @@ impl<'a, E: Exec> Instance<'a, E> {
         let unpacked = lines.next().is_some_and(|line| line.trim() == "yes");
         let binary = worker.binary(&arch)?;
         if installed != binary.sha256 {
-            progress(&format!("Placing the ev worker in the {}", self.kind));
+            progress(&format!(
+                "Placing the ev worker in the {}",
+                self.provider.kind()
+            ));
             let mut file = std::fs::File::open(&binary.path)?;
             let script =
                 format!("cat > {path}.tmp && chmod 755 {path}.tmp && mv {path}.tmp {path}");
@@ -354,18 +322,16 @@ impl<'a, E: Exec> Instance<'a, E> {
             worker.as_str(),
             "worker",
             "unpack",
-            workspace(self.workspace)?,
+            workspace(&self.pod.workspace)?,
             &marker,
         ];
-        process::run_within(self.exec.exec(&argv, true), Some(archive), process::STREAM).map(drop)
+        process::run_within(self.exec(&argv, true), Some(archive), process::STREAM).map(drop)
     }
 
     /// A connection to the instance's worker: a command relaying its socket.
     pub fn connect(&self) -> io::Result<(Child, ChildStdout, ChildStdin)> {
         let (worker, socket) = (self.worker(), self.socket());
-        let mut command = self
-            .exec
-            .exec(&[&worker, "worker", "connect", &socket], true);
+        let mut command = self.exec(&[&worker, "worker", "connect", &socket], true);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -390,7 +356,7 @@ impl<'a, E: Exec> Instance<'a, E> {
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> Result<()> {
         let socket = self.socket();
-        self.stream(&["pack", workspace(self.workspace)?, &socket], consume)
+        self.stream(&["pack", workspace(&self.pod.workspace)?, &socket], consume)
             .map_err(|error| Error(format!("packing the workspace failed: {}", error.0)))
     }
 
@@ -400,15 +366,13 @@ impl<'a, E: Exec> Instance<'a, E> {
         &self,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> Result<()> {
-        // a worker placed by an older ev has no snapshot command; it fails
-        // each time and changes nothing.
-        self.stream(&["snapshot", workspace(self.workspace)?], consume)
+        self.stream(&["snapshot", workspace(&self.pod.workspace)?], consume)
             .map_err(|error| Error(format!("copying the workspace failed: {}", error.0)))
     }
 
     /// Run `argv` in the instance and return what it printed.
     fn run(&self, argv: &[&str], input: Option<&mut dyn Read>) -> Result<Vec<u8>> {
-        process::run(self.exec.exec(argv, input.is_some()), input)
+        process::run(self.exec(argv, input.is_some()), input)
     }
 
     /// Run the worker with `args` and hand its output to `consume`; fails
@@ -421,7 +385,7 @@ impl<'a, E: Exec> Instance<'a, E> {
         let worker = self.worker();
         let mut command = vec![worker.as_str(), "worker"];
         command.extend(args);
-        process::stream(self.exec.exec(&command, false), consume)
+        process::stream(self.exec(&command, false), consume)
     }
 }
 
