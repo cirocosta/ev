@@ -626,6 +626,18 @@ fn json_literals_read_as_data() {
 }
 
 #[test]
+fn spec_advertises_every_direct_only_tool() {
+    let description = spec().description;
+    for name in FORBIDDEN {
+        assert!(
+            description.contains(&format!("`{name}`")),
+            "{name}: {description}"
+        );
+    }
+    assert!(description.contains("call them directly"));
+}
+
+#[test]
 fn programs_cannot_reach_session_coordination_tools() {
     // they run in the session, not the tool set, and reach other sessions.
     for tool in crate::sessions::definitions() {

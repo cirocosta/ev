@@ -252,7 +252,14 @@ pub fn source(arguments: &serde_json::Value) -> Result<&str, String> {
 pub fn spec() -> ToolSpec {
     ToolSpec {
         name: TOOL.into(),
-        description: DESCRIPTION.into(),
+        description: format!(
+            "{DESCRIPTION}\nDirect-only tools (not callable inside code mode): {}; call them directly instead. Code mode cannot call itself.",
+            FORBIDDEN
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         parameters: json!({
             "type":"object",
             "required":["source"],
