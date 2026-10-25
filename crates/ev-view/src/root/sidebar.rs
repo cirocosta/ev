@@ -76,7 +76,9 @@ impl Root {
         let Ok(machines) = &self.machines else {
             return;
         };
-        let all = entries(machines);
+        // the same order as the sidebar, so children attach to the same copy.
+        let mut all = entries(machines);
+        super::listing::sort_created(&mut all);
         let Some(&entry) = all.iter().find(|(m, s)| *m == machine && s.id == id) else {
             return;
         };
