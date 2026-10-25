@@ -1,0 +1,113 @@
+# Pod clusters
+
+Each Kubernetes context that runs [pods](pods.md) can have settings: the
+namespace, image, and limits of its pods, where they run, the caches they
+share, when idle pods are freed, and whether network callers may use the
+context.
+
+## Set defaults
+
+Optional defaults per context go in the server's `$EV_HOME/settings.json`:
+
+```json
+{
+  "pods": {
+    "kind-ev": {
+      "namespace": "ev",
+      "image": "buildpack-deps:stable",
+      "cpu": "2",
+      "memory": "4Gi",
+      "disk": "20Gi"
+    }
+  }
+}
+```
+
+These are the defaults. The namespace is created when it is missing. A
+session records its namespace, image, limits, mounts, variables, and
+placement when it starts. Going over the disk limit evicts the pod; the next
+tool call starts a new one from the last turn's copy.
+
+## Free idle pods
+
+`"idle": "30m"` deletes a session's pod once the session has had no turn for
+that long and no command still runs in it, so open sessions do not hold the
+cluster. It is off by default; durations take `s`, `m`, or `h`. The timer
+starts after a turn's checkpoint succeeds, so the volume holds the turn's
+files; a failed checkpoint keeps the pod. The session's next tool call
+starts a new pod from the volume, and `ev pod` meanwhile says that the
+session has no pod.
+
+## Place pods
+
+`spec` sets fields of the pod spec that decide where and how the pod runs:
+`affinity`, `imagePullSecrets`, `nodeSelector`, `priorityClassName`,
+`runtimeClassName`, `schedulerName`, `tolerations`, and
+`topologySpreadConstraints`. Other fields, such as the containers, volumes,
+and security settings, stay ev's.
+
+```json
+"prod": {
+  "spec": {
+    "runtimeClassName": "gvisor",
+    "nodeSelector": {"pool": "agents"},
+    "imagePullSecrets": [{"name": "registry"}]
+  }
+}
+```
+
+A runtime class such as gVisor or Kata isolates the pod from its node, for
+work you trust less than the cluster. A runtime class the cluster does not
+have fails creation at once with the cluster's message.
+
+## Share caches between pods
+
+Each pod starts empty, so every session downloads and builds dependencies
+again. To keep them, create a persistent volume claim once and mount it with
+`mounts` (a path in the pod to a claim in the namespace). `env` sets
+variables, such as where a tool keeps its cache:
+
+```sh
+kubectl --context kind-ev --namespace ev apply -f - <<'YAML'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: cargo}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 30Gi}}
+YAML
+```
+
+```json
+"kind-ev": {
+  "image": "rust:1.90",
+  "mounts": {"/cache": "cargo"},
+  "env": {"CARGO_HOME": "/cache/home", "CARGO_TARGET_DIR": "/cache/target"}
+}
+```
+
+Mount paths must be absolute and clean, and must not overlap `/ev`, ev's
+state, or the workspace; claim names are lowercase DNS labels. Variable
+names use letters, digits, and `_`. Cache files outside the workspace are
+not copied into the session volume. Pods that share a claim share its files;
+Cargo's locks keep concurrent builds apart. A `ReadWriteOnce` claim mounts
+on one node at a time; to share one across the nodes of a larger cluster,
+use storage that offers `ReadWriteMany`. A claim that does not exist fails
+creation at once.
+
+## Identity and environment
+
+The server reads its global Git `user.name` and `user.email` when it starts
+a pod. If both exist, it passes them as Git configuration in the pod's
+environment, so commits work and `git config user.name` shows them. Context
+variables override them. Other server environment variables are not passed
+through. ev also sets `OMP_NUM_THREADS` from the pod's CPU limit, so `nproc`
+uses that limit.
+
+## Who may use a context
+
+Requests over the local socket may name any context of the server's
+kubeconfig. Requests over a network listener may only name contexts listed
+under `pods`, and cannot use `dir:` inputs; an empty entry, such as
+`"kind-ev": {}`, allows a context. Network callers can send a checkout as a
+volume with `PUT /v1/volumes/HANDLE`; see [volumes](volumes.md).
