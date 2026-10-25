@@ -5,6 +5,7 @@ mod api;
 mod files;
 mod gzip;
 mod host;
+mod limits;
 mod listing;
 mod machine;
 #[cfg(test)]
@@ -126,6 +127,7 @@ where
     B: Future<Output = std::io::Result<ev_remote::discovery::Listener>> + Send,
 {
     ev_provider::metrics::initialize();
+    limits::raise_open_files();
     let _lock = prepare_state(&config.state_dir)?;
     let socket = config.state_dir.join("ev.sock");
     remove_stale_socket(&socket)?;
