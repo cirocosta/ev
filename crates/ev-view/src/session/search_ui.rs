@@ -167,6 +167,13 @@ impl SessionView {
             return;
         }
         let key = event.keystroke.key.as_str();
+        if key == "i" && !event.keystroke.modifiers.shift && self.feed_search.is_none() {
+            if !self.composer_hidden() {
+                self.focus_box(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if key == "/" {
             self.start_feed_search(window, cx);
             cx.stop_propagation();

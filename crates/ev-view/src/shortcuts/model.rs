@@ -88,7 +88,7 @@ pub const CATALOG: &[Entry] = &[
     ),
     entry!(
         "composer.interrupt",
-        "Interrupt Turn",
+        "Leave Message Box",
         "escape",
         editor::Interrupt,
         composer

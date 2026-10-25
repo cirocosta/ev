@@ -195,6 +195,7 @@ pub struct Composer<'a> {
     /// The voice's bar, while the voice is on the session.
     pub voice: Option<AnyElement>,
     pub control: Control,
+    pub stop: Option<AnyElement>,
     pub waiting: Vec<Waiting>,
     pub notice: Option<String>,
     /// A side question and its answer, above the box.
@@ -274,7 +275,14 @@ impl Composer<'_> {
         } else {
             Hint::Text(hint)
         };
-        let footer = footer(&self.control, self.empty, send, pickers(&self.choice), hint);
+        let footer = footer(
+            &self.control,
+            self.empty,
+            send,
+            pickers(&self.choice),
+            hint,
+            self.stop,
+        );
         let docked = self.context.is_some();
         let chips = chips(&self.chips, self.choice.view, cx);
         let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
@@ -777,6 +785,7 @@ fn footer(
     send: OnClick,
     pickers: gpui::Div,
     hint: Hint,
+    stop: Option<AnyElement>,
 ) -> gpui::Div {
     let status = control_status(control).map(SharedString::from);
     let taking = matches!(*control, Control::Other(_));
@@ -863,6 +872,7 @@ fn footer(
                 .child(icons::icon(Icon::Mic, 15., theme::faint()))
                 .into_any_element(),
         })
+        .children(stop)
         .child(div().ml_auto().flex_none().max_w_full().child(button))
 }
 
@@ -1080,6 +1090,7 @@ mod tests {
                 Box::new(|_, _, _| {}),
                 div(),
                 Hint::Dictation,
+                None,
             )
         }
     }
@@ -1119,6 +1130,7 @@ mod tests {
                     .debug_selector(|| "composer-picker-actions".into())
                     .child("Model"),
                 Hint::Text("Ctrl+Enter".into()),
+                None,
             )
         }
     }
@@ -1186,6 +1198,7 @@ mod tests {
                     view: &self.view,
                 }),
                 Hint::Text("Enter to send, Cmd+Enter to queue".into()),
+                None,
             );
             if self.inset {
                 div().w_full().child(center(body)).into_any_element()

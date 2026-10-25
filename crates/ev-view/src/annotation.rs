@@ -22,8 +22,30 @@ pub enum EditorEvent {
 }
 impl EventEmitter<EditorEvent> for Editor {}
 
+pub struct Toolbar {
+    editor: gpui::Entity<Editor>,
+    _changes: Subscription,
+}
+
+impl Toolbar {
+    pub fn new(editor: gpui::Entity<Editor>, cx: &mut Context<Self>) -> Self {
+        let changes = cx.observe(&editor, |_, _, cx| cx.notify());
+        Self {
+            editor,
+            _changes: changes,
+        }
+    }
+}
+
+impl Render for Toolbar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.editor.update(cx, |editor, cx| editor.toolbar(cx))
+    }
+}
+
 pub struct Editor {
     image: Arc<RenderImage>,
+    inline: bool,
     width: u32,
     height: u32,
     focus: FocusHandle,
@@ -43,6 +65,7 @@ impl Editor {
     pub fn new(image: Arc<RenderImage>, width: u32, height: u32, cx: &mut Context<Self>) -> Self {
         Self {
             image,
+            inline: false,
             width: width.max(1),
             height: height.max(1),
             focus: cx.focus_handle(),
@@ -57,6 +80,12 @@ impl Editor {
             activation: None,
             focus_loss: None,
         }
+    }
+
+    pub fn inline(&mut self, tool: Tool, color: Color) {
+        self.inline = true;
+        self.tool = tool;
+        self.color = color;
     }
 
     pub fn focus(&self, window: &mut Window) {
@@ -219,6 +248,12 @@ impl Editor {
                         self.button(Control::Done, cx),
                     ]),
             )
+            .children(
+                self.inline
+                    .then(|| self.error.clone())
+                    .flatten()
+                    .map(|error| div().px_2().text_color(rgb(0x00ff_aaaa)).child(error)),
+            )
             .child(
                 div()
                     .text_xs()
@@ -286,7 +321,6 @@ impl Editor {
                     })),
             ),
             Control::Done if self.saving => button.child("Saving…"),
-            Control::Tool(_) => button,
             _ => button.child(label),
         };
         if enabled {
@@ -349,7 +383,7 @@ impl Control {
             Self::Undo => "Undo",
             Self::Redo => "Redo",
             Self::Cancel => "Cancel",
-            Self::Done => "Done",
+            Self::Done => "Apply",
         }
     }
 
@@ -419,6 +453,7 @@ impl Render for Editor {
             .collect();
         div()
             .id("annotation-editor")
+            .debug_selector(|| "annotation-editor".into())
             .occlude()
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
@@ -426,14 +461,15 @@ impl Render for Editor {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x0010_141c))
+            .when(!self.inline, |this| this.bg(rgb(0x0010_141c)))
             .text_color(rgb(0x00ff_ffff))
             .on_key_down(cx.listener(Self::key))
             .capture_key_up(|_, _, cx| cx.stop_propagation())
-            .child(self.toolbar(cx))
+            .when(!self.inline, |this| this.child(self.toolbar(cx)))
             .children(
                 self.error
                     .clone()
+                    .filter(|_| !self.inline)
                     .map(|error| div().px_2().text_color(rgb(0x00ff_aaaa)).child(error)),
             )
             .child(

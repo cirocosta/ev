@@ -11,7 +11,7 @@ use gpui::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Element, ElementId, Entity,
     GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement,
     Pixels, Render, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, WeakEntity,
-    Window, div, px, relative,
+    Window, div, prelude::FluentBuilder, px, relative,
 };
 
 use super::SessionView;
@@ -133,6 +133,80 @@ struct BoxSize {
     widths: Cell<[Pixels; 5]>,
 }
 
+fn draw_transcript(
+    view: &mut SessionView,
+    entity: &Entity<SessionView>,
+    _: &mut Window,
+    cx: &mut Context<SessionView>,
+) -> AnyElement {
+    view.open_transcript(cx);
+    // a cached view's root lays out as a block: fill it, and let
+    // the list fill the column.
+    let (moved, left, keys) = (entity.clone(), entity.clone(), entity.clone());
+    let pause = entity.clone();
+    let latest = entity.clone();
+    div()
+        .id("transcript-pane")
+        .relative()
+        .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+            pause.update(cx, |view, cx| {
+                if view.at_tail.replace(false) {
+                    view.panes.redraw_transcript(cx);
+                }
+            });
+        })
+        .track_focus(&view.feed_focus)
+        .on_key_down(move |event, window, cx| {
+            keys.update(cx, |view, cx| view.search_key(event, window, cx));
+        })
+        .size_full()
+        .flex()
+        .flex_col()
+        .on_mouse_move(move |e, _, cx| {
+            moved.update(cx, |v, cx| v.point_fork(Some(e.position.y), cx));
+        })
+        .on_hover(move |hovered, _, cx| {
+            if !hovered {
+                left.update(cx, |v, cx| v.point_fork(None, cx));
+            }
+        })
+        .child(crate::markdown::column::Probe {
+            child: view.transcript_list(entity, cx).into_any_element(),
+            width: view.list_width.clone(),
+            shift: Some((view.list.clone(), view.shift.clone())),
+        })
+        .when(
+            !view.at_tail.get() && !view.rows.is_empty() && view.feed_search.is_none(),
+            |pane| {
+                pane.child(
+                    div().absolute().bottom_3().right_3().child(
+                        crate::cards::clickable("jump-to-latest")
+                            .debug_selector(|| "jump-to-latest".into())
+                            .px_3()
+                            .py_1()
+                            .rounded_lg()
+                            .shadow_md()
+                            .bg(crate::theme::raised())
+                            .text_sm()
+                            .text_color(crate::theme::text())
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(move |_, _, cx| {
+                                latest.update(cx, |view, cx| {
+                                    view.at_tail.set(true);
+                                    view.keep_tail();
+                                    view.panes.redraw_transcript(cx);
+                                });
+                            })
+                            .child("Jump to latest"),
+                    ),
+                )
+            },
+        )
+        .into_any_element()
+}
+
 impl Panes {
     pub(super) fn new(cx: &mut Context<SessionView>) -> Self {
         let session = cx.weak_entity();
@@ -155,34 +229,7 @@ impl Panes {
                 .w_full()
                 .into_any_element()
         });
-        let transcript = pane(|view, entity, _, cx| {
-            // a cached view's root lays out as a block: fill it, and let
-            // the list fill the column.
-            let (moved, left, keys) = (entity.clone(), entity.clone(), entity.clone());
-            div()
-                .id("transcript-pane")
-                .track_focus(&view.feed_focus)
-                .on_key_down(move |event, window, cx| {
-                    keys.update(cx, |view, cx| view.search_key(event, window, cx));
-                })
-                .size_full()
-                .flex()
-                .flex_col()
-                .on_mouse_move(move |e, _, cx| {
-                    moved.update(cx, |v, cx| v.point_fork(Some(e.position.y), cx));
-                })
-                .on_hover(move |hovered, _, cx| {
-                    if !hovered {
-                        left.update(cx, |v, cx| v.point_fork(None, cx));
-                    }
-                })
-                .child(crate::markdown::column::Probe {
-                    child: view.transcript_list(entity, cx).into_any_element(),
-                    width: view.list_width.clone(),
-                    shift: Some((view.list.clone(), view.shift.clone())),
-                })
-                .into_any_element()
-        });
+        let transcript = pane(draw_transcript);
         let inspector = pane(|view, entity, _, cx| {
             view.inspector(entity, cx)
                 .unwrap_or_else(|| div().into_any_element())
