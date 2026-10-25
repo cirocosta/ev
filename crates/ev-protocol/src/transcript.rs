@@ -720,7 +720,9 @@ impl Transcript {
         if let Some(volume) = &session.volume {
             // a volume session's inputs, resolved before it was recorded.
             let describe = |input: &crate::VolumeInput| {
-                if input.resource.is_empty() {
+                if !input.directory.is_empty() {
+                    format!("{}=dir:{}", input.name, input.directory)
+                } else if input.resource.is_empty() {
                     format!("{}=volume:{}/{}", input.name, input.volume, input.path)
                         .trim_end_matches('/')
                         .to_owned()
@@ -734,15 +736,28 @@ impl Transcript {
                 .filter(|input| !input.commit.is_empty())
                 .map(|input| format!("{}@{}", input.name, input.commit))
                 .collect::<Vec<_>>();
+            let mut inputs = volume
+                .inputs
+                .iter()
+                .map(describe)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if let Some(pod) = &session.pod {
+                if !inputs.is_empty() {
+                    inputs.push(' ');
+                }
+                let _ = std::fmt::Write::write_fmt(
+                    &mut inputs,
+                    format_args!(
+                        "in pod {}/{} on {} ({})",
+                        pod.namespace, pod.name, pod.context, pod.image
+                    ),
+                );
+            }
             self.entries.push(Entry::Setup(Box::new(Setup {
                 start: e.time,
                 end: None,
-                repository: volume
-                    .inputs
-                    .iter()
-                    .map(describe)
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                repository: inputs,
                 base_ref: String::new(),
                 path: session.cwd.clone(),
                 branch: if commits.is_empty() {

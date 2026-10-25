@@ -1113,6 +1113,9 @@ fn check_session(s: &Value) -> Result<()> {
     if present(s, "volume") {
         check_volume(s)?;
     }
+    if present(s, "pod") {
+        check_pod(s)?;
+    }
     if present(s, "discovery") {
         let d = &s["discovery"];
         let root = text(d, "root");
@@ -1140,6 +1143,37 @@ fn clean_absolute(path: &str) -> bool {
                 .split('/')
                 .all(|part| !part.is_empty() && part != "." && part != "..")
 }
+/// A pod runs a volume session's tools; its name follows the session.
+fn check_pod(s: &Value) -> Result<()> {
+    let p = &s["pod"];
+    let plain = |value: &str, limit: usize| {
+        !value.is_empty()
+            && value.len() <= limit
+            && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+    };
+    let label = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 63
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            && !value.starts_with('-')
+            && !value.ends_with('-')
+    };
+    if !present(s, "volume")
+        || !plain(text(p, "context"), 253)
+        || !label(text(p, "namespace"))
+        || !plain(text(p, "image"), 512)
+        || ["cpu", "memory", "disk"]
+            .iter()
+            .any(|key| !plain(text(p, key), 32))
+        || text(p, "name") != format!("ev-{}", text(s, "id"))
+    {
+        return Err("a pod runs a volume session and is named after it".into());
+    }
+    Ok(())
+}
+
 /// A volume session runs in its own volume, composed from inputs whose
 /// versions were resolved before the session existed.
 fn check_volume(s: &Value) -> Result<()> {
@@ -1185,6 +1219,17 @@ fn check_volume(s: &Value) -> Result<()> {
             );
         }
         let path = text(input, "path");
+        let directory = text(input, "directory");
+        if !directory.is_empty() {
+            if ["resource", "volume", "path", "commit", "endpoint", "branch"]
+                .iter()
+                .any(|key| !text(input, key).is_empty())
+                || !clean_absolute(directory)
+            {
+                return Err("a directory input is one clean absolute path".into());
+            }
+            continue;
+        }
         let resource = !text(input, "resource").is_empty()
             && !text(input, "endpoint").is_empty()
             && !text(input, "branch").is_empty()

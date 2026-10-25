@@ -329,6 +329,9 @@ pub struct Session {
     /// The volume this session runs in and the inputs copied into it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<SessionVolume>,
+    /// The pod that runs this session's tools, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pod: Option<SessionPod>,
     pub id: String,
     pub cwd: String,
     /// When the session started: the `session` event's time, which the
@@ -1555,10 +1558,36 @@ pub struct SessionVolume {
     pub inputs: Vec<VolumeInput>,
 }
 
+/// The pod a session's tools run in: a Kubernetes context of the server,
+/// the pod's namespace, name and image, and its CPU, memory and workspace
+/// limits as Kubernetes quantities.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SessionPod {
+    pub context: String,
+    pub namespace: String,
+    pub name: String,
+    pub image: String,
+    pub cpu: String,
+    pub memory: String,
+    pub disk: String,
+}
+
+/// A request to run a session's tools in a pod on `context`, a kubeconfig
+/// context of the server, with an optional image.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PodRequest {
+    pub context: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub image: String,
+}
+
 /// One input, copied to `name` below the session volume (`.` for its root):
-/// a commit of a configured Git resource, or a directory of a volume. A
-/// request names `resource` and an optional `commit`; the server records the
-/// resolved `commit` with the resource's `endpoint` and `branch`.
+/// a commit of a configured Git resource, a directory of a volume, or a
+/// directory on the server. A request names `resource` and an optional
+/// `commit`; the server records the resolved `commit` with the resource's
+/// `endpoint` and `branch`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct VolumeInput {
@@ -1575,18 +1604,31 @@ pub struct VolumeInput {
     pub volume: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub path: String,
+    /// An absolute directory on the server, copied when the session starts.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub directory: String,
 }
 
 impl VolumeInput {
-    /// Parses `NAME=RESOURCE[@COMMIT]` or `NAME=volume:HANDLE[/PATH]`.
+    /// Parses `NAME=RESOURCE[@COMMIT]`, `NAME=volume:HANDLE[/PATH]` or
+    /// `NAME=dir:PATH`, keeping a `dir:` path as written.
     pub fn parse(spec: &str) -> Result<Self, String> {
         let (name, source) = spec.split_once('=').ok_or_else(|| {
-            format!("input {spec:?} needs NAME=RESOURCE[@COMMIT] or NAME=volume:HANDLE[/PATH]")
+            format!(
+                "input {spec:?} needs NAME=RESOURCE[@COMMIT], NAME=volume:HANDLE[/PATH] or NAME=dir:PATH"
+            )
         })?;
         let mut input = Self {
             name: name.into(),
             ..Self::default()
         };
+        if let Some(directory) = source.strip_prefix("dir:") {
+            if directory.is_empty() {
+                return Err(format!("input {spec:?} is incomplete"));
+            }
+            directory.clone_into(&mut input.directory);
+            return Ok(input);
+        }
         if let Some(volume) = source.strip_prefix("volume:") {
             let (handle, path) = volume.split_once('/').unwrap_or((volume, ""));
             input.volume = handle.into();
