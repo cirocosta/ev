@@ -50,7 +50,8 @@ selected commit, with `origin` set to the repository. Commits, branches, and
 the index of one session never affect another session.
 
 To run the session's tools in a Kubernetes pod, add `--pod CONTEXT`; see
-[pods](pods.md). `--input` excludes `--cwd` and `--project`. Session flags such as `--provider`,
+[pods](pods.md). For a Docker container, add `--docker CONTEXT`; see
+[containers](containers.md). `--input` excludes `--cwd` and `--project`. Session flags such as `--provider`,
 `--model`, and `--permissions` work as usual.
 
 ## How creation works
@@ -182,14 +183,16 @@ support.
 | `POST /volumes/pull` | `{"machine":"NAME","volume":"HANDLE"}`; local socket only. NDJSON progress, then the volume. |
 
 A pod request adds `"pod":{"context":"NAME","image":"IMAGE"}`; see
-[pods](pods.md). An input object has `name` and either `resource` with an
+[pods](pods.md). A container request adds
+`"container":{"context":"NAME","image":"IMAGE"}`; see
+[containers](containers.md). An input object has `name` and either `resource` with an
 optional full `commit`, `volume` with an optional `path`, or `directory`, an
 absolute path on the server. The server records each
 resource input with its resolved `commit`, `endpoint`, and `branch`; requests
 must leave those two empty. A volume object has `handle`, `copy_mode`
 (`reflink` or `copy` for copied inputs, `none` for files written directly), `labels`, `created`, and `path`. The session
 summary carries `volume`: the session's own `handle` and its resolved
-`inputs`, and `pod` for a pod session. Refusals because a volume is in use return `409 / conflict`.
+`inputs`, and `pod` or `container` for a guest session. Refusals because a volume is in use return `409 / conflict`.
 
 ## Store layout
 

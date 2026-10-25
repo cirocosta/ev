@@ -17,6 +17,7 @@ the same server. The server owns execution and keeps session journals.
 | Start sessions from inputs and keep their outputs | [Volumes](volumes.md) |
 | Run a session's tools in a Kubernetes pod | [Pods](pods.md) |
 | Configure the clusters that run pods | [Pod clusters](pod-clusters.md) |
+| Run a session's tools in a Docker container | [Containers](containers.md) |
 | Run sessions on another machine | [Remote machines](remote.md) |
 | Use instructions, skills, MCP, browsers, and desktop tools | [Tools](tools.md) |
 | Compose tool calls in one program | [Code mode](code-mode.md) |
