@@ -558,6 +558,8 @@ pub struct Session {
     pod_pending: AtomicBool,
     /// The guest was freed while idle, with its work copied home.
     guest_freed: AtomicBool,
+    /// Held to free an idle guest; each guest tool call holds it shared.
+    freeing: std::sync::RwLock<()>,
     manager: Mutex<Option<ManagerLink>>,
     observer_cancel: Arc<AtomicBool>,
     /// A child's verified task tree for one turn.
@@ -627,6 +629,7 @@ impl Session {
             checkpoint: Mutex::new(()),
             pod_pending: AtomicBool::new(false),
             guest_freed: AtomicBool::new(false),
+            freeing: std::sync::RwLock::new(()),
             memory_edits: Mutex::new(()),
             lifecycle: Mutex::new(()),
             manager: Mutex::new(None),

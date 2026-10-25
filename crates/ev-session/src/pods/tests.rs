@@ -1190,6 +1190,43 @@ fn idle_containers_are_freed_only_once_their_turn_came_home() {
 }
 
 #[test]
+fn what_a_command_writes_after_the_turn_survives_an_idle_free() {
+    let fixture = Fixture::new();
+    let settings = fixture
+        .manager
+        .config
+        .config_directory
+        .join("settings.json");
+    fs::write(
+        &settings,
+        json!({"containers": {"default": {"idle": "3s"}}}).to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+    let session = fixture
+        .create_in(&new_id(), "container", "default")
+        .unwrap();
+    let container = Fixture::guest(&session);
+    let tools = session.toolset();
+    let never = AtomicBool::new(false);
+    // the command is still running when the turn's copy is made.
+    let started = tools.execute(
+        &call(
+            "shell",
+            json!({"action":"run","command":"sleep 1; echo late > late.md","yield_ms":0}),
+        ),
+        &never,
+    );
+    assert!(!started.failed, "{}", started.text);
+    session.submit("client", crate::tests::input("go")).unwrap();
+    crate::tests::done(&session);
+    crate::tests::wait(|| fixture.guests.uid(&container).is_none());
+    tools.close();
+    let read = tools.execute(&call("read_file", json!({"path":"late.md"})), &never);
+    assert!(read.text.contains("late"), "{}", read.text);
+}
+
+#[test]
 fn containers_commit_as_the_server_account() {
     if std::env::var_os("GIT_CONFIG_GLOBAL").is_some() {
         return;

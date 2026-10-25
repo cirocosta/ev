@@ -798,6 +798,13 @@ impl Manager {
             Some(shells) if !shells.iter().any(|shell| shell.running) => {}
             _ => return Ok(()),
         }
+        // a tool call waits until the guest is copied and gone, then starts
+        // it again; a turn that began meanwhile keeps it. tool calls take
+        // this before the checkpoint lock, as a restart does, so this does too.
+        let _freeing = session
+            .freeing
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _copying = lock(&session.checkpoint);
         if busy(&lock(&session.inner)) {
             return Ok(());
@@ -824,21 +831,25 @@ impl Manager {
     /// copies after it, unless that copy already took its work. A turn that
     /// ran nothing in the guest copies nothing, and a failed copy is retried.
     pub(crate) fn checkpoint_guest(&self, session: &std::sync::Arc<Session>) -> Result<()> {
-        // a command still running may change files after the turn.
-        if session
+        // a command still running may change files after the turn, so its
+        // work stays pending after this copy too.
+        let running = session
             .toolset()
             .shell_list()
             .iter()
-            .any(|shell| shell.running)
-        {
+            .any(|shell| shell.running);
+        if running {
             session.pod_pending.store(true, Ordering::Release);
         }
         let _copying = lock(&session.checkpoint);
         if !session.pod_pending.swap(false, Ordering::AcqRel) {
             return Ok(());
         }
-        self.checkpoint_once(session)
-            .inspect_err(|_| session.pod_pending.store(true, Ordering::Release))
+        let copied = self.checkpoint_once(session);
+        if running || copied.is_err() {
+            session.pod_pending.store(true, Ordering::Release);
+        }
+        copied
     }
 
     fn checkpoint_once(&self, session: &Session) -> Result<()> {
@@ -876,9 +887,12 @@ impl Manager {
             })?;
         // the guest may have been replaced while it was read; an identity
         // never comes back, so checking again after the copy is enough.
-        let Some(prepared) = prepared.filter(|_| ours().unwrap_or(false)) else {
+        let Some(prepared) = prepared else {
             return Ok(());
         };
+        if !ours()? {
+            return Ok(());
+        }
         // closing marks the session closed before its final copy; deciding
         // under the session's lock keeps a discarded close discarded.
         let owner = lock(&session.inner);
@@ -1239,12 +1253,20 @@ impl ev_tools::worker::Runner for Restarting {
         cancelled: &std::sync::atomic::AtomicBool,
         structured: bool,
     ) -> ev_tools::Result<(ev_tools::ToolResult, ev_tools::codemode::Data)> {
+        let session = self.session.upgrade();
+        // a guest being freed while idle is not used until it is gone.
+        let _using = session.as_ref().map(|session| {
+            session
+                .freeing
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
         // reads leave the workspace as the last copy has it.
         let reads = matches!(
             call.name.as_str(),
             "read_file" | "glob_files" | "grep_files"
         );
-        if !reads && let Some(session) = self.session.upgrade() {
+        if !reads && let Some(session) = &session {
             session.pod_pending.store(true, Ordering::Release);
         }
         let (mut result, data) = self.inner.run(call, cancelled, structured)?;
