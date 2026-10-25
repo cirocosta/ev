@@ -342,24 +342,10 @@ impl AuthoritativeState {
             other => other,
         };
         wire::check(&e.kind, &raw[key])?;
+        self.check_nested_open(raw, e)?;
         match e.kind.as_str() {
             "session" => check_session(payload(raw, "session")?),
-            "message"
-                if self.nested.as_ref().is_some_and(|(_, parent)| {
-                    text(&raw["message"], "tool_call_id") == parent.as_str()
-                }) =>
-            {
-                Err("a code-mode call cannot finish while its nested call is open".into())
-            }
-            "turn.end" if self.nested.is_some() => {
-                Err("a turn cannot end while a code-mode nested call is open".into())
-            }
-            "message" => {
-                let message = payload(raw, "message")?;
-                let decoded = check_message(message)?;
-                self.check_mail_delivery(message)?;
-                return Ok(Some(decoded));
-            }
+            "message" => return self.admit_message(payload(raw, "message")?).map(Some),
             "mail" => self.check_mail(payload(raw, "mail")?),
             "mail.sent" => self.check_mail_sent(payload(raw, "mail_sent")?),
             "codemode.call" => self.check_codemode_call(e),
@@ -851,6 +837,27 @@ impl AuthoritativeState {
             ));
         }
         Ok(())
+    }
+
+    /// An open nested call blocks its program's result and the turn's end.
+    fn check_nested_open(&self, raw: &Value, e: &Event) -> Result<()> {
+        let Some((_, parent)) = &self.nested else {
+            return Ok(());
+        };
+        match e.kind.as_str() {
+            "message" if text(&raw["message"], "tool_call_id") == parent.as_str() => {
+                Err("a code-mode call cannot finish while its nested call is open".into())
+            }
+            "turn.end" => Err("a turn cannot end while a code-mode nested call is open".into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Decodes a message once for admission and retention, then checks mail.
+    fn admit_message(&self, message: &Value) -> Result<model::Message> {
+        let decoded = check_message(message)?;
+        self.check_mail_delivery(message)?;
+        Ok(decoded)
     }
 
     fn check_mail_delivery(&self, m: &Value) -> Result<()> {
