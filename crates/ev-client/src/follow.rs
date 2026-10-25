@@ -88,7 +88,7 @@ impl Client {
         if handle(Signal::Connected).is_break() {
             return Ok(End::Stop);
         }
-        if read_events(body, after, handle)? {
+        if read_events_pipelined(body, after, handle)? {
             Ok(End::Stop)
         } else {
             Err(ended("event stream"))
@@ -176,6 +176,218 @@ pub fn read_events(
         if stop {
             return Ok(true);
         }
+    }
+}
+
+/// What a block of a stream's lines decodes into, line by line.
+enum Decoded {
+    Event(Box<Event>),
+    /// A line this viewer cannot read, with the sequence it claims.
+    Unreadable(Option<u64>, String),
+    TooLong,
+}
+
+/// Blocks of whole lines from at least this many bytes are decoded on
+/// several threads: a long replay arrives faster than one decodes it.
+const PARALLEL_BYTES: usize = 256 << 10;
+
+/// About how many bytes of lines one thread decodes at a time.
+const PART_BYTES: usize = 128 << 10;
+
+/// As [`read_events`], but a thread of its own reads the stream while this
+/// one decodes, and decodes what has arrived meanwhile on several threads.
+/// It never holds a decoded event while it waits for more: each wait
+/// follows the delivery of everything read before it. The reading thread
+/// ends at the stream's end, or at its next line once this one returns.
+pub fn read_events_pipelined(
+    body: Box<dyn BufRead + Send>,
+    after: &mut u64,
+    mut handle: impl FnMut(Signal) -> ControlFlow<()>,
+) -> Result<bool, Error> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(64);
+    std::thread::Builder::new()
+        .name("ev-follow-read".into())
+        .spawn(move || read_blocks(body, &tx))?;
+    let mut blocks = Vec::new();
+    let mut decoded = Vec::new();
+    loop {
+        blocks.clear();
+        let mut end = None;
+        match rx.recv() {
+            Ok(Ok(Some(block))) => blocks.push(block),
+            Ok(Ok(None)) | Err(_) => return Ok(false),
+            Ok(Err(error)) => return Err(error.into()),
+        }
+        // what else arrived while the last blocks were delivered.
+        while end.is_none() && blocks.len() < 256 {
+            match rx.try_recv() {
+                Ok(Ok(Some(block))) => blocks.push(block),
+                Ok(Ok(None)) => end = Some(Ok(false)),
+                Ok(Err(error)) => end = Some(Err(Error::from(error))),
+                Err(_) => break,
+            }
+        }
+        decoded.clear();
+        decode_blocks(&blocks, &mut decoded);
+        for line in decoded.drain(..) {
+            if deliver_decoded(line, after, &mut handle)? {
+                return Ok(true);
+            }
+        }
+        if let Some(end) = end {
+            return end;
+        }
+    }
+}
+
+/// Reads `body` in blocks of whole lines for [`read_events_pipelined`],
+/// `None` at its end, until the receiver is gone.
+fn read_blocks(
+    mut body: Box<dyn BufRead + Send>,
+    tx: &std::sync::mpsc::SyncSender<std::io::Result<Option<Vec<u8>>>>,
+) {
+    loop {
+        let buf = match body.fill_buf() {
+            Ok(buf) => buf,
+            Err(error) => {
+                let _ = tx.send(Err(error));
+                return;
+            }
+        };
+        if buf.is_empty() {
+            let _ = tx.send(Ok(None));
+            return;
+        }
+        let block = if let Some(last) = buf.iter().rposition(|&b| b == b'\n') {
+            let block = buf[..=last].to_vec();
+            body.consume(last + 1);
+            block
+        } else {
+            // a line longer than the buffer, or the stream's last.
+            let mut line = Vec::new();
+            if let Err(error) = body
+                .by_ref()
+                .take((crate::MAX_EVENT_LINE + 1) as u64)
+                .read_until(b'\n', &mut line)
+            {
+                let _ = tx.send(Err(error));
+                return;
+            }
+            line
+        };
+        if tx.send(Ok(Some(block))).is_err() {
+            return;
+        }
+    }
+}
+
+/// Decodes `blocks` in order into `out`, on several threads when they are
+/// large, in parts cut at line ends.
+fn decode_blocks(blocks: &[Vec<u8>], out: &mut Vec<Decoded>) {
+    let total: usize = blocks.iter().map(Vec::len).sum();
+    if total < PARALLEL_BYTES {
+        for block in blocks {
+            decode_lines(block, out);
+        }
+        return;
+    }
+    let mut parts = Vec::new();
+    for block in blocks {
+        let mut rest = &block[..];
+        while rest.len() > PART_BYTES {
+            let cut = rest[PART_BYTES..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(rest.len(), |at| PART_BYTES + at + 1);
+            parts.push(&rest[..cut]);
+            rest = &rest[cut..];
+        }
+        if !rest.is_empty() {
+            parts.push(rest);
+        }
+    }
+    let threads = parallelism().min(parts.len()).max(1);
+    let per = parts.len().div_ceil(threads);
+    let decoded: Vec<Vec<Decoded>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = parts
+            .chunks(per)
+            .map(|parts| {
+                scope.spawn(move || {
+                    let mut out = Vec::new();
+                    for part in parts {
+                        decode_lines(part, &mut out);
+                    }
+                    out
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap_or_default())
+            .collect()
+    });
+    for part in decoded {
+        out.extend(part);
+    }
+}
+
+/// How many threads decode a large block; asked once, as the answer
+/// reads files on some systems.
+fn parallelism() -> usize {
+    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(8)))
+}
+
+/// Decodes the lines of `block` as [`read_events`] reads them: with one
+/// decoder while each event sits alone on its line, then line by line.
+fn decode_lines(block: &[u8], out: &mut Vec<Decoded>) {
+    if block.len() > crate::MAX_EVENT_LINE
+        && block
+            .split_inclusive(|byte| *byte == b'\n')
+            .any(|line| line.len() > crate::MAX_EVENT_LINE)
+    {
+        out.push(Decoded::TooLong);
+        return;
+    }
+    let mut used = 0;
+    if let Ok(text) = std::str::from_utf8(block) {
+        let mut values = serde_json::Deserializer::from_str(text).into_iter::<Box<Event>>();
+        while let Some(Ok(e)) = values.next() {
+            let Some(end) = line_end(block, values.byte_offset()) else {
+                break;
+            };
+            used = end;
+            out.push(Decoded::Event(e));
+        }
+    }
+    for line in block[used..].split_inclusive(|byte| *byte == b'\n') {
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        out.push(match serde_json::from_slice::<Box<Event>>(line) {
+            Ok(e) => Decoded::Event(e),
+            Err(err) => Decoded::Unreadable(unreadable_seq(line), err.to_string()),
+        });
+    }
+}
+
+/// Delivers one decoded line as [`read_events`] does, and returns whether
+/// the follow stops.
+fn deliver_decoded(
+    line: Decoded,
+    after: &mut u64,
+    handle: &mut impl FnMut(Signal) -> ControlFlow<()>,
+) -> Result<bool, Error> {
+    match line {
+        Decoded::Event(e) => deliver(e, after, handle),
+        Decoded::Unreadable(seq, error) => {
+            let seq = seq
+                .filter(|seq| *seq == *after + 1)
+                .ok_or_else(|| Error::Decode(error.clone()))?;
+            *after = seq;
+            Ok(handle(Signal::Unreadable(seq, error)).is_break())
+        }
+        Decoded::TooLong => Err(Error::Decode("event exceeds the maximum frame size".into())),
     }
 }
 
@@ -360,24 +572,86 @@ mod tests {
     use std::io::BufReader;
     use std::ops::ControlFlow;
 
-    use super::{Signal, read_events, unreadable_seq};
+    use super::{Signal, read_events, read_events_pipelined, unreadable_seq};
+
+    fn shown(signal: Signal) -> String {
+        match signal {
+            Signal::Event(e) => format!("{} {}", e.seq, e.kind),
+            other => format!("{other:?}"),
+        }
+    }
 
     /// What `read_events` hands over from `body` read through a buffer of
-    /// `capacity` bytes, and how it ends.
+    /// `capacity` bytes, and how it ends, after checking that the
+    /// pipelined reader hands over the same.
     fn signals(body: &str, capacity: usize) -> (Vec<String>, String) {
         let mut seen = Vec::new();
         let ended = read_events(
             BufReader::with_capacity(capacity, body.as_bytes()),
             &mut 0,
             |signal| {
-                seen.push(match signal {
-                    Signal::Event(e) => format!("{} {}", e.seq, e.kind),
-                    other => format!("{other:?}"),
-                });
+                seen.push(shown(signal));
                 ControlFlow::Continue(())
             },
         );
+        let serial = (seen, format!("{ended:?}"));
+        assert_eq!(
+            pipelined(body, capacity, usize::MAX),
+            serial,
+            "capacity {capacity}"
+        );
+        serial
+    }
+
+    /// What `read_events_pipelined` hands over, stopping after `stop`
+    /// signals.
+    fn pipelined(body: &str, capacity: usize, stop: usize) -> (Vec<String>, String) {
+        let mut seen = Vec::new();
+        let reader =
+            BufReader::with_capacity(capacity, std::io::Cursor::new(body.as_bytes().to_vec()));
+        let ended = read_events_pipelined(Box::new(reader), &mut 0, |signal| {
+            seen.push(shown(signal));
+            if seen.len() >= stop {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
         (seen, format!("{ended:?}"))
+    }
+
+    /// A replay long enough to be decoded on several threads, with blank
+    /// lines, a ping, and a line this viewer cannot read, matches the
+    /// serial reader, and stops where its handler breaks.
+    #[test]
+    fn a_long_replay_decodes_alike_on_several_threads() {
+        use std::fmt::Write as _;
+        let mut body = String::new();
+        for seq in 1..=10_000_u64 {
+            if seq == 1777 {
+                writeln!(body, "{{\"seq\":{seq},\"type\":7}}\n").unwrap();
+                continue;
+            }
+            writeln!(
+                body,
+                "{{\"seq\":{seq},\"time\":\"2026-10-25T00:00:00Z\",\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"text\":\"{}\"}}}}",
+                "word ".repeat(20)
+            )
+            .unwrap();
+            if seq % 500 == 0 {
+                body.push_str("{\"time\":\"2026-10-25T00:00:00Z\",\"type\":\"ping\"}\n");
+            }
+        }
+        assert!(body.len() > 4 * super::PARALLEL_BYTES);
+        for capacity in [64 << 10, 1 << 20, 8 << 20] {
+            let (seen, ended) = signals(&body, capacity);
+            assert_eq!(seen.len(), 10_000 + 20, "capacity {capacity}: {ended}");
+            assert!(seen.iter().any(|s| s.starts_with("Unreadable(1777")));
+            assert_eq!(ended, "Ok(false)");
+            let (stopped, ended) = pipelined(&body, capacity, 2500);
+            assert_eq!(stopped[..], seen[..2500]);
+            assert_eq!(ended, "Ok(true)");
+        }
     }
 
     /// What `body` gives through a large buffer, after checking that
