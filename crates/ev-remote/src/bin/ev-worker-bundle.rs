@@ -19,6 +19,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .into(),
         );
     };
+    if output == "--prune" {
+        let (Some(directory), Some(kept), None) = (args.next(), args.next(), args.next()) else {
+            return Err("usage: ev-worker-bundle --prune BIN_DIR BUNDLE_ID".into());
+        };
+        ev_remote::bundle::prune(&PathBuf::from(directory), &kept);
+        return Ok(());
+    }
     if output == "--check-target" {
         let target = args
             .next()

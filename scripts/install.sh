@@ -55,4 +55,8 @@ EV_WORKER_BUNDLE_ID="$bundle" cargo build --profile "$profile" -p ev-cli
 stage=$(mktemp "$bin/.ev-install.XXXXXX")
 install -m 0755 "$target/$profile/ev" "$stage"
 mv -f "$stage" "$bin/ev"
+if [ -n "$bundle" ]; then
+    # only an installed ev may retire the bundles before its own.
+    cargo run --quiet --release -p ev-remote --bin ev-worker-bundle -- --prune "$bin" "$bundle"
+fi
 printf 'installed %s\n' "$bin/ev"

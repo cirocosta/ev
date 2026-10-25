@@ -178,6 +178,40 @@ pub fn publish(bin: &Path, artifacts: &BTreeMap<String, PathBuf>) -> Result<Stri
     Ok(id)
 }
 
+/// Remove bundles in `bin` older than the newest one before `kept`, once
+/// an ev bound to `kept` is installed: each install publishes a new bundle,
+/// and the old ones only filled the disk. The one before stays for a server
+/// still running the previous ev, and newer ones for a concurrent install.
+pub fn prune(bin: &Path, kept: &str) {
+    if !is_digest(kept) {
+        return;
+    }
+    let root = bin.join("ev-workers");
+    let Ok(kept_modified) = std::fs::metadata(root.join(kept)).and_then(|meta| meta.modified())
+    else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let mut older: Vec<_> = entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| is_digest(name) && name != kept)
+        })
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .filter(|(modified, _)| *modified < kept_modified)
+        .collect();
+    older.sort();
+    older.pop();
+    for (_, path) in older {
+        let _ = std::fs::remove_dir_all(path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,6 +283,30 @@ mod tests {
         ] {
             let artifact = open_at(&bin, &id, os, arch).unwrap();
             assert_eq!(fs::read(artifact.path).unwrap(), b"worker fixture");
+        }
+    }
+
+    #[test]
+    fn pruning_keeps_the_previous_and_newer_bundles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("ev-workers");
+        fs::create_dir(&root).unwrap();
+        let ids: Vec<_> = (0..4).map(|index| format!("{index:064x}")).collect();
+        for (index, id) in ids.iter().enumerate() {
+            let path = root.join(id);
+            fs::create_dir(&path).unwrap();
+            let modified = std::time::UNIX_EPOCH
+                + std::time::Duration::from_secs(1_700_000_000 + index as u64);
+            fs::File::open(path)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(modified))
+                .unwrap();
+        }
+        // a concurrent install has published a newer bundle before cleanup.
+        prune(tmp.path(), &ids[2]);
+        assert!(!root.join(&ids[0]).exists());
+        for id in &ids[1..] {
+            assert!(root.join(id).is_dir(), "bundle {id} was removed");
         }
     }
 }
