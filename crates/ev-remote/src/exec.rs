@@ -12,7 +12,7 @@ const OUTPUT_LIMIT: u64 = 1 << 20;
 /// node stops answering without closing the connection.
 const IDLE: Duration = Duration::from_mins(5);
 /// How long reading a workspace back may take.
-const STREAM: Duration = Duration::from_hours(1);
+pub(crate) const STREAM: Duration = Duration::from_hours(1);
 
 /// How a command may run: how long at most, whether it is killed when it
 /// reads and prints nothing for a while, and when its caller gave up.

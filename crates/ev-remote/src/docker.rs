@@ -9,7 +9,7 @@
 //! restarts the container after a daemon restart; the tmpfs comes back empty,
 //! so a restarted container never runs a stale or guest-written worker.
 use crate::Error;
-use crate::exec::Bounds;
+use crate::exec::{Bounds, STREAM};
 use crate::worker::{SOCKET, Worker, workspace_arg};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -50,8 +50,6 @@ pub enum State {
 
 /// How long a plain docker command may take; the daemon answers in seconds.
 const QUICK: Duration = Duration::from_secs(60);
-/// How long filling or reading a large workspace may take.
-const STREAM: Duration = Duration::from_hours(1);
 /// How long pulling an image may take.
 const PULL: Duration = Duration::from_mins(10);
 /// The most processes a container may run.
@@ -192,8 +190,8 @@ impl Docker {
             progress(&format!(
                 "Pulling {image} (the first pull can take minutes)"
             ));
-            // a pull prints nothing while a layer downloads; only the start
-            // deadline and the caller bound it.
+            // a pull prints nothing while a layer downloads; only its own
+            // limit and the caller bound it.
             self.run_with(
                 container,
                 &["pull", "--quiet", "--", image],

@@ -8,16 +8,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-#[test]
-fn docker_memory_sizes() {
-    for value in ["512m", "8g", "4G", "1024"] {
-        assert!(docker_memory(value), "should accept {value:?}");
-    }
-    for value in ["4Gi", "1.5g", "", "-1g", "g"] {
-        assert!(!docker_memory(value), "should reject {value:?}");
-    }
-}
-
 /// Guests as local directories, each with a socket worker on a thread.
 #[derive(Default)]
 struct Fake {
@@ -63,11 +53,7 @@ impl Guests for Fake {
         _: &dyn Fn(&str),
         _: &dyn Fn() -> bool,
     ) -> std::result::Result<(), String> {
-        let context = match guest {
-            Guest::Pod(pod) => &pod.context,
-            Guest::Container(container) => &container.context,
-        };
-        if context == "unreachable" {
+        if guest.context() == "unreachable" {
             return Err("cannot reach context unreachable".into());
         }
         if matches!(guest, Guest::Container(container) if container.image == "no/such:image") {
@@ -1141,6 +1127,16 @@ fn container_settings_must_name_a_docker_size_and_a_duration() {
     }
 }
 
+#[test]
+fn docker_memory_sizes() {
+    for value in ["512m", "8g", "4G", "1024"] {
+        assert!(docker_memory(value), "should accept {value:?}");
+    }
+    for value in ["4Gi", "1.5g", "", "-1g", "g"] {
+        assert!(!docker_memory(value), "should reject {value:?}");
+    }
+}
+
 /// Container sessions on a real Docker daemon. Needs Docker, a local
 /// `debian:bookworm-slim`, and a static worker in `EV_POD_WORKER`.
 #[test]
@@ -1156,6 +1152,7 @@ fn live_containers_survive_restarts_and_interrupted_closes() {
             .args(args)
             .output()
             .unwrap();
+        assert!(output.status.success(), "docker {args:?}");
         String::from_utf8(output.stdout).unwrap()
     };
     let never = AtomicBool::new(false);
@@ -1206,7 +1203,11 @@ fn live_containers_survive_restarts_and_interrupted_closes() {
         "/ev/ev worker pack {} /ev/sock | head -c 100 > /dev/null",
         cwd(&session).display()
     );
-    docker(&["exec", &recorded, "sh", "-c", &pack]);
+    // pack kills everything but PID 1 and itself, this shell included, so
+    // its exit status says nothing.
+    let _ = std::process::Command::new("docker")
+        .args(["exec", &recorded, "sh", "-c", &pack])
+        .output();
     settled(&id, &session);
 
     // a container stopped by hand is started once to copy it back.

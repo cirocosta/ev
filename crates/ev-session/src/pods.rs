@@ -43,6 +43,12 @@ impl Guest {
             Self::Container(_) => "container",
         }
     }
+    pub fn context(&self) -> &str {
+        match self {
+            Self::Pod(pod) => &pod.context,
+            Self::Container(container) => &container.context,
+        }
+    }
     pub fn name(&self) -> &str {
         match self {
             Self::Pod(pod) => &pod.name,
@@ -416,9 +422,9 @@ impl Manager {
     /// says.
     fn guest_idle(&self, guest: &Guest) -> Result<Option<std::time::Duration>> {
         let idle = match guest {
-            Guest::Pod(pod) => self.pod_settings(&pod.context)?.and_then(|s| s.idle),
-            Guest::Container(container) => self
-                .container_settings(&container.context)?
+            Guest::Pod(_) => self.pod_settings(guest.context())?.and_then(|s| s.idle),
+            Guest::Container(_) => self
+                .container_settings(guest.context())?
                 .and_then(|s| s.idle),
         };
         Ok(idle.as_deref().and_then(duration))
@@ -696,11 +702,7 @@ impl Manager {
                     .workspace
                     .as_ref()
                     .is_some_and(|workspace| workspace["ready"].as_bool() == Some(true)),
-                owner
-                    .state
-                    .archive
-                    .as_ref()
-                    .is_some_and(|archive| archive["complete"].as_bool() == Some(true)),
+                archived(&owner.state),
             )
         };
         let Some(guest) = session_guest(&description) else {
@@ -1010,11 +1012,7 @@ impl Manager {
             Err(error) if error.code == ErrorCode::NotFound => return Ok(true),
             Err(error) => return Err(error),
         };
-        Ok(!confined(&state.session)
-            || state
-                .archive
-                .as_ref()
-                .is_some_and(|archive| archive["complete"].as_bool() == Some(true)))
+        Ok(!confined(&state.session) || archived(&state))
     }
 
     /// Core tools for a guest session, reaching its worker through the
@@ -1085,6 +1083,15 @@ impl Manager {
             session: touched,
         }))
     }
+}
+
+/// Whether a session's archive completed: for a guest session, its
+/// workspace came back.
+pub(crate) fn archived(state: &ev_protocol::AuthoritativeState) -> bool {
+    state
+        .archive
+        .as_ref()
+        .is_some_and(|archive| archive["complete"].as_bool() == Some(true))
 }
 
 /// Whether a session's tools run in a guest.
@@ -1311,10 +1318,7 @@ pub(crate) fn refuse_open_fork(
     state: &ev_protocol::AuthoritativeState,
 ) -> Result<()> {
     if let Some(guest) = session_guest(header)
-        && state
-            .archive
-            .as_ref()
-            .is_none_or(|archive| archive["complete"].as_bool() != Some(true))
+        && !archived(state)
     {
         return Err(SessionError::conflict(format!(
             "a {noun} session's files live in its {noun}; close it, then fork it",
