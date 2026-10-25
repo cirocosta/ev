@@ -119,7 +119,11 @@ impl Host<'_> {
                 ev_tools::cap_at(tool, 128)
             );
         }
-        status.push_str("; earlier effects remain, so do not rerun the whole program blindly. Check what the completed calls changed before retrying.");
+        if self.started == 0 {
+            status.push_str("; no nested tools were started");
+        } else {
+            status.push_str("; earlier effects remain, so do not rerun the whole program blindly. Check what the started calls changed before retrying.");
+        }
         status
     }
 
@@ -155,7 +159,9 @@ impl Host<'_> {
             );
         }
         if codemode::FORBIDDEN.contains(&name) {
-            return Err(format!("code mode cannot call {name}"));
+            return Err(format!(
+                "code mode cannot call {name}; call {name} directly instead, outside code mode"
+            ));
         }
         if !self.offered.iter().any(|tool| tool.name == name) {
             return Err(format!(

@@ -180,6 +180,11 @@ fn steering_stops_the_program_at_the_next_call() {
     let message = text(&outer(&session, "outer"), "text").to_owned();
     assert!(message.contains("new user input"), "{message}");
     assert!(message.contains("started=1 completed=1"), "{message}");
+    assert!(message.contains("earlier effects remain"), "{message}");
+    assert!(
+        !message.contains("no nested tools were started"),
+        "{message}"
+    );
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -192,6 +197,7 @@ fn programs_cannot_reach_forbidden_or_unoffered_tools() {
             "planned",
             r#"(call "plan" (object "title" "t" "steps" (list)))"#,
         ),
+        program("sessions", r#"(call "session_list" (object))"#),
         program("unknown", r#"(call "launch" (object))"#),
         program("syntax", "(let x"),
     ]);
@@ -201,14 +207,56 @@ fn programs_cannot_reach_forbidden_or_unoffered_tools() {
     for (id, expected) in [
         ("nested", "cannot call codemode"),
         ("planned", "cannot call plan"),
+        ("sessions", "call session_list directly instead"),
         ("unknown", "unknown or unavailable tool"),
         ("syntax", "line 1, column 1"),
     ] {
         let result = outer(&session, id);
         assert_eq!(result["failed"], true);
         assert!(text(&result, "text").contains(expected), "{id}: {result}");
+        assert!(
+            text(&result, "text").contains("no nested tools were started"),
+            "{id}: {result}"
+        );
+        assert!(
+            !text(&result, "text").contains("earlier effects remain"),
+            "{id}: {result}"
+        );
     }
     assert!(!kinds(&session).iter().any(|k| k == "codemode.call"));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn forbidden_call_after_a_write_preserves_the_effect_warning() {
+    let source = r#"(do (call "write_file" {"path":"first","content":"x"})
+                         (call "session_list" {}))"#;
+    let script = Script::new(vec![program("outer", source)]);
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("try")).unwrap();
+    done(&session);
+    assert_eq!(fs::read_to_string(root.join("first")).unwrap(), "x");
+    let result = outer(&session, "outer");
+    assert_eq!(result["failed"], true);
+    let message = text(&result, "text");
+    assert!(
+        message.contains("call session_list directly instead"),
+        "{message}"
+    );
+    assert!(message.contains("started=1 completed=1"), "{message}");
+    assert!(message.contains("earlier effects remain"), "{message}");
+    assert!(
+        !message.contains("no nested tools were started"),
+        "{message}"
+    );
+    assert_eq!(
+        kinds(&session)
+            .iter()
+            .filter(|k| *k == "codemode.call")
+            .count(),
+        1
+    );
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
