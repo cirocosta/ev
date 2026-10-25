@@ -26,6 +26,21 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$source_stage/source" "$cache/cargo" "$cache/rustup" "$cache/home" "$cache/target" "$cache/xdg" "$cache/zig-global" "$cache/zig-local" "$cache/zigbuild"
+# the container has no Git credentials, so a private git dependency, such
+# as ev's gpui fork, comes from this machine's cargo cache when it holds
+# the locked commit; cargo then does not fetch it.
+host_git=${CARGO_HOME:-$HOME/.cargo}/git/db
+sed -n 's|^source = "git+[^?#]*/\([^/?#]*\)[?#].*#\([0-9a-f]*\)"$|\1 \2|p' Cargo.lock | sort -u |
+while read -r repository commit; do
+    for db in "$host_git/${repository%.git}"-*; do
+        git -C "$db" cat-file -e "$commit^{commit}" 2>/dev/null || continue
+        cached="$cache/cargo/git/db/${db##*/}"
+        git -C "$cached" cat-file -e "$commit^{commit}" 2>/dev/null && continue
+        rm -rf "$cached"
+        mkdir -p "$cache/cargo/git/db"
+        cp -a "$db" "$cached"
+    done
+done
 # include tracked and new Rust inputs, omit ignored scratch state and deleted files.
 # one snapshot prevents concurrent edits from producing workers with mixed sources.
 git ls-files --cached --others --exclude-standard -z |
