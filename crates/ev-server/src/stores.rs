@@ -28,6 +28,44 @@ pub(crate) fn dispatch(
         ..FactSource::default()
     };
     match (method.as_str(), path) {
+        ("GET", ["v1", "project-catalog"]) => {
+            Ok(json_response(json!(app.sessions.work_projects()?.list()?)))
+        }
+        ("GET", ["v1", "project-catalog", id]) => {
+            Ok(json_response(json!(app.sessions.work_projects()?.get(id)?)))
+        }
+        ("PUT", ["v1", "project-catalog", id]) => {
+            let value: Value = decode(body, &["definition", "previous"])?;
+            if value.get("previous").is_none() {
+                return Err(ServerError::invalid("provide previous project or null"));
+            }
+            #[derive(Deserialize)]
+            struct Put {
+                definition: ev_protocol::WorkProject,
+                previous: Option<ev_protocol::WorkProject>,
+            }
+            let request: Put =
+                serde_json::from_value(value).map_err(|e| ServerError::invalid(e.to_string()))?;
+            if request.definition.id != *id {
+                return Err(ServerError::invalid("project id must match route"));
+            }
+            app.sessions
+                .work_projects()?
+                .put(request.definition.clone(), request.previous)?;
+            Ok(json_response(json!(request.definition)))
+        }
+        ("DELETE", ["v1", "project-catalog", id]) => {
+            #[derive(Deserialize)]
+            struct Delete {
+                previous: ev_protocol::WorkProject,
+            }
+            let request: Delete = decode(body, &["previous"])?;
+            if request.previous.id != *id {
+                return Err(ServerError::invalid("project id must match route"));
+            }
+            app.sessions.work_projects()?.remove(&request.previous)?;
+            Ok(json_response(json!({"removed":true})))
+        }
         ("GET", ["v1", "projects"]) => {
             let projects: Vec<_> = app
                 .projects

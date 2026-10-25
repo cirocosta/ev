@@ -144,3 +144,18 @@ fn plain_close_posts_without_a_capability_check() {
     assert_eq!(requests.len(), 1);
     assert!(requests[0].0.starts_with("POST /v1/sessions/owner/close "));
 }
+
+#[test]
+fn organizational_project_requires_capability_before_creation() {
+    let (client, task) = server(vec![INFO.into()]);
+    let mut request = request();
+    request.project_id = Some("b".repeat(32));
+    assert!(
+        client
+            .create(&request)
+            .unwrap_err()
+            .to_string()
+            .contains("organizational projects")
+    );
+    assert_eq!(task.join().unwrap().len(), 1);
+}

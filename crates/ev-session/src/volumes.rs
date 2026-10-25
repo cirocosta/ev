@@ -22,6 +22,8 @@ use tokio_util::sync::CancellationToken;
 #[serde(deny_unknown_fields)]
 struct Request {
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_id: Option<String>,
     #[serde(default)]
     inputs: Vec<VolumeInput>,
     #[serde(default)]
@@ -47,9 +49,13 @@ impl Manager {
         validate_id(&request.id)?;
         // the identity is what was asked for, not the defaults a client
         // filled in, so rerunning the same command resumes the session.
-        let hash = match &request.pod {
+        let legacy_hash = match &request.pod {
             Some(pod) => hash_json(&(&request.id, &request.inputs, pod))?,
             None => hash_json(&(&request.id, &request.inputs))?,
+        };
+        let hash = match &request.project_id {
+            Some(project) => hash_json(&(&legacy_hash, project))?,
+            None => legacy_hash,
         };
         let existing = {
             let _operation = lock(&self.operations);
@@ -58,6 +64,9 @@ impl Manager {
         let session = if let Some(session) = existing {
             session
         } else {
+            if let Some(id) = &request.project_id {
+                self.work_projects()?.get(id).map_err(store_error)?;
+            }
             let inputs = self.resolve_inputs(&request.inputs, cancellation)?;
             // reach the cluster before anything is copied or recorded, and
             // outside the manager's lock.
@@ -87,6 +96,9 @@ impl Manager {
                 };
                 let mut description =
                     json!({"id":request.id,"cwd":cwd,"settings":settings,"volume":volume});
+                if let Some(id) = &request.project_id {
+                    description["project_id"] = json!(id);
+                }
                 if let Some(pod) = &pod {
                     description["pod"] = json!(pod);
                 }

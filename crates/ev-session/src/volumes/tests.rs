@@ -400,3 +400,41 @@ fn directory_copies_leave_out_what_git_ignores() {
     fixture.close(&session);
     fs::remove_dir_all(checkout).unwrap();
 }
+
+#[test]
+fn organizational_project_volume_identity_and_legacy_hash_are_preserved() {
+    let fixture = Fixture::new();
+    let catalog = fixture.manager.work_projects().unwrap();
+    let project = ev_protocol::WorkProject {
+        id: new_id(),
+        name: "work".into(),
+        description: None,
+    };
+    catalog.put(project.clone(), None).unwrap();
+    let id = new_id();
+    let legacy = fixture.create(&id, &json!([])).unwrap();
+    assert_eq!(
+        header(&legacy).request_hash,
+        hash_json(&(&id, Vec::<VolumeInput>::new())).unwrap()
+    );
+    let mut request = json!({"id":new_id(),"inputs":[],"project_id":project.id,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}});
+    let create = |request| {
+        fixture
+            .manager
+            .create_volumes(request, Vec::new(), &CancellationToken::new(), &|_| {})
+    };
+    let session = create(request.clone()).unwrap();
+    assert_eq!(session.info()["project_id"], project.id);
+    let events = session.events();
+    assert_eq!(
+        crate::lifecycle::validate_history(&events).unwrap().session["project_id"],
+        project.id
+    );
+    request["project_id"] = json!(new_id());
+    assert!(create(request.clone()).is_err());
+    request["project_id"] = json!(project.id);
+    catalog.remove(&project).unwrap();
+    assert!(Arc::ptr_eq(&session, &create(request.clone()).unwrap()));
+    request.as_object_mut().unwrap().remove("project_id");
+    assert!(create(request).is_err());
+}

@@ -437,6 +437,9 @@ impl Manager {
                 Err(e) => return Err(e),
             }
         }
+        for info in &mut list {
+            self.associate_legacy_project(info)?;
+        }
         list.sort_by(|a, b| text(b, "updated").cmp(text(a, "updated")));
         Ok(list)
     }
@@ -1269,6 +1272,7 @@ fn summarize(
     for field in [
         "aside",
         "general",
+        "project_id",
         "fork",
         "workspace",
         "volume",
