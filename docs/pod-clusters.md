@@ -76,8 +76,8 @@ starts after a turn's checkpoint succeeds. A command still running when it
 ends, such as a long build, starts the timer again. The pod's files are
 copied once more before it goes, so the volume holds what commands did after
 the turn; a failed copy keeps the pod. The session's next tool call starts a
-new pod from the volume, and `ev pod` meanwhile says that the session has no
-pod.
+new pod from the volume; since nothing was lost, its result has no note
+about lost work. Meanwhile, `ev pod` says that the session has no pod.
 
 ## Place pods
 

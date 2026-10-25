@@ -859,8 +859,9 @@ fn what_a_command_writes_after_its_turn_is_copied_before_idle_deletion() {
     crate::tests::done(&session);
     crate::tests::wait(|| fixture.pods.uid(&pod).unwrap().is_none());
     tools.close();
+    // nothing was lost, so no note says otherwise.
     let read = tools.execute(&call("read_file", json!({"path":"late.md"})), &never);
-    assert!(read.text.starts_with("note:"), "{}", read.text);
+    assert!(!read.text.contains("note:"), "{}", read.text);
     assert!(read.text.contains("late"), "{}", read.text);
 }
 
@@ -910,8 +911,9 @@ fn idle_pods_are_deleted_and_come_back_on_the_next_call() {
     // and deletes the pod, with no turn in between; the pod returns on use.
     crate::tests::wait(|| fixture.pods.uid(&pod).unwrap().is_none());
     tools.close();
+    // nothing was lost, so no note says otherwise.
     let read = tools.execute(&call("read_file", json!({"path":"late.md"})), &never);
-    assert!(read.text.starts_with("note:"), "{}", read.text);
+    assert!(!read.text.contains("note:"), "{}", read.text);
     assert!(read.text.contains("late"), "{}", read.text);
     let read = tools.execute(&call("read_file", json!({"path":"kept.md"})), &never);
     assert!(read.text.contains("kept"), "{}", read.text);

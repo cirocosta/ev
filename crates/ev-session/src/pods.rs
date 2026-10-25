@@ -599,6 +599,7 @@ impl Manager {
             .pods
             .delete(&pod)
             .map_err(SessionError::unavailable)?;
+        session.pod_freed.store(true, Ordering::Release);
         // the next call reconnects, and so starts the pod again at once.
         tools.disconnect();
         Ok(())
@@ -813,7 +814,10 @@ impl Manager {
                 .manager()
                 .and_then(|manager| manager.restart_pod(&session, &pod))
                 .map_err(|error| lost(&format!("is gone and could not start again ({error})")))?;
-            restarted.store(true, Ordering::Release);
+            // an idle pod freed after its last copy lost nothing.
+            if !session.pod_freed.swap(false, Ordering::AcqRel) {
+                restarted.store(true, Ordering::Release);
+            }
             pods.connect(&pod)
         });
         Some(std::sync::Arc::new(Restarting {

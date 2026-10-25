@@ -559,10 +559,12 @@ pub struct Session {
     lifecycle: Mutex<()>,
     /// Held while a pod session's workspace is copied into its volume.
     checkpoint: Mutex<()>,
-    /// A turn ended since the copy in progress began.
     /// Whether the pod may hold work its volume lacks: a tool ran there, or
     /// a command kept running, since the last copy.
     pod_pending: AtomicBool,
+    /// Whether an idle pod was deleted after its last copy, so starting it
+    /// again loses nothing.
+    pod_freed: AtomicBool,
     manager: Mutex<Option<ManagerLink>>,
     observer_cancel: Arc<AtomicBool>,
     /// A child's verified task tree for one turn.
@@ -631,6 +633,7 @@ impl Session {
             blob_lock: Mutex::new(()),
             checkpoint: Mutex::new(()),
             pod_pending: AtomicBool::new(false),
+            pod_freed: AtomicBool::new(false),
             memory_edits: Mutex::new(()),
             lifecycle: Mutex::new(()),
             manager: Mutex::new(None),
