@@ -59,6 +59,43 @@ impl Client {
         answer(response, &path).map(drop)
     }
 
+    /// Creates volume `handle` from a tar `archive`, as a client sends a
+    /// checkout to a server that cannot see it; `progress` gets the bytes
+    /// sent so far. Uploading a handle again returns the volume it made.
+    pub fn upload_volume(
+        &self,
+        handle: &str,
+        archive: &[u8],
+        progress: &mut dyn FnMut(usize),
+    ) -> Result<VolumeInfo, Error> {
+        if !self
+            .info()?
+            .capabilities
+            .iter()
+            .any(|c| c == "volume-upload")
+        {
+            return Err(Error::Invalid(
+                "upgrade the server to send it this directory, or name inputs with --input".into(),
+            ));
+        }
+        let path = format!("/v1/volumes/{}", escape(handle));
+        let body = http::Body {
+            content_type: "application/x-tar",
+            bytes: archive,
+            progress,
+        };
+        let response = http::request(
+            &self.endpoint,
+            "PUT",
+            &path,
+            &self.id,
+            Some(body),
+            (COPY, COPY),
+        )?;
+        let bytes = answer(response, &path)?;
+        crate::decode(&path, &bytes)
+    }
+
     /// The volume as a tar stream.
     pub fn export_volume(&self, handle: &str) -> Result<Box<dyn BufRead + Send>, Error> {
         let path = format!("/v1/volumes/{}/stream", escape(handle));

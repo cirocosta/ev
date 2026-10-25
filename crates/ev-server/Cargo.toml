@@ -31,8 +31,8 @@ subtle = "2"
 socket2 = "0.6"
 sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros", "process", "io-util"] }
-tokio-stream = "0.1"
-tokio-util = { version = "0.7", features = ["rt"] }
+tokio-stream = { version = "0.1", features = ["time"] }
+tokio-util = { version = "0.7", features = ["rt", "io", "io-util"] }
 url = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]

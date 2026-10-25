@@ -208,6 +208,12 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
         require_client(&client)?;
         return crate::volumes::export(app, (*handle).to_owned()).await;
     }
+    if method == Method::PUT
+        && let ["v1", "volumes", handle] = fields.as_slice()
+    {
+        require_client(&client)?;
+        return crate::volumes::upload(app, (*handle).to_owned(), body).await;
+    }
     let limit = if path.ends_with("/blobs") {
         20 << 20
     } else if path.ends_with("/file") {
@@ -403,6 +409,7 @@ fn dispatch(
                 "mcp",
                 "general-sessions",
                 "volumes",
+                "volume-upload",
                 "pods",
                 "label-refresh",
                 "projects",
@@ -1161,6 +1168,33 @@ mod tests {
             std::fs::read_to_string(imported.path.join("notes.md")).unwrap(),
             "kept\n"
         );
+        // a client uploads the same stream as a new volume, and again.
+        let uploaded = "f".repeat(32);
+        for _ in 0..2 {
+            let put = Request::builder()
+                .method("PUT")
+                .uri(format!("/v1/volumes/{uploaded}"))
+                .header("X-Ev-Client", "test")
+                .body(Body::from(archive.clone()))
+                .unwrap();
+            let response = crate::router(app.clone()).oneshot(put).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let volume = value(response).await;
+            assert_eq!(volume["labels"]["origin"], "upload");
+            let path = std::path::Path::new(volume["path"].as_str().unwrap());
+            assert_eq!(
+                std::fs::read_to_string(path.join("notes.md")).unwrap(),
+                "kept\n"
+            );
+        }
+        let cut = Request::builder()
+            .method("PUT")
+            .uri(format!("/v1/volumes/{}", "d".repeat(32)))
+            .header("X-Ev-Client", "test")
+            .body(Body::from(archive.slice(..archive.len() - 20)))
+            .unwrap();
+        let response = crate::router(app.clone()).oneshot(cut).await.unwrap();
+        assert_ne!(response.status(), StatusCode::OK);
         let shown =
             value(request(app.clone(), "GET", &format!("/v1/volumes/{handle}"), "").await).await;
         assert_eq!(shown["labels"]["session"], id);
@@ -1181,7 +1215,7 @@ mod tests {
             .unwrap();
         assert_eq!(refused.status(), StatusCode::FORBIDDEN);
         let listed = value(request(app.clone(), "GET", "/v1/volumes", "").await).await;
-        assert_eq!(listed["volumes"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["volumes"].as_array().unwrap().len(), 2);
         app.sessions.shutdown().unwrap();
     }
 

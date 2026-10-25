@@ -67,6 +67,62 @@ pub(crate) async fn export(app: App, handle: String) -> Result<Response, ServerE
         .into_response())
 }
 
+/// The most an uploaded archive may hold.
+const UPLOAD_LIMIT: u64 = 16 << 30;
+/// How long an upload may send nothing before it fails.
+const UPLOAD_IDLE: std::time::Duration = std::time::Duration::from_mins(1);
+
+/// Create volume `handle` from the tar stream in the request body, as a
+/// client sends its checkout to a server that cannot see it. Uploading a
+/// handle that is already live returns it, so a retried upload is a no-op.
+pub(crate) async fn upload(app: App, handle: String, body: Body) -> Result<Response, ServerError> {
+    use tokio_stream::StreamExt as _;
+    ev_store::volume::check_handle(&handle)
+        .map_err(|error| ServerError::invalid(error.to_string()))?;
+    // a client that stops sending, as a laptop going to sleep, must not hold
+    // the handle and a blocking thread for good.
+    let stream = body
+        .into_data_stream()
+        .timeout(UPLOAD_IDLE)
+        .map(|chunk| match chunk {
+            Ok(chunk) => chunk.map_err(io::Error::other),
+            Err(_) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the upload stopped arriving",
+            )),
+        });
+    let reader = tokio_util::io::StreamReader::new(Box::pin(stream));
+    let manager = app.sessions.clone();
+    let volume = tokio::task::spawn_blocking(move || {
+        let archive = Limited {
+            inner: tokio_util::io::SyncIoBridge::new(reader),
+            left: UPLOAD_LIMIT,
+        };
+        let labels = std::collections::BTreeMap::from([("origin".into(), "upload".into())]);
+        manager.upload_volume(&handle, labels, archive)
+    })
+    .await
+    .map_err(|e| ServerError::internal(e.to_string()))??;
+    Ok(json_response(json!(describe(&volume))))
+}
+
+/// Fails a read past `left` bytes.
+struct Limited<R> {
+    inner: R,
+    left: u64,
+}
+
+impl<R: io::Read> io::Read for Limited<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        self.left = self
+            .left
+            .checked_sub(count as u64)
+            .ok_or_else(|| io::Error::other("the upload is larger than a volume may be"))?;
+        Ok(count)
+    }
+}
+
 /// Copy a volume from another of the owner's machines, streaming it from that
 /// server straight into this one's store under the same handle and labels.
 /// It reaches the other machine with this server's credentials, so only the
