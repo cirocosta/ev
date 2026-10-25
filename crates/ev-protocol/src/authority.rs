@@ -1289,9 +1289,17 @@ fn check_pod(s: &Value) -> Result<()> {
     let mounts = p["mounts"].as_object().into_iter().flatten();
     if !p["mounts"].is_null() && !p["mounts"].is_object()
         || entries("mounts") > MAX_POD_ENTRIES
-        || mounts
-            .clone()
-            .any(|(path, claim)| !clean(path) || !label(claim.as_str().unwrap_or("")))
+        || mounts.clone().any(|(path, claim)| {
+            // a mount over the worker or the workspace would hide them.
+            let hides = |other: &str| {
+                let (path, other) = (std::path::Path::new(path), std::path::Path::new(other));
+                path.starts_with(other) || other.starts_with(path)
+            };
+            !clean(path)
+                || !label(claim.as_str().unwrap_or(""))
+                || hides("/ev")
+                || hides(text(s, "cwd"))
+        })
     {
         return Err("a pod mounts claims, named as DNS labels, at clean absolute paths".into());
     }
@@ -2013,6 +2021,8 @@ mod tests {
             json!({"mounts":{"relative":"cache"}}),
             json!({"mounts":{"/cache/../etc":"cache"}}),
             json!({"mounts":{"/cache":"Not_A_Label"}}),
+            json!({"mounts":{"/ev":"cache"}}),
+            json!({"mounts":{"/state":"cache"}}),
             json!({"mounts":["/cache"]}),
             json!({"env":{"1BAD":"x"}}),
             json!({"env":{"GOOD":"line\nbreak"}}),
