@@ -139,7 +139,7 @@ impl Kubectl {
         if input.is_some() {
             command.stdin(Stdio::piped());
         }
-        let mut child = command.spawn().map_err(|error| {
+        let mut child = spawn(&mut command).map_err(|error| {
             Error(format!(
                 "cannot run {}: {error}; install kubectl on the server",
                 self.program.display()
@@ -308,7 +308,7 @@ impl Kubectl {
             .args(["/ev/ev", "worker", "connect", SOCKET])
             .stdin(Stdio::piped())
             .stderr(Stdio::null());
-        let mut child = command.spawn()?;
+        let mut child = spawn(&mut command)?;
         let stdout = child
             .stdout
             .take()
@@ -360,7 +360,7 @@ impl Kubectl {
             .args(["exec", &pod.name, "--container", "work", "--"])
             .args(["/ev/ev", "worker"])
             .args(args);
-        let mut child = command.spawn()?;
+        let mut child = spawn(&mut command)?;
         let mut stdout = child
             .stdout
             .take()
@@ -693,6 +693,22 @@ pub fn manifest(pod: &Pod) -> Value {
             "volumes": volumes,
         },
     })
+}
+
+/// Start `command`, retrying briefly while its executable is busy: a file
+/// just written, as kubectl replaced by an upgrade, can be held open for
+/// writing by another process's fork for a moment.
+fn spawn(command: &mut Command) -> io::Result<Child> {
+    let mut attempts = 0;
+    loop {
+        match command.spawn() {
+            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && attempts < 20 => {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            spawned => return spawned,
+        }
+    }
 }
 
 /// How long a kubectl stream may make no progress before it is killed, as
