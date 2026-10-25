@@ -726,7 +726,7 @@ mod tests {
         let (release, wait) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             let mut bodies = Vec::new();
-            for index in 0..4 {
+            for index in 0..2 {
                 let deadline = std::time::Instant::now() + Duration::from_secs(5);
                 let mut stream = loop {
                     match listener.accept() {
@@ -755,17 +755,14 @@ mod tests {
                 }
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
-                if index % 2 == 1 {
-                    bodies.push(body);
-                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
-                }
-                let body = if index % 2 == 0 {
-                    r#"{"api":6,"capabilities":["session-fork"]}"#
-                } else if index == 1 {
+                bodies.push(body);
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                // the first fork loses its answer.
+                if index == 0 {
                     continue;
-                } else {
-                    r#"{"id":"forked","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#
-                };
+                }
+                let body =
+                    r#"{"id":"forked","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#;
                 write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

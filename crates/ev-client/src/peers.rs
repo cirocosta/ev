@@ -6,9 +6,6 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::time::Duration;
 
-/// The capability a server advertises for these routes.
-pub const PEERS_CAPABILITY: &str = "session-peers";
-
 impl Client {
     /// Session summaries in stable ID order, starting at listing offset `after`.
     pub fn peers(&self, after: u64, limit: usize, timeout: Duration) -> Result<PeerList, Error> {

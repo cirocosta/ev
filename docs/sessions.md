@@ -231,8 +231,8 @@ Limits: text up to 8 KiB, a key up to 100 bytes, five evidence records up to
 16 KiB in total, 1024 received messages per session, and 1024 send records per
 session. Each `session_send` call that delivers records one send, including a
 retry. Remote
-machines must be discoverable and run a server with the `session-peers`
-capability. Machine names select a route; they do not grant access.
+machines must be discoverable and run an ev server. Machine names select a
+route; they do not grant access.
 
 ## Archive or stop
 

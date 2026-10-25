@@ -62,9 +62,6 @@ impl Client {
     /// defaults resolved once, so a retry sends the same settings.
     pub fn project_request(&self, target: &ConfiguredProject) -> Result<ProjectCreate, Error> {
         let info = self.info()?;
-        if !info.capabilities.iter().any(|c| c == "projects") {
-            return Err(Error::Invalid(UNSUPPORTED.into()));
-        }
         Ok(ProjectCreate {
             id: crate::new_input_id(),
             alias: target.alias.clone(),
@@ -296,7 +293,7 @@ mod tests {
 
     #[test]
     fn response_loss_retry_retains_id_target_and_defaults_without_legacy_post() {
-        let info = r#"{"api":4,"machine":"host","capabilities":["projects"],"defaults":{"model":"first","effort":"high","permissions":"allow"}}"#;
+        let info = r#"{"api":7,"machine":"host","defaults":{"model":"first","effort":"high","permissions":"allow"}}"#;
         let failure = "{\"type\":\"error\",\"message\":\"try again\"}\n";
         let (client, task) = server(vec![(200, info), (200, ""), (200, failure)]);
         let target = ConfiguredProject {
@@ -359,17 +356,9 @@ mod tests {
     #[test]
     fn unsupported_server_never_posts_a_cwd_fallback() {
         let (client, task) = server(vec![
-            (200, r#"{"api":4,"machine":"old"}"#),
             (404, "404 page not found\n"),
             (404, "404 page not found\n"),
         ]);
-        let target = ConfiguredProject {
-            alias: "a".into(),
-            repository: "ssh://host/repo".into(),
-            base_branch: "main".into(),
-            repository_key: "host/repo".into(),
-            endpoint_hash: "pin".into(),
-        };
         let request = ProjectCreate {
             id: "id".into(),
             alias: "a".into(),
@@ -379,7 +368,6 @@ mod tests {
             settings: ev_protocol::Settings::default(),
         };
         let errors = [
-            client.project_request(&target).unwrap_err(),
             client
                 .create_project(&request, |_| ControlFlow::Continue(()))
                 .unwrap_err(),

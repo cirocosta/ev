@@ -222,10 +222,6 @@ impl SessionView {
                     "Could not save fork retry identity: {error}. The original is unchanged; retry after restoration is available."
                 ));
             }
-            Err(ForkError::Old) => {
-                self.forking.targets.remove(&seq);
-                self.notice = Some("Update ev on this machine to fork conversations.".into());
-            }
             Err(ForkError::Failed(err)) => {
                 self.notice = Some(format!(
                     "Could not fork: {err}. Fork again to retry; the original is unchanged."
@@ -238,8 +234,6 @@ impl SessionView {
 }
 
 enum ForkError {
-    /// The server predates forks.
-    Old,
     NotSaved(String),
     Failed(ev_client::Error),
 }
@@ -250,10 +244,6 @@ fn fork(
     target: &str,
     seq: u64,
 ) -> Result<String, ForkError> {
-    let info = client.info().map_err(ForkError::Failed)?;
-    if !info.capabilities.iter().any(|c| c == "session-fork") {
-        return Err(ForkError::Old);
-    }
     client
         .fork(source, target, seq)
         .map(|info| info.id)
@@ -397,14 +387,11 @@ mod tests {
     #[test]
     fn failed_forks_keep_the_target_for_retry_and_suppress_duplicate_requests() {
         let mut cx = TestAppContext::single();
-        let capabilities = r#"{"api":6,"capabilities":["session-fork"]}"#.to_string();
         let (client, worker) = server(vec![
-            (200, capabilities.clone()),
             (
                 502,
                 r#"{"error":"connection lost","code":"network"}"#.into(),
             ),
-            (200, capabilities),
             (
                 200,
                 r#"{"id":"forked","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#
@@ -439,15 +426,15 @@ mod tests {
         view.update(&mut cx, |v, cx| v.fork_from(123, cx));
         cx.run_until_parked();
         let requests = worker.join().unwrap();
-        assert_eq!(requests.len(), 4);
+        assert_eq!(requests.len(), 2);
         let body = |request: &String| -> serde_json::Value {
             serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap()
         };
         assert_eq!(
-            body(&requests[1]),
+            body(&requests[0]),
             serde_json::json!({"id":target,"seq":123})
         );
-        assert_eq!(body(&requests[1]), body(&requests[3]));
+        assert_eq!(body(&requests[0]), body(&requests[1]));
         view.read_with(&cx, |v, _| {
             assert!(v.forking.targets.is_empty());
             assert!(v.forking.pending.is_none());
@@ -459,25 +446,6 @@ mod tests {
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].machine, "test");
             assert_eq!(events[0].session, "forked");
-        });
-    }
-    #[test]
-    fn older_server_gives_an_upgrade_action_without_posting_a_fork() {
-        let mut cx = TestAppContext::single();
-        let (client, worker) = server(vec![(200, r#"{"api":6,"capabilities":[]}"#.into())]);
-        let view = view(&mut cx, client);
-        view.update(&mut cx, |v, cx| v.fork_from(4, cx));
-        cx.run_until_parked();
-        assert_eq!(worker.join().unwrap().len(), 1);
-        view.read_with(&cx, |v, _| {
-            assert!(
-                v.notice
-                    .as_ref()
-                    .unwrap()
-                    .contains("Update ev on this machine")
-            );
-            assert!(v.forking.pending.is_none());
-            assert_eq!(v.sending, [] as [ev_protocol::Input; 0]);
         });
     }
 }

@@ -21,7 +21,6 @@ mod management;
 mod memory;
 mod notify;
 mod peers;
-pub use peers::PEERS_CAPABILITY;
 mod projects;
 mod volumes;
 pub use ev_protocol::machine::Disk;
@@ -871,25 +870,10 @@ impl Client {
 
     /// Starts a session, or answers the one with the same id.
     pub fn create(&self, request: &Create) -> Result<SessionInfo, Error> {
-        if request.project_id.is_some() {
-            self.require_project_catalog()?;
-        }
-        if request.general {
-            if !request.cwd.is_empty() {
-                return Err(Error::Invalid(
-                    "a General session cannot specify a directory".into(),
-                ));
-            }
-            if !self
-                .info()?
-                .capabilities
-                .iter()
-                .any(|c| c == "general-sessions")
-            {
-                return Err(Error::Invalid(
-                    "Upgrade the executing server to start a session without a project.".into(),
-                ));
-            }
+        if request.general && !request.cwd.is_empty() {
+            return Err(Error::Invalid(
+                "a General session cannot specify a directory".into(),
+            ));
         }
         let info: SessionInfo = self.send(SESSIONS, request)?;
         if request.project_id.is_some() && info.project_id != request.project_id {
@@ -944,8 +928,6 @@ impl Client {
     }
 
     /// Ends a session: its turn stops and it takes no more input.
-    /// Sends no workspace choice, so a server without `session-archive`
-    /// still just closes the session.
     pub fn close(&self, session: &str) -> Result<(), Error> {
         self.post_bytes_waiting(&format!("/v1/sessions/{session}/close"), b"", CLOSE)
             .map(drop)
@@ -966,16 +948,6 @@ impl Client {
             force: bool,
         }
         review.validate().map_err(|e| Error::Invalid(e.into()))?;
-        if !self
-            .info()?
-            .capabilities
-            .iter()
-            .any(|c| c == "archive-review")
-        {
-            return Err(Error::Invalid(
-                "Upgrade the executing server to approve archive reviews.".into(),
-            ));
-        }
         self.post(
             &format!("/v1/sessions/{session}/close"),
             &Body {
@@ -995,17 +967,6 @@ impl Client {
         }
         if !keep_workspace && !force {
             return self.close(session);
-        }
-        if !self
-            .info()?
-            .capabilities
-            .iter()
-            .any(|c| c == "session-archive")
-        {
-            return Err(Error::Invalid(
-                "Upgrade the executing server to archive sessions and handle workspace cleanup."
-                    .into(),
-            ));
         }
         self.post_bytes_waiting(
             &format!("/v1/sessions/{session}/close"),
@@ -1986,27 +1947,6 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            let (mut info, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(info.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert!(line.starts_with("GET /v1/info "));
-            loop {
-                line.clear();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
-                }
-            }
-            let reply = r#"{"api":7,"capabilities":["session-archive"]}"#;
-            write!(
-                info,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
-                reply.len()
-            )
-            .unwrap();
-            drop(reader);
-            drop(info);
             let (mut conn, _) = listener.accept().unwrap();
             conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut reader = BufReader::new(conn.try_clone().unwrap());
@@ -2052,27 +1992,6 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            let (mut info, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(info.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert!(line.starts_with("GET /v1/info "));
-            loop {
-                line.clear();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
-                }
-            }
-            let reply = r#"{"api":7,"capabilities":["archive-review"]}"#;
-            write!(
-                info,
-                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
-                reply.len()
-            )
-            .unwrap();
-            drop(reader);
-            drop(info);
             let (mut conn, _) = listener.accept().unwrap();
             conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut reader = BufReader::new(conn.try_clone().unwrap());
@@ -2127,27 +2046,6 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            let (mut info, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(info.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert!(line.starts_with("GET /v1/info "));
-            loop {
-                line.clear();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
-                }
-            }
-            let reply = r#"{"api":7,"capabilities":["session-archive"]}"#;
-            write!(
-                info,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
-                reply.len()
-            )
-            .unwrap();
-            drop(reader);
-            drop(info);
             let (mut conn, _) = listener.accept().unwrap();
             conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut reader = BufReader::new(conn.try_clone().unwrap());

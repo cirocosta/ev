@@ -72,8 +72,7 @@ pool matches, the error lists each pool and why: it is explicit, a key is
 not set or has another value, or its settings are invalid. `os` can only
 ask for `linux`, and `arch` for `amd64` or `arm64`. The server chooses only
 among listed pools, so network callers can use `--on` too. A retry with
-`--id` resumes the session without choosing again. Servers without the
-`compute` capability cannot choose; ev says so before it sends anything.
+`--id` resumes the session without choosing again.
 
 ## List pools
 

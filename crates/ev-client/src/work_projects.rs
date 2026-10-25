@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 
 impl Client {
     pub fn work_projects(&self) -> Result<Vec<WorkProject>, Error> {
-        self.require_project_catalog()?;
         self.get_json("/v1/project-catalog")
     }
     /// A new entry uses `previous: None`. Edits compare the full previous entry.
@@ -55,26 +54,12 @@ impl Client {
         }
         Ok(())
     }
-    pub(crate) fn require_project_catalog(&self) -> Result<(), Error> {
-        if !self
-            .info()?
-            .capabilities
-            .iter()
-            .any(|c| c == "project-catalog")
-        {
-            return Err(Error::Invalid(
-                "Upgrade the executing server for organizational projects.".into(),
-            ));
-        }
-        Ok(())
-    }
     fn work_project_mutation(
         &self,
         method: &str,
         path: &str,
         body: &impl Serialize,
     ) -> Result<Vec<u8>, Error> {
-        self.require_project_catalog()?;
         let bytes = encode(body)?;
         answer(
             http::request(

@@ -168,8 +168,7 @@ give to ev.
 
 ## HTTP API
 
-All paths start with `/v1`. The `volumes` capability in `/v1/info` marks
-support.
+All paths start with `/v1`.
 
 | Method and path | Request or result |
 | --- | --- |
@@ -178,14 +177,13 @@ support.
 | `GET /volumes/{handle}` | One volume, with its `path` and `labels`. |
 | `DELETE /volumes/{handle}` | Removes a volume that no session owns. |
 | `GET /volumes/{handle}/stream` | The volume as a tar stream. |
-| `PUT /volumes/{handle}` | A tar stream such as the one above becomes volume `handle`, labeled `origin=upload`; putting a live handle again returns it. Links out of the tree are dropped, and an upload idle for a minute fails. Needs the `volume-upload` capability. |
+| `PUT /volumes/{handle}` | A tar stream such as the one above becomes volume `handle`, labeled `origin=upload`; putting a live handle again returns it. Links out of the tree are dropped, and an upload idle for a minute fails. |
 | `POST /volumes/pull` | `{"machine":"NAME","volume":"HANDLE"}`; local socket only. NDJSON progress, then the volume. |
 
 A pod request adds `"pod":{"context":"NAME","image":"IMAGE"}`; see
 [pods](pods.md). Instead of `context`, `"on":{"KEY":"VALUE"}` asks the
 server to choose a pool by its labels, the first match in the byte order of
-pool names, so uppercase names sort first. Servers with the `compute`
-capability accept `on`; older ones refuse it. See
+pool names, so uppercase names sort first. See
 [pod clusters](pod-clusters.md#choose-a-pool-by-labels). An input object has `name` and either `resource` with an
 optional full `commit`, `volume` with an optional `path`, or `directory`, an
 absolute path on the server. The server records each

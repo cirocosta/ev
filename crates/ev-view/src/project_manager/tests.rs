@@ -2,13 +2,12 @@ use super::*;
 use gpui::TestAppContext;
 use std::io::{BufRead, BufReader, Read, Write};
 
-const INFO: &str = r#"{"api":6,"capabilities":["project-management"]}"#;
 const PROJECT: &str = r#"{"alias":"ev","repository":"/repo","base_branch":"main","repository_key":"repo","endpoint_hash":"hash"}"#;
 
 type Requests = Vec<(String, serde_json::Value)>;
 
 fn server(status: u16, response: &'static str) -> (Place, std::thread::JoinHandle<Requests>) {
-    sequence(vec![(200, INFO), (status, response)])
+    sequence(vec![(status, response)])
 }
 
 fn sequence(responses: Vec<(u16, &'static str)>) -> (Place, std::thread::JoinHandle<Requests>) {
@@ -142,7 +141,7 @@ fn failed_save_keeps_editor_content_and_duplicate_pending_save_is_ignored(cx: &m
     });
     cx.run_until_parked();
     let requests = task.join().unwrap();
-    assert_eq!(requests[1].0, "PUT /v1/projects/ev HTTP/1.1\r\n");
+    assert_eq!(requests[0].0, "PUT /v1/projects/ev HTTP/1.1\r\n");
     view.read_with(cx, |this, cx| {
         assert!(!this.pending);
         assert!(this.draft);
@@ -177,7 +176,7 @@ fn enter_saves_project_emits_origin_machine_and_finishes_draft(cx: &mut TestAppC
     cx.run_until_parked();
     let requests = task.join().unwrap();
     assert_eq!(
-        requests[1].1,
+        requests[0].1,
         serde_json::json!({"definition":{"repository":"/repo","base_branch":"main"},"previous":null})
     );
     view.read_with(cx, |this, _| {
@@ -208,9 +207,9 @@ fn removal_sends_original_cas_not_edited_fields_and_keeps_other_projects(cx: &mu
     });
     cx.run_until_parked();
     let requests = task.join().unwrap();
-    assert_eq!(requests[1].0, "DELETE /v1/projects/ev HTTP/1.1\r\n");
+    assert_eq!(requests[0].0, "DELETE /v1/projects/ev HTTP/1.1\r\n");
     assert_eq!(
-        requests[1].1,
+        requests[0].1,
         serde_json::json!({"previous":{"repository":"/repo","base_branch":"main"}})
     );
     view.read_with(cx, |this, _| {
@@ -247,11 +246,8 @@ fn late_mutation_result_cannot_overwrite_a_new_machine_generation(cx: &mut TestA
 fn conflict_reload_retains_draft_until_explicit_rebase(cx: &mut TestAppContext) {
     const LATEST: &str = r#"[{"alias":"ev","repository":"/other","base_branch":"release","repository_key":"other","endpoint_hash":"hash"}]"#;
     let (place, task) = sequence(vec![
-        (200, INFO),
         (409, r#"{"error":"definition changed"}"#),
-        (200, INFO),
         (200, LATEST),
-        (200, INFO),
         (200, PROJECT),
     ]);
     let (view, cx) = fixture(cx, place);
@@ -282,9 +278,9 @@ fn conflict_reload_retains_draft_until_explicit_rebase(cx: &mut TestAppContext) 
     });
     cx.run_until_parked();
     let requests = task.join().unwrap();
-    assert_eq!(requests.len(), 6);
+    assert_eq!(requests.len(), 3);
     assert_eq!(
-        requests[5].1,
+        requests[2].1,
         serde_json::json!({
             "definition":{"repository":"/repo","base_branch":"main"},
             "previous":{"repository":"/other","base_branch":"release"}
@@ -294,7 +290,7 @@ fn conflict_reload_retains_draft_until_explicit_rebase(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn deleted_alias_requires_explicit_recreation_and_cannot_remove(cx: &mut TestAppContext) {
-    let (place, task) = sequence(vec![(200, INFO), (200, "[]")]);
+    let (place, task) = sequence(vec![(200, "[]")]);
     let (view, cx) = fixture(cx, place);
     view.update(cx, |this, cx| {
         this.original = Some(serde_json::from_str(PROJECT).unwrap());
@@ -380,14 +376,13 @@ fn machine_switch_preserves_draft_and_pending_state(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn catalog_failed_load_is_not_empty_or_unsupported(cx: &mut TestAppContext) {
+fn catalog_failed_load_is_not_empty(cx: &mut TestAppContext) {
     let (place, task) = server(500, r#"{"error":"catalog unavailable"}"#);
     let (view, cx) = cx.add_window_view(|_, cx| ProjectManager::new(vec![place], cx));
     cx.run_until_parked();
     task.join().unwrap();
     assert!(cx.debug_bounds("catalog-load-failed").is_some());
     assert!(cx.debug_bounds("catalog-empty").is_none());
-    assert!(cx.debug_bounds("catalog-unsupported").is_none());
     assert!(cx.debug_bounds("catalog-reload").is_some());
     view.read_with(cx, |this, _| assert!(this.error.is_some()));
 }
@@ -407,7 +402,6 @@ fn catalog_reload_failure_labels_retained_rows(cx: &mut TestAppContext) {
     cx.run_until_parked();
     task.join().unwrap();
     assert!(cx.debug_bounds("catalog-previous").is_some());
-    assert!(cx.debug_bounds("catalog-unsupported").is_none());
     view.read_with(cx, |this, _| assert_eq!(this.projects.len(), 1));
 }
 
@@ -432,7 +426,8 @@ fn catalog_ready_empty_explains_workspaces_above_creation(cx: &mut TestAppContex
     assert!(cx.debug_bounds("catalog-load-failed").is_none());
 }
 
-fn catalog_state_fixture(cx: &mut TestAppContext, state: Catalog, populated: bool) {
+#[gpui::test]
+fn catalog_loading_is_not_empty(cx: &mut TestAppContext) {
     let (_view, cx) = cx.add_window_view(|_, cx| {
         let mut manager = ProjectManager::new(Vec::new(), cx);
         manager.places.push(Place {
@@ -440,39 +435,14 @@ fn catalog_state_fixture(cx: &mut TestAppContext, state: Catalog, populated: boo
             client: Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test"),
             local: true,
         });
-        manager.catalog = state;
-        if populated {
-            manager
-                .projects
-                .push(serde_json::from_str(PROJECT).unwrap());
-        }
+        manager.catalog = Catalog::Loading;
         manager
     });
     cx.run_until_parked();
-    let selector = if state == Catalog::Loading {
-        "catalog-loading"
-    } else {
-        "catalog-unsupported"
-    };
-    assert!(cx.debug_bounds(selector).is_some());
+    assert!(cx.debug_bounds("catalog-loading").is_some());
     assert!(cx.debug_bounds("catalog-empty").is_none());
     assert!(cx.debug_bounds("catalog-create").is_none());
-    assert_eq!(cx.debug_bounds("catalog-rows").is_some(), populated);
-}
-
-#[gpui::test]
-fn catalog_loading_is_not_empty(cx: &mut TestAppContext) {
-    catalog_state_fixture(cx, Catalog::Loading, false);
-}
-
-#[gpui::test]
-fn catalog_unsupported_empty_offers_upgrade_not_creation(cx: &mut TestAppContext) {
-    catalog_state_fixture(cx, Catalog::Unsupported, false);
-}
-
-#[gpui::test]
-fn catalog_unsupported_populated_offers_upgrade_not_creation(cx: &mut TestAppContext) {
-    catalog_state_fixture(cx, Catalog::Unsupported, true);
+    assert!(cx.debug_bounds("catalog-rows").is_none());
 }
 
 #[gpui::test]

@@ -1128,7 +1128,7 @@ mod tests {
     fn general_setup_failure_keeps_queued_text_and_has_no_directory_correction(
         cx: &mut TestAppContext,
     ) {
-        let (client, task) = server(2, 200, r#"{"api":7,"capabilities":[]}"#);
+        let (client, task) = server(2, 500, "");
         let (root, cx) = root(cx);
         root.update(cx, |root, cx| {
             root.start_setup(
@@ -1151,7 +1151,6 @@ mod tests {
             let view = setup.view.read(cx);
             assert!(view.path.is_none());
             assert!(view.path_field().is_none());
-            assert!(view.status.contains("Upgrade"));
             assert_eq!(view.queued.as_ref().unwrap().text, "first");
             assert_eq!(view.editor.read(cx).text(), "draft");
             root.run_setup("general-id", cx);
@@ -1159,10 +1158,10 @@ mod tests {
         cx.run_until_parked();
         let seen = task.join().unwrap();
         assert_eq!(seen.len(), 2);
-        assert!(
-            seen.iter()
-                .all(|(request, _)| request == "GET /v1/info HTTP/1.1")
-        );
+        for (request, body) in seen {
+            assert_eq!(request, "POST /v1/sessions HTTP/1.1");
+            assert_eq!((&body["general"], &body["cwd"]), (&serde_json::json!(true), &serde_json::json!("")));
+        }
         root.update(cx, |root, cx| {
             let setup = &root.setups[0];
             assert!(matches!(&setup.plan, Plan::Plain(create) if create.general && create.id == "general-id" && create.cwd.is_empty()));
@@ -1398,7 +1397,7 @@ mod tests {
     fn volume_request_is_pinned_once_resolved(cx: &mut TestAppContext) {
         // defaults resolve once; both provisioning attempts use the frozen request.
         let info =
-            r#"{"api":4,"machine":"host","capabilities":["volumes"],"defaults":{"model":"first"}}"#;
+            r#"{"api":7,"machine":"host","defaults":{"model":"first"}}"#;
         let (client, task) = server(3, 200, info);
         let (root, cx) = root(cx);
         root.update(cx, |root, cx| {

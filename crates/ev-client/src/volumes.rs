@@ -73,16 +73,6 @@ impl Client {
         length: u64,
         progress: &mut dyn FnMut(usize),
     ) -> Result<VolumeInfo, Error> {
-        if !self
-            .info()?
-            .capabilities
-            .iter()
-            .any(|c| c == "volume-upload")
-        {
-            return Err(Error::Invalid(
-                "upgrade the server to send it this directory, or name inputs with --input".into(),
-            ));
-        }
         let path = format!("/v1/volumes/{}", escape(handle));
         let body = http::Body {
             content_type: "application/x-tar",
@@ -143,18 +133,6 @@ impl Client {
         )
     }
 
-    /// Fails unless the server can choose a pool by labels; an older one
-    /// refuses a pod request's `on`, so say why before sending it.
-    pub fn require_compute(&self) -> Result<(), Error> {
-        if self.info()?.capabilities.iter().any(|c| c == "compute") {
-            return Ok(());
-        }
-        Err(Error::Invalid(
-            "this server cannot choose a pool by labels; upgrade it, or name a pool with --on NAME"
-                .into(),
-        ))
-    }
-
     /// The pools the server can run pods in, sorted by name, with whether
     /// each can start one now; `refresh` checks again rather than take a
     /// listing a few seconds old. Only the server's own machine may ask.
@@ -162,11 +140,6 @@ impl Client {
         #[derive(Deserialize)]
         struct Listed {
             pools: Vec<ComputePool>,
-        }
-        if !self.info()?.capabilities.iter().any(|c| c == "compute") {
-            return Err(Error::Invalid(
-                "this server cannot list pools; upgrade it".into(),
-            ));
         }
         let path = if refresh {
             "/v1/compute?refresh=true"
@@ -184,11 +157,6 @@ impl Client {
         inputs: Vec<VolumeInput>,
     ) -> Result<VolumeSessionCreate, Error> {
         let info = self.info()?;
-        if !info.capabilities.iter().any(|c| c == "volumes") {
-            return Err(Error::Invalid(
-                "upgrade the executing server for volume sessions".into(),
-            ));
-        }
         Ok(VolumeSessionCreate {
             project_id: None,
             id: crate::new_input_id(),
@@ -205,12 +173,6 @@ impl Client {
         request: &VolumeSessionCreate,
         mut progress: impl FnMut(Option<&str>) -> ControlFlow<()>,
     ) -> Result<SessionInfo, Error> {
-        if request.project_id.is_some() {
-            self.require_project_catalog()?;
-        }
-        if request.pod.as_ref().is_some_and(|pod| !pod.on.is_empty()) {
-            self.require_compute()?;
-        }
         let body = self.post_stream(VOLUME_SESSIONS, &encode(request)?, ATTEMPT)?;
         let info = read_stream(body, &request.id, &mut progress, ready)?;
         if request.project_id.is_some() && info.project_id != request.project_id {
@@ -291,60 +253,33 @@ mod tests {
     }
 
     #[test]
-    fn labels_go_only_to_a_server_that_can_choose_by_them() {
-        let (client, task) = crate::general_tests::server(vec![
-            r#"{"api":7,"capabilities":["volumes","pods"]}"#.into(),
-        ]);
-        let error = client
-            .create_volume_session(&chosen_by_labels(), |_| ControlFlow::Continue(()))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("this server cannot choose a pool by labels; upgrade it, or name a pool with --on NAME"),
-            "{error}"
-        );
-        let requests = task.join().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert!(requests[0].0.starts_with("GET /v1/info "));
-
+    fn labels_go_with_the_pod_request() {
         let id = "a".repeat(32);
         let result = format!(
             "{{\"type\":\"result\",\"result\":{{\"id\":\"{id}\",\"cwd\":\"/v\",\"status\":\"idle\",\"updated\":\"2026-10-24T00:00:00Z\",\"volume\":{{\"handle\":\"h\"}},\"provisioning\":{{\"ready\":true}}}}}}\n"
         );
-        let (client, task) = crate::general_tests::server(vec![
-            r#"{"api":7,"capabilities":["volumes","pods","compute"]}"#.into(),
-            result,
-        ]);
+        let (client, task) = crate::general_tests::server(vec![result]);
         client
             .create_volume_session(&chosen_by_labels(), |_| ControlFlow::Continue(()))
             .unwrap();
         let requests = task.join().unwrap();
-        assert!(requests[1].0.starts_with("POST /v1/volume-sessions "));
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].0.starts_with("POST /v1/volume-sessions "));
         assert_eq!(
-            requests[1].1["pod"],
+            requests[0].1["pod"],
             serde_json::json!({"context":"","on":{"gpu":"l4"}})
         );
     }
 
     #[test]
-    fn pools_are_listed_only_by_a_server_that_can_list_them() {
+    fn pools_are_listed_fresh_on_request() {
         let (client, task) = crate::general_tests::server(vec![
-            r#"{"api":7,"capabilities":["volumes","pods"]}"#.into(),
-        ]);
-        let error = client.compute(false).unwrap_err().to_string();
-        assert!(
-            error.contains("this server cannot list pools; upgrade it"),
-            "{error}"
-        );
-        assert_eq!(task.join().unwrap().len(), 1);
-
-        let (client, task) = crate::general_tests::server(vec![
-            r#"{"api":7,"capabilities":["compute"]}"#.into(),
             r#"{"pools":[{"name":"gpu","status":"ok","sessions":2}]}"#.into(),
         ]);
         let pools = client.compute(true).unwrap();
         assert_eq!((pools[0].name.as_str(), pools[0].sessions), ("gpu", 2));
         let requests = task.join().unwrap();
-        assert!(requests[1].0.starts_with("GET /v1/compute?refresh=true "));
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].0.starts_with("GET /v1/compute?refresh=true "));
     }
 }

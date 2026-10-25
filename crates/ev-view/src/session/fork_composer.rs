@@ -354,14 +354,6 @@ fn create(
         .identity
         .as_ref()
         .ok_or_else(|| CreationFailure::before("Missing fork identity"))?;
-    let info = client
-        .info()
-        .map_err(|error| CreationFailure::before(error.to_string()))?;
-    if !info.capabilities.iter().any(|cap| cap == "session-fork") {
-        return Err(CreationFailure::before(
-            "Update ev on this machine to fork conversations",
-        ));
-    }
     let fork = client.fork(source, target, saved.seq).map_err(|error| {
         match error.code() {
             // a stopping server also says closed, so only these prove that
@@ -430,15 +422,6 @@ mod tests {
         ev_client::Client,
         std::thread::JoinHandle<Vec<(String, Value)>>,
     ) {
-        server_capability(statuses, true)
-    }
-    fn server_capability(
-        statuses: Vec<u16>,
-        capable: bool,
-    ) -> (
-        ev_client::Client,
-        std::thread::JoinHandle<Vec<(String, Value)>>,
-    ) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let client = ev_client::Client::new(
@@ -487,7 +470,6 @@ mod tests {
                     serde_json::from_slice(&bytes).unwrap()
                 };
                 let body = if status != 200 { json!({"error":"creation refused", "code":if status == 400 { "invalid" } else { "network" }}) }
-                    else if request.starts_with("GET /v1/info ") { json!({"api":6,"capabilities":if capable { vec!["session-fork"] } else { vec![] }}) }
                     else if request.contains("/fork ") { json!({"id":input["id"],"cwd":"/tmp","status":"idle","updated":"2026-10-23T12:00:00Z"}) }
                     else { json!({}) }.to_string();
                 requests.push((request, input));
@@ -530,7 +512,7 @@ mod tests {
 
     #[test]
     fn empty_fork_neither_claims_nor_submits() {
-        let (client, worker) = server(vec![200, 200]);
+        let (client, worker) = server(vec![200]);
         let saved = Saved {
             seq: 7,
             prompt: String::new(),
@@ -539,17 +521,17 @@ mod tests {
         };
         assert_eq!(create(&client, "source", &saved).unwrap(), "target");
         let requests = worker.join().unwrap();
-        assert_eq!(requests.len(), 2);
-        assert_eq!(requests[1].1, json!({"id":"target","seq":7}));
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].1, json!({"id":"target","seq":7}));
     }
 
     #[test]
     fn partial_success_retries_the_exact_fork_and_prompt_after_restore() {
         // failure after publication, after claim, or after accepting the first input.
-        for failed_step in 1..=3 {
+        for failed_step in 0..=2 {
             let mut statuses = vec![200; failed_step];
             statuses.push(502);
-            statuses.extend([200; 4]);
+            statuses.extend([200; 3]);
             let (client, worker) = server(statuses);
             let saved = Saved {
                 seq: 7,
@@ -576,7 +558,7 @@ mod tests {
                 inputs.last().unwrap().1,
                 json!({"id":"input","text":"original prompt","mode":"queue"})
             );
-            if failed_step == 3 {
+            if failed_step == 2 {
                 assert_eq!(inputs[0], inputs[1]);
             }
             assert!(
@@ -591,7 +573,7 @@ mod tests {
 
     #[gpui::test]
     fn failed_composer_keeps_immutable_payload_and_retry_identity(cx: &mut TestAppContext) {
-        let (client, worker) = server(vec![200, 200, 200, 502, 200, 200, 200, 200]);
+        let (client, worker) = server(vec![200, 200, 502, 200, 200, 200]);
         let view = view(cx);
         view.update(cx, |view, cx| {
             view.set_fork_client(client);
@@ -632,8 +614,8 @@ mod tests {
         view.update(cx, SessionView::create_composed_fork);
         cx.run_until_parked();
         let requests = worker.join().unwrap();
-        assert_eq!(requests[3], requests[7]);
-        assert_eq!(requests[1], requests[5]);
+        assert_eq!(requests[2], requests[5]);
+        assert_eq!(requests[0], requests[3]);
         opened.read_with(cx, |events, _| {
             assert_eq!(events[0].session, saved.identity.unwrap().0);
         });
@@ -650,8 +632,8 @@ mod tests {
 
     #[gpui::test]
     fn a_retry_the_server_refuses_drops_the_saved_identity(cx: &mut TestAppContext) {
-        // info, an uncertain fork, then info and a refused fork.
-        let (client, worker) = server(vec![200, 502, 200, 400]);
+        // an uncertain fork, then a refused fork.
+        let (client, worker) = server(vec![502, 400]);
         let view = view(cx);
         view.update(cx, |view, cx| {
             view.set_fork_client(client);
@@ -679,32 +661,26 @@ mod tests {
     fn definitive_precreation_failure_leaves_composer_editable_and_cancelable(
         cx: &mut TestAppContext,
     ) {
-        for (statuses, capable) in [
-            (vec![200], false),
-            (vec![502], true),
-            (vec![200, 400], true),
-        ] {
-            let (client, worker) = server_capability(statuses, capable);
-            let view = view(cx);
-            view.update(cx, |view, cx| {
-                view.set_fork_client(client);
-                view.open_fork_composer("editable prompt".into(), cx);
-                view.create_composed_fork(cx);
-            });
-            cx.run_until_parked();
-            worker.join().unwrap();
-            view.update(cx, |view, cx| {
-                assert!(view.capture_fork_composer(cx).unwrap().identity.is_none());
-                assert_eq!(view.editor.read(cx).text(), "editable prompt");
-                view.cancel_fork_composer(cx);
-                assert!(view.fork_composer.is_none());
-            });
-        }
+        let (client, worker) = server(vec![400]);
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            view.set_fork_client(client);
+            view.open_fork_composer("editable prompt".into(), cx);
+            view.create_composed_fork(cx);
+        });
+        cx.run_until_parked();
+        worker.join().unwrap();
+        view.update(cx, |view, cx| {
+            assert!(view.capture_fork_composer(cx).unwrap().identity.is_none());
+            assert_eq!(view.editor.read(cx).text(), "editable prompt");
+            view.cancel_fork_composer(cx);
+            assert!(view.fork_composer.is_none());
+        });
     }
 
     #[gpui::test]
     fn one_editor_routes_literal_commands_and_retry_once_per_key_release(cx: &mut TestAppContext) {
-        let (client, worker) = server(vec![200, 200, 502, 200, 200, 502]);
+        let (client, worker) = server(vec![200, 502, 200, 502]);
         let (view, cx) = cx.add_window_view(|_, cx| make_view(cx));
         cx.update(|_, cx| crate::shortcuts::init(cx));
         cx.simulate_resize(gpui::size(px(800.), px(650.)));
@@ -880,7 +856,7 @@ mod tests {
 
     #[gpui::test]
     fn blank_fork_submit_is_enabled_and_source_stop_is_independent(cx: &mut TestAppContext) {
-        let (client, worker) = server(vec![200, 200]);
+        let (client, worker) = server(vec![200]);
         let (view, cx) = cx.add_window_view(|_, cx| make_view(cx));
         view.update(cx, |view, cx| {
             view.set_fork_client(client);
@@ -891,7 +867,7 @@ mod tests {
         let send = cx.debug_bounds("composer-send-button").unwrap();
         cx.simulate_click(send.center(), gpui::Modifiers::default());
         cx.run_until_parked();
-        assert_eq!(worker.join().unwrap().len(), 2);
+        assert_eq!(worker.join().unwrap().len(), 1);
         view.read_with(cx, |view, _| assert!(view.fork_composer.is_none()));
     }
 

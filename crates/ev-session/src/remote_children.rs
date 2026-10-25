@@ -223,19 +223,7 @@ impl RemotePool {
         if machine.is_empty() {
             return Err(SessionError::invalid("a remote peer needs a machine"));
         }
-        let client = (self.resolve)(machine)?;
-        let info = client.info().map_err(|error| peer_error(&error))?;
-        if !info
-            .capabilities
-            .iter()
-            .any(|capability| capability == ev_client::PEERS_CAPABILITY)
-        {
-            return Err(SessionError::unavailable(format!(
-                "machine {machine:?} does not support session coordination; update its ev server"
-            )));
-        }
-        check(cancel)?;
-        Ok(client)
+        (self.resolve)(machine)
     }
     fn snapshot(&self, handle: &RemoteHandle) -> Result<Value> {
         let mut cache = self
@@ -727,23 +715,10 @@ mod tests {
         )
     }
     #[test]
-    fn peer_operations_need_the_capability_and_keep_refusal_codes() {
+    fn peer_operations_keep_refusal_codes() {
         let cancel = AtomicBool::new(false);
-        let (endpoint, server) = serve(vec![(200, json!({"api":7}).to_string())]);
-        let error = pool(endpoint)
-            .peer_page("old", &"a".repeat(32), 0, 0, &cancel)
-            .unwrap_err();
-        assert_eq!(error.code, ErrorCode::Unavailable);
-        assert!(
-            error
-                .message
-                .contains("does not support session coordination")
-        );
-        assert_eq!(server.join().unwrap().len(), 1);
-
-        let info = json!({"api":7,"capabilities":[ev_client::PEERS_CAPABILITY]}).to_string();
         let refusal = json!({"error":"mail key reused","code":"conflict"}).to_string();
-        let (endpoint, server) = serve(vec![(200, info.clone()), (409, refusal)]);
+        let (endpoint, server) = serve(vec![(409, refusal)]);
         let mail = Mail {
             id: ev_protocol::peer::mail_id(&"b".repeat(32), "k", &"a".repeat(32)),
             key: "k".into(),
@@ -758,10 +733,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Conflict);
         let heads = server.join().unwrap();
-        assert!(heads[1].starts_with(&format!("POST /v1/peers/{}/mail ", "a".repeat(32))));
+        assert!(heads[0].starts_with(&format!("POST /v1/peers/{}/mail ", "a".repeat(32))));
 
         let page = json!({"machine":"worker","session":{"session":"c".repeat(32)}}).to_string();
-        let (endpoint, server) = serve(vec![(200, info), (200, page)]);
+        let (endpoint, server) = serve(vec![(200, page)]);
         let error = pool(endpoint)
             .peer_page("worker", &"a".repeat(32), 0, 0, &cancel)
             .unwrap_err();

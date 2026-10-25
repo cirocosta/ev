@@ -183,8 +183,7 @@ the pools listed. See [Pod clusters](pod-clusters.md).
 - Pods need the static workers: `make install INSTALL_WORKERS=1` builds them
   for Linux and macOS with Docker. For development, set
   `EV_POD_WORKER=/path/to/static/ev` in the environment of `ev serve`; it is
-  read when the server starts. The `pods` capability in `/v1/info` marks
-  support.
+  read when the server starts.
 - Nodes must be Linux on amd64 or arm64.
 - The pod has no service account token, no service environment variables,
   dropped `NET_RAW`, no privilege escalation, and the runtime's default

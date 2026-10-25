@@ -17,9 +17,10 @@ curl --unix-socket /tmp/ev-api/ev.sock http://localhost/v1/info
 ```
 
 `GET /v1/info` returns `api`, `build`, `capabilities`, and effective defaults.
-The current API version is `7`. Check both the version and the capability needed
-by an optional feature; the `/v1` path alone does not establish compatibility.
-Capabilities can depend on provider configuration.
+The current API version is `7`. Check the version; the `/v1` path alone does not
+establish compatibility. Every server with this version serves every route below.
+`capabilities` lists only features that depend on configuration: `goals` appears
+when the server has a `decisions` provider with a key.
 
 The optional `host.disk` reports `{path, total, available}` for the filesystem
 containing the server's state directory (`EV_STATE`), not every mounted disk.
@@ -150,7 +151,7 @@ The Rust client provides `new_input_id()` for these request identities.
 | Method and path | Request or result |
 | --- | --- |
 | `GET /info` | API version, build, capabilities, and defaults. |
-| `GET /compute` | Local socket only, with the `compute` capability: `{"pools":[...]}`, each pool's settings, status, and open sessions; `refresh=1` checks again. See [pod clusters](pod-clusters.md#list-pools). |
+| `GET /compute` | Local socket only: `{"pools":[...]}`, each pool's settings, status, and open sessions; `refresh=1` checks again. See [pod clusters](pod-clusters.md#list-pools). |
 | `GET /models` | Available providers, models, and reasoning efforts. Each provider may supply its own `efforts`; fall back to top-level `efforts` when absent. |
 | `GET /sessions` | Session summaries; supports `ETag` and `If-None-Match`. |
 | `POST /sessions` | `{"id":"...","cwd":"/absolute/server/path","permissions":"ask"}`; returns a summary. |
@@ -165,7 +166,7 @@ The Rust client provides `new_input_id()` for these request identities.
 | `POST /sessions/{id}/settings` | Change `provider`, `model`, or `effort`. |
 | `POST /sessions/{id}/close` | Archive; `{"keep_workspace":true}` retains a managed workspace. |
 
-Forking uses the `session-fork` capability. Retry a fork with the same target ID
+Retry a fork with the same target ID
 and boundary; a different request with that ID fails. To send an optional first
 prompt, claim the resulting session and submit a queued input with a stable input
 ID and unchanged payload. These are separate operations: retain both identities
@@ -244,8 +245,7 @@ persisted events. Applications that require raw-record admission can use
 
 ## Inspect and message sessions passively
 
-Servers with the `session-peers` capability serve routes that never load,
-recover, claim, or wake a session. They need `X-Ev-Client` and the usual
+These routes never load, recover, claim, or wake a session. They need `X-Ev-Client` and the usual
 transport authentication. Native session tools apply task-tree policy and
 approvals before they call these routes; an authenticated client is trusted.
 

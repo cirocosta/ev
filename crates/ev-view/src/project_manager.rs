@@ -31,7 +31,6 @@ pub struct ProjectChanged {
 enum Catalog {
     Loading,
     Failed,
-    Unsupported,
     Ready,
 }
 
@@ -72,7 +71,7 @@ impl ProjectManager {
             places,
             selected,
             projects: Vec::new(),
-            catalog: Catalog::Unsupported,
+            catalog: Catalog::Loading,
             pending: false,
             error: None,
             draft: false,
@@ -119,10 +118,7 @@ impl ProjectManager {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let info = place.client.info().map_err(|e| e.to_string())?;
-                    let supported = info.capabilities.iter().any(|c| c == "project-management");
-                    let projects = place.client.projects().map_err(|e| e.to_string())?;
-                    Ok::<_, String>((supported, projects))
+                    place.client.projects().map_err(|e| e.to_string())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -130,17 +126,13 @@ impl ProjectManager {
                     return;
                 }
                 match result {
-                    Ok((supported, mut projects)) => {
+                    Ok(mut projects) => {
                         projects.sort_by(|a, b| a.alias.cmp(&b.alias));
                         this.projects = projects;
-                        if supported && this.draft {
+                        if this.draft {
                             this.conflict = Some(Conflict::Review);
                         }
-                        this.catalog = if supported {
-                            Catalog::Ready
-                        } else {
-                            Catalog::Unsupported
-                        };
+                        this.catalog = Catalog::Ready;
                     }
                     Err(error) => {
                         this.catalog = Catalog::Failed;
@@ -387,11 +379,6 @@ impl ProjectManager {
                         )
                     })
             }
-            Catalog::Unsupported => faint(
-                "This server does not support repository management. To add or edit repositories, \
-                 update ev on this machine, then reload.",
-            )
-            .debug_selector(|| "catalog-unsupported".into()),
             Catalog::Ready if self.projects.is_empty() => projects::note(
                 "No repositories on this machine yet. Add a repository and base branch, \
                  then mention it as an input in a new session prompt.",
@@ -506,7 +493,6 @@ impl ProjectManager {
             self.generation += 1;
             self.projects.clear();
             self.error = None;
-            self.catalog = Catalog::Unsupported;
             self.load(cx);
         }
         cx.notify();

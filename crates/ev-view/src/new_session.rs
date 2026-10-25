@@ -254,12 +254,7 @@ impl NewSession {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let info = place.client.info().map_err(|e| e.to_string())?;
-                    let projects = if info.capabilities.iter().any(|c| c == "project-catalog") {
-                        place.client.work_projects().map_err(|e| e.to_string())?
-                    } else {
-                        Vec::new()
-                    };
+                    let projects = place.client.work_projects().map_err(|e| e.to_string())?;
                     let repositories = place.client.projects().map_err(|e| e.to_string())?;
                     let sessions = place.client.list().map_err(|e| e.to_string())?;
                     let mut catalog: Vec<_> = projects

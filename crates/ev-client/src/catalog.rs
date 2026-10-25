@@ -74,16 +74,6 @@ impl Client {
         path: &str,
         body: &impl Serialize,
     ) -> Result<Vec<u8>, Error> {
-        if !self
-            .info()?
-            .capabilities
-            .iter()
-            .any(|c| c == "project-management")
-        {
-            return Err(Error::Invalid(
-                "Update ev on the executing machine to manage projects.".into(),
-            ));
-        }
         let bytes = encode(body)?;
         let response = http::request(
             &self.endpoint,
@@ -159,19 +149,11 @@ mod tests {
         (client, task)
     }
 
-    const INFO: &str = r#"{"api":6,"capabilities":["project-management"]}"#;
     const PROJECT: &str = r#"{"alias":"a/b ?","repository":"/repo","base_branch":"main","repository_key":"repo","endpoint_hash":"hash"}"#;
 
     #[test]
     fn cas_wire_contract_escapes_alias_and_preserves_previous() {
-        let (client, task) = server(vec![
-            INFO,
-            PROJECT,
-            INFO,
-            PROJECT,
-            INFO,
-            r#"{"removed":true}"#,
-        ]);
+        let (client, task) = server(vec![PROJECT, PROJECT, r#"{"removed":true}"#]);
         let definition = ProjectDefinition {
             repository: "/repo".into(),
             base_branch: "main".into(),
@@ -182,36 +164,19 @@ mod tests {
             .unwrap();
         client.remove_project("a/b ?", &definition).unwrap();
         let requests = task.join().unwrap();
-        assert_eq!(requests[1].0, "PUT /v1/projects/a%2Fb%20%3F HTTP/1.1\r\n");
+        assert_eq!(requests[0].0, "PUT /v1/projects/a%2Fb%20%3F HTTP/1.1\r\n");
         assert_eq!(
-            requests[1].1,
+            requests[0].1,
             serde_json::json!({"definition":definition,"previous":null})
         );
         assert_eq!(
-            requests[3].1,
+            requests[1].1,
             serde_json::json!({"definition":definition,"previous":definition})
         );
         assert_eq!(
-            requests[5].0,
+            requests[2].0,
             "DELETE /v1/projects/a%2Fb%20%3F HTTP/1.1\r\n"
         );
-        assert_eq!(requests[5].1, serde_json::json!({"previous":definition}));
-    }
-
-    #[test]
-    fn unsupported_capability_never_mutates() {
-        let (client, task) = server(vec![r#"{"api":4}"#]);
-        let definition = ProjectDefinition {
-            repository: "/repo".into(),
-            base_branch: "main".into(),
-        };
-        assert!(
-            client
-                .put_project("a", &definition, None)
-                .unwrap_err()
-                .to_string()
-                .contains("Update ev")
-        );
-        assert_eq!(task.join().unwrap().len(), 1);
+        assert_eq!(requests[2].1, serde_json::json!({"previous":definition}));
     }
 }

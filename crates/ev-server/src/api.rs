@@ -392,28 +392,9 @@ fn dispatch(
         ("GET", ["v1", "info"]) => {
             let defaults = app.providers.defaults()?;
             let snapshot = app.providers.read()?;
-            let mut capabilities = vec![
-                "session-archive",
-                "archive-review",
-                "session-delete",
-                "session-fork",
-                "side-questions",
-                "workspace-files",
-                "mcp",
-                "general-sessions",
-                "volumes",
-                "volume-upload",
-                "pods",
-                // pools in a compute section, chosen by labels with `on`.
-                "compute",
-                "label-refresh",
-                "projects",
-                "project-management",
-                "project-catalog",
-                "provider-settings",
-                "provider-metrics",
-                ev_client::PEERS_CAPABILITY,
-            ];
+            // every server serves every route; only goals depend on a
+            // configured decisions provider.
+            let mut capabilities = Vec::new();
             if app
                 .providers
                 .resolve("decisions")
@@ -1469,14 +1450,15 @@ mod tests {
             "no pool matches --on accelerator=t4:\n  gpu: accelerator is l4, not t4\n  kind-ev: accelerator is not set"
         );
         app.sessions.shutdown().unwrap();
-        // clients ask before they send labels, which older servers refuse.
+        // every server serves every route: only goals vary.
         let (_root, local) = fixture(true);
         let info = value(request(local.clone(), "GET", "/v1/info", "").await).await;
         assert!(
             info["capabilities"]
                 .as_array()
                 .unwrap()
-                .contains(&json!("compute")),
+                .iter()
+                .all(|c| c == "goals"),
             "{info}"
         );
         local.sessions.shutdown().unwrap();
@@ -1616,13 +1598,6 @@ mod tests {
         let (shutdown, _) = tokio::sync::watch::channel(false);
         let mut app = crate::make_app(config(), "secret".into(), shutdown).unwrap();
         app.trusted = true;
-        let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;
-        assert!(
-            info["capabilities"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(ev_client::PEERS_CAPABILITY))
-        );
         let mail = ev_protocol::peer::Mail {
             id: ev_protocol::peer::mail_id(sender, "k", id),
             key: "k".into(),
@@ -2078,14 +2053,6 @@ mod tests {
     async fn provider_metrics_route_validates_windows_and_decodes_shared_schema() {
         let (_root, app) = fixture(true);
         let provider_id = record_native_provider_metrics(&app).await;
-        let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;
-        assert!(
-            info["capabilities"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v == "provider-metrics")
-        );
         for (window, seconds) in [("15m", 900), ("1h", 3600)] {
             let response = request(
                 app.clone(),

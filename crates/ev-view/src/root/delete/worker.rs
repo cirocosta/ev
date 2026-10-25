@@ -2,7 +2,6 @@
 use super::super::archived;
 use super::super::listing::is_child;
 use super::{Confirmation, Failure, Outcome, Target};
-use std::collections::HashSet;
 
 pub(super) fn send_deletes(plan: &Confirmation) -> Outcome {
     let mut out = Outcome::default();
@@ -30,19 +29,6 @@ fn prepare(plan: &Confirmation) -> Result<Vec<Target>, Failure> {
             target,
             "Active history cannot be deleted; archive separately first",
         ));
-    }
-    let mut checked = HashSet::new();
-    for target in &plan.targets {
-        if !checked.insert(&target.key.0) {
-            continue;
-        }
-        let info = target.client.info().map_err(|e| failure(target, e))?;
-        if !info.capabilities.iter().any(|c| c == "session-delete") {
-            return Err(failure(
-                target,
-                "Upgrade ev on this machine to delete sessions",
-            ));
-        }
     }
     refresh(plan, true)
 }
@@ -271,14 +257,6 @@ mod tests {
         (path, body)
     }
 
-    fn info() -> (&'static str, u16, Value) {
-        (
-            "GET /v1/info",
-            200,
-            json!({"api": 4, "capabilities": ["session-delete"]}),
-        )
-    }
-
     fn listing(targets: &[Target]) -> (&'static str, u16, Value) {
         // session info is deserialize-only; retain the immutable bindings in the fixture.
         (
@@ -318,7 +296,6 @@ mod tests {
         let out = run(
             p.clone(),
             vec![
-                info(),
                 listing(&p.targets),
                 ("POST /v1/sessions/root/delete", 200, Value::Null),
             ],
@@ -364,14 +341,8 @@ mod tests {
     }
 
     #[test]
-    fn capability_and_offline_peer_prevent_mutation() {
-        let p = plan(vec![target("root", None, "closed")]);
-        let out = run(
-            p.clone(),
-            vec![("GET /v1/info", 200, json!({"api":4,"capabilities":[]}))],
-        );
-        assert_eq!(out.failures.len(), 1);
-        let mut p = p;
+    fn offline_peer_prevents_mutation() {
+        let mut p = plan(vec![target("root", None, "closed")]);
         p.peers.push((
             "offline".into(),
             Client::new(
@@ -380,7 +351,7 @@ mod tests {
             ),
         ));
         let initial = listing(&p.targets);
-        let out = run(p, vec![info(), initial]);
+        let out = run(p, vec![initial]);
         assert_eq!(out.failures.len(), 1);
         assert_eq!(out.removed, Vec::<super::super::Key>::new());
     }
@@ -397,7 +368,6 @@ mod tests {
         let out = run(
             p.clone(),
             vec![
-                info(),
                 listing(&fresh),
                 ("POST /v1/sessions/safe/delete", 200, Value::Null),
             ],
@@ -416,7 +386,6 @@ mod tests {
         let out = run(
             p.clone(),
             vec![
-                info(),
                 listing(&p.targets),
                 (
                     "POST /v1/sessions/child/delete",

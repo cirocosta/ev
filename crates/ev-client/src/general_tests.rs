@@ -60,8 +60,6 @@ pub(super) fn server(
     (client, task)
 }
 
-const INFO: &str = r#"{"api":7,"capabilities":["general-sessions"]}"#;
-
 fn request() -> Create {
     Create {
         id: "a".repeat(32),
@@ -71,34 +69,25 @@ fn request() -> Create {
 }
 
 #[test]
-fn general_creation_does_not_fall_back_on_an_older_server() {
-    let (client, task) = server(vec![r#"{"api":7,"capabilities":[]}"#.into()]);
-    let error = client.create(&request()).unwrap_err().to_string();
-    assert!(error.contains("Upgrade the executing server"), "{error}");
-    let requests = task.join().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert!(requests[0].0.starts_with("GET /v1/info "));
-}
-
-#[test]
 fn general_creation_keeps_its_id_settings_and_empty_cwd() {
     let reply = serde_json::json!({
         "id": "a".repeat(32), "general": true, "cwd": "/server/general/a",
         "status": "idle", "updated": "2026-10-21T00:00:00Z",
     });
-    let (client, task) = server(vec![INFO.into(), reply.to_string()]);
+    let (client, task) = server(vec![reply.to_string()]);
     let mut request = request();
     request.provider = "claude".into();
     request.model = "picked".into();
     let info = client.create(&request).unwrap();
     assert!(info.general);
     let requests = task.join().unwrap();
-    assert!(requests[1].0.starts_with("POST /v1/sessions "));
-    assert_eq!(requests[1].1["general"], true);
-    assert_eq!(requests[1].1["cwd"], "");
-    assert_eq!(requests[1].1["id"], request.id);
-    assert_eq!(requests[1].1["provider"], "claude");
-    assert_eq!(requests[1].1["model"], "picked");
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].0.starts_with("POST /v1/sessions "));
+    assert_eq!(requests[0].1["general"], true);
+    assert_eq!(requests[0].1["cwd"], "");
+    assert_eq!(requests[0].1["id"], request.id);
+    assert_eq!(requests[0].1["provider"], "claude");
+    assert_eq!(requests[0].1["model"], "picked");
 }
 
 #[test]
@@ -109,9 +98,9 @@ fn general_creation_rejects_ambiguous_results_before_the_viewer_sends_input() {
         (true, "a".repeat(32), "relative"),
     ] {
         let reply = serde_json::json!({"general": general, "id": id, "cwd": cwd, "status": "idle", "updated": "2026-10-21T00:00:00Z"});
-        let (client, task) = server(vec![INFO.into(), reply.to_string()]);
+        let (client, task) = server(vec![reply.to_string()]);
         assert!(matches!(client.create(&request()), Err(Error::Decode(_))));
-        assert_eq!(task.join().unwrap().len(), 2);
+        assert_eq!(task.join().unwrap().len(), 1);
     }
 }
 
@@ -124,38 +113,10 @@ fn general_creation_rejects_explicit_paths_without_network_work() {
 }
 
 #[test]
-fn workspace_choices_require_server_capability_without_posting() {
-    for keep in [true, false] {
-        let (client, task) = server(vec![r#"{"api":7,"capabilities":[]}"#.into()]);
-        let result = client.archive("owner", keep, !keep);
-        let error = result.unwrap_err().to_string();
-        assert!(error.contains("Upgrade the executing server"), "{error}");
-        let requests = task.join().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert!(requests[0].0.starts_with("GET /v1/info "));
-    }
-}
-
-#[test]
-fn plain_close_posts_without_a_capability_check() {
+fn plain_close_posts_without_a_body() {
     let (client, task) = server(vec!["{}".into()]);
     client.close("owner").unwrap();
     let requests = task.join().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].0.starts_with("POST /v1/sessions/owner/close "));
-}
-
-#[test]
-fn organizational_project_requires_capability_before_creation() {
-    let (client, task) = server(vec![INFO.into()]);
-    let mut request = request();
-    request.project_id = Some("b".repeat(32));
-    assert!(
-        client
-            .create(&request)
-            .unwrap_err()
-            .to_string()
-            .contains("organizational projects")
-    );
-    assert_eq!(task.join().unwrap().len(), 1);
 }
