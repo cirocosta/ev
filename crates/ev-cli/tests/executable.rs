@@ -518,7 +518,6 @@ fn desktop_memory_catalog_routines(client: &Client, session: &str, cwd: &Path) {
         client
             .session_memory(session)
             .unwrap()
-            .unwrap()
             .facts
             .iter()
             .any(|f| f.id == fact.id)
@@ -552,13 +551,12 @@ fn desktop_memory_catalog_routines(client: &Client, session: &str, cwd: &Path) {
         client
             .routines()
             .unwrap()
-            .unwrap()
             .iter()
             .any(|r| r.id == routine.id)
     );
     client.delete_routine(&routine.id).unwrap();
     assert_eq!(
-        client.routines().unwrap().unwrap(),
+        client.routines().unwrap(),
         Vec::<ev_client::Routine>::new()
     );
 }
@@ -584,8 +582,7 @@ fn desktop_watch_and_provider_settings(client: &Client) {
     assert!(sequence > 0);
     let settings = client
         .provider_settings()
-        .unwrap()
-        .expect("Rust provider settings API");
+        .unwrap();
     let mut defaults = settings.effective;
     defaults.dictation.enabled = !defaults.dictation.enabled;
     let changed = client

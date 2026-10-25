@@ -1,5 +1,5 @@
 //! Machine-owned nonsecret configuration. Credentials are write-only.
-use crate::{Client, Error, HEAD_TIMEOUT, answer, decode, encode, http, optional};
+use crate::{Client, Error, HEAD_TIMEOUT, answer, decode, encode, http};
 use serde::Serialize;
 
 pub use ev_protocol::providers::{
@@ -7,8 +7,8 @@ pub use ev_protocol::providers::{
 };
 
 impl Client {
-    pub fn provider_settings(&self) -> Result<Option<Snapshot>, Error> {
-        optional(self.get_json("/v1/provider-settings"))
+    pub fn provider_settings(&self) -> Result<Snapshot, Error> {
+        self.get_json("/v1/provider-settings")
     }
     pub fn put_provider_settings(
         &self,

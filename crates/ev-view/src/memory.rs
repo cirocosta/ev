@@ -560,14 +560,13 @@ impl MemoryPanel {
                 }
                 panel.settling = None;
                 match answer {
-                    Ok((Some(list), proposals)) => {
+                    Ok((list, proposals)) => {
                         if panel.watching.is_none() {
                             panel.watching = Some(panel.watch(list.seq, cx));
                         }
                         panel.set_list(list, proposals);
                         panel.error = None;
                     }
-                    Ok((None, _)) => panel.error = Some("This server keeps no memory.".into()),
                     Err(err) => panel.error = Some(format!("Could not load memory: {err}")),
                 }
                 if std::mem::take(&mut panel.dirty) {
@@ -929,7 +928,7 @@ fn refused(err: &ev_client::Error) -> String {
 }
 
 /// A listing and the open proposals.
-type Listing = (Option<MemoryList>, Vec<Proposal>);
+type Listing = (MemoryList, Vec<Proposal>);
 
 /// Asks the server for the facts of a scope and the open proposals.
 fn list(client: &Client, scope: &Scope) -> Result<Listing, ev_client::Error> {
@@ -938,10 +937,7 @@ fn list(client: &Client, scope: &Scope) -> Result<Listing, ev_client::Error> {
         Scope::Project(key) => client.memory(LEVEL_PROJECT, key)?,
         Scope::Machine => client.memory(LEVEL_MACHINE, "")?,
     };
-    let Some(list) = list else {
-        return Ok((None, Vec::new()));
-    };
-    Ok((Some(list), client.proposals()?))
+    Ok((list, client.proposals()?))
 }
 
 /// A session's rows: the facts it met, in the order it met them, each as

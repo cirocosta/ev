@@ -87,10 +87,7 @@ impl Client {
             }),
             (HEAD_TIMEOUT, HEAD_TIMEOUT),
         )?;
-        match answer(response, path) {
-            Err(Error::Refused { status: 404 | 405, .. }) => Err(Error::Invalid("Project management is unavailable. Update ev on the executing machine and reload projects.".into())),
-            result => result,
-        }
+        answer(response, path)
     }
 }
 

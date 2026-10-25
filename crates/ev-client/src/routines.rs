@@ -4,7 +4,7 @@
 use ev_protocol::Time;
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, optional};
+use crate::{Client, Error};
 
 /// When a routine runs: a five-field cron expression in the server's
 /// time zone, or an interval such as `6h`.
@@ -120,15 +120,15 @@ pub struct WorkflowSource {
 }
 
 impl Client {
-    /// The routines of the server; `None` from a server without them.
-    pub fn routines(&self) -> Result<Option<Vec<Routine>>, Error> {
+    /// The routines of the server.
+    pub fn routines(&self) -> Result<Vec<Routine>, Error> {
         #[derive(Deserialize)]
         struct List {
             #[serde(default)]
             routines: Vec<Routine>,
         }
-        let list: Option<List> = optional(self.get_json("/v1/routines"))?;
-        Ok(list.map(|l| l.routines))
+        let list: List = self.get_json("/v1/routines")?;
+        Ok(list.routines)
     }
 
     /// Adds or replaces a routine and returns it as the server keeps it.

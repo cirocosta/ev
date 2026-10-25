@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 use ev_protocol::{Fact, Time, Version};
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, ended, escape, optional};
+use crate::{Client, Error, ended, escape};
 
 /// Facts as a server lists them: those of a level and scope, or those a
 /// session sees, with the store's sequence number and load to watch
@@ -87,17 +87,16 @@ pub struct Proposal {
 
 impl Client {
     /// The facts a session sees: its own, its project's, and the
-    /// machine's, forgotten ones too. `None` from a server that keeps no
-    /// memory.
-    pub fn session_memory(&self, session: &str) -> Result<Option<MemoryList>, Error> {
-        optional(self.get_json(&format!("/v1/memory?session={session}&all=1")))
+    /// machine's, forgotten ones too. A server with memory off refuses.
+    pub fn session_memory(&self, session: &str) -> Result<MemoryList, Error> {
+        self.get_json(&format!("/v1/memory?session={session}&all=1"))
     }
 
-    /// The facts of the machine, or of a project by key. `None` from a
-    /// server that keeps no memory.
-    pub fn memory(&self, level: &str, scope: &str) -> Result<Option<MemoryList>, Error> {
+    /// The facts of the machine, or of a project by key. A server with
+    /// memory off refuses.
+    pub fn memory(&self, level: &str, scope: &str) -> Result<MemoryList, Error> {
         let scope = escape(scope);
-        optional(self.get_json(&format!("/v1/memory?level={level}&scope={scope}")))
+        self.get_json(&format!("/v1/memory?level={level}&scope={scope}"))
     }
 
     /// Adds a fact as a person.
@@ -123,15 +122,15 @@ impl Client {
         Ok(history.versions)
     }
 
-    /// The open proposals of consolidation; none from a server without.
+    /// The open proposals of consolidation.
     pub fn proposals(&self) -> Result<Vec<Proposal>, Error> {
         #[derive(Deserialize)]
         struct Proposals {
             #[serde(default)]
             proposals: Vec<Proposal>,
         }
-        let list: Option<Proposals> = optional(self.get_json("/v1/memory/proposals"))?;
-        Ok(list.map(|l| l.proposals).unwrap_or_default())
+        let list: Proposals = self.get_json("/v1/memory/proposals")?;
+        Ok(list.proposals)
     }
 
     /// Accepts or rejects a proposal.

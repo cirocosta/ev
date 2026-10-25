@@ -304,7 +304,7 @@ impl Providers {
     fn loaded(
         &mut self,
         generation: u64,
-        result: Result<Option<api::Snapshot>, ev_client::Error>,
+        result: Result<api::Snapshot, ev_client::Error>,
         cx: &mut Context<Self>,
     ) {
         if self.generation != generation {
@@ -312,12 +312,7 @@ impl Providers {
         }
         self.set_busy(false, cx);
         match result {
-            Ok(Some(s)) => self.accept(s, cx),
-            Ok(None) => {
-                self.snapshot = None;
-                self.status =
-                    "Upgrade ev on this machine to configure Providers and Defaults.".into();
-            }
+            Ok(s) => self.accept(s, cx),
             Err(e) => self.status = e.to_string(),
         }
         cx.notify();
@@ -979,17 +974,21 @@ mod tests {
             let generation = p.generation;
             p.loaded(
                 generation.wrapping_sub(1),
-                Ok(Some(api::Snapshot {
+                Ok(api::Snapshot {
                     revision: "wrong machine".into(),
                     ..Default::default()
-                })),
+                }),
                 cx,
             );
             assert!(p.snapshot.is_none());
             assert!(p.busy);
-            p.loaded(generation, Ok(None), cx);
+            p.loaded(
+                generation,
+                Err(ev_client::Error::Invalid("offline".into())),
+                cx,
+            );
             assert!(!p.busy);
-            assert!(p.status.contains("Upgrade ev"));
+            assert!(p.status.contains("offline"), "{}", p.status);
         });
     }
     #[gpui::test]

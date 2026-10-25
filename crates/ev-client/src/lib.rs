@@ -765,7 +765,6 @@ impl Client {
     }
 
     /// Returns a custom title to auto only if no newer edit replaced it.
-    /// A server that predates the condition refuses its unknown field.
     pub fn reset_title(&self, session: &str, expected: &ev_protocol::Edited) -> Result<(), Error> {
         #[derive(Serialize)]
         struct Reset<'a> {
@@ -776,21 +775,11 @@ impl Client {
             title: "",
             if_title: expected,
         };
-        match self.post(&format!("/v1/sessions/{}/meta", escape(session)), &reset) {
-            Err(Error::Refused {
-                status: 400,
-                ref text,
-                ..
-            }) if text.contains("if_title") => Err(Error::Invalid(
-                "Update ev on this machine to replace a custom title".into(),
-            )),
-            result => result,
-        }
+        self.post(&format!("/v1/sessions/{}/meta", escape(session)), &reset)
     }
 
     /// Asks a side question from the session's recorded context: the server
-    /// answers without steering the session or writing its log. A server
-    /// that predates side questions answers 404 without a code.
+    /// answers without steering the session or writing its log.
     pub fn side_question(&self, session: &str, question: &str) -> Result<SideAnswer, Error> {
         #[derive(Serialize)]
         struct Body<'a> {
@@ -811,22 +800,11 @@ impl Client {
             (SIDE_TIMEOUT, HEAD_TIMEOUT),
             Some(SIDE_TIMEOUT),
         )?;
-        match answer(response, &path) {
-            Ok(body) => decode(&path, &body),
-            Err(Error::Refused {
-                status: 404,
-                ref code,
-                ..
-            }) if code.is_empty() => Err(Error::Invalid(
-                "Update ev on this machine to ask side questions".into(),
-            )),
-            Err(err) => Err(err),
-        }
+        decode(&path, &answer(response, &path)?)
     }
 
     /// Regenerates the AI title and summary without changing personal
-    /// metadata. A server that predates refreshes answers 404 without a
-    /// code (an unknown session has one).
+    /// metadata.
     pub fn refresh_label(&self, session: &str) -> Result<Label, Error> {
         let path = format!("/v1/sessions/{}/label", escape(session));
         let response = http::request_with_deadline(
@@ -838,23 +816,12 @@ impl Client {
             (LABEL_TIMEOUT, HEAD_TIMEOUT),
             Some(LABEL_TIMEOUT),
         )?;
-        match answer(response, &path) {
-            Ok(body) => decode(&path, &body),
-            Err(Error::Refused {
-                status: 404,
-                ref code,
-                ..
-            }) if code.is_empty() => Err(Error::Invalid(
-                "Update ev on this machine to refresh AI labels".into(),
-            )),
-            Err(err) => Err(err),
-        }
+        decode(&path, &answer(response, &path)?)
     }
 
-    /// The models and efforts a session may switch to; empty lists from a
-    /// server without them.
+    /// The models and efforts a session may switch to.
     pub fn models(&self) -> Result<Models, Error> {
-        Ok(optional(self.get_json("/v1/models"))?.unwrap_or_default())
+        self.get_json("/v1/models")
     }
 
     /// Each file a session changed, from before its first change to now.
@@ -1088,15 +1055,14 @@ impl Client {
     }
 
     /// What the sessions did after `since`, a duration such as `1h` or an
-    /// RFC 3339 time. A server without the endpoint answers `None`.
-    pub fn activity(&self, since: &str) -> Result<Option<Activity>, Error> {
-        optional(self.get_json(&format!("/v1/activity?since={since}")))
+    /// RFC 3339 time.
+    pub fn activity(&self, since: &str) -> Result<Activity, Error> {
+        self.get_json(&format!("/v1/activity?since={since}"))
     }
 
-    /// What runs on the server's machine, or `None` from a server that
-    /// predates the report.
-    pub fn machine(&self) -> Result<Option<MachineReport>, Error> {
-        optional(self.get_json("/v1/machine"))
+    /// What runs on the server's machine.
+    pub fn machine(&self) -> Result<MachineReport, Error> {
+        self.get_json("/v1/machine")
     }
 
     pub(crate) fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
@@ -1192,19 +1158,6 @@ fn ended(what: &str) -> Error {
         std::io::ErrorKind::UnexpectedEof,
         format!("the {what} ended"),
     ))
-}
-
-fn is_404(err: &Error) -> bool {
-    matches!(err, Error::Refused { status: 404, .. })
-}
-
-/// An answer, or `None` from a server that predates the endpoint.
-fn optional<T>(result: Result<T, Error>) -> Result<Option<T>, Error> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(err) if is_404(&err) => Ok(None),
-        Err(err) => Err(err),
-    }
 }
 
 fn encode(value: &impl Serialize) -> Result<Vec<u8>, Error> {
@@ -1592,7 +1545,7 @@ mod tests {
     }
 
     #[test]
-    fn label_refresh_tells_an_old_server_from_an_unknown_session() {
+    fn label_refresh_keeps_the_unknown_session_code() {
         let answer = |body: &str| {
             format!(
                 "HTTP/1.1 404 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1601,7 +1554,6 @@ mod tests {
         };
         let summary = r#"{"summary":"New"}"#;
         let (endpoint, server) = serve(vec![
-            answer("404 page not found\n"),
             answer(r#"{"error":"no such session","code":"not_found"}"#),
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{summary}",
@@ -1609,33 +1561,9 @@ mod tests {
             ),
         ]);
         let client = Client::new(endpoint, "viewer");
-        let old = client.refresh_label("s").unwrap_err();
-        assert_eq!(
-            old.to_string(),
-            "Update ev on this machine to refresh AI labels"
-        );
         let unknown = client.refresh_label("s").unwrap_err();
         assert_eq!(unknown.code(), Some("not_found"), "{unknown}");
         assert_eq!(client.refresh_label("s").unwrap().summary, "New");
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn title_reset_tells_an_old_server() {
-        let body =
-            r#"{"error":"invalid request: json: unknown field \"if_title\"","code":"invalid"}"#;
-        let (endpoint, server) = serve(vec![format!(
-            "HTTP/1.1 400 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )]);
-        let client = Client::new(endpoint, "viewer");
-        let err = client
-            .reset_title("s", &ev_protocol::Edited::default())
-            .unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "Update ev on this machine to replace a custom title"
-        );
         server.join().unwrap();
     }
 

@@ -45,7 +45,6 @@ impl Client {
     /// Bounded encoded raster bytes beneath an exact captured skill location.
     pub fn skill_image(&self, session: &str, skill: &str, path: &str) -> Result<Vec<u8>, Error> {
         self.image_bytes(&skill_route(session, "image", skill, path))
-            .map_err(skill_refusal)
     }
 
     fn image_bytes(&self, path: &str) -> Result<Vec<u8>, Error> {
@@ -68,14 +67,12 @@ impl Client {
 
     /// A file in the folder of a skill the session's catalog lists,
     /// named by the skill's exact location (its SKILL.md). Skill files
-    /// have their own routes, so a server that predates them refuses
-    /// instead of reading the workspace.
+    /// have their own routes, apart from the workspace's.
     pub fn skill_file(&self, session: &str, skill: &str, path: &str) -> Result<FileContent, Error> {
         self.get_json_with_timeout(
             &skill_route(session, "file", skill, path),
             crate::HEAD_TIMEOUT,
         )
-        .map_err(skill_refusal)
     }
 
     pub fn save_skill_file(
@@ -90,7 +87,6 @@ impl Client {
             escape(skill)
         );
         self.send(&route, &SaveFile::from(file))
-            .map_err(skill_refusal)
     }
 
     pub fn skill_files(
@@ -100,7 +96,6 @@ impl Client {
         path: &str,
     ) -> Result<DirectoryListing, Error> {
         self.get_json(&(skill_route(session, "files", skill, path) + "&git=defer"))
-            .map_err(skill_refusal)
     }
 
     pub fn skill_file_status(
@@ -110,37 +105,19 @@ impl Client {
         path: &str,
     ) -> Result<DirectoryStatus, Error> {
         self.get_json(&skill_route(session, "files/status", skill, path))
-            .map_err(skill_refusal)
     }
 
     /// One directory of the session's workspace, without git status when
     /// the server can send it separately (`git_deferred`: see
-    /// [`Client::file_status`]). A server that predates listings answers
-    /// 404 without a code (an unknown session has one).
+    /// [`Client::file_status`]).
     pub fn files(&self, session: &str, path: &str) -> Result<DirectoryListing, Error> {
         self.get_json(&files_path(session, path))
-            .map_err(|err| match err {
-                Error::Refused {
-                    status: 404,
-                    ref code,
-                    ..
-                } if code.is_empty() => Error::Invalid(UNSUPPORTED.into()),
-                err => err,
-            })
     }
 
     /// Every file of the session's workspace, relative to it, for a picker;
-    /// at most 50,000. Older servers answer 404 without a code.
+    /// at most 50,000.
     pub fn all_files(&self, session: &str) -> Result<WorkspaceFiles, Error> {
         self.get_json(&format!("/v1/sessions/{}/files/all", escape(session)))
-            .map_err(|err| match err {
-                Error::Refused {
-                    status: 404,
-                    ref code,
-                    ..
-                } if code.is_empty() => Error::Invalid("Update ev to pick files".into()),
-                err => err,
-            })
     }
 
     /// Git status of the names in a directory listed with `git_deferred`.
@@ -178,8 +155,6 @@ fn image_answer(response: crate::http::Response, path: &str) -> Result<Vec<u8>, 
     Ok(body)
 }
 
-const UNSUPPORTED: &str = "Update ev to browse files";
-const SKILLS_UNSUPPORTED: &str = "Update ev to open skill files";
 
 fn files_path(session: &str, path: &str) -> String {
     format!(
@@ -378,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn skill_routes_ask_to_update_old_servers() {
+    fn skill_routes_name_the_skill_and_surface_refusals() {
         use std::io::{BufRead, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = Client::new(
@@ -428,7 +403,10 @@ mod tests {
             client.skill_files("s", skill, "").unwrap_err(),
             client.skill_file_status("s", skill, "").unwrap_err(),
         ] {
-            assert_eq!(error.to_string(), SKILLS_UNSUPPORTED);
+            assert!(
+                matches!(error, Error::Refused { status: 404, .. }),
+                "{error}"
+            );
         }
         server.join().unwrap();
     }
@@ -451,41 +429,6 @@ mod directory_tests {
     use super::*;
 
     #[test]
-    fn a_server_without_listings_asks_for_an_update() {
-        use std::io::{BufRead, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = Client::new(
-            crate::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
-            "test",
-        );
-        let server = std::thread::spawn(move || {
-            for body in [
-                "404 page not found\n",
-                r#"{"error":"no such session","code":"not_found"}"#,
-            ] {
-                let (mut socket, _) = listener.accept().unwrap();
-                // read the whole request: closing with unread input resets.
-                let mut input = std::io::BufReader::new(socket.try_clone().unwrap());
-                let mut line = String::new();
-                while input.read_line(&mut line).unwrap() > 2 {
-                    line.clear();
-                }
-                write!(
-                    socket,
-                    "HTTP/1.1 404 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
-            }
-        });
-        let old = client.files("s", "").unwrap_err();
-        assert_eq!(old.to_string(), UNSUPPORTED);
-        let unknown = client.files("s", "").unwrap_err();
-        assert_eq!(unknown.code(), Some("not_found"), "{unknown}");
-        server.join().unwrap();
-    }
-
-    #[test]
     fn directory_paths_encode_session_and_query() {
         assert_eq!(
             files_path("s/a?", "src/a b?#&é"),
@@ -502,17 +445,4 @@ fn skill_route(session: &str, route: &str, skill: &str, path: &str) -> String {
         escape(skill),
         escape(path)
     )
-}
-
-/// A server without skill routes answers 404 without a code (an unknown
-/// session has one).
-fn skill_refusal(err: Error) -> Error {
-    match err {
-        Error::Refused {
-            status: 404,
-            ref code,
-            ..
-        } if code.is_empty() => Error::Invalid(SKILLS_UNSUPPORTED.into()),
-        err => err,
-    }
 }

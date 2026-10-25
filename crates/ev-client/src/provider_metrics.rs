@@ -2,7 +2,7 @@
 use crate::{Client, Error, escape};
 pub use ev_protocol::provider_metrics::{ProviderMetricBucket, ProviderMetricRow, ProviderMetrics};
 impl Client {
-    /// Rolling native logical calls. HTTP 404 means this server is unsupported.
+    /// Rolling native logical calls.
     pub fn provider_metrics(&self, window: &str) -> Result<ProviderMetrics, Error> {
         self.provider_metrics_with_timeout(window, crate::HEAD_TIMEOUT)
     }

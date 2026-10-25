@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 use ev_protocol::Time;
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, is_404};
+use crate::{Client, Error};
 
 /// One notification, in the slot of a session or machine that it fills.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -183,11 +183,8 @@ impl Client {
             #[serde(default)]
             verdicts: Vec<Verdict>,
         }
-        match self.get_json::<Verdicts>(&format!("/v1/sessions/{session}/verdicts")) {
-            Ok(v) => Ok(v.verdicts),
-            Err(err) if is_404(&err) && err.code() != Some("not_found") => Ok(Vec::new()),
-            Err(err) => Err(err),
-        }
+        let verdicts: Verdicts = self.get_json(&format!("/v1/sessions/{session}/verdicts"))?;
+        Ok(verdicts.verdicts)
     }
 }
 

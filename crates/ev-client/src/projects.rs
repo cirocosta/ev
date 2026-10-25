@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, HEAD_TIMEOUT, SessionInfo, answer, encode, http, is_404};
+use crate::{Client, Error, HEAD_TIMEOUT, SessionInfo, answer, encode, http};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ConfiguredProject {
@@ -51,11 +51,10 @@ const PROJECT_SESSIONS: &str = "/v1/project-sessions";
 /// How long one project attempt may take, Git included.
 const ATTEMPT: Duration = Duration::from_secs(600);
 const MAX_FRAME: usize = 256 << 10;
-const UNSUPPORTED: &str = "upgrade executing server for projects (no cwd fallback)";
 
 impl Client {
     pub fn projects(&self) -> Result<Vec<ConfiguredProject>, Error> {
-        self.get_json("/v1/projects").map_err(unsupported)
+        self.get_json("/v1/projects")
     }
 
     /// The request that creates a session of `target`, with the server's
@@ -81,8 +80,7 @@ impl Client {
         mut progress: impl FnMut(Option<&str>) -> ControlFlow<()>,
     ) -> Result<SessionInfo, Error> {
         let body = self
-            .post_stream(PROJECT_SESSIONS, &encode(request)?, ATTEMPT)
-            .map_err(unsupported)?;
+            .post_stream(PROJECT_SESSIONS, &encode(request)?, ATTEMPT)?;
         let info = read_stream(body, &request.id, &mut progress, ready)?;
         if !info.workspace.as_ref().is_some_and(|w| {
             w.repository == request.repository && w.endpoint_hash == request.endpoint_hash
@@ -92,16 +90,6 @@ impl Client {
             ));
         }
         Ok(info)
-    }
-}
-
-/// The error of a server without projects, which answers 404, says to
-/// upgrade it.
-fn unsupported(err: Error) -> Error {
-    if is_404(&err) {
-        Error::Invalid(UNSUPPORTED.into())
-    } else {
-        err
     }
 }
 
@@ -354,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_server_never_posts_a_cwd_fallback() {
+    fn a_missing_route_never_posts_a_cwd_fallback() {
         let (client, task) = server(vec![
             (404, "404 page not found\n"),
             (404, "404 page not found\n"),
@@ -374,7 +362,10 @@ mod tests {
             client.projects().unwrap_err(),
         ];
         for error in errors {
-            assert!(error.to_string().contains("upgrade executing server"));
+            assert!(
+                matches!(error, Error::Refused { status: 404, .. }),
+                "{error}"
+            );
         }
         let requests = task.join().unwrap();
         assert!(

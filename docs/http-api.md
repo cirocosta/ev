@@ -66,9 +66,8 @@ turn completion while preserving an unsaved draft.
 
 ## Provider metrics
 
-`GET /v1/provider-metrics?window=15m|1h` (default `15m`) is advertised by
-`provider-metrics`. It uses the same transport authentication as `/v1/info`.
-Older servers return 404; clients should show unsupported, not zero activity.
+`GET /v1/provider-metrics?window=15m|1h` (default `15m`) uses the same
+transport authentication as `/v1/info`.
 The blocking Rust client exposes `Client::provider_metrics(window)` and shared
 `ev_protocol::provider_metrics` types. Fetch outside UI rendering.
 

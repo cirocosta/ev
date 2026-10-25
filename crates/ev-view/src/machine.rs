@@ -96,9 +96,8 @@ pub struct MachineView {
     sessions_anchor: gpui::ScrollAnchor,
     /// What the sessions did lately; `None` hides the section.
     activity: Option<Activity>,
-    /// What runs on the machine; `Ok(None)` from a server without the
-    /// report, `None` before the first answer.
-    report: Option<Result<Option<MachineReport>, String>>,
+    /// What runs on the machine; `None` before the first answer.
+    report: Option<Result<MachineReport, String>>,
     /// The machine's facts.
     memory: Entity<MemoryPanel>,
     _memory_events: Subscription,
@@ -249,7 +248,7 @@ impl MachineView {
     }
 
     fn apply(&mut self, update: Health, cx: &mut Context<Self>) {
-        if let Ok(Some(report)) = &update.report {
+        if let Ok(report) = &update.report {
             self.commands
                 .retain(report.sessions.as_deref().unwrap_or_default());
         }
@@ -757,15 +756,15 @@ impl MachineView {
             .collect()
     }
 
-    /// The projects and processes sections; nothing from a server without
-    /// the report.
+    /// The projects and processes sections; nothing before the first
+    /// report.
     fn introspection(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let report = match &self.report {
-            None | Some(Ok(None)) => return Vec::new(),
+            None => return Vec::new(),
             Some(Err(why)) => {
                 return vec![projects::note(why.clone()).text_color(theme::danger())];
             }
-            Some(Ok(Some(report))) => report,
+            Some(Ok(report)) => report,
         };
         let now = chrono::Utc::now().fixed_offset();
         let found = report.projects.as_deref().unwrap_or_default();
@@ -1086,7 +1085,7 @@ mod tests {
                     providers: Err("offline".into()),
                     build: Err("offline".into()),
                     host: Err("offline".into()),
-                    report: Ok(None),
+                    report: Ok(MachineReport::default()),
                     activity: None,
                 },
                 cx,
@@ -1098,7 +1097,7 @@ mod tests {
                     providers: Ok(Vec::new()),
                     build: Ok(String::new()),
                     host: Ok(Host::default()),
-                    report: Ok(None),
+                    report: Ok(MachineReport::default()),
                     activity: None,
                 },
                 cx,
@@ -1118,7 +1117,7 @@ mod tests {
                     providers: Ok(Vec::new()),
                     build: Ok("v-new".into()),
                     host: Err("no host metadata".into()),
-                    report: Ok(None),
+                    report: Ok(MachineReport::default()),
                     activity: None,
                 },
                 cx,
@@ -1143,7 +1142,7 @@ mod tests {
                     providers: Ok(Vec::new()),
                     build: Ok(String::new()),
                     host: Ok(Host::default()),
-                    report: Ok(None),
+                    report: Ok(MachineReport::default()),
                     activity: None,
                 },
                 cx,
@@ -1161,12 +1160,10 @@ mod tests {
                     providers: Ok(Vec::new()),
                     build: Ok(String::new()),
                     host: Ok(Host::default()),
-                    report: Ok(Some(
-                        serde_json::from_value(serde_json::json!({
-                            "time": "2026-01-01T00:00:00Z", "sessions": [], "projects": []
-                        }))
-                        .unwrap(),
-                    )),
+                    report: Ok(serde_json::from_value(serde_json::json!({
+                        "time": "2026-01-01T00:00:00Z", "sessions": [], "projects": []
+                    }))
+                    .unwrap()),
                     activity: None,
                 },
                 cx,
@@ -1182,7 +1179,7 @@ mod tests {
                 cx,
             );
             assert!(
-                matches!(view.report, Some(Ok(Some(_)))),
+                matches!(view.report, Some(Ok(_))),
                 "last report stays visible while offline"
             );
             assert!(view.host.is_some());

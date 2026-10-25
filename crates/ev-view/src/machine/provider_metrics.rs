@@ -68,7 +68,6 @@ pub(super) struct ProviderMetrics {
     detail: String,
     error: Option<String>,
     received: bool,
-    unsupported: bool,
     select_window: Option<std::sync::Arc<std::sync::Mutex<&'static str>>>,
     poll: Task<()>,
     controls: Option<[gpui::FocusHandle; 6]>,
@@ -90,7 +89,6 @@ impl ProviderMetrics {
             detail: String::new(),
             error: None,
             received: false,
-            unsupported: false,
             select_window: None,
             poll: Task::ready(()),
             controls: None,
@@ -101,7 +99,6 @@ impl ProviderMetrics {
         self.rows.clear();
         self.received = false;
         self.error = None;
-        self.unsupported = false;
         self.detail.clear();
         self.start(cx);
     }
@@ -118,7 +115,6 @@ impl ProviderMetrics {
         self.rows.clear();
         self.received = false;
         self.error = None;
-        self.unsupported = false;
         self.detail.clear();
         if let Some(selection) = &self.select_window {
             *selection.lock().expect("metrics selection lock") = window;
@@ -147,13 +143,6 @@ impl ProviderMetrics {
                     snapshot.dropped_series_calls
                 );
                 self.received = true;
-                self.error = None;
-                self.unsupported = false;
-            }
-            Err(ev_client::Error::Refused { status: 404, .. }) => {
-                self.unsupported = true;
-                self.rows.clear();
-                self.received = false;
                 self.error = None;
             }
             Err(error) => self.error = Some(error.to_string()),
@@ -343,11 +332,6 @@ impl Render for ProviderMetrics {
                 ))
                 .text_color(theme::danger()),
             );
-        }
-        if self.unsupported {
-            return section.child(projects::note(
-                "This server does not support provider metrics",
-            ));
         }
         if !self.received {
             return section.child(projects::note(if self.error.is_some() {

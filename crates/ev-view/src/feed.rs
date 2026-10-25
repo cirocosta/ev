@@ -289,7 +289,7 @@ fn list_one(server: &Server, last: &mut Listed) -> MachineSessions {
     });
     let heard = sessions.is_ok().then(Instant::now);
     let routines = match &sessions {
-        Ok(_) => routines.and_then(|r| r.ok().flatten()).unwrap_or_default(),
+        Ok(_) => routines.and_then(Result::ok).unwrap_or_default(),
         Err(_) => Vec::new(),
     };
     MachineSessions {
@@ -363,26 +363,23 @@ pub struct Health {
     pub host: Result<Host, String>,
     /// Configured providers, without live authentication probes.
     pub providers: Result<Vec<ev_client::provider_settings::ProviderInfo>, String>,
-    /// `Ok(None)` from a server without the machine report.
-    pub report: Result<Option<MachineReport>, String>,
-    /// What its sessions did in the last hour; `None` from a server
-    /// that does not say, or that failed to.
+    pub report: Result<MachineReport, String>,
+    /// What its sessions did in the last hour; `None` when the server
+    /// failed to say.
     pub activity: Option<Activity>,
 }
 
 /// Asks one server about its machine every few seconds, until the window
 /// stops listening: only the machine's page asks, since the activity of
-/// a busy server runs to hundreds of kilobytes. A server without the
-/// machine report is not asked for it again.
+/// a busy server runs to hundreds of kilobytes.
 pub fn health(client: Client) -> Receiver<Health> {
     let (tx, rx) = async_channel::bounded(1);
     thread::spawn(move || {
-        let mut reports = true;
         loop {
             let info = client.info();
             // a machine that cannot answer cannot say what it did either.
             let activity = match &info {
-                Ok(_) => client.activity(ACTIVITY_WINDOW).ok().flatten(),
+                Ok(_) => client.activity(ACTIVITY_WINDOW).ok(),
                 Err(_) => None,
             };
             let build = info
@@ -399,12 +396,7 @@ pub fn health(client: Client) -> Receiver<Health> {
                     .ok_or_else(|| "this server does not report its machine".to_string()),
                 Err(err) => Err(err.to_string()),
             };
-            let report = if reports {
-                client.machine().map_err(|err| err.to_string())
-            } else {
-                Ok(None)
-            };
-            reports = !matches!(report, Ok(None));
+            let report = client.machine().map_err(|err| err.to_string());
             let update = Health {
                 build,
                 host,
