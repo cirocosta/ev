@@ -491,8 +491,6 @@ impl Manager {
         volumes.export(&reader, out).map_err(store_error)
     }
 
-    /// Create a volume from a tar stream under `handle`. A volume already
-    /// live with the same labels is returned as is, so a copy is idempotent.
     /// Create a volume from a checkout another machine sent as a tar stream,
     /// dropping links that point outside it. A live handle is returned as is.
     pub fn upload_volume(
@@ -510,6 +508,8 @@ impl Manager {
             .map_err(store_error)
     }
 
+    /// Create a volume from a tar stream under `handle`. A volume already
+    /// live with the same labels is returned as is, so a copy is idempotent.
     pub fn import_volume(
         &self,
         handle: &str,

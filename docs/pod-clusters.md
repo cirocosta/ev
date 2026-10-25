@@ -33,8 +33,9 @@ tool call starts a new one from the last turn's copy.
 `"idle": "30m"` deletes a session's pod once the session has had no turn for
 that long and no command still runs in it, so open sessions do not hold the
 cluster. It is off by default; durations take `s`, `m`, or `h`. The timer
-starts after a turn's checkpoint succeeds, so the volume holds the turn's
-files; a failed checkpoint keeps the pod. The session's next tool call
+starts after a turn's checkpoint succeeds, and the pod's files are copied
+once more before it goes, so the volume holds what commands did after the
+turn; a failed copy keeps the pod. The session's next tool call
 starts a new pod from the volume, and `ev pod` meanwhile says that the
 session has no pod.
 

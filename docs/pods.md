@@ -121,10 +121,11 @@ SIGTERM, as when the pod is deleted, PID 1 stops the worker and exits.
 
 ## Checkpoints and close
 
-After each turn, the server copies the pod's workspace into the volume,
-without what Git ignores and without stopping anything the session runs.
-The copy runs in the background; one runs at a time, and a turn that ends
-during it is copied again. The viewer and `git fetch` see the last
+After each turn that used the pod, or left a command running, the server
+copies the pod's workspace into the volume, without what Git ignores and
+without stopping anything the session runs. The copy runs in the
+background; one runs at a time, a turn that ends during it is copied
+after it, and a failed copy is tried again after the next turn. The viewer and `git fetch` see the last
 successful copy. A file that grows during the copy, such as a log, is copied
 as far as it was when opened. Git objects are read after refs, so a commit
 made during the copy never leaves a copied ref without its object. Saving

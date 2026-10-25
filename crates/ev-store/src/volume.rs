@@ -809,9 +809,6 @@ fn append_tree<W: Write>(
     Ok(())
 }
 
-/// Append a file with exactly the size its header records, so a file that
-/// grows or shrinks while it is read fails the export instead of misframing
-/// the archive.
 /// Relocate absolute links into the exported tree; outside links retain
 /// their targets so the importer can apply its strict or checkout policy.
 fn append_symlink<W: Write>(
@@ -844,6 +841,10 @@ fn append_symlink<W: Write>(
     Ok(())
 }
 
+/// Append a file with exactly the size its header records, so a file that
+/// shrinks while it is read fails the export instead of misframing the
+/// archive. One that grows fails too, unless `live` copies it as far as it
+/// was when opened.
 fn append_file<W: Write>(
     builder: &mut tar::Builder<W>,
     from: &Path,

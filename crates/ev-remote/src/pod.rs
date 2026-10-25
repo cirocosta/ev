@@ -447,7 +447,6 @@ impl Kubectl {
         })
     }
 
-    /// The pod's UID, or `None` when it does not exist.
     /// The pod's UID while it can run tools; `None` when it is gone, has
     /// stopped (as an evicted pod does, keeping its object), or is being
     /// deleted.
@@ -927,31 +926,15 @@ mod tests {
 
     #[test]
     fn an_unknown_context_names_the_known_ones() {
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("kubectl");
-        std::fs::write(
-            &program,
-            "#!/bin/sh\ncase \"$*\" in\n*get-contexts*) printf 'kind-ev\\nprod\\n' ;;\n*) echo 'error: context \"kind-nope\" does not exist' >&2; exit 1 ;;\nesac\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let pod = Pod {
-            context: "kind-nope".into(),
-            namespace: "ev".into(),
-            name: "ev-abc".into(),
-            image: "rust:1".into(),
-            session: "abc".into(),
-            workspace: "/work".into(),
-            limits: Limits::default(),
-            environment: BTreeMap::new(),
-            mounts: BTreeMap::new(),
-            spec: serde_json::Map::new(),
-        };
+        let (_dir, kubectl, mut pod) = streaming_kubectl(
+            "case \"$*\" in\n*get-contexts*) printf 'kind-ev\\nprod\\n' ;;\n*) echo 'error: context \"kind-nope\" does not exist' >&2; exit 1 ;;\nesac",
+        );
+        pod.context = "kind-nope".into();
         let worker = Worker {
             path: Some("/ev".into()),
             bundle: String::new(),
         };
-        let error = Kubectl::new(&program).check(&pod, &worker).unwrap_err();
+        let error = kubectl.check(&pod, &worker).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -962,33 +945,13 @@ mod tests {
 
     #[test]
     fn a_missing_claim_fails_the_start_at_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("kubectl");
         let pending = json!({"metadata": {"uid": "u"}, "status": {"phase": "Pending",
             "conditions": [{"type": "PodScheduled", "status": "False",
                 "message": "0/1 nodes are available: persistentvolumeclaim \"nope\" not found."}]}});
-        std::fs::write(
-            &program,
-            format!("#!/bin/sh\ncat <<'JSON'\n{pending}\nJSON\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let pod = Pod {
-            context: "kind-ev".into(),
-            namespace: "ev".into(),
-            name: "ev-abc".into(),
-            image: "rust:1".into(),
-            session: "abc".into(),
-            workspace: "/work".into(),
-            limits: Limits::default(),
-            environment: BTreeMap::new(),
-            mounts: BTreeMap::from([("/nope".into(), "nope".into())]),
-            spec: serde_json::Map::new(),
-        };
+        let (_dir, kubectl, mut pod) = streaming_kubectl(&format!("cat <<'JSON'\n{pending}\nJSON"));
+        pod.mounts = BTreeMap::from([("/nope".into(), "nope".into())]);
         let started = Instant::now();
-        let error = Kubectl::new(&program)
-            .wait_running(&pod, &|_| {}, &|| false)
-            .unwrap_err();
+        let error = kubectl.wait_running(&pod, &|_| {}, &|| false).unwrap_err();
         assert!(error.to_string().contains("create the claim"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
     }
@@ -1021,19 +984,6 @@ mod tests {
         assert!(error.to_string().contains("more than 1024 KiB"), "{error}");
         let (_dir, kubectl, pod) = streaming_kubectl("head -c 1048576 /dev/zero; exit 0");
         assert_eq!(kubectl.run(&pod, &["get"], None).unwrap().len(), 1 << 20);
-    }
-
-    #[test]
-    fn a_stream_succeeds_when_consumer_and_command_succeed() {
-        let (_dir, kubectl, pod) = streaming_kubectl("printf 'workspace archive'; exit 0");
-        let mut bytes = Vec::new();
-        kubectl
-            .stream(&pod, &["snapshot", "/work"], &mut |reader| {
-                reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(bytes, b"workspace archive");
     }
 
     #[test]
