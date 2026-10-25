@@ -181,7 +181,7 @@ mod service {
     use gpui::BorrowAppContext;
     use std::sync::{
         Arc,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicU8, AtomicU64, Ordering},
         mpsc,
     };
     use std::thread::JoinHandle;
@@ -193,7 +193,8 @@ mod service {
     struct Requests {
         // a single priority slot, not a FIFO; the channel only wakes the worker.
         pending: Arc<AtomicU8>,
-        microphone: Arc<AtomicU8>,
+        microphone: Arc<AtomicU64>,
+        next_generation: AtomicU64,
         wake: mpsc::SyncSender<()>,
     }
 
@@ -218,7 +219,7 @@ mod service {
             let (wake, rx) = mpsc::sync_channel(1);
             let pending = Arc::new(AtomicU8::new(0));
             let slot = pending.clone();
-            let microphone = Arc::new(AtomicU8::new(0));
+            let microphone = Arc::new(AtomicU64::new(0));
             let mic = microphone.clone();
             let worker = std::thread::Builder::new()
                 .name("notification-sound".into())
@@ -233,6 +234,7 @@ mod service {
                     requests: Some(Arc::new(Requests {
                         pending,
                         microphone,
+                        next_generation: AtomicU64::new(0),
                         wake,
                     })),
                     worker: Some(worker),
@@ -261,26 +263,27 @@ mod service {
         rx.recv_timeout(remaining)
     }
 
-    fn run(rx: &mpsc::Receiver<()>, slot: &AtomicU8, microphone: &AtomicU8) -> Result<(), String> {
+    fn run(rx: &mpsc::Receiver<()>, slot: &AtomicU8, microphone: &AtomicU64) -> Result<(), String> {
         let mut sounds: Option<[macos::Sound; 6]> = None;
         let mut enabled = Enabled::default();
         let mut queue = Queue::default();
         let mut deadline = None;
+        let mut microphone_seen = 0;
         loop {
             let next = match receive(rx, deadline) {
                 Ok(()) => {
                     let request = slot.swap(0, Ordering::AcqRel);
-                    let mic = microphone.swap(0, Ordering::AcqRel);
+                    let mic = microphone.load(Ordering::Acquire);
                     if enabled.check() {
-                        if mic != 0 {
+                        if mic != microphone_seen {
                             // capture cues never wait behind notification bursts. only
                             // the latest state survives if capture stops before playback.
                             if sounds.is_none() {
                                 sounds = Some(register()?);
                             }
-                            let latest = microphone.swap(0, Ordering::AcqRel);
-                            let mic = if latest == 0 { mic } else { latest };
-                            let cue = if mic == 1 {
+                            let mic = microphone.load(Ordering::Acquire);
+                            microphone_seen = mic;
+                            let cue = if mic & 1 == 1 {
                                 Cue::DictationStart
                             } else {
                                 Cue::DictationStop
@@ -289,6 +292,7 @@ mod service {
                         }
                         queue.request_mask(request)
                     } else {
+                        microphone_seen = mic;
                         None
                     }
                 }
@@ -320,15 +324,18 @@ mod service {
     #[derive(Default)]
     pub struct Dictation {
         requests: Option<std::sync::Weak<Requests>>,
+        generation: u64,
         recording: bool,
     }
 
     impl Dictation {
         pub fn new(cx: &gpui::App) -> Self {
+            let Some(requests) = cx.try_global::<Sounds>().and_then(|s| s.requests.as_ref()) else {
+                return Self::default();
+            };
             Self {
-                requests: cx
-                    .try_global::<Sounds>()
-                    .and_then(|s| s.requests.as_ref().map(Arc::downgrade)),
+                requests: Some(Arc::downgrade(requests)),
+                generation: requests.next_generation.fetch_add(1, Ordering::Relaxed) + 1,
                 recording: false,
             }
         }
@@ -339,10 +346,18 @@ mod service {
             }
             self.recording = recording;
             if let Some(requests) = self.requests.as_ref().and_then(std::sync::Weak::upgrade) {
-                requests
+                // a canceled helper may finish after a newer recording is ready.
+                // its late cut must not announce that the new microphone is off.
+                let state = self.generation << 1 | u64::from(recording);
+                if requests
                     .microphone
-                    .store(if recording { 1 } else { 2 }, Ordering::Release);
-                let _ = requests.wake.try_send(());
+                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                        (current >> 1 <= self.generation).then_some(state)
+                    })
+                    .is_ok()
+                {
+                    let _ = requests.wake.try_send(());
+                }
             }
         }
     }
@@ -382,21 +397,26 @@ mod service {
     pub fn test_sink(cx: &mut gpui::App) -> impl Fn() -> Option<Cue> + use<> {
         let (wake, rx) = mpsc::sync_channel(1);
         let pending = Arc::new(AtomicU8::new(0));
-        let microphone = Arc::new(AtomicU8::new(0));
+        let microphone = Arc::new(AtomicU64::new(0));
         cx.set_global(Sounds {
             requests: Some(Arc::new(Requests {
                 pending: pending.clone(),
                 microphone: microphone.clone(),
+                next_generation: AtomicU64::new(0),
                 wake,
             })),
             worker: None,
         });
+        let microphone_seen = std::cell::Cell::new(0);
         move || {
             rx.try_recv().ok()?;
-            match microphone.swap(0, Ordering::AcqRel) {
-                1 => return Some(Cue::DictationStart),
-                2 => return Some(Cue::DictationStop),
-                _ => {}
+            let mic = microphone.load(Ordering::Acquire);
+            if mic != microphone_seen.replace(mic) {
+                return Some(if mic & 1 == 1 {
+                    Cue::DictationStart
+                } else {
+                    Cue::DictationStop
+                });
             }
             let value = pending.swap(0, Ordering::AcqRel);
             Cue::ALL.into_iter().rev().find(|c| value & c.bit() != 0)
@@ -406,6 +426,24 @@ mod service {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[gpui::test]
+        fn late_canceled_helper_cannot_sound_a_cut_during_new_recording(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (take, mut old, mut new) = cx.update(|cx| {
+                let take = super::test_sink(cx);
+                (take, Dictation::new(cx), Dictation::new(cx))
+            });
+            old.recording(true);
+            assert_eq!(take(), Some(Cue::DictationStart));
+            new.recording(true);
+            assert_eq!(take(), Some(Cue::DictationStart));
+            old.recording(false);
+            assert_eq!(take(), None, "the old helper no longer owns capture cues");
+            new.recording(false);
+            assert_eq!(take(), Some(Cue::DictationStop));
+        }
 
         #[gpui::test]
         fn helper_cues_coalesce_to_latest_state_and_do_not_keep_service_alive(
@@ -459,7 +497,8 @@ mod service {
             let (wake, rx) = mpsc::sync_channel(1);
             let requests = Requests {
                 pending: Arc::new(AtomicU8::new(0)),
-                microphone: Arc::new(AtomicU8::new(0)),
+                microphone: Arc::new(AtomicU64::new(0)),
+                next_generation: AtomicU64::new(0),
                 wake,
             };
             let mut queue = Queue::default();
@@ -477,7 +516,8 @@ mod service {
             let (wake, rx) = mpsc::sync_channel(1);
             let requests = Requests {
                 pending: Arc::new(AtomicU8::new(0)),
-                microphone: Arc::new(AtomicU8::new(0)),
+                microphone: Arc::new(AtomicU64::new(0)),
+                next_generation: AtomicU64::new(0),
                 wake,
             };
             for _ in 0..1000 {
