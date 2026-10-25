@@ -805,6 +805,9 @@ pub struct Diagrams {
     selection: Option<Selection>,
     /// How many lists deep the blocks drawn now are, for a copy's markers.
     depth: usize,
+    /// When the parts of the last paragraph drawn appeared, as a streamed
+    /// answer's growing paragraph fades them in.
+    pub reveal: Option<Rc<gpui::Reveal>>,
 }
 
 impl Diagrams {
@@ -829,6 +832,7 @@ impl Diagrams {
             group: Rc::new([]),
             selection: None,
             depth: 0,
+            reveal: None,
         }
     }
 
@@ -955,12 +959,25 @@ pub fn render_parts(parts: &[&[Block]], diagrams: &Diagrams) -> AnyElement {
         } else {
             1.5
         }))
-        .children(
+        .children({
+            // only the last block, when a paragraph, grows as it streams.
+            let count = parts.iter().map(|p| p.len()).sum::<usize>();
+            let still = diagrams.reveal.as_ref().map(|_| Diagrams {
+                reveal: None,
+                ..diagrams.clone()
+            });
             parts
                 .iter()
                 .flat_map(|p| p.iter())
-                .map(|block| render_block(block, diagrams)),
-        )
+                .enumerate()
+                .map(move |(ix, block)| {
+                    let revealed = ix + 1 == count && matches!(block, Block::Paragraph(_));
+                    match &still {
+                        Some(still) if !revealed => render_block(block, still),
+                        _ => render_block(block, diagrams),
+                    }
+                })
+        })
         .into_any_element()
 }
 
@@ -1404,8 +1421,13 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
         .selection
         .clone()
         .map(|selection| (selection.join(), selection));
+    let reveal = diagrams.reveal.clone();
     if code.is_empty() {
         let text = StyledText::new(shared.clone()).with_highlights(highlights);
+        let text = match reveal {
+            Some(reveal) => text.reveal(reveal),
+            None => text,
+        };
         let layout = text.layout().clone();
         let element = match clicks(inline, diagrams.refs.as_ref(), diagrams.selection.as_ref()) {
             Some(clicks) => {
@@ -1431,6 +1453,10 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
     let text = code_text::CodeText::new(fills, move |style| {
         let runs = code_runs(&source, style, &highlights, &code);
         let text = StyledText::new(shared).with_runs(runs);
+        let text = match &reveal {
+            Some(reveal) => text.reveal(reveal.clone()),
+            None => text,
+        };
         let layout = text.layout().clone();
         let element = match clicks {
             Some(clicks) => clicks.attach(text),
