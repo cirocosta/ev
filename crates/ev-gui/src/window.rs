@@ -2046,6 +2046,15 @@ impl Window {
         self.invalidator.replace_views(views);
     }
 
+    /// Draws the last frame's scene as presenting it would, but off the
+    /// screen, and returns how long the GPU took: for perf cases, whose
+    /// hidden windows have no drawable to spare.
+    #[doc(hidden)]
+    pub fn draw_offscreen(&self) -> Option<std::time::Duration> {
+        self.platform_window
+            .draw_offscreen(&self.rendered_frame.scene)
+    }
+
     #[profiling::function]
     fn present(&self) {
         self.platform_window.draw(&self.rendered_frame.scene);

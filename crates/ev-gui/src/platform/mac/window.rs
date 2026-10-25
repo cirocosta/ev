@@ -1501,6 +1501,10 @@ impl PlatformWindow for MacWindow {
         this.renderer.draw(scene);
     }
 
+    fn draw_offscreen(&self, scene: &crate::Scene) -> Option<std::time::Duration> {
+        self.0.lock().renderer.draw_offscreen(scene)
+    }
+
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.0.lock().renderer.sprite_atlas().clone()
     }

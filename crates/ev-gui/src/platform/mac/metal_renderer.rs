@@ -134,6 +134,8 @@ pub(crate) struct MetalRenderer {
     path_intermediate_texture: Option<metal::Texture>,
     path_intermediate_msaa_texture: Option<metal::Texture>,
     path_sample_count: u32,
+    /// Where `draw_offscreen` draws, at the drawable's size.
+    offscreen: Option<metal::Texture>,
 }
 
 #[repr(C)]
@@ -301,6 +303,7 @@ impl MetalRenderer {
             path_intermediate_texture: None,
             path_intermediate_msaa_texture: None,
             path_sample_count: PATH_SAMPLE_COUNT,
+            offscreen: None,
         }
     }
 
@@ -392,6 +395,63 @@ impl MetalRenderer {
         // nothing to do
     }
 
+    /// Draws `scene` as `draw` does, into a texture of the drawable's size
+    /// instead of the screen, waits for the GPU, and returns how long it was
+    /// busy: what perf cases measure, as a hidden window has no drawable to
+    /// spare.
+    pub fn draw_offscreen(&mut self, scene: &Scene) -> Option<std::time::Duration> {
+        let drawable_size = self.layer.drawable_size();
+        let viewport_size: Size<DevicePixels> = size(
+            (drawable_size.width.ceil() as i32).into(),
+            (drawable_size.height.ceil() as i32).into(),
+        );
+        if viewport_size.width.0 <= 0 || viewport_size.height.0 <= 0 {
+            return None;
+        }
+        let fits = self.offscreen.as_ref().is_some_and(|texture| {
+            texture.width() == viewport_size.width.0 as u64
+                && texture.height() == viewport_size.height.0 as u64
+        });
+        if !fits {
+            let descriptor = metal::TextureDescriptor::new();
+            descriptor.set_width(viewport_size.width.0 as u64);
+            descriptor.set_height(viewport_size.height.0 as u64);
+            descriptor.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
+            descriptor.set_storage_mode(metal::MTLStorageMode::Private);
+            descriptor.set_usage(metal::MTLTextureUsage::RenderTarget);
+            self.offscreen = Some(self.gpu.device.new_texture(&descriptor));
+        }
+        if !scene.paths.is_empty() && self.path_intermediate_texture.is_none() {
+            self.update_path_intermediate_textures(viewport_size);
+        }
+        let target = self.offscreen.clone()?;
+        loop {
+            let mut instance_buffer = self.instance_buffer_pool.lock().acquire(&self.gpu.device);
+            match self.draw_primitives(scene, &mut instance_buffer, &target, viewport_size) {
+                Ok(command_buffer) => {
+                    command_buffer.commit();
+                    command_buffer.wait_until_completed();
+                    self.instance_buffer_pool.lock().release(instance_buffer);
+                    let (start, end): (f64, f64) = unsafe {
+                        (
+                            msg_send![&*command_buffer, GPUStartTime],
+                            msg_send![&*command_buffer, GPUEndTime],
+                        )
+                    };
+                    return Some(std::time::Duration::from_secs_f64((end - start).max(0.)));
+                }
+                Err(_) => {
+                    let mut pool = self.instance_buffer_pool.lock();
+                    if pool.buffer_size >= 256 * 1024 * 1024 {
+                        return None;
+                    }
+                    let size = pool.buffer_size * 2;
+                    pool.reset(size);
+                }
+            }
+        }
+    }
+
     pub fn draw(&mut self, scene: &Scene) {
         let layer = self.layer.clone();
         let viewport_size = layer.drawable_size();
@@ -416,8 +476,12 @@ impl MetalRenderer {
         loop {
             let mut instance_buffer = self.instance_buffer_pool.lock().acquire(&self.gpu.device);
 
-            let command_buffer =
-                self.draw_primitives(scene, &mut instance_buffer, drawable, viewport_size);
+            let command_buffer = self.draw_primitives(
+                scene,
+                &mut instance_buffer,
+                drawable.texture(),
+                viewport_size,
+            );
 
             match command_buffer {
                 Ok(command_buffer) => {
@@ -466,7 +530,7 @@ impl MetalRenderer {
         &mut self,
         scene: &Scene,
         instance_buffer: &mut InstanceBuffer,
-        drawable: &metal::MetalDrawableRef,
+        target: &metal::TextureRef,
         viewport_size: Size<DevicePixels>,
     ) -> Result<metal::CommandBuffer> {
         let command_queue = self.gpu.command_queue.clone();
@@ -474,15 +538,11 @@ impl MetalRenderer {
         let alpha = if self.layer.is_opaque() { 1. } else { 0. };
         let mut instance_offset = 0;
 
-        let mut command_encoder = new_command_encoder(
-            command_buffer,
-            drawable,
-            viewport_size,
-            |color_attachment| {
+        let mut command_encoder =
+            new_command_encoder(command_buffer, target, viewport_size, |color_attachment| {
                 color_attachment.set_load_action(metal::MTLLoadAction::Clear);
                 color_attachment.set_clear_color(metal::MTLClearColor::new(0., 0., 0., alpha));
-            },
-        );
+            });
 
         for batch in scene.batches() {
             let ok = match batch {
@@ -513,7 +573,7 @@ impl MetalRenderer {
 
                     command_encoder = new_command_encoder(
                         command_buffer,
-                        drawable,
+                        target,
                         viewport_size,
                         |color_attachment| {
                             color_attachment.set_load_action(metal::MTLLoadAction::Load);
@@ -1206,7 +1266,7 @@ impl MetalRenderer {
 
 fn new_command_encoder<'a>(
     command_buffer: &'a metal::CommandBufferRef,
-    drawable: &'a metal::MetalDrawableRef,
+    target: &'a metal::TextureRef,
     viewport_size: Size<DevicePixels>,
     configure_color_attachment: impl Fn(&RenderPassColorAttachmentDescriptorRef),
 ) -> &'a metal::RenderCommandEncoderRef {
@@ -1215,7 +1275,7 @@ fn new_command_encoder<'a>(
         .color_attachments()
         .object_at(0)
         .unwrap();
-    color_attachment.set_texture(Some(drawable.texture()));
+    color_attachment.set_texture(Some(target));
     color_attachment.set_store_action(metal::MTLStoreAction::Store);
     configure_color_attachment(color_attachment);
 

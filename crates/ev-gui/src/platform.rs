@@ -355,6 +355,11 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_close(&self, callback: Box<dyn FnOnce()>);
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
     fn draw(&self, scene: &Scene);
+    /// Draws `scene` off the screen and returns how long the GPU took, for
+    /// perf cases; none where the platform cannot.
+    fn draw_offscreen(&self, _scene: &Scene) -> Option<std::time::Duration> {
+        None
+    }
     fn completed_frame(&self) {}
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
 
