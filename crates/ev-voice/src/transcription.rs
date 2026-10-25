@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     collections::HashMap,
-    path::Path,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -38,30 +37,6 @@ pub struct Credentials {
 }
 
 impl Credentials {
-    pub fn from_codex_home(home: &Path) -> Result<Self, Error> {
-        #[derive(Deserialize)]
-        struct Login {
-            tokens: Option<Tokens>,
-        }
-        #[derive(Deserialize)]
-        struct Tokens {
-            access_token: Option<String>,
-            account_id: Option<String>,
-        }
-        let bytes = std::fs::read(home.join("auth.json"))
-            .map_err(|_| "dictation requires Codex login; run codex login")?;
-        let login: Login = serde_json::from_slice(&bytes)
-            .map_err(|_| "dictation authentication failed; run codex login")?;
-        let tokens = login
-            .tokens
-            .ok_or("dictation requires Codex login; run codex login")?;
-        let credentials = Self {
-            token: tokens.access_token.unwrap_or_default(),
-            account_id: tokens.account_id.unwrap_or_default(),
-        };
-        credentials.validate()?;
-        Ok(credentials)
-    }
     fn validate(&self) -> Result<(), Error> {
         if self.token.is_empty() || self.account_id.is_empty() {
             return Err("dictation requires complete Codex credentials; run codex login".into());

@@ -3,7 +3,7 @@
 use crate::{
     Error,
     audio::{self, FRAME_BYTES},
-    transcription::{Audio, Client, Credentials, MAX_RECORDING_DURATION},
+    transcription::{Audio, Client, MAX_RECORDING_DURATION},
 };
 use serde::Serialize;
 use std::{
@@ -22,40 +22,22 @@ use tokio::sync::{Notify, mpsc as async_mpsc};
 #[derive(Clone)]
 pub struct Config {
     pub input: Option<PathBuf>,
-    pub codex_home: PathBuf,
     pub endpoint: Option<String>,
-    pub auth: Option<Arc<dyn crate::realtime::TokenSource>>,
+    pub auth: Arc<dyn crate::realtime::TokenSource>,
 }
 
-impl Config {
-    pub fn from_environment() -> Result<Self, Error> {
-        let codex_home = match std::env::var_os("CODEX_HOME") {
-            Some(path) => PathBuf::from(path),
-            None => PathBuf::from(
-                std::env::var_os("HOME")
-                    .ok_or("HOME is not set; set CODEX_HOME and run codex login")?,
-            )
-            .join(".codex"),
-        };
-        Ok(Self {
-            input: None,
-            codex_home,
-            endpoint: None,
-            auth: None,
-        })
-    }
-}
-
-pub fn run(args: &[String]) -> Result<(), Error> {
-    run_config(args, Config::from_environment()?)
-}
 pub fn run_with_auth(
     args: &[String],
     auth: Arc<dyn crate::realtime::TokenSource>,
 ) -> Result<(), Error> {
-    let mut config = Config::from_environment()?;
-    config.auth = Some(auth);
-    run_config(args, config)
+    run_config(
+        args,
+        Config {
+            input: None,
+            endpoint: None,
+            auth,
+        },
+    )
 }
 fn run_config(args: &[String], mut config: Config) -> Result<(), Error> {
     let mut cursor = args.iter();
@@ -258,11 +240,7 @@ async fn attempt(
     let cancel = AtomicBool::new(false);
     let audio = capture.audio.take().expect("capture receiver owned once");
     let transcription = async {
-        let credentials = if let Some(auth) = config.auth {
-            crate::realtime::credentials(auth, false).await?
-        } else {
-            Credentials::from_codex_home(&config.codex_home)?
-        };
+        let credentials = crate::realtime::credentials(config.auth, false).await?;
         let client = Client {
             credentials,
             endpoint: config.endpoint,
@@ -649,6 +627,7 @@ mod capture_tests {
 #[cfg(test)]
 mod authentication_tests {
     use super::*;
+    use crate::realtime::Credentials;
     struct Auth {
         started: Arc<AtomicBool>,
         release: Arc<AtomicBool>,
@@ -676,9 +655,8 @@ mod authentication_tests {
         std::fs::write(&input, wav).unwrap();
         Config {
             input: Some(input),
-            codex_home: root.join("nonexistent-codex"),
             endpoint: None,
-            auth: Some(auth),
+            auth,
         }
     }
     #[tokio::test]
