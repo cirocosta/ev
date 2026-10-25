@@ -755,7 +755,7 @@ impl Session {
         if cancel.load(Ordering::Acquire) || turn_cancel.load(Ordering::Acquire) {
             return Err(SessionError::conflict("compaction cancelled"));
         }
-        let start = owner.state.messages.len().saturating_sub(keep);
+        let start = owner.state.message_records.len().saturating_sub(keep);
         self.append(
             &mut owner,
             "compact",
@@ -1389,7 +1389,7 @@ mod compaction_tests {
     fn native_failures_preserve_history_without_fallback_or_checkpoint() {
         for transport in [true, false] {
             with_compaction_session(|session, request| {
-                let before = lock(&session.inner).state.messages.clone();
+                let before = lock(&session.inner).state.messages();
                 let error = session
                     .compact(
                         &NativeFailure(transport),
@@ -1403,7 +1403,7 @@ mod compaction_tests {
                 } else {
                     "malformed checkpoint"
                 }));
-                assert_eq!(lock(&session.inner).state.messages, before);
+                assert_eq!(lock(&session.inner).state.messages(), before);
                 assert!(
                     !session
                         .events()

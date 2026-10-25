@@ -1142,7 +1142,7 @@ fn companion_request_omits_native_ciphertext_and_cites_later_outcome() {
     let session = native_source_session(&manager, &root);
     let id = text(&session.info(), "id").to_owned();
     let before = session.events();
-    let messages = lock(&session.inner).state.messages.clone();
+    let messages = lock(&session.inner).state.messages();
     let path = manager.config.directory.join(format!("{id}.jsonl"));
     let durable = fs::read(&path).unwrap();
     let outcome = before.last().unwrap();
@@ -1210,7 +1210,7 @@ fn companion_request_omits_native_ciphertext_and_cites_later_outcome() {
     let events = session.events();
     assert_eq!(&events[..before.len()], before);
     assert!(fs::read(&path).unwrap().starts_with(&durable));
-    assert_eq!(lock(&session.inner).state.messages, messages);
+    assert_eq!(lock(&session.inner).state.messages(), messages);
     assert_eq!(&Journal::snapshot(&path).unwrap()[..before.len()], before);
     assert_eq!(
         background.observe(&id, &AtomicBool::new(false)).unwrap(),

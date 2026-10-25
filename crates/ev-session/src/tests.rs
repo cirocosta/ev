@@ -476,7 +476,7 @@ fn human_save_rejects_stale_version_and_records_context() {
     assert!(
         lock(&session.inner)
             .state
-            .messages
+            .messages()
             .iter()
             .any(|m| m.text.contains("native file editor"))
     );

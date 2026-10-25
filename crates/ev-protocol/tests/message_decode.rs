@@ -28,7 +28,7 @@ fn message_replay_retains_owned_model_and_original_evidence() {
     ] {
         let expected: model::Message = serde_json::from_value(message.clone()).unwrap();
         apply(&mut state, "message", message.clone());
-        assert_eq!(state.messages.last(), Some(&expected));
+        assert_eq!(state.messages().last(), Some(&expected));
         assert_eq!(state.message_records.last().unwrap(), &message);
     }
 }
