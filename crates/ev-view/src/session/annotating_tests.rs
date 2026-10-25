@@ -165,7 +165,25 @@ async fn open_pending(view: &Entity<SessionView>, cx: &mut VisualTestContext) ->
             .is_some_and(|p| p.source.is_some())
     })
     .await;
-    click(cx, "preview-annotate");
+    cx.run_until_parked();
+    for selector in [
+        "preview-Arrow",
+        "preview-Rectangle",
+        "preview-Red",
+        "preview-Blue",
+        "preview-Yellow",
+    ] {
+        assert!(
+            cx.debug_bounds(selector).is_some(),
+            "missing direct preview tool {selector}"
+        );
+    }
+    assert!(cx.debug_bounds("preview-annotate").is_none());
+    let before = cx.debug_bounds("preview-image").unwrap();
+    click(cx, "preview-Arrow");
+    assert_eq!(cx.debug_bounds("preview-image").unwrap().size, before.size);
+    assert!(cx.debug_bounds("preview").is_some());
+    assert!(cx.debug_bounds("annotation-overlay").is_none());
     key
 }
 
@@ -202,9 +220,9 @@ fn assert_marked(bytes: &[u8]) {
 
 fn stroke(cx: &mut VisualTestContext) {
     cx.run_until_parked();
-    let center = cx.debug_bounds("annotation-overlay").unwrap().center();
-    let start = center - point(px(100.), px(60.));
-    let end = center + point(px(100.), px(60.));
+    let bounds = cx.debug_bounds("preview-image").unwrap();
+    let start = bounds.origin + point(bounds.size.width * 0.2, bounds.size.height * 0.2);
+    let end = bounds.origin + point(bounds.size.width * 0.8, bounds.size.height * 0.8);
     cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::default());
     for fraction in [0.25, 0.5, 0.75, 1.] {
         cx.simulate_mouse_move(
@@ -224,6 +242,36 @@ fn arm(view: &mut SessionView, save_id: u64) {
 }
 
 #[gpui::test]
+async fn annotation_tools_stay_in_preview_and_empty_apply_does_not_upload(cx: &mut TestAppContext) {
+    let (client, requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    let key = open_pending(&view, cx).await;
+    click(cx, "annotation-Rectangle");
+    click(cx, "annotation-Blue");
+    click(cx, "annotation-Apply");
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert!(v.attaching.markup.is_none());
+        assert_eq!(v.attaching.preview.as_ref().unwrap().target, Some(key));
+        assert_eq!(
+            v.attaching.pending[1].state,
+            Upload::Ready(attachment("original"))
+        );
+    });
+    assert!(cx.debug_bounds("preview-Rectangle").is_some());
+    click(cx, "preview-Rectangle");
+    click(cx, "annotation-Cancel");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("preview-Arrow").is_some());
+    assert!(cx.debug_bounds("annotation-overlay").is_none());
+    assert!(
+        !requests
+            .try_iter()
+            .any(|(head, _)| head.starts_with("POST "))
+    );
+}
+
+#[gpui::test]
 async fn save_uploads_marked_png_and_replaces_only_the_pending_target(cx: &mut TestAppContext) {
     let (client, requests) = server(false);
     let (view, cx) = setup(cx, client);
@@ -239,7 +287,7 @@ async fn save_uploads_marked_png_and_replaces_only_the_pending_target(cx: &mut T
             .collect::<Vec<_>>()
     });
     stroke(cx);
-    click(cx, "annotation-Done");
+    click(cx, "annotation-Apply");
     wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
     request(
         &requests,
@@ -291,7 +339,7 @@ async fn failed_upload_keeps_original_and_the_same_editable_markup(cx: &mut Test
     let editor = view.read_with(cx, |v, _| {
         v.attaching.markup.as_ref().unwrap().editor.clone()
     });
-    click(cx, "annotation-Done");
+    click(cx, "annotation-Apply");
     wait_for(&view, cx, |v| v.attaching.saving_markup.is_none()).await;
     view.read_with(cx, |v, _| {
         let markup = v.attaching.markup.as_ref().unwrap();
@@ -311,7 +359,7 @@ async fn failed_upload_keeps_original_and_the_same_editable_markup(cx: &mut Test
         "POST /v1/sessions/annotation-session/blobs HTTP/1.1",
     );
     assert_marked(&first);
-    click(cx, "annotation-Done");
+    click(cx, "annotation-Apply");
     wait_for(&view, cx, |v| v.attaching.saving_markup.is_none()).await;
     let (_, second) = request(
         &requests,
@@ -451,7 +499,7 @@ async fn child_mouse_moves_reuse_the_transcript_pane(cx: &mut TestAppContext) {
     let before = view.read_with(cx, |v, cx| v.panes.transcript_renders(cx));
     stroke(cx);
     let after = view.read_with(cx, |v, cx| v.panes.transcript_renders(cx));
-    click(cx, "annotation-Done");
+    click(cx, "annotation-Apply");
     wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
     let (_, bytes) = request(
         &requests,
@@ -502,9 +550,9 @@ async fn remote_child_source_saves_to_the_displaying_parent(cx: &mut TestAppCont
         &remote_requests,
         "GET /v1/sessions/child-session/blobs/remote-original HTTP/1.1",
     );
-    click(cx, "preview-annotate");
+    click(cx, "preview-Arrow");
     stroke(cx);
-    click(cx, "annotation-Done");
+    click(cx, "annotation-Apply");
     wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
     let (_, bytes) = request(
         &parent_requests,
@@ -531,17 +579,19 @@ async fn integrated_overlay_tracks_the_viewport_after_resize(cx: &mut TestAppCon
     let (client, requests) = server(false);
     let (view, cx) = setup(cx, client);
     open_pending(&view, cx).await;
-    for (width, height) in [(1200., 800.), (900., 600.)] {
+    for (width, height) in [(1200., 800.), (900., 600.), (400., 500.)] {
         cx.simulate_resize(gpui::size(px(width), px(height)));
         cx.run_until_parked();
-        let overlay = cx.debug_bounds("annotation-overlay").unwrap();
+        let overlay = cx.debug_bounds("preview").unwrap();
         assert_eq!(overlay.origin, point(px(0.), px(0.)));
         assert_eq!(overlay.size, gpui::size(px(width), px(height)));
-        let done = cx.debug_bounds("annotation-Done").unwrap();
-        assert!(overlay.contains(&done.center()));
+        let done = cx.debug_bounds("annotation-Apply").unwrap();
+        assert!(overlay.contains(&done.origin) && done.bottom() <= overlay.bottom());
+        let cancel = cx.debug_bounds("annotation-Cancel").unwrap();
+        assert!(overlay.contains(&cancel.origin) && cancel.bottom() <= overlay.bottom());
     }
     stroke(cx);
-    click(cx, "annotation-Done");
+    click(cx, "annotation-Apply");
     wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
     let (_, bytes) = request(
         &requests,
@@ -595,7 +645,7 @@ async fn done_annotation_leaves_search_and_exposes_attachment(cx: &mut TestAppCo
     start_search(&view, cx);
     open_pending(&view, cx).await;
     stroke(cx);
-    click(cx, "annotation-Done");
+    click(cx, "annotation-Apply");
     wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
     view.read_with(cx, |v, _| {
         assert!(v.feed_search.is_none());
@@ -614,7 +664,7 @@ async fn failed_annotation_preserves_search_and_preview(cx: &mut TestAppContext)
     start_search(&view, cx);
     let key = open_pending(&view, cx).await;
     stroke(cx);
-    click(cx, "annotation-Done");
+    click(cx, "annotation-Apply");
     wait_for(&view, cx, |v| v.attaching.saving_markup.is_none()).await;
     assert_search(&view, cx);
     view.read_with(cx, |v, _| {

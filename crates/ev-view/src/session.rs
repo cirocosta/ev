@@ -134,6 +134,7 @@ pub struct SessionView {
     surface_width: Rc<Cell<Option<Pixels>>>,
     surface_height: Rc<Cell<Option<Pixels>>>,
     restore_anchor: Option<local::LocalState>,
+    opening: listing::Opening,
     /// Whether the last row is in view, so that new rows keep it there.
     at_tail: Rc<Cell<bool>>,
     feed_search: Option<search_ui::State>,
@@ -399,20 +400,21 @@ impl SessionView {
             // position after dispatch, not the event's old visible row range.
             let view = view.clone();
             cx.defer(move |cx| {
-                _ = view.update(cx, |view, _| {
+                _ = view.update(cx, |view, cx| {
                     if !view.search_follow.get() {
                         let bottom = view
                             .rows
                             .len()
                             .checked_sub(1)
                             .and_then(|ix| view.list.bounds_for_item(ix));
-                        view.at_tail.set(
-                            view.rows.is_empty()
-                                || bottom.is_some_and(|bounds| {
-                                    bounds.bottom() + px(TRANSCRIPT_BOTTOM_PADDING)
-                                        <= view.list.viewport_bounds().bottom() + px(0.5)
-                                }),
-                        );
+                        let following = view.rows.is_empty()
+                            || bottom.is_some_and(|bounds| {
+                                bounds.bottom() + px(TRANSCRIPT_BOTTOM_PADDING)
+                                    <= view.list.viewport_bounds().bottom() + px(0.5)
+                            });
+                        if view.at_tail.replace(following) != following {
+                            view.panes.redraw_transcript(cx);
+                        }
                     }
                 });
             });
@@ -440,6 +442,7 @@ impl SessionView {
             surface_width: Rc::default(),
             surface_height: Rc::default(),
             restore_anchor: None,
+            opening: listing::Opening::Pending,
             at_tail,
             feed_search: None,
             feed_focus: cx.focus_handle(),
@@ -624,12 +627,6 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let view: Entity<Self> = cx.entity();
-        if self.attaching.markup.is_some() {
-            // the opaque editor needs no transcript layout or painting behind it.
-            return div()
-                .size_full()
-                .children(self.preview_overlay(window, &view));
-        }
         self.prepare_search(window, cx);
         let conversation = !self.files.visible && !self.changing.open;
         if self.presentation.focused

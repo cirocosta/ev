@@ -3,7 +3,7 @@
 
 use ev_client::Client;
 use ev_protocol::{Input, QUEUE, STEER};
-use gpui::{AnyElement, Context, Entity, Subscription};
+use gpui::{AnyElement, Context, Entity, IntoElement, Subscription};
 
 use super::SessionView;
 use super::steering::{Outcome, has_control};
@@ -115,7 +115,7 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Keys of the box: Enter sends, Esc stops the turn, and while the
+    /// Keys of the box: Enter sends, Esc returns to reading, and while the
     /// box holds a command, keys pick among its suggestions. The send
     /// button and the suggestions follow what the box holds.
     pub(super) fn box_events(editor: &Entity<Editor>, cx: &mut Context<Self>) -> [Subscription; 2] {
@@ -930,6 +930,11 @@ impl SessionView {
             attachments: self.attachment_row(view),
             voice,
             control: self.control(),
+            stop: self
+                .transcript
+                .state
+                .can_stop()
+                .then(|| self.stop_button(cx).into_any_element()),
             waiting: self.waiting(),
             notice: if self.submitting.is_some() {
                 Some("Submitting…".into())

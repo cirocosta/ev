@@ -15,7 +15,6 @@ use crate::theme;
 impl SessionView {
     /// Navigation and controls in a window `width` wide.
     pub(super) fn bar(&self, title: String, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
-        let running = self.transcript.state.can_stop();
         let inspector_open = crate::layout::Panes::of(cx).inspector_open;
         let room = if self.presentation.external {
             width
@@ -44,7 +43,10 @@ impl SessionView {
                         .on_click(cx.listener(|view, _, _, cx| view.open_fork_source(cx))),
                 )
             }))
-            .children(running.then(|| self.stop_button(cx)))
+            .children(
+                (self.transcript.state.can_stop() && self.composer_hidden())
+                    .then(|| self.stop_button(cx)),
+            )
             .children(self.has_file().then(|| {
                 div().ml_1().flex_none().child(
                     bar_button(
@@ -213,21 +215,23 @@ impl SessionView {
         crate::attention::status(&facts, chrono::Utc::now().fixed_offset())
     }
 
-    /// The buttons and their gaps, with Stop while a turn runs and the
-    /// inspector toggle only while the inspector is hidden.
+    /// Stop stays in the header only when another surface hides the composer.
     fn controls_width(&self, inspector_open: bool) -> f32 {
-        let stop = match (self.transcript.state.can_stop(), self.takes()) {
-            (false, _) => 0.,
-            (true, None) => BUTTON + 16.,
-            (true, Some(_)) => TAKE_OVER + 16.,
-        };
         let inspector = if inspector_open { 0. } else { BUTTON + 4. };
         let button = |shown: bool| if shown { BUTTON + 4. } else { 0. };
         let fork = self.transcript.state.session.fork.is_some();
         2. * BUTTON
+            + if self.transcript.state.can_stop() && self.composer_hidden() {
+                if self.takes().is_some() {
+                    176.
+                } else {
+                    BUTTON + 16.
+                }
+            } else {
+                0.
+            }
             + self.changes_button_width()
             + 24.
-            + stop
             + inspector
             + button(self.has_file())
             + button(fork)
@@ -293,7 +297,7 @@ impl SessionView {
 
     /// Stops the running turn; it names the take-over when another client
     /// has control.
-    fn stop_button(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn stop_button(&self, cx: &mut Context<Self>) -> Div {
         let label = match (&self.steering.stopping, self.takes()) {
             (Some(_), _) => "Stopping",
             (None, Some(_)) => "Take control and stop",
@@ -320,7 +324,7 @@ impl SessionView {
         } else {
             button.on_click(cx.listener(|view, _, _, cx| view.interrupt(cx)))
         };
-        div().ml_4().flex_none().child(button)
+        div().ml_2().flex_none().child(button)
     }
 }
 
@@ -360,9 +364,6 @@ const FORKED: &str = "Forked conversation: open the original. Both use the same 
 
 /// About how wide a bar button is: its 13 px icon and padding.
 const BUTTON: f32 = 29.;
-
-/// About how wide the stop button is when it names the take-over.
-const TAKE_OVER: f32 = 160.;
 
 #[cfg(test)]
 mod tests {
@@ -444,7 +445,7 @@ mod tests {
                 "inspector-toggle",
             ] {
                 let bounds = cx.debug_bounds(selector);
-                if selector == "stop" && !running {
+                if selector == "stop" {
                     assert!(bounds.is_none());
                     continue;
                 }

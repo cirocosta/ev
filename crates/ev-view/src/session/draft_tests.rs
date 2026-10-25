@@ -289,3 +289,36 @@ fn draft_search_keys_do_not_reach_the_session_composer(cx: &mut TestAppContext) 
     }
     assert_eq!(commands.get(), 0);
 }
+
+#[gpui::test]
+fn composer_escape_enters_feed_and_i_returns_without_typing(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "keep this draft");
+    cx.update(|_, cx| {
+        cx.bind_keys([KeyBinding::new(
+            "escape",
+            crate::editor::Interrupt,
+            Some("Editor && Composer"),
+        )]);
+    });
+    view.update(cx, |view, _| {
+        view.transcript.state.turn = Some("running".into());
+    });
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    cx.update(|window, cx| {
+        view.read_with(cx, |view, _| {
+            assert!(view.feed_focus.is_focused(window));
+            assert_eq!(view.transcript.state.turn.as_deref(), Some("running"));
+            assert_eq!(view.editor.read(cx).text(), "keep this draft");
+            assert!(view.steering.stopping.is_none());
+        });
+    });
+    cx.simulate_keystrokes("i");
+    draw(cx);
+    cx.update(|window, cx| {
+        view.read_with(cx, |view, cx| {
+            assert!(view.box_focused(window, cx));
+            assert_eq!(view.editor.read(cx).text(), "keep this draft");
+        });
+    });
+}

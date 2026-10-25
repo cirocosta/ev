@@ -825,29 +825,49 @@ impl SessionView {
         )
     }
 
-    fn annotate_button(&self, preview: &Preview, view: &Entity<Self>) -> Option<AnyElement> {
+    fn annotation_tools(&self, preview: &Preview, view: &Entity<Self>) -> Option<AnyElement> {
+        use crate::annotation::geometry::{Color, Tool};
         if preview.source.is_none()
             || self.submitting.is_some()
             || !self.markup_target_ready(preview.target)
         {
             return None;
         }
-        let annotate = view.clone();
         Some(
-            clickable("preview-annotate")
-                .debug_selector(|| "preview-annotate".into())
-                .ml_3()
-                .px_3()
-                .py_1()
-                .rounded_md()
-                .bg(gpui::white().opacity(0.15))
-                .hover(|s| s.bg(gpui::white().opacity(0.25)))
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    annotate.update(cx, |view, cx| view.annotate_preview(window, cx));
-                })
-                .child("Annotate")
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .justify_center()
+                .children(
+                    [
+                        ("Arrow", Tool::Arrow, Color::Red),
+                        ("Rectangle", Tool::Rectangle, Color::Red),
+                        ("Red", Tool::Arrow, Color::Red),
+                        ("Blue", Tool::Arrow, Color::Blue),
+                        ("Yellow", Tool::Arrow, Color::Yellow),
+                    ]
+                    .map(|(label, tool, color)| {
+                        let view = view.clone();
+                        clickable(label)
+                            .debug_selector(move || format!("preview-{label}"))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(gpui::white().opacity(0.15))
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                view.update(cx, |view, cx| {
+                                    view.annotate_with(tool, color, window, cx);
+                                });
+                            })
+                            .child(label)
+                    }),
+                )
                 .into_any_element(),
         )
     }
@@ -858,21 +878,6 @@ impl SessionView {
         window: &mut Window,
         view: &Entity<Self>,
     ) -> Option<AnyElement> {
-        if let Some(markup) = &self.attaching.markup {
-            return Some(
-                deferred(
-                    anchored().position(point(px(0.), px(0.))).child(
-                        div()
-                            .debug_selector(|| "annotation-overlay".into())
-                            .w(window.viewport_size().width)
-                            .h(window.viewport_size().height)
-                            .child(markup.editor.clone()),
-                    ),
-                )
-                .with_priority(11)
-                .into_any_element(),
-            );
-        }
         if std::mem::take(&mut self.attaching.refocus_preview) {
             self.attaching.focus.focus(window);
         }
@@ -885,6 +890,8 @@ impl SessionView {
         let keys = view.clone();
         let picture = div()
             .id("preview-image")
+            .debug_selector(|| "preview-image".into())
+            .flex_none()
             .w(px(w))
             .h(px(h))
             .rounded(px(10.))
@@ -892,8 +899,16 @@ impl SessionView {
             .bg(theme::panel())
             .shadow_lg()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children(image.map(|image| img(image.clone()).w(px(w)).h(px(h)).rounded(px(10.))));
+            .when_some(self.attaching.markup.as_ref(), |picture, markup| {
+                picture.child(markup.editor.clone())
+            })
+            .when(self.attaching.markup.is_none(), |picture| {
+                picture.children(
+                    image.map(|image| img(image.clone()).w(px(w)).h(px(h)).rounded(px(10.))),
+                )
+            });
         let caption = div()
+            .flex_none()
             .mt_3()
             .flex()
             .items_center()
@@ -906,17 +921,18 @@ impl SessionView {
                 preview.width,
                 preview.height
             )))
-            .children(preview.error.clone().map(|error| div().ml_3().child(error)))
-            .children(self.annotate_button(preview, view));
+            .children(preview.error.clone().map(|error| div().ml_3().child(error)));
         let scrim = div()
             .id("preview")
+            .overflow_y_scroll()
+            .py_4()
+            .debug_selector(|| "preview".into())
             .track_focus(&self.attaching.focus)
             .w(px(vw))
             .h(px(vh))
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
             .bg(gpui::black().opacity(0.72))
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" || e.keystroke.key == "space" {
@@ -929,8 +945,22 @@ impl SessionView {
                 cx.stop_propagation();
                 close.update(cx, |v, cx| v.close_preview(window, cx));
             })
+            .child(div().flex_1().min_h_0())
             .child(picture)
-            .child(caption);
+            .child(caption)
+            .child(
+                div()
+                    .flex_none()
+                    .mt_3()
+                    .max_w(px((vw - 32.).max(1.)))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(if let Some(markup) = &self.attaching.markup {
+                        Some(markup.toolbar.clone().into_any_element())
+                    } else {
+                        self.annotation_tools(preview, view)
+                    }),
+            )
+            .child(div().flex_1().min_h_0());
         Some(
             deferred(anchored().position(point(px(0.), px(0.))).child(scrim))
                 .with_priority(10)

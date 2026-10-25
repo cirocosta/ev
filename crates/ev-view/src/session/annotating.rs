@@ -5,7 +5,10 @@ use std::sync::Arc;
 use gpui::{AppContext as _, Context, Entity, Subscription, Window};
 
 use super::SessionView;
-use crate::annotation::{Editor, EditorEvent, geometry::Shape};
+use crate::annotation::{
+    Editor, EditorEvent, Toolbar,
+    geometry::{Color, Shape, Tool},
+};
 use crate::images::{self, Prepared};
 
 #[cfg(test)]
@@ -17,6 +20,7 @@ pub(super) struct Markup {
     saving: Option<u64>,
     target: Option<u64>,
     pub(super) editor: Entity<Editor>,
+    pub(super) toolbar: Entity<Toolbar>,
     _events: Subscription,
 }
 
@@ -27,7 +31,18 @@ impl SessionView {
         self.attaching.markup.is_some()
     }
 
+    #[cfg(test)]
     pub(super) fn annotate_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.annotate_with(Tool::Arrow, Color::Red, window, cx);
+    }
+
+    pub(super) fn annotate_with(
+        &mut self,
+        tool: Tool,
+        color: Color,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.attaching.markup.is_some() || self.submitting.is_some() {
             return;
         }
@@ -43,7 +58,11 @@ impl SessionView {
         }
         let (width, height) = source.pixels.dimensions();
         let image = image.clone();
-        let editor = cx.new(|cx| Editor::new(image, width, height, cx));
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(image, width, height, cx);
+            editor.inline(tool, color);
+            editor
+        });
         self.attaching.next_markup += 1;
         let editor_id = self.attaching.next_markup;
         let events = cx.subscribe(&editor, move |view, _, event, cx| match event {
@@ -51,7 +70,9 @@ impl SessionView {
             EditorEvent::Save(shapes) => view.save_markup(editor_id, shapes.clone(), cx),
         });
         editor.read(cx).focus(window);
+        let toolbar = cx.new(|cx| Toolbar::new(editor.clone(), cx));
         self.attaching.markup = Some(Markup {
+            toolbar,
             editor_id,
             saving: None,
             target,
@@ -93,7 +114,7 @@ impl SessionView {
         if self.attaching.saving_markup.is_some() {
             markup.editor.update(cx, |editor, cx| {
                 editor.fail(
-                    "The previous save is finishing. Try Done again in a moment.".into(),
+                    "The previous save is finishing. Try Apply again in a moment.".into(),
                     cx,
                 );
             });
@@ -170,7 +191,7 @@ impl SessionView {
                 cx.notify();
             }
             Err(error) => self.markup_failed(
-                format!("Could not save the annotation: {error}. Try Done again, or Cancel."),
+                format!("Could not save the annotation: {error}. Try Apply again, or Cancel."),
                 cx,
             ),
         }

@@ -182,8 +182,8 @@ fn save_freezes_duplicate_done_failure_keeps_marks_and_cancel_works(cx: &mut Tes
         })
         .detach();
     });
-    click(cx, "annotation-Done");
-    click(cx, "annotation-Done");
+    click(cx, "annotation-Apply");
+    click(cx, "annotation-Apply");
     stroke(&editor, cx);
     assert_eq!(*events.borrow(), [1]);
     cx.simulate_keystrokes("cmd-z");
@@ -194,7 +194,7 @@ fn save_freezes_duplicate_done_failure_keeps_marks_and_cancel_works(cx: &mut Tes
         assert_eq!(editor.shapes.len(), 1);
         assert_eq!(editor.error.as_deref(), Some("Try again"));
     });
-    click(cx, "annotation-Done");
+    click(cx, "annotation-Apply");
     click(cx, "annotation-Cancel");
     assert_eq!(*events.borrow(), [1, 1, 0]);
 }

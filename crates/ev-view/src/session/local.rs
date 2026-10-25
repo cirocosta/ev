@@ -89,6 +89,7 @@ impl SessionView {
                 local.interrupted_uploads.join(", ")
             ));
         }
+        self.opening = super::listing::Opening::Applied;
         self.restore_anchor = Some(local);
         self.apply_restored_anchor(cx);
         cx.notify();

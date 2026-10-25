@@ -14,7 +14,54 @@ use super::rows::{
 use super::{Connection, Key, SessionView, flip};
 use crate::tools;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Opening {
+    Pending,
+    Applied,
+}
+
 impl SessionView {
+    /// A saved conversation opens on its last question, unless a saved
+    /// reader position or a live turn already determines where to land.
+    pub(super) fn open_transcript(&mut self, cx: &mut Context<Self>) {
+        if self.opening == Opening::Applied || !self.replayed {
+            return;
+        }
+        self.opening = Opening::Applied;
+        if !self.at_tail.get() || self.transcript.state.turn.is_some() || self.feed_search.is_some()
+        {
+            return;
+        }
+        let Some(ix) = self.rows.iter().rposition(|(row, _)| match row {
+            Row::Item(entry, item) => matches!(self.transcript.entries.get(*entry),
+                Some(Entry::Turn(turn)) if matches!(turn.items.get(*item), Some(Item::User { .. }))),
+            _ => false,
+        }) else { return; };
+        self.at_tail.set(false);
+        self.list.scroll_to(ListOffset {
+            item_ix: ix,
+            offset_in_item: px(0.),
+        });
+        let view = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = view.update(cx, |view, cx| {
+                // a short last turn is clamped to the end by the list.
+                let bottom = view
+                    .rows
+                    .len()
+                    .checked_sub(1)
+                    .and_then(|ix| view.list.bounds_for_item(ix));
+                if bottom.is_some_and(|bounds| {
+                    bounds.bottom() + px(super::TRANSCRIPT_BOTTOM_PADDING)
+                        <= view.list.viewport_bounds().bottom() + px(0.5)
+                }) {
+                    view.at_tail.set(true);
+                    view.panes.redraw_transcript(cx);
+                }
+            });
+        });
+    }
+
     /// Keeps the last row in view when it was.
     pub(super) fn keep_tail(&self) {
         if self.at_tail.get() && !self.search_follow.get() {

@@ -329,3 +329,113 @@ fn feed_wheel_yields_within_last_row_and_resumes_only_at_bottom(cx: &mut TestApp
         assert!(view.at_tail.get(), "reaching the bottom resumes following");
     });
 }
+
+#[gpui::test]
+fn reading_click_pauses_and_jump_to_latest_resumes_stream_follow(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
+    cx.simulate_click(point(px(500.), px(250.)), Modifiers::default());
+    draw(cx);
+    view.read_with(cx, |view, _| assert!(!view.at_tail.get()));
+    let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+    view.update(cx, |view, cx| {
+        let event = json!({"seq":view.transcript.state.last_seq + 1,
+            "time":"2026-10-25T15:00:00Z", "type":"turn.start", "turn_start":{"id":"next"}});
+        view.apply(
+            vec![Followed::Signal(ev_client::Signal::Event(Box::new(
+                serde_json::from_value(event).unwrap(),
+            )))],
+            cx,
+        );
+    });
+    draw(cx);
+    view.read_with(cx, |view, _| {
+        let after = view.list.logical_scroll_top();
+        assert_eq!(before.item_ix, after.item_ix);
+        assert_eq!(before.offset_in_item, after.offset_in_item);
+    });
+    let chunk = "new streamed answer\n".repeat(100);
+    view.update(cx, |view, cx| {
+        let event = json!({"time":"2026-10-25T15:00:00Z", "type":"text",
+            "text":{"turn":"next","offset":0,"delta":chunk}});
+        view.apply(
+            vec![Followed::Signal(ev_client::Signal::Event(Box::new(
+                serde_json::from_value(event).unwrap(),
+            )))],
+            cx,
+        );
+    });
+    draw(cx);
+    view.read_with(cx, |view, _| {
+        let after = view.list.logical_scroll_top();
+        assert_eq!(before.item_ix, after.item_ix);
+        assert_eq!(before.offset_in_item, after.offset_in_item);
+    });
+    let jump = cx
+        .debug_bounds("jump-to-latest")
+        .expect("paused reader has a return action");
+    cx.simulate_click(jump.center(), Modifiers::default());
+    draw(cx);
+    view.read_with(cx, |view, _| assert!(view.at_tail.get()));
+}
+
+#[gpui::test]
+fn stop_moves_to_composer_and_remains_reachable_without_it(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "answer");
+    view.update(cx, |view, cx| {
+        view.transcript.state.turn = Some("running".into());
+        cx.notify();
+    });
+    draw(cx);
+    let stop = cx.debug_bounds("stop").expect("running turn has Stop");
+    let composer = cx.debug_bounds("composer-footer").unwrap();
+    assert!(stop.top() >= composer.top() && stop.bottom() <= composer.bottom());
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.find_feed(&super::FindFeed, window, cx));
+    });
+    draw(cx);
+    let stop = cx.debug_bounds("stop").expect("search retains Stop");
+    let bar = cx.debug_bounds("session-bar").unwrap();
+    assert!(stop.top() >= bar.top() && stop.bottom() <= bar.bottom());
+}
+
+#[gpui::test]
+fn saved_thread_opens_at_last_question_but_short_turns_follow_the_end(cx: &mut TestAppContext) {
+    for long in [true, false] {
+        let (view, cx) = session(cx, "old answer");
+        view.update(cx, |view, cx| {
+            let text = if long { "answer paragraph\n\n".repeat(200) } else { "short answer".into() };
+            let events: Vec<ev_protocol::Event> = [
+                json!({"type":"session","session":{"id":"saved","cwd":"/w"}}),
+                json!({"type":"input","input":{"id":"i","text":"Last question","mode":"queue"}}),
+                json!({"type":"turn.start","turn_start":{"id":"t"}}),
+                json!({"type":"message","message":{"role":"user","text":"Last question","input":"i"}}),
+                json!({"type":"message","message":{"role":"assistant","text":text}}),
+                json!({"type":"turn.end","turn_end":{"id":"t","status":"done"}}),
+            ].into_iter().enumerate().map(|(ix, mut event)| {
+                event["seq"] = (ix + 1).into();
+                event["time"] = "2026-10-25T15:00:00Z".into();
+                serde_json::from_value(event).unwrap()
+            }).collect();
+            view.transcript = Transcript::from_events(&events);
+            view.folds.open.extend(view.turn_entries());
+            view.relayout(true);
+            view.opening = super::listing::Opening::Pending;
+            view.at_tail.set(true);
+            cx.notify();
+        });
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.at_tail.get(), !long);
+            if long {
+                let question = view
+                    .rows
+                    .iter()
+                    .position(|(row, _)| matches!(row, rows::Row::Item(_, 0)))
+                    .unwrap();
+                assert_eq!(view.list.logical_scroll_top().item_ix, question);
+            }
+        });
+    }
+}

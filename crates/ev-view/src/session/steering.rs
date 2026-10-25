@@ -156,28 +156,17 @@ impl SessionView {
         });
     }
 
-    /// Esc in the box stops the running turn, but never takes control.
+    /// Esc leaves the box without changing the running turn.
     pub(super) fn escape(&mut self, cx: &mut Context<Self>) {
         if self.feed_search.is_some() || self.diagram_preview.is_some() {
-            // the focused overlay consumes Escape without interrupting a turn.
             return;
         }
-        // Esc leaves an overlay first; a second Esc stops the turn.
         if self.close_overlay(cx) {
             return;
         }
-        if self.transcript.state.turn.is_none() {
-            return;
-        }
-        if let Some(who) = self.takes() {
-            self.notice = Some(has_control(
-                who,
-                "Use Take control and stop to stop the turn.",
-            ));
-            cx.notify();
-            return;
-        }
-        self.interrupt(cx);
+        self.at_tail.set(false);
+        self.refocus = super::naming::Refocus::Feed;
+        cx.notify();
     }
 
     /// Stops the running turn, taking control first when another client
