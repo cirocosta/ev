@@ -404,7 +404,7 @@ fn an_unreachable_cluster_or_a_home_directory_records_nothing() {
         let Err(error) = result else {
             panic!("copied {}", directory.display());
         };
-        assert!(error.to_string().contains("ev's own state"), "{error}");
+        assert!(error.to_string().contains("would take"), "{error}");
         assert!(!fixture.manager.path(&id).exists());
     }
 }
@@ -476,4 +476,24 @@ fn claude_never_runs_its_own_tools_for_a_pod_session() {
         "{failure}"
     );
     assert!(!marker.exists());
+}
+
+#[test]
+fn state_that_git_ignores_does_not_block_copying_its_checkout() {
+    let mut fixture = Fixture::new();
+    let mut config = (*fixture.manager.config).clone();
+    config.user_home = std::env::temp_dir().join(format!("ev-elsewhere-{}", new_id()));
+    fixture.manager.shutdown().unwrap();
+    fixture.manager = Manager::open(config).unwrap();
+    let checkout = fixture.root.to_str().unwrap().to_owned();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q", &checkout])
+        .status()
+        .unwrap();
+    assert!(init.success());
+    fs::write(fixture.root.join(".gitignore"), "/config/\n").unwrap();
+    let refused = fixture.manager.check_directory(&checkout).unwrap_err();
+    assert!(refused.to_string().contains("ev's state in"), "{refused}");
+    fs::write(fixture.root.join(".gitignore"), "/config/\n/state/\n").unwrap();
+    fixture.manager.check_directory(&checkout).unwrap();
 }
