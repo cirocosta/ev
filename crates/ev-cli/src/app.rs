@@ -349,7 +349,7 @@ impl App {
                         .as_ref()
                         .map_or("-", |parent| parent.session.as_str()),
                     single_line(&session.status),
-                    session.updated.format("%m-%d %H:%M"),
+                    crate::time::session(&session.updated),
                     single_line(&session.cwd),
                     single_line(session.display_title())
                 );

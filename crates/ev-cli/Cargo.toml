@@ -10,6 +10,7 @@ name = "ev"
 path = "src/main.rs"
 
 [dependencies]
+chrono.workspace = true
 crossterm = "0.29"
 mimalloc = { version = "0.1", default-features = false }
 ev-client.workspace = true
