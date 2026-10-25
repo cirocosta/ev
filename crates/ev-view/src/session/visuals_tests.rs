@@ -386,9 +386,12 @@ fn stop_moves_to_composer_and_remains_reachable_without_it(cx: &mut TestAppConte
         cx.notify();
     });
     draw(cx);
-    let stop = cx.debug_bounds("stop").expect("running turn has Stop");
-    let composer = cx.debug_bounds("composer-footer").unwrap();
+    let stop = cx
+        .debug_bounds("composer-stop-button")
+        .expect("running turn has Stop");
+    let composer = cx.debug_bounds("session-composer").unwrap();
     assert!(stop.top() >= composer.top() && stop.bottom() <= composer.bottom());
+    assert!(cx.debug_bounds("stop").is_none(), "one Stop at a time");
     cx.update(|window, cx| {
         view.update(cx, |view, cx| view.find_feed(&super::FindFeed, window, cx));
     });

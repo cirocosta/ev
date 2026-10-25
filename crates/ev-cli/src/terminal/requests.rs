@@ -14,9 +14,18 @@ use crate::Result;
 pub(super) enum Failure {
     Report,
     Transition,
-    Decision { approval: String, draft: String },
+    Decision {
+        approval: String,
+        draft: String,
+    },
     Input(Box<Input>),
-    Reply { question: String, draft: String },
+    Reply {
+        question: String,
+        draft: String,
+    },
+    /// A fork attempt; set when the server refused the fork itself, so
+    /// no fork has the attempt's identity.
+    Fork(Arc<AtomicBool>),
 }
 pub(super) struct Completion {
     pub result: Result<Option<Box<SessionInfo>>>,

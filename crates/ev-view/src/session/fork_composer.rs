@@ -166,7 +166,9 @@ impl SessionView {
                     Err(error) => {
                         if let Some(composer) = &mut view.fork_composer {
                             composer.pending = false;
-                            if !retry && !error.uncertain {
+                            // a refused fork created nothing, even on a retry: an
+                            // earlier try's fork would have been returned again.
+                            if (!retry && !error.uncertain) || error.refused {
                                 composer.saved.identity = None;
                                 composer.error = Some(error.message);
                             } else {
@@ -323,18 +325,22 @@ impl SessionView {
 struct CreationFailure {
     message: String,
     uncertain: bool,
+    /// The server refused the fork itself, so no fork has this identity.
+    refused: bool,
 }
 impl CreationFailure {
     fn before(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             uncertain: false,
+            refused: false,
         }
     }
     fn uncertain(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             uncertain: true,
+            refused: false,
         }
     }
 }
@@ -357,13 +363,15 @@ fn create(
         ));
     }
     let fork = client.fork(source, target, saved.seq).map_err(|error| {
-        if matches!(
-            error.code(),
-            Some("invalid" | "not_found" | "forbidden" | "closed")
-        ) {
-            CreationFailure::before(error.to_string())
-        } else {
-            CreationFailure::uncertain(error.to_string())
+        match error.code() {
+            // a stopping server also says closed, so only these prove that
+            // no earlier try made the fork.
+            Some("invalid" | "not_found" | "forbidden") => CreationFailure {
+                refused: true,
+                ..CreationFailure::before(error.to_string())
+            },
+            Some("closed") => CreationFailure::before(error.to_string()),
+            _ => CreationFailure::uncertain(error.to_string()),
         }
     })?;
     if fork.id != *target || fork.aside.is_some() {
@@ -637,6 +645,33 @@ mod tests {
                 view.capture_fork_composer(cx).unwrap().identity.is_none(),
                 "an intentional new fork gets a new identity even at the same boundary"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn a_retry_the_server_refuses_drops_the_saved_identity(cx: &mut TestAppContext) {
+        // info, an uncertain fork, then info and a refused fork.
+        let (client, worker) = server(vec![200, 502, 200, 400]);
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            view.set_fork_client(client);
+            view.open_fork_composer("refused prompt".into(), cx);
+            view.create_composed_fork(cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert!(view.capture_fork_composer(cx).unwrap().identity.is_some());
+            view.create_composed_fork(cx);
+        });
+        cx.run_until_parked();
+        worker.join().unwrap();
+        view.update(cx, |view, cx| {
+            assert!(view.capture_fork_composer(cx).unwrap().identity.is_none());
+            assert_eq!(view.fork_submit_label(), Some("Create fork"));
+            assert_eq!(view.editor.read(cx).text(), "refused prompt");
+            // nothing uncertain is left to recover, so removing it keeps none.
+            view.cancel_fork_composer(cx);
+            assert_eq!(view.fork_recoveries, []);
         });
     }
 

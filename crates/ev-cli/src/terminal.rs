@@ -540,6 +540,14 @@ impl<'a> Ui<'a> {
         }
         match failure {
             Failure::Transition => self.transition = false,
+            Failure::Fork(refused) => {
+                self.transition = false;
+                // a later /fork may start anew: an earlier try's fork would
+                // have been returned again, not refused.
+                if refused.load(std::sync::atomic::Ordering::Acquire) {
+                    self.fork_attempt = None;
+                }
+            }
             Failure::Input(input) if !self.state.seen(&input.id) => {
                 if self.draft.is_empty() {
                     self.draft.set(&input.text);
@@ -1379,9 +1387,17 @@ impl<'a> Ui<'a> {
         };
         self.fork_attempt = Some(attempt.clone());
         self.transition = true;
+        let refused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = refused.clone();
         if self
-            .schedule(false, Failure::Transition, move |client, _| {
-                let fork = client.fork(&attempt.source, &attempt.target, attempt.seq)?;
+            .schedule(false, Failure::Fork(refused), move |client, _| {
+                let fork = client
+                    .fork(&attempt.source, &attempt.target, attempt.seq)
+                    .inspect_err(|error| {
+                        if matches!(error.code(), Some("invalid" | "not_found" | "forbidden")) {
+                            flag.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                    })?;
                 if !attempt.input.text.is_empty() {
                     client.claim(&fork.id)?;
                     client.submit(&fork.id, &attempt.input)?;
@@ -1555,6 +1571,29 @@ mod tests {
         let input:Event=serde_json::from_value(serde_json::json!({"seq":2,"time":"2026-10-23T00:00:00Z","type":"input","input":{"id":"stable","mode":"queue","text":text}})).unwrap();
         ui.apply_history(&input).unwrap();
     }
+    #[test]
+    fn a_refused_fork_frees_the_next_fork_and_an_uncertain_one_keeps_it() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        let attempt = ForkAttempt {
+            source: "abc".into(),
+            target: "target".into(),
+            seq: 1,
+            input: Input::default(),
+        };
+        for (refused, kept) in [(false, true), (true, false)] {
+            ui.fork_attempt = Some(attempt.clone());
+            ui.failed(
+                &Error::Message("fork failed".into()),
+                Failure::Fork(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                    refused,
+                ))),
+            )
+            .unwrap();
+            assert_eq!(ui.fork_attempt.is_some(), kept, "refused: {refused}");
+        }
+    }
+
     #[test]
     fn accepted_input_before_failure_does_not_restore_or_resend_the_input() {
         let app = test_app();
