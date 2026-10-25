@@ -15,6 +15,8 @@ struct Fake {
     unpacks: AtomicUsize,
     /// Make the next pack fail after streaming its archive.
     fail_pack: AtomicBool,
+    /// The environment of each pod started.
+    environments: Mutex<Vec<BTreeMap<String, String>>>,
 }
 
 impl Fake {
@@ -38,6 +40,10 @@ impl Pods for Fake {
             return Err("the cluster is unreachable".into());
         }
         progress("starting the fake pod");
+        self.environments
+            .lock()
+            .unwrap()
+            .push(pod.environment.clone());
         let mut uids = self.uids.lock().unwrap();
         if let Some(uid) = uids.get(&pod.name) {
             return Ok(uid.clone());
@@ -500,4 +506,24 @@ fn state_that_git_ignores_does_not_block_copying_its_checkout() {
     assert!(refused.to_string().contains("ev's state in"), "{refused}");
     fs::write(fixture.root.join(".gitignore"), "/config/\n/state/\n").unwrap();
     fixture.manager.check_directory(&checkout).unwrap();
+}
+
+#[test]
+fn pods_commit_as_the_server_account() {
+    if std::env::var_os("GIT_CONFIG_GLOBAL").is_some() {
+        return;
+    }
+    let fixture = Fixture::new();
+    let home = fixture.manager.config.user_home.clone();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join(".gitconfig"),
+        "[user]\n\tname = Ada Lovelace\n\temail = ada@example.invalid\n",
+    )
+    .unwrap();
+    fixture.create(&new_id(), "kind-test").unwrap();
+    let environments = fixture.pods.environments.lock().unwrap();
+    let environment = environments.last().unwrap();
+    assert_eq!(environment["GIT_AUTHOR_NAME"], "Ada Lovelace");
+    assert_eq!(environment["GIT_COMMITTER_EMAIL"], "ada@example.invalid");
 }

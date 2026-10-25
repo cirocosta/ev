@@ -7,7 +7,9 @@ use crate::{ErrorCode, Manager, PathBuf, Result, Session, SessionError, Value, l
 use ev_remote::pod::{Kubectl, Limits, Pod, Worker};
 use ev_tools::worker::Link;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::io::{self, BufReader, Read};
+use std::path::Path;
 
 /// The image a pod runs when neither the request nor settings name one: it
 /// has bash, git and common build tools.
@@ -210,6 +212,7 @@ impl Manager {
             image: pod.image.clone(),
             session: id.into(),
             workspace: PathBuf::new(),
+            environment: BTreeMap::new(),
             limits: Limits {
                 cpu: pod.cpu.clone(),
                 memory: pod.memory.clone(),
@@ -268,6 +271,9 @@ impl Manager {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<String> {
         let pods = self.config.pods.clone();
+        let mut pod = pod.clone();
+        pod.environment = git_identity(&self.config.user_home);
+        let pod = &pod;
         let uid = pods
             .start(pod, progress, cancelled)
             .map_err(SessionError::unavailable)?;
@@ -428,12 +434,41 @@ pub(crate) fn session_pod(description: &Value) -> Option<Pod> {
         image: text(header, "image").into(),
         session: text(description, "id").into(),
         workspace: PathBuf::from(text(description, "cwd")),
+        environment: BTreeMap::new(),
         limits: Limits {
             cpu: text(header, "cpu").into(),
             memory: text(header, "memory").into(),
             disk: text(header, "disk").into(),
         },
     })
+}
+
+/// The server account's Git identity, as commits made on the server get it,
+/// for the pod's commits: a fresh image has none, and `git commit` fails.
+fn git_identity(home: &Path) -> BTreeMap<String, String> {
+    let get = |key: &str| {
+        let output = std::process::Command::new("git")
+            .args(["config", "--global", "--get", key])
+            .env("HOME", home)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let value = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+        (output.status.success() && !value.is_empty()).then_some(value)
+    };
+    let (Some(name), Some(email)) = (get("user.name"), get("user.email")) else {
+        return BTreeMap::new();
+    };
+    ["AUTHOR", "COMMITTER"]
+        .into_iter()
+        .flat_map(|role| {
+            [
+                (format!("GIT_{role}_NAME"), name.clone()),
+                (format!("GIT_{role}_EMAIL"), email.clone()),
+            ]
+        })
+        .collect()
 }
 
 /// Bytes of a Kubernetes quantity such as `20Gi` or `500M`.
