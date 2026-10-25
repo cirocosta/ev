@@ -565,6 +565,8 @@ pub struct Session {
     /// Whether an idle pod was deleted after its last copy, so starting it
     /// again loses nothing.
     pod_freed: AtomicBool,
+    /// Held to free an idle pod; each pod tool call holds it shared.
+    pod_freeing: std::sync::RwLock<()>,
     manager: Mutex<Option<ManagerLink>>,
     observer_cancel: Arc<AtomicBool>,
     /// A child's verified task tree for one turn.
@@ -634,6 +636,7 @@ impl Session {
             checkpoint: Mutex::new(()),
             pod_pending: AtomicBool::new(false),
             pod_freed: AtomicBool::new(false),
+            pod_freeing: std::sync::RwLock::new(()),
             memory_edits: Mutex::new(()),
             lifecycle: Mutex::new(()),
             manager: Mutex::new(None),
