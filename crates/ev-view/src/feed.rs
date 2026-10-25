@@ -419,6 +419,40 @@ pub enum Followed {
     Signal(Signal),
     /// The follow ended: the session closed, or the server refused.
     Ended(Option<String>),
+    /// A first replay whole, held until it ended, so that a view folds it
+    /// in one piece away from its drawing thread rather than in the pieces
+    /// it was read in.
+    Replay(Vec<Followed>),
+}
+
+impl Followed {
+    /// `batch` with each replay handed over whole spread out in order.
+    pub fn flatten(batch: Vec<Followed>) -> Vec<Followed> {
+        if !batch.iter().any(|m| matches!(m, Followed::Replay(_))) {
+            return batch;
+        }
+        let mut out = Vec::new();
+        for message in batch {
+            match message {
+                Followed::Replay(replay) => out.extend(replay),
+                message => out.push(message),
+            }
+        }
+        out
+    }
+
+    /// Whether this ends a first replay: its live frame, or the follow
+    /// losing or ending its stream.
+    pub fn ends_replay(&self) -> bool {
+        match self {
+            Followed::Signal(Signal::Event(e)) => e.kind == ev_protocol::TYPE_LIVE,
+            Followed::Signal(Signal::Connected | Signal::KeepAlive | Signal::Unreadable(..)) => {
+                false
+            }
+            Followed::Signal(Signal::Lost(_) | Signal::Reset) | Followed::Ended(_) => true,
+            Followed::Replay(replay) => replay.iter().any(Followed::ends_replay),
+        }
+    }
 }
 
 /// Follows a session from the start of its log.
@@ -429,13 +463,29 @@ pub fn follow(client: Client, session: String) -> Receiver<Followed> {
         // session, so a session not found yet is asked for again a few
         // times before the follow gives up.
         let mut waits = NOT_FOUND_WAITS.iter();
+        // the first replay goes over whole, once it ends.
+        let mut replay = Some(Vec::new());
         let result = loop {
             let result = client.follow(&session, 0, |signal| match signal {
                 // a quiet session's stream ends once its view is gone,
                 // not at its next event, which may never come.
                 Signal::KeepAlive if tx.is_closed() => ControlFlow::Break(()),
                 Signal::KeepAlive => ControlFlow::Continue(()),
-                signal => send(&tx, Followed::Signal(signal)),
+                signal => {
+                    let message = Followed::Signal(signal);
+                    match &mut replay {
+                        Some(held) => {
+                            let ends = message.ends_replay();
+                            held.push(message);
+                            if ends {
+                                send(&tx, Followed::Replay(replay.take().unwrap_or_default()))
+                            } else {
+                                ControlFlow::Continue(())
+                            }
+                        }
+                        None => send(&tx, message),
+                    }
+                }
             });
             match (&result, waits.next()) {
                 (Err(err), Some(wait)) if not_found(err) && !tx.is_closed() => {
@@ -444,6 +494,9 @@ pub fn follow(client: Client, session: String) -> Receiver<Followed> {
                 _ => break result,
             }
         };
+        if let Some(held) = replay.filter(|held| !held.is_empty()) {
+            let _ = tx.send_blocking(Followed::Replay(held));
+        }
         let reason = result.err().map(|err: Error| err.to_string());
         let _ = tx.send_blocking(Followed::Ended(reason));
     });
@@ -910,5 +963,74 @@ mod tests {
         let out = remember(&mut known, vec![machine("xps", Err("refused"))]);
         assert_eq!(out[0].sessions.as_ref().unwrap_err(), "refused");
         assert!(known.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::{Followed, follow};
+    use ev_client::{Client, Endpoint, Signal};
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    /// The first replay goes over in one piece, through its live frame,
+    /// and what follows it one by one.
+    #[test]
+    fn the_first_replay_is_handed_over_whole() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            let time = "2026-10-25T00:00:00Z";
+            let body = [
+                format!(r#"{{"seq":1,"time":"{time}","type":"session","session":{{"id":"s","cwd":"/tmp"}}}}"#),
+                format!(r#"{{"seq":2,"time":"{time}","type":"message","message":{{"role":"assistant","text":"hi"}}}}"#),
+                format!(r#"{{"time":"{time}","type":"live","live":{{}}}}"#),
+                format!(r#"{{"seq":3,"time":"{time}","type":"close","close":{{}}}}"#),
+            ]
+            .map(|line| line + "\n")
+            .concat();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let rx = follow(Client::new(Endpoint::Tcp(address), "viewer"), "s".into());
+        let mut got = Vec::new();
+        while let Ok(message) = rx.recv_blocking() {
+            let ended = matches!(message, Followed::Ended(_));
+            got.push(message);
+            if ended {
+                break;
+            }
+        }
+        server.join().unwrap();
+        let shape = |m: &Followed| match m {
+            Followed::Signal(Signal::Connected) => "connected".to_string(),
+            Followed::Signal(Signal::Event(e)) => e.kind.clone(),
+            Followed::Signal(other) => format!("{other:?}"),
+            Followed::Ended(why) => format!("ended {why:?}"),
+            Followed::Replay(_) => "replay".into(),
+        };
+        let Followed::Replay(replay) = &got[0] else {
+            panic!(
+                "not a replay: {:?}",
+                got.iter().map(shape).collect::<Vec<_>>()
+            );
+        };
+        assert_eq!(
+            replay.iter().map(shape).collect::<Vec<_>>(),
+            ["connected", "session", "message", "live"]
+        );
+        assert_eq!(
+            got[1..].iter().map(shape).collect::<Vec<_>>(),
+            ["close", "ended None"]
+        );
     }
 }

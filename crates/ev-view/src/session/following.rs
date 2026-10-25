@@ -129,6 +129,7 @@ impl SessionView {
     /// Applies a batch of the feed. A long first replay folds away from
     /// the drawing thread; batches that arrive meanwhile wait their turn.
     pub(super) fn apply(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
+        let batch = Followed::flatten(batch);
         if let Some(waiting) = &mut self.prefolding {
             waiting.push(batch);
             return;
@@ -163,7 +164,7 @@ impl SessionView {
     /// first replay here, so the view holds all of it on return.
     #[cfg(feature = "perf")]
     pub(crate) fn apply_sync(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
-        let (replay, rest) = replay_prefix(batch);
+        let (replay, rest) = replay_prefix(Followed::flatten(batch));
         if self.prefolding.is_none() && self.unfolded() && replay.len() >= PREFOLD_FROM {
             self.apply_prefolded(prefold(replay), cx);
             self.apply(rest, cx);
@@ -287,6 +288,8 @@ impl SessionView {
                     }
                 }
                 Followed::Ended(why) => self.ended(why),
+                // `apply` spreads replays out before they get here.
+                Followed::Replay(_) => debug_assert!(false, "a replay reached apply_with whole"),
             }
         }
         // a live turn end may leave files changed; replayed ones are history.
@@ -1230,13 +1233,7 @@ pub(super) struct Prefolded {
 fn replay_prefix(mut batch: Vec<Followed>) -> (Vec<Followed>, Vec<Followed>) {
     let end = batch
         .iter()
-        .position(|message| match message {
-            Followed::Signal(Signal::Event(e)) => e.kind == TYPE_LIVE,
-            Followed::Signal(Signal::Connected | Signal::KeepAlive | Signal::Unreadable(..)) => {
-                false
-            }
-            Followed::Signal(Signal::Lost(_) | Signal::Reset) | Followed::Ended(_) => true,
-        })
+        .position(Followed::ends_replay)
         .map_or(batch.len(), |at| {
             // the live frame belongs to the replay; a loss or reset does not.
             let live = matches!(&batch[at], Followed::Signal(Signal::Event(_)));

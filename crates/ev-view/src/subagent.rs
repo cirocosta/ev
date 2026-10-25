@@ -59,7 +59,7 @@ impl Fold {
     /// replaced from the start.
     pub fn apply(&mut self, batch: Vec<Followed>) -> bool {
         let mut reset = false;
-        for message in batch {
+        for message in Followed::flatten(batch) {
             match message {
                 Followed::Signal(Signal::Connected) => self.state = State::Live,
                 Followed::Signal(Signal::Lost(why)) => self.state = State::Lost(why),
@@ -82,6 +82,7 @@ impl Fold {
                     self.state = State::Missing;
                 }
                 Followed::Ended(why) => self.state = State::Ended(why),
+                Followed::Replay(_) => debug_assert!(false, "replays are spread out"),
             }
         }
         reset
