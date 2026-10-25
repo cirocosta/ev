@@ -161,6 +161,7 @@ fn setup(cx: &mut App) {
     // ev has tabs of its own. AppKit's window tabbing would set up a tab
     // group for every window that opens, which a window's first frame
     // waits for.
+    #[cfg(target_os = "macos")]
     if let Some(mtm) = objc2::MainThreadMarker::new() {
         objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
     }
