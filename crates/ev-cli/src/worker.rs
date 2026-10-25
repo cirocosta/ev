@@ -23,11 +23,7 @@ pub fn run(input: &[String]) -> Result<()> {
             Ok(ev_tools::worker::serve_socket(tools, Path::new(socket))?)
         }
         ["connect", socket] => {
-            // the worker starts once the server has placed it; wait briefly.
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while !Path::new(socket).exists() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(100));
-            }
+            wait_for(Path::new(socket));
             Ok(ev_tools::worker::relay(Path::new(socket))?)
         }
         ["unpack", "--fresh", directory] => {
@@ -61,6 +57,8 @@ pub fn run(input: &[String]) -> Result<()> {
             // nothing may write to the files while they are read: stop the
             // worker's shells, then anything they left running detached.
             std::fs::write(packing(socket), b"")?;
+            // a container just started again places its worker afresh.
+            wait_for(Path::new(socket));
             ev_tools::worker::stop(Path::new(socket))?;
             stop_everything_else();
             // what Git ignores, such as build output, stayed out of the pod
@@ -78,6 +76,15 @@ pub fn run(input: &[String]) -> Result<()> {
                 .map_err(|error| Error::Message(error.to_string()))
         }
         _ => Err(Error::Usage(USAGE.into())),
+    }
+}
+
+/// Wait briefly for the worker's socket: the worker starts once the server
+/// has placed it.
+fn wait_for(socket: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !socket.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 

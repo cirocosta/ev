@@ -156,11 +156,12 @@ pub(crate) fn stream(
     drop(stdout);
     let status = wait_for(&mut child, Duration::from_secs(30), &|| false)?;
     let errors = errors.join().unwrap_or_default();
-    consumed.map_err(|error| Error(format!("reading the workspace failed: {error}")))?;
-    if !status.success() {
+    // the guest's own error explains a stream that ended early; a stream
+    // ev stopped reading, as at a size limit, explains itself.
+    if !status.success() && (consumed.is_ok() || !errors.is_empty()) {
         return Err(Error(failure(&errors)));
     }
-    Ok(())
+    consumed.map_err(|error| Error(format!("reading the workspace failed: {error}")))
 }
 
 /// Start `command`, retrying briefly while its executable is busy: a file
