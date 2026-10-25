@@ -474,6 +474,14 @@ mod tests {
             );
             assert!(summary.bottom() <= notice.top());
         }
+        // the normal frame also leaves a narrower review beside the sidebar.
+        cx.update(|_, cx| crate::layout::Panes::drag_sidebar_to(280., 280., cx));
+        cx.simulate_resize(gpui::size(px(1100.), px(900.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let summary = cx.debug_bounds("archive-summary").unwrap();
+        let notice = cx.debug_bounds("archive-notice").unwrap();
+        assert!(summary.size.height >= px(66.));
+        assert!(summary.bottom() <= notice.top());
     }
 
     #[gpui::test]
