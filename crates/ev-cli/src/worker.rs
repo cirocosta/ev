@@ -100,17 +100,19 @@ fn supervise(mut worker: std::process::Command, packing: &Path) -> Result<i32> {
             loop {
                 tokio::select! {
                     _ = terminate.recv() => {
-                        if !packing.exists() {
-                            let _ = rustix::process::kill_process(worker, rustix::process::Signal::TERM);
-                            return Ok(0);
-                        }
+                        // the pod is being deleted, which ev does only after
+                        // its pack; a pack's marker must not hold the pod.
+                        let _ = rustix::process::kill_process(worker, rustix::process::Signal::TERM);
+                        return Ok(0);
                     }
                     _ = poll.tick() => {
-                        if let Some((pid, status)) = reap_child(rustix::process::WaitOptions::NOHANG)?
-                            && pid == worker
-                            && !packing.exists()
+                        // reap every exited child, not one per tick.
+                        while let Some((pid, status)) =
+                            reap_child(rustix::process::WaitOptions::NOHANG)?
                         {
-                            return Ok(status.exit_status().unwrap_or(1));
+                            if pid == worker && !packing.exists() {
+                                return Ok(status.exit_status().unwrap_or(1));
+                            }
                         }
                     }
                 }
@@ -177,7 +179,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn supervisor_forwards_sigterm_except_while_packing() {
+    fn supervisor_forwards_sigterm_even_after_a_pack() {
         const CHILD: &str = "EV_TEST_WORKER_TERMINATE";
         if let Some(directory) = std::env::var_os(CHILD) {
             let directory = Path::new(&directory);
@@ -200,7 +202,7 @@ mod tests {
             let mut supervisor = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "worker::tests::supervisor_forwards_sigterm_except_while_packing",
+                    "worker::tests::supervisor_forwards_sigterm_even_after_a_pack",
                     "--nocapture",
                 ])
                 .env(CHILD, directory.path())
@@ -213,13 +215,6 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
             rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
-            if packing {
-                std::thread::sleep(Duration::from_millis(100));
-                assert!(supervisor.try_wait().unwrap().is_none());
-                assert!(!directory.path().join("forwarded").exists());
-                std::fs::remove_file(marker).unwrap();
-                rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
-            }
             while supervisor.try_wait().unwrap().is_none() {
                 if Instant::now() >= deadline {
                     supervisor.kill().unwrap();
