@@ -79,8 +79,7 @@ impl Client {
         request: &ProjectCreate,
         mut progress: impl FnMut(Option<&str>) -> ControlFlow<()>,
     ) -> Result<SessionInfo, Error> {
-        let body = self
-            .post_stream(PROJECT_SESSIONS, &encode(request)?, ATTEMPT)?;
+        let body = self.post_stream(PROJECT_SESSIONS, &encode(request)?, ATTEMPT)?;
         let info = read_stream(body, &request.id, &mut progress, ready)?;
         if !info.workspace.as_ref().is_some_and(|w| {
             w.repository == request.repository && w.endpoint_hash == request.endpoint_hash

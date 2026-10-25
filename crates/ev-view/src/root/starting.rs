@@ -1160,7 +1160,10 @@ mod tests {
         assert_eq!(seen.len(), 2);
         for (request, body) in seen {
             assert_eq!(request, "POST /v1/sessions HTTP/1.1");
-            assert_eq!((&body["general"], &body["cwd"]), (&serde_json::json!(true), &serde_json::json!("")));
+            assert_eq!(
+                (&body["general"], &body["cwd"]),
+                (&serde_json::json!(true), &serde_json::json!(""))
+            );
         }
         root.update(cx, |root, cx| {
             let setup = &root.setups[0];
@@ -1396,8 +1399,7 @@ mod tests {
     #[gpui::test]
     fn volume_request_is_pinned_once_resolved(cx: &mut TestAppContext) {
         // defaults resolve once; both provisioning attempts use the frozen request.
-        let info =
-            r#"{"api":7,"machine":"host","defaults":{"model":"first"}}"#;
+        let info = r#"{"api":7,"machine":"host","defaults":{"model":"first"}}"#;
         let (client, task) = server(3, 200, info);
         let (root, cx) = root(cx);
         root.update(cx, |root, cx| {

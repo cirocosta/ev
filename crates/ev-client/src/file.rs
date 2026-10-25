@@ -155,7 +155,6 @@ fn image_answer(response: crate::http::Response, path: &str) -> Result<Vec<u8>, 
     Ok(body)
 }
 
-
 fn files_path(session: &str, path: &str) -> String {
     format!(
         "/v1/sessions/{}/files?git=defer&path={}",

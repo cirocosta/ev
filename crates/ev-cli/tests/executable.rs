@@ -555,10 +555,7 @@ fn desktop_memory_catalog_routines(client: &Client, session: &str, cwd: &Path) {
             .any(|r| r.id == routine.id)
     );
     client.delete_routine(&routine.id).unwrap();
-    assert_eq!(
-        client.routines().unwrap(),
-        Vec::<ev_client::Routine>::new()
-    );
+    assert_eq!(client.routines().unwrap(), Vec::<ev_client::Routine>::new());
 }
 
 fn desktop_watch_and_provider_settings(client: &Client) {
@@ -580,9 +577,7 @@ fn desktop_watch_and_provider_settings(client: &Client) {
         })
         .unwrap();
     assert!(sequence > 0);
-    let settings = client
-        .provider_settings()
-        .unwrap();
+    let settings = client.provider_settings().unwrap();
     let mut defaults = settings.effective;
     defaults.dictation.enabled = !defaults.dictation.enabled;
     let changed = client

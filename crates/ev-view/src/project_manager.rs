@@ -117,9 +117,7 @@ impl ProjectManager {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    place.client.projects().map_err(|e| e.to_string())
-                })
+                .spawn(async move { place.client.projects().map_err(|e| e.to_string()) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
