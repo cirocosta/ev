@@ -4,6 +4,10 @@
 //! The types are shared by the backend and its clients. A session is its
 //! log: the server, the terminal, and this viewer fold the same events.
 
+/// The HTTP API version that every ev server and client speaks: `api` in
+/// `GET /v1/info`. Peers with another version refuse to talk.
+pub const API: u32 = 7;
+
 pub mod authority;
 pub mod machine;
 pub mod model;

@@ -48,7 +48,7 @@ impl Paths {
         let client = self.client(id);
         match client.info() {
             Ok(info) => {
-                if info.api != 7 {
+                if info.api != ev_protocol::API {
                     return Err(Error::Message(format!(
                         "local server speaks API {}; stop it with ev stop before starting this build",
                         info.api
@@ -120,7 +120,7 @@ impl Paths {
         let until = Instant::now() + Duration::from_secs(15);
         loop {
             if let Ok(info) = client.info() {
-                if info.api == 7 {
+                if info.api == ev_protocol::API {
                     return Ok(());
                 }
                 return Err(Error::Message(format!(

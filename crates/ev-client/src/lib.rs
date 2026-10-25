@@ -60,9 +60,6 @@ pub use routines::{
 };
 pub use voice::*;
 
-/// The API versions whose read endpoints this client understands.
-const APIS: [u32; 5] = [3, 4, 5, 6, 7];
-
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long closing may take: a pod session copies its workspace back first.
 const CLOSE: Duration = Duration::from_hours(1);
@@ -1368,10 +1365,11 @@ pub fn discover_fresh(local: &Client) -> Result<Vec<Server>, Error> {
 
 fn discover_with(local: &Client, fresh: bool) -> Result<Vec<Server>, Error> {
     let info = local.info()?;
-    if !APIS.contains(&info.api) {
+    if info.api != ev_protocol::API {
         return Err(Error::Invalid(format!(
-            "the local ev server speaks API {}, and ev-view understands {APIS:?}; update one of them",
-            info.api
+            "the local ev server speaks API {}, and this client speaks API {}; update one of them",
+            info.api,
+            ev_protocol::API
         )));
     }
     let only_local = || Server {

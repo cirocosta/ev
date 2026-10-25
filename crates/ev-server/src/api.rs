@@ -422,7 +422,7 @@ fn dispatch(
                 capabilities.push("goals");
             }
             Ok(json_response(json!({
-                "api":7,"build":app.config.build,"name":app.targets.local_name(),"defaults":defaults,
+                "api":ev_protocol::API,"build":app.config.build,"name":app.targets.local_name(),"defaults":defaults,
                 "capabilities":capabilities,
                 "service_providers":snapshot.get("providers"),"service_defaults":snapshot.get("effective"),
                 "host":app.host.report(&app.config.cwd,&app.config.state_dir,&app.sessions.loaded_infos()),

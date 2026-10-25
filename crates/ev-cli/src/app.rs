@@ -890,10 +890,11 @@ pub fn resolve(client: &Client, prefix: &str) -> Result<SessionInfo> {
 
 fn check(client: &Client) -> Result<()> {
     let info = client.info()?;
-    if info.api != 7 {
+    if info.api != ev_protocol::API {
         return Err(Error::Message(format!(
-            "server API {} is incompatible with API 7",
-            info.api
+            "server API {} is incompatible with API {}",
+            info.api,
+            ev_protocol::API
         )));
     }
     Ok(())

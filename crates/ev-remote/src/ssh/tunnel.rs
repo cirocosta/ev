@@ -266,7 +266,7 @@ pub(super) fn probe(path: &Path) -> Result<Value, Error> {
         ));
     }
     let info: Value = serde_json::from_slice(&bytes)?;
-    if info.get("api").and_then(Value::as_i64) != Some(7) {
+    if info.get("api").and_then(Value::as_u64) != Some(ev_protocol::API.into()) {
         return Err(Error("SSH remote server uses an incompatible API".into()));
     }
     Ok(info)

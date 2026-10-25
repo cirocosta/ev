@@ -213,7 +213,7 @@ fn probe_tcp(address: &str, timeout: Duration) -> Result<Value, Error> {
         return Err(Error("peer did not admit this machine".into()));
     }
     let info: Value = serde_json::from_slice(&bytes)?;
-    if info.get("api").and_then(Value::as_u64) != Some(7) {
+    if info.get("api").and_then(Value::as_u64) != Some(ev_protocol::API.into()) {
         return Err(Error("peer uses incompatible API".into()));
     }
     Ok(info)
