@@ -171,7 +171,7 @@ its pod. Otherwise remove the pod yourself:
 Each context can set its pods' namespace, image, limits, placement (such as
 node selectors or a gVisor runtime class), shared caches, environment, and
 an idle time after which unused pods are freed. Network callers may only use
-the contexts listed. See [Pod clusters](pod-clusters.md).
+the pools listed. See [Pod clusters](pod-clusters.md).
 
 ## Requirements and limits
 

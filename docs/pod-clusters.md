@@ -28,6 +28,28 @@ session records its namespace, image, limits, mounts, variables, and
 placement when it starts. Going over the disk limit evicts the pod; the next
 tool call starts a new one from the last turn's copy.
 
+## Name pools
+
+A `compute` entry is a pool: a name for a place to run pods. It takes the
+same fields as a `pods` entry, and `context`, `labels`, and `explicit`. The
+context defaults to the pool's name, and several pools may share one, each
+with its own settings. A `pods` entry is the pool of the context of its
+name; one name cannot be in both sections. `ev --pod NAME` names a pool.
+
+```json
+"compute": {
+  "gpu": {"context": "kind-ev", "idle": "5m", "labels": {"arch": "amd64"}}
+}
+```
+
+Pool names have no whitespace, `=`, or `,`. Label keys and values are 1
+to 63 bytes of `a-z`, `0-9`, `.`, `_`, `/`, and `-`, and start and end
+with a letter or digit. `provider`, `pool`, and keys starting with `ev.`
+are ev's own; `os` can only be `linux`, and `arch` `amd64` or `arm64`.
+ev checks names and labels when it places a pod. A session records the
+pool of a `compute` entry and uses its settings, such as `idle`, while it
+runs. Nothing reads `labels` or `explicit` yet.
+
 ## Run pods in Docker
 
 `"provider": "docker"` runs a context's pods as containers on the Docker
@@ -191,8 +213,10 @@ uses that limit.
 
 ## Who may use a context
 
-Requests over the local socket may name any context of the server's
-kubeconfig. Requests over a network listener may only name contexts listed
-under `pods`, and cannot use `dir:` inputs; an empty entry, such as
-`"kind-ev": {}`, allows a context. Network callers can send a checkout as a
-volume with `PUT /v1/volumes/HANDLE`; see [volumes](volumes.md).
+A requested name resolves to a pool first, so a pool hides a context of the
+same name. Requests over the local socket may also name any other context
+of the server's kubeconfig, with the defaults. Requests over a network
+listener may only name pools listed under `compute` or `pods`, and cannot
+use `dir:` inputs; an empty entry, such as `"kind-ev": {}`, allows a
+context. Network callers can send a checkout as a volume with
+`PUT /v1/volumes/HANDLE`; see [volumes](volumes.md).
