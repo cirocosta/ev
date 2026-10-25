@@ -805,6 +805,7 @@ fn calls(d: &Details, view: &Entity<SessionView>, name: &str) -> AnyElement {
         .border_color(theme::border())
         .flex()
         .flex_col();
+    let mut scope = d.transcript.state.session.cwd.as_str();
     for (entry, e) in d.transcript.entries.iter().enumerate() {
         let ev_protocol::Entry::Turn(turn) = e else {
             continue;
@@ -813,14 +814,35 @@ fn calls(d: &Details, view: &Entity<SessionView>, name: &str) -> AnyElement {
             let ev_protocol::Item::Tool(tool) = it else {
                 continue;
             };
+            // a general session can inspect a checkout outside its own directory.
+            // use only an explicit recorded scope, never a guessed checkout root.
+            if tool.call.name == "shell"
+                && tool
+                    .call
+                    .arguments
+                    .get("action")
+                    .and_then(serde_json::Value::as_str)
+                    .is_none_or(|action| action.is_empty() || action == "run")
+                && let Some(cwd) = tool
+                    .call
+                    .arguments
+                    .get("cwd")
+                    .and_then(serde_json::Value::as_str)
+                && cwd.starts_with('/')
+            {
+                scope = cwd;
+            }
             if tool.call.name != name {
                 continue;
             }
             let failed = tool.result.as_ref().is_some_and(|r| r.failed);
+            let hint = scoped_call_hint(tool, &d.transcript.state.session.cwd, scope);
+            let original = crate::tools::exact_hint(&tool.call);
             let view = view.clone();
             list = list.child(
                 row_button(ElementId::Name(format!("call-{entry}-{item}").into()), 22.)
                     .text_xs()
+                    .tooltip(move |_, cx| cx.new(|_| CallTip(original.clone())).into())
                     .on_click(move |_, _, cx| {
                         view.update(cx, |v, cx| v.jump((entry, item), cx));
                     })
@@ -835,10 +857,7 @@ fn calls(d: &Details, view: &Entity<SessionView>, name: &str) -> AnyElement {
                             } else {
                                 theme::muted()
                             })
-                            .child(crate::tools::display_hint_in(
-                                tool,
-                                &d.transcript.state.session.cwd,
-                            )),
+                            .child(hint),
                     )
                     .child(
                         div()
@@ -851,6 +870,42 @@ fn calls(d: &Details, view: &Entity<SessionView>, name: &str) -> AnyElement {
         }
     }
     list.into_any_element()
+}
+
+struct CallTip(String);
+
+impl gpui::Render for CallTip {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .max_w(px(640.))
+            .rounded_sm()
+            .bg(theme::raised())
+            .text_xs()
+            .text_color(theme::text())
+            .child(self.0.clone())
+    }
+}
+
+fn scoped_call_hint(tool: &ev_protocol::ToolCallItem, session: &str, scope: &str) -> String {
+    let path = tool
+        .call
+        .arguments
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let own = tool
+        .call
+        .arguments
+        .get("cwd")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let root = [session, own, scope]
+        .into_iter()
+        .find(|root| root.starts_with('/') && std::path::Path::new(path).starts_with(root))
+        .unwrap_or(session);
+    crate::tools::display_hint_in(tool, root)
 }
 
 /// Each file as its directory, faint, then its name, so that the name
@@ -1215,5 +1270,46 @@ mod tests {
                 );
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod call_scope_tests {
+    use super::*;
+
+    #[test]
+    fn external_checkout_paths_use_recorded_scope_without_changing_arguments() {
+        let tool = ev_protocol::ToolCallItem {
+            time: "2026-10-25T14:56:00Z".parse().unwrap(),
+            call: ev_protocol::ToolCall {
+                id: "read".into(),
+                name: "read_file".into(),
+                arguments: serde_json::json!({
+                "path":"/work/project/crates/view/src/feed.rs", "start_line":12}),
+            },
+            mcp: None,
+            result: None,
+            child: None,
+        };
+        assert_eq!(
+            scoped_call_hint(&tool, "/sessions/general/id", "/work/project/"),
+            "./crates/view/src/feed.rs:12"
+        );
+        assert_eq!(
+            scoped_call_hint(&tool, "/work/project", "/elsewhere"),
+            "./crates/view/src/feed.rs:12"
+        );
+        assert_eq!(
+            scoped_call_hint(&tool, "/sessions/general/id", "/work/proj"),
+            "/work/project/crates/view/src/feed.rs:12"
+        );
+        assert_eq!(
+            crate::tools::exact_hint(&tool.call),
+            "/work/project/crates/view/src/feed.rs:12"
+        );
+        assert_eq!(
+            tool.call.arguments["path"],
+            "/work/project/crates/view/src/feed.rs"
+        );
     }
 }
