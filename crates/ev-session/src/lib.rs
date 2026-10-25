@@ -676,7 +676,18 @@ impl Session {
             return Err(SessionError::invalid("a client identity is required"));
         }
         let mut owner = lock(&self.inner);
-        if owner.stopping || owner.state.closed {
+        // a closed pod session whose workspace has not come back is claimed
+        // to close it again; nothing else runs in it. closing left it
+        // stopping, so that alone does not refuse.
+        let unfinished = owner.state.closed
+            && owner.state.delete.is_none()
+            && owner.state.session["pod"].is_object()
+            && owner
+                .state
+                .archive
+                .as_ref()
+                .is_none_or(|archive| archive["complete"].as_bool() != Some(true));
+        if !unfinished && (owner.stopping || owner.state.closed) {
             return Err(SessionError::closed());
         }
         client.clone_into(&mut owner.controller);
