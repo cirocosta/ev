@@ -156,13 +156,20 @@ impl Schedule {
             .with_second(0)
             .and_then(|time| time.with_nanosecond(0))
             .ok_or_else(|| invalid("invalid schedule timestamp"))?
-            + Duration::minutes(1);
-        let limit = next + Duration::days(366 * 4);
+            .checked_add_signed(Duration::minutes(1))
+            .ok_or_else(|| invalid("schedule timestamp overflow"))?;
+        // near the end of time, search only as far as time goes.
+        let limit = next
+            .checked_add_signed(Duration::days(366 * 4))
+            .unwrap_or(chrono::DateTime::<Local>::MAX_UTC.with_timezone(&Local));
         while next < limit {
             if cron.matches(&next) {
                 return Ok(next.fixed_offset());
             }
-            next += Duration::minutes(1);
+            let Some(later) = next.checked_add_signed(Duration::minutes(1)) else {
+                break;
+            };
+            next = later;
         }
         Err(invalid("the schedule never runs"))
     }
@@ -610,4 +617,19 @@ pub fn archive_matches(trigger: &Trigger, review: &Value) -> bool {
         .labels
         .iter()
         .all(|label| labels.contains(&label.trim().to_lowercase()))
+}
+
+#[cfg(test)]
+mod overflow_tests {
+    use super::*;
+
+    #[test]
+    fn schedules_near_the_end_of_time_fail_instead_of_panicking() {
+        let schedule = Schedule {
+            cron: "0 0 1 1 *".into(),
+            ..Schedule::default()
+        };
+        let late = chrono::DateTime::<chrono::Utc>::MAX_UTC - Duration::days(2);
+        assert!(schedule.next(late.fixed_offset()).is_err());
+    }
 }

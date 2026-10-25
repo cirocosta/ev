@@ -43,7 +43,13 @@ impl Definition {
 
     pub fn check_local(&self) -> Result<()> {
         let local = if let Some(path) = self.repository.strip_prefix("file://") {
-            Some(PathBuf::from(path))
+            // file:///a%20b names "/a b".
+            Some(
+                url::Url::parse(&self.repository)
+                    .ok()
+                    .and_then(|url| url.to_file_path().ok())
+                    .unwrap_or_else(|| PathBuf::from(path)),
+            )
         } else if Path::new(&self.repository).is_absolute() {
             Some(PathBuf::from(&self.repository))
         } else {
@@ -96,16 +102,15 @@ pub fn valid_branch(branch: &str) -> bool {
 }
 
 pub fn valid_endpoint(endpoint: &str) -> bool {
-    if endpoint.is_empty()
-        || endpoint.starts_with('-')
-        || endpoint
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control())
-    {
+    if endpoint.is_empty() || endpoint.starts_with('-') || endpoint.chars().any(char::is_control) {
         return false;
     }
+    // local directories may have spaces in their names; remote ones may not.
     if Path::new(endpoint).is_absolute() {
         return true;
+    }
+    if endpoint.chars().any(char::is_whitespace) {
+        return false;
     }
     if !endpoint.contains("://") {
         let Some((host, path)) = endpoint.split_once(':') else {
@@ -275,5 +280,29 @@ impl Catalog {
             definition.validate(alias)?;
         }
         Ok((settings, projects))
+    }
+}
+
+#[cfg(test)]
+mod local_tests {
+    use super::*;
+
+    #[test]
+    fn local_repositories_may_have_spaces_and_file_urls_decode() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("my repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let plain = repo.to_str().unwrap().to_owned();
+        assert!(valid_endpoint(&plain));
+        assert!(!valid_endpoint("git@host:a b"));
+        let url = url::Url::from_file_path(&repo).unwrap().to_string();
+        assert!(url.contains("%20"), "{url}");
+        for repository in [plain, url] {
+            let definition = Definition {
+                repository,
+                base_branch: "main".into(),
+            };
+            definition.check_local().unwrap();
+        }
     }
 }

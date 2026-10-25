@@ -142,7 +142,22 @@ impl Center {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
         let file = match fs::read(&path, 4 << 20) {
-            Ok(bytes) => serde_json::from_slice::<Saved>(&bytes).unwrap_or_default(),
+            Ok(bytes) => match serde_json::from_slice::<Saved>(&bytes) {
+                Ok(saved) => saved,
+                // keep a corrupt file for inspection, rather than overwrite
+                // it with the next save or refuse to start.
+                Err(error) => {
+                    let aside =
+                        path.with_extension(format!("json.corrupt-{}", crate::random_id(8)?));
+                    std::fs::rename(&path, &aside)?;
+                    eprintln!(
+                        "ev: notifications file {} was corrupt ({error}); kept it as {}",
+                        path.display(),
+                        aside.display()
+                    );
+                    Saved::default()
+                }
+            },
             Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 Saved::default()
             }
@@ -785,6 +800,25 @@ fn finished_notification(
 #[cfg(test)]
 mod subscription_tests {
     use super::*;
+    #[test]
+    fn a_corrupt_file_is_kept_aside_and_the_center_starts_empty() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notifications.json");
+        std::fs::write(&path, "{not json").unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
+        Center::open(&path).unwrap();
+        let kept: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            kept.iter()
+                .any(|name| name.starts_with("notifications.json.corrupt-")),
+            "{kept:?}"
+        );
+        assert!(!path.exists());
+    }
     #[test]
     fn idle_disconnects_release_channels_without_waiting_for_a_change() {
         let directory = tempfile::tempdir().unwrap();
