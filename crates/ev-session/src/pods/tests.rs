@@ -524,6 +524,16 @@ fn pods_commit_as_the_server_account() {
     fixture.create(&new_id(), "kind-test").unwrap();
     let environments = fixture.pods.environments.lock().unwrap();
     let environment = environments.last().unwrap();
-    assert_eq!(environment["GIT_AUTHOR_NAME"], "Ada Lovelace");
-    assert_eq!(environment["GIT_COMMITTER_EMAIL"], "ada@example.invalid");
+    let configured = |key: &str| {
+        let output = std::process::Command::new("git")
+            .args(["config", "--get", key])
+            .env_clear()
+            .env("HOME", fixture.root.join("nowhere"))
+            .envs(environment)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(configured("user.name"), "Ada Lovelace");
+    assert_eq!(configured("user.email"), "ada@example.invalid");
 }

@@ -445,6 +445,8 @@ pub(crate) fn session_pod(description: &Value) -> Option<Pod> {
 
 /// The server account's Git identity, as commits made on the server get it,
 /// for the pod's commits: a fresh image has none, and `git commit` fails.
+/// It is Git configuration from the environment, so `git config user.name`
+/// shows it too.
 fn git_identity(home: &Path) -> BTreeMap<String, String> {
     let get = |key: &str| {
         let output = std::process::Command::new("git")
@@ -460,15 +462,13 @@ fn git_identity(home: &Path) -> BTreeMap<String, String> {
     let (Some(name), Some(email)) = (get("user.name"), get("user.email")) else {
         return BTreeMap::new();
     };
-    ["AUTHOR", "COMMITTER"]
-        .into_iter()
-        .flat_map(|role| {
-            [
-                (format!("GIT_{role}_NAME"), name.clone()),
-                (format!("GIT_{role}_EMAIL"), email.clone()),
-            ]
-        })
-        .collect()
+    BTreeMap::from([
+        ("GIT_CONFIG_COUNT".into(), "2".into()),
+        ("GIT_CONFIG_KEY_0".into(), "user.name".into()),
+        ("GIT_CONFIG_VALUE_0".into(), name),
+        ("GIT_CONFIG_KEY_1".into(), "user.email".into()),
+        ("GIT_CONFIG_VALUE_1".into(), email),
+    ])
 }
 
 /// Bytes of a Kubernetes quantity such as `20Gi` or `500M`.
