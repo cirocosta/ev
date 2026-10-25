@@ -432,3 +432,48 @@ fn forged_facts_from_a_pod_are_dropped() {
             .is_none_or(|facts| facts.edit.is_none())
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn claude_never_runs_its_own_tools_for_a_pod_session() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut fixture = Fixture::new();
+    let marker = fixture.root.join("claude-ran");
+    let executable = fixture.root.join("claude");
+    fs::write(
+        &executable,
+        format!("#!/bin/sh\n: > {}\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = (*fixture.manager.config).clone();
+    config.claude_executable = Some(executable);
+    fixture.manager.shutdown().unwrap();
+    fixture.manager = Manager::open(config).unwrap();
+    let session = fixture
+        .manager
+        .create_volumes(
+            json!({"id":new_id(),"inputs":[{"name":".","directory":fixture.checkout}],
+                "settings":{"provider":"claude","model":"claude-sonnet-5-5",
+                    "effort":"medium","permissions":"full-access"},
+                "pod":{"context":"kind-test"}}),
+            Vec::new(),
+            &CancellationToken::new(),
+            &|_| {},
+        )
+        .unwrap();
+    session
+        .submit("client", crate::tests::input("look around"))
+        .unwrap();
+    crate::tests::done(&session);
+    let failure = session
+        .events()
+        .into_iter()
+        .find(|event| event["type"] == "turn.end")
+        .unwrap();
+    assert!(
+        failure.to_string().contains("cannot work in a pod"),
+        "{failure}"
+    );
+    assert!(!marker.exists());
+}
