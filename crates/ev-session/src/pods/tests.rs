@@ -722,6 +722,14 @@ fn turns_that_ran_nothing_in_the_pod_copy_nothing() {
     let session = fixture.create(&new_id(), "kind-ev").unwrap();
     fixture.manager.checkpoint_pod(&session).unwrap();
     assert_eq!(fixture.pods.snapshots.load(Ordering::Relaxed), 0);
+    // reads change nothing to copy.
+    let read = session.toolset().execute(
+        &call("glob_files", json!({"pattern":"*"})),
+        &AtomicBool::new(false),
+    );
+    assert!(!read.failed, "{}", read.text);
+    fixture.manager.checkpoint_pod(&session).unwrap();
+    assert_eq!(fixture.pods.snapshots.load(Ordering::Relaxed), 0);
     let wrote = session.toolset().execute(
         &call("write_file", json!({"path":"a.md","content":"a\n"})),
         &AtomicBool::new(false),
