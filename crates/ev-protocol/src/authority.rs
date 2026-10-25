@@ -1273,9 +1273,19 @@ fn check_pod(s: &Value) -> Result<()> {
             && !value.chars().any(|c| c.is_whitespace() || c.is_control())
     };
     let label = crate::event::dns_label;
+    // a Kubernetes pod lives in a namespace; a Docker container has none,
+    // so an older server, which reads every pod as Kubernetes, refuses it.
+    let placed = match text(p, "provider") {
+        "" => label(text(p, "namespace")),
+        "docker" => {
+            text(p, "namespace").is_empty()
+                && p["spec"].as_object().is_none_or(serde_json::Map::is_empty)
+        }
+        _ => false,
+    };
     if !present(s, "volume")
+        || !placed
         || !plain(text(p, "context"), 253)
-        || !label(text(p, "namespace"))
         || !plain(text(p, "image"), 512)
         || ["cpu", "memory", "disk"]
             .iter()
@@ -1285,6 +1295,8 @@ fn check_pod(s: &Value) -> Result<()> {
         return Err("a pod runs a volume session and is named after it".into());
     }
     let entries = |key: &str| p[key].as_object().map_or(0, serde_json::Map::len);
+    // docker reads a mount as comma-separated keys; a path must not add any.
+    let docker = text(p, "provider") == "docker";
     let mounts = p["mounts"].as_object().into_iter().flatten();
     if !p["mounts"].is_null() && !p["mounts"].is_object()
         || entries("mounts") > MAX_POD_ENTRIES
@@ -1293,6 +1305,7 @@ fn check_pod(s: &Value) -> Result<()> {
             !crate::event::pod_mount_path(path)
                 || !label(claim.as_str().unwrap_or(""))
                 || crate::event::overlaps(path, text(s, "cwd"))
+                || docker && path.contains([',', '"', '='])
         })
     {
         return Err("a pod mounts claims, named as DNS labels, at clean absolute paths".into());
@@ -2057,6 +2070,12 @@ mod tests {
             json!({"env":{"GOOD":7}}),
             json!({"spec":{"hostNetwork":true}}),
             json!({"spec":["runtimeClassName"]}),
+            // a Kubernetes pod needs its namespace; a container has none.
+            json!({"namespace":""}),
+            json!({"provider":"docker"}),
+            json!({"provider":"docker","namespace":"","spec":{"runtimeClassName":"gvisor"}}),
+            json!({"provider":"kubernetes"}),
+            json!({"provider":"podman","namespace":""}),
         ] {
             let mut s = AuthoritativeState::default();
             assert!(
@@ -2065,6 +2084,48 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn docker_pods_have_no_namespace_or_spec() {
+        let id = "a".repeat(32);
+        let volume = "b".repeat(32);
+        let mut s = AuthoritativeState::default();
+        apply(
+            &mut s,
+            "session",
+            "session",
+            json!({"id":id,"cwd":format!("/state/volumes/live/{volume}/data"),
+                "volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[]},
+                "pod":{"provider":"docker","context":"colima","namespace":"",
+                    "name":format!("ev-{id}"),"image":"rust:1","cpu":"2","memory":"4Gi",
+                    "disk":"20Gi","mounts":{"/cache":"cargo"}}}),
+        );
+        assert_eq!(text(&s.session["pod"], "provider"), "docker");
+        // a container's ID is its UID: 64 hexadecimal characters.
+        let id = "f".repeat(64);
+        apply(
+            &mut s,
+            "workspace_ready",
+            "workspace_ready",
+            json!({"id":"a".repeat(32),"path":format!("/state/volumes/live/{volume}/data"),"pod_uid":id}),
+        );
+        apply(
+            &mut s,
+            "pod.restart",
+            "pod_restart",
+            json!({"uid":"e".repeat(64)}),
+        );
+        // docker reads mounts as comma-separated keys.
+        let mut header = s.session.clone();
+        header["pod"]["mounts"] = json!({"/x,type=bind,source=/":"cargo"});
+        let fresh = AuthoritativeState::default();
+        assert!(
+            fresh
+                .clone()
+                .apply(&event(&fresh, "session", "session", header))
+                .is_err()
+        );
     }
 
     #[test]

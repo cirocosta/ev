@@ -35,7 +35,7 @@ pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 pub use files::{file_version, read_file};
 use flume::{Receiver, Sender as SyncSender};
 use journal::{AppendClass, Journal};
-pub use pods::{IMAGE as POD_IMAGE, Kube, NAMESPACE as POD_NAMESPACE, PodSettings, Pods};
+pub use pods::{Compute, IMAGE as POD_IMAGE, NAMESPACE as POD_NAMESPACE, PodSettings, Pods};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -110,7 +110,7 @@ impl Config {
             tool_extensions: None,
             remote_children: None,
             machine: None,
-            pods: Arc::new(Kube::installed()),
+            pods: Arc::new(Compute::installed()),
             config_directory,
             user_home,
             build: env!("CARGO_PKG_VERSION").into(),

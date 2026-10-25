@@ -1,12 +1,12 @@
-//! Sessions whose tools run in their own Kubernetes pod. The server keeps the
-//! journal, model calls, credentials and approvals; the pod runs the core
-//! tools in a copy of the session's volume, which comes back after each turn
-//! and when the session closes. Plugging in a cluster means having a kubeconfig context.
+//! Sessions whose tools run in a pod of their own: a Kubernetes pod or a
+//! Docker container. The server keeps the journal, model calls, credentials
+//! and approvals; the pod runs the core tools in a copy of the session's
+//! volume, which comes back after each turn and when the session closes.
+//! Plugging in compute means having a kubeconfig or Docker context.
 use crate::journal::AppendClass;
 use crate::lifecycle::{store_error, validate_history};
 use crate::{ErrorCode, Manager, PathBuf, Result, Session, SessionError, Value, json, lock, text};
-use ev_remote::compute::Worker;
-use ev_remote::pod::{Kubectl, Limits, Pod};
+use ev_remote::compute::{self, Limits, Pod, Provider, Providers, Worker};
 use ev_tools::worker::Link;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -24,8 +24,8 @@ pub const NAMESPACE: &str = "ev";
 /// read.
 const PACK_LIMIT: u64 = 64 << 30;
 
-/// Where pods run. The server drives real clusters through kubectl; tests
-/// substitute a local directory.
+/// Where pods run. The server drives clusters and engines through kubectl
+/// and docker; tests substitute a local directory.
 pub trait Pods: Send + Sync {
     /// Create the pod if needed, wait for it, and place its worker; returns
     /// the pod's UID. Safe to repeat.
@@ -63,40 +63,48 @@ pub trait Pods: Send + Sync {
     fn check(&self, pod: &Pod) -> std::result::Result<(), String>;
 }
 
-/// Pods on the clusters of the server's kubeconfig.
-pub struct Kube {
-    kubectl: Kubectl,
+/// Pods on the clusters and engines of the server's kubeconfig and Docker
+/// contexts, each through the provider it records.
+pub struct Compute {
+    providers: Providers,
     worker: Worker,
 }
 
-impl Kube {
+impl Compute {
     pub fn installed() -> Self {
         Self {
-            kubectl: Kubectl::default(),
+            providers: Providers::default(),
             worker: Worker::installed(),
         }
     }
+
+    fn provider(&self, pod: &Pod) -> std::result::Result<&dyn Provider, String> {
+        self.providers.get(&pod.provider).map_err(|e| e.0)
+    }
 }
 
-impl Pods for Kube {
+impl Pods for Compute {
     fn start(
         &self,
         pod: &Pod,
         progress: &dyn Fn(&str),
         cancelled: &dyn Fn() -> bool,
     ) -> std::result::Result<String, String> {
-        self.kubectl
-            .start(pod, &self.worker, progress, cancelled)
-            .map_err(|e| e.0)
+        compute::start(self.provider(pod)?, &self.worker, pod, progress, cancelled).map_err(|e| e.0)
     }
     fn unpacked(&self, pod: &Pod) -> std::result::Result<bool, String> {
-        self.kubectl.unpacked(pod).map_err(|e| e.0)
+        compute::instance(self.provider(pod)?, pod)
+            .unpacked()
+            .map_err(|e| e.0)
     }
     fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> std::result::Result<(), String> {
-        self.kubectl.unpack(pod, archive).map_err(|e| e.0)
+        compute::instance(self.provider(pod)?, pod)
+            .unpack(archive)
+            .map_err(|e| e.0)
     }
     fn connect(&self, pod: &Pod) -> io::Result<Link> {
-        let (child, stdout, stdin) = self.kubectl.connect(pod)?;
+        let provider = self.provider(pod).map_err(io::Error::other)?;
+        let (child, stdout, stdin) = compute::instance(provider, pod).connect()?;
         Ok(Link {
             reader: Box::new(BufReader::new(stdout)),
             writer: Box::new(stdin),
@@ -104,30 +112,34 @@ impl Pods for Kube {
         })
     }
     fn uid(&self, pod: &Pod) -> std::result::Result<Option<String>, String> {
-        self.kubectl.uid(pod).map_err(|e| e.0)
+        self.provider(pod)?.uid(pod).map_err(|e| e.0)
     }
     fn pack(
         &self,
         pod: &Pod,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
-        self.kubectl.pack(pod, consume).map_err(|e| e.0)
+        compute::instance(self.provider(pod)?, pod)
+            .pack(consume)
+            .map_err(|e| e.0)
     }
     fn snapshot(
         &self,
         pod: &Pod,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
-        self.kubectl.snapshot(pod, consume).map_err(|e| e.0)
+        compute::instance(self.provider(pod)?, pod)
+            .snapshot(consume)
+            .map_err(|e| e.0)
     }
     fn delete(&self, pod: &Pod) -> std::result::Result<(), String> {
-        self.kubectl.delete(pod).map_err(|e| e.0)
+        self.provider(pod)?.delete(pod).map_err(|e| e.0)
     }
     fn gone(&self, pod: &Pod, wait: Duration) -> std::result::Result<bool, String> {
-        self.kubectl.gone(pod, wait).map_err(|e| e.0)
+        self.provider(pod)?.gone(pod, wait).map_err(|e| e.0)
     }
     fn check(&self, pod: &Pod) -> std::result::Result<(), String> {
-        self.kubectl.check(pod, &self.worker).map_err(|e| e.0)
+        compute::check(self.provider(pod)?, &self.worker, pod).map_err(|e| e.0)
     }
 }
 
@@ -145,12 +157,16 @@ impl Drop for Reaped {
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PodSettings {
+    /// `docker` runs pods as containers on the Docker context of this
+    /// name; `kubernetes`, the default, on the kubeconfig context.
+    pub provider: Option<String>,
     pub namespace: Option<String>,
     pub image: Option<String>,
     pub cpu: Option<String>,
     pub memory: Option<String>,
     pub disk: Option<String>,
-    /// Existing persistent volume claims to mount, by path in the pod.
+    /// Existing persistent volume claims, or Docker volumes, to mount by
+    /// path in the pod.
     pub mounts: BTreeMap<String, String>,
     /// Environment variables for the pod, such as where a cache lives.
     pub env: BTreeMap<String, String>,
@@ -159,6 +175,66 @@ pub struct PodSettings {
     /// How long a pod may sit idle before it is deleted, such as `30m`;
     /// the session's next tool call starts it again from the volume.
     pub idle: Option<String>,
+}
+
+/// The provider a context's settings name, recorded empty for Kubernetes
+/// as pods were before providers; Kubernetes fields stay Kubernetes's.
+fn provider(settings: &PodSettings, at: &dyn Fn(&str) -> String) -> Result<String> {
+    let provider = match settings.provider.as_deref() {
+        None | Some(compute::KUBERNETES) => String::new(),
+        Some(compute::DOCKER) => compute::DOCKER.to_owned(),
+        Some(_) => {
+            return Err(SessionError::invalid(format!(
+                "{} must be {} or {}",
+                at("provider"),
+                compute::KUBERNETES,
+                compute::DOCKER
+            )));
+        }
+    };
+    if provider == compute::DOCKER && (settings.namespace.is_some() || !settings.spec.is_empty()) {
+        return Err(SessionError::invalid(format!(
+            "{} and {} apply to Kubernetes only",
+            at("namespace"),
+            at("spec")
+        )));
+    }
+    Ok(provider)
+}
+
+/// A pod's limits as Kubernetes quantities; docker takes CPUs and bytes,
+/// so a container's must convert.
+fn check_limits(pod: &ev_protocol::SessionPod, at: &dyn Fn(&str) -> String) -> Result<()> {
+    for (field, value) in [
+        ("cpu", &pod.cpu),
+        ("memory", &pod.memory),
+        ("disk", &pod.disk),
+    ] {
+        if value.is_empty() || value.len() > 32 || value.chars().any(char::is_whitespace) {
+            return Err(SessionError::invalid(format!(
+                "{} must be a Kubernetes quantity such as 2 or 4Gi",
+                at(field)
+            )));
+        }
+    }
+    if pod.provider != compute::DOCKER {
+        return Ok(());
+    }
+    // docker refuses less than a hundredth of a CPU, and takes no memory
+    // limit as none at all.
+    if compute::millicpus(&pod.cpu).is_none_or(|millis| millis < 10) {
+        return Err(SessionError::invalid(format!(
+            "{} must be a CPU quantity of at least 10m, such as 2, 1.5, or 500m",
+            at("cpu")
+        )));
+    }
+    if compute::quantity(&pod.memory).is_none_or(|bytes| bytes < 6 << 20) {
+        return Err(SessionError::invalid(format!(
+            "{} must be a byte quantity of at least 6Mi, such as 4Gi or 512Mi",
+            at("memory")
+        )));
+    }
+    Ok(())
 }
 
 /// A duration such as `90s`, `30m`, or `2h`.
@@ -199,10 +275,13 @@ impl Manager {
     ) -> Result<ev_protocol::SessionPod> {
         if request.context.is_empty() {
             return Err(SessionError::invalid(
-                "a pod session names a kubeconfig context: --pod CONTEXT",
+                "a pod session names a kubeconfig or Docker context: --pod CONTEXT",
             ));
         }
         let settings = self.pod_settings(&request.context)?.unwrap_or_default();
+        let at = |field: &str| format!("settings pods.{}.{field}", request.context);
+        let provider = provider(&settings, &at)?;
+        let docker = provider == compute::DOCKER;
         if settings
             .idle
             .as_deref()
@@ -215,8 +294,13 @@ impl Manager {
         }
         let limits = Limits::default();
         let pod = ev_protocol::SessionPod {
+            provider: provider.clone(),
             context: request.context.clone(),
-            namespace: settings.namespace.unwrap_or_else(|| NAMESPACE.into()),
+            namespace: if docker {
+                String::new()
+            } else {
+                settings.namespace.unwrap_or_else(|| NAMESPACE.into())
+            },
             name: format!("ev-{id}"),
             image: if request.image.is_empty() {
                 settings.image.unwrap_or_else(|| IMAGE.into())
@@ -230,27 +314,16 @@ impl Manager {
             env: settings.env,
             spec: settings.spec,
         };
-        let at = |field: &str| format!("settings pods.{}.{field}", request.context);
-        if !ev_protocol::dns_label(&pod.namespace) {
+        if !docker && !ev_protocol::dns_label(&pod.namespace) {
             return Err(SessionError::invalid(format!(
                 "{} must be a lowercase DNS label",
                 at("namespace")
             )));
         }
-        for (field, value) in [
-            ("cpu", &pod.cpu),
-            ("memory", &pod.memory),
-            ("disk", &pod.disk),
-        ] {
-            if value.is_empty() || value.len() > 32 || value.chars().any(char::is_whitespace) {
-                return Err(SessionError::invalid(format!(
-                    "{} must be a Kubernetes quantity such as 2 or 4Gi",
-                    at(field)
-                )));
-            }
-        }
+        check_limits(&pod, &at)?;
         if pod.image.is_empty()
             || pod.image.len() > 512
+            || pod.image.starts_with('-')
             || pod.image.chars().any(char::is_whitespace)
         {
             return Err(SessionError::invalid(
@@ -259,6 +332,7 @@ impl Manager {
         }
         self.check_additions(&pod, &at)?;
         let target = Pod {
+            provider,
             context: pod.context.clone(),
             namespace: pod.namespace.clone(),
             name: pod.name.clone(),
@@ -329,15 +403,23 @@ impl Manager {
         at: &dyn Fn(&str) -> String,
     ) -> Result<()> {
         let state = self.state_directory()?.to_string_lossy().into_owned();
+        let docker = pod.provider == compute::DOCKER;
         for (path, claim) in &pod.mounts {
             // a mount over the worker or ev's state, where workspaces live,
-            // would hide them.
+            // would hide them; docker reads a mount as comma-separated keys,
+            // which a path must not add to.
             if !ev_protocol::dns_label(claim)
                 || !ev_protocol::pod_mount_path(path)
                 || ev_protocol::overlaps(path, &state)
+                || docker && path.contains([',', '"', '='])
             {
+                let names = if docker {
+                    "volume names, without commas, quotes, or = in a path"
+                } else {
+                    "claim names"
+                };
                 return Err(SessionError::invalid(format!(
-                    "{} maps absolute paths outside /ev and ev's state to claim names",
+                    "{} maps absolute paths outside /ev and ev's state to {names}",
                     at("mounts")
                 )));
             }
@@ -598,7 +680,7 @@ impl Manager {
     ) -> std::result::Result<Option<ev_store::volume::Replacement>, String> {
         let volumes = self.volume_store().map_err(|error| error.to_string())?;
         let handle = text(&description["volume"], "handle");
-        let limit = quantity(&pod.limits.disk).unwrap_or(PACK_LIMIT);
+        let limit = compute::quantity(&pod.limits.disk).unwrap_or(PACK_LIMIT);
         let mut prepared = None;
         copy(&mut |archive| {
             prepared = Some(
@@ -744,6 +826,7 @@ pub(crate) fn session_pod(description: &Value) -> Option<Pod> {
         return None;
     }
     Some(Pod {
+        provider: text(header, "provider").into(),
         context: text(header, "context").into(),
         namespace: text(header, "namespace").into(),
         name: text(header, "name").into(),
@@ -799,27 +882,6 @@ fn git_identity(home: &Path) -> BTreeMap<String, String> {
         ("GIT_CONFIG_KEY_1".into(), "user.email".into()),
         ("GIT_CONFIG_VALUE_1".into(), email),
     ])
-}
-
-/// Bytes of a Kubernetes quantity such as `20Gi` or `500M`.
-fn quantity(value: &str) -> Option<u64> {
-    let digits = value
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(value.len());
-    let number: u64 = value[..digits].parse().ok()?;
-    let scale: u64 = match &value[digits..] {
-        "" => 1,
-        "Ki" => 1 << 10,
-        "Mi" => 1 << 20,
-        "Gi" => 1 << 30,
-        "Ti" => 1 << 40,
-        "k" => 1_000,
-        "M" => 1_000_000,
-        "G" => 1_000_000_000,
-        "T" => 1_000_000_000_000,
-        _ => return None,
-    };
-    number.checked_mul(scale)
 }
 
 /// The pod UID that `workspace_ready` recorded.

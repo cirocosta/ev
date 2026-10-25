@@ -6,57 +6,16 @@
 //! session's volume on the server, and `/ev`, where the server places a
 //! static `ev` that serves the tools on a Unix socket. The pod's command waits
 //! for that binary, so any image with a shell works and nothing is published.
-//! [`Kubectl`] creates, finds, and deletes pods; [`compute::Instance`] places
-//! the worker and moves the workspace through `kubectl exec`.
-use crate::compute::{self, Error, Exec, Instance, Result, Worker};
+//! [`Kubectl`] is the [`Provider`] of these pods; [`compute`] places the
+//! worker and moves the workspace through `kubectl exec`.
+use crate::compute::{self, Error, HOME, Pod, Provider, Result};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
-use std::io::{self, Read};
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// A session's pod, as its journal records it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Pod {
-    pub context: String,
-    pub namespace: String,
-    pub name: String,
-    pub image: String,
-    pub session: String,
-    /// The workspace path, the same inside the pod as on the server.
-    pub workspace: PathBuf,
-    pub limits: Limits,
-    /// Environment variables of the pod's container, set when it is created.
-    pub environment: BTreeMap<String, String>,
-    /// Persistent volume claims mounted at paths, such as shared caches.
-    pub mounts: BTreeMap<String, String>,
-    /// Pod spec fields that place the pod, merged over ev's own.
-    pub spec: serde_json::Map<String, Value>,
-}
-
-/// Resource bounds of a pod; the defaults suit one agent's builds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Limits {
-    pub cpu: String,
-    pub memory: String,
-    pub disk: String,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            cpu: "2".into(),
-            memory: "4Gi".into(),
-            disk: "20Gi".into(),
-        }
-    }
-}
-
 pub use crate::compute::spawn;
-
-/// Where a pod keeps ev's worker: an empty directory of its own.
-pub const HOME: &str = "/ev";
 
 /// How long a pod may take to start, image pull included.
 const START: Duration = Duration::from_secs(600);
@@ -91,178 +50,6 @@ impl Kubectl {
         }
     }
 
-    /// The pod as an instance ev runs its worker in.
-    fn instance<'a>(&'a self, pod: &'a Pod) -> Instance<'a, InPod<'a>> {
-        Instance::new(InPod { kubectl: self, pod }, "pod", HOME, &pod.workspace)
-    }
-
-    /// Create the pod if it is missing, wait for it to run, and place the
-    /// worker in it. Returns the pod's UID; each step is safe to repeat.
-    pub fn start(
-        &self,
-        pod: &Pod,
-        worker: &Worker,
-        progress: &dyn Fn(&str),
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<String> {
-        // fail in seconds, not after an image pull, when no worker exists.
-        worker.check()?;
-        if !self.exists(pod)? {
-            progress(&format!(
-                "Creating pod {}/{} on {}",
-                pod.namespace, pod.name, pod.context
-            ));
-            let manifest = serde_json::to_vec(&manifest(pod)).map_err(|e| Error(e.to_string()))?;
-            let apply = ["apply", "--filename", "-"];
-            match self.run(pod, &apply, Some(&manifest)) {
-                // create the namespace only when it is missing, so plain
-                // pod access suffices for an existing one.
-                Err(error) if error.0.contains("namespaces") && error.0.contains("not found") => {
-                    progress(&format!("Creating namespace {}", pod.namespace));
-                    self.run(pod, &["create", "namespace", &pod.namespace], None)?;
-                    self.run(pod, &apply, Some(&manifest))?;
-                }
-                other => {
-                    other?;
-                }
-            }
-        }
-        progress(&format!(
-            "Starting {} (the first pull of an image can take minutes)",
-            pod.image
-        ));
-        let uid = self.wait_running(pod, progress, cancelled)?;
-        self.instance(pod).place(worker, progress)?;
-        Ok(uid)
-    }
-
-    /// Whether the workspace was already filled.
-    pub fn unpacked(&self, pod: &Pod) -> Result<bool> {
-        self.instance(pod).unpacked()
-    }
-
-    /// Fill the workspace from a tar stream, once.
-    pub fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> Result<()> {
-        self.instance(pod).unpack(archive)
-    }
-
-    /// A connection to the pod's worker: a `kubectl exec` relaying its socket.
-    pub fn connect(&self, pod: &Pod) -> io::Result<(Child, ChildStdout, ChildStdin)> {
-        self.instance(pod).connect()
-    }
-
-    /// Stop the pod's shells and hand its workspace to `consume` as a tar
-    /// stream; see [`Instance::pack`].
-    pub fn pack(
-        &self,
-        pod: &Pod,
-        consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
-    ) -> Result<()> {
-        self.instance(pod).pack(consume)
-    }
-
-    /// Hand the workspace to `consume` as a tar stream while the pod keeps
-    /// running, as between turns.
-    pub fn snapshot(
-        &self,
-        pod: &Pod,
-        consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
-    ) -> Result<()> {
-        self.instance(pod).snapshot(consume)
-    }
-
-    /// Whether `worker` is installed and the pod's context answers, before a
-    /// session records anything.
-    pub fn check(&self, pod: &Pod, worker: &Worker) -> Result<()> {
-        worker.check()?;
-        self.run(
-            pod,
-            &[
-                "get",
-                "namespace",
-                &pod.namespace,
-                "--ignore-not-found",
-                "--output",
-                "name",
-            ],
-            None,
-        )
-        .map(drop)
-        .map_err(|error| {
-            // a mistyped context is the common case; name the real ones.
-            let known = self
-                .run(pod, &["config", "get-contexts", "--output", "name"], None)
-                .map(|names| {
-                    String::from_utf8_lossy(&names)
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
-                .unwrap_or_default();
-            let known = if known.is_empty() {
-                String::new()
-            } else {
-                format!("; contexts: {known}")
-            };
-            Error(format!(
-                "cannot reach context {}: {error}{known}",
-                pod.context
-            ))
-        })
-    }
-
-    /// The pod's UID while it can run tools; `None` when it is gone, has
-    /// stopped (as an evicted pod does, keeping its object), or is being
-    /// deleted.
-    pub fn uid(&self, pod: &Pod) -> Result<Option<String>> {
-        let Some(value) = self.lookup(pod)? else {
-            return Ok(None);
-        };
-        let stopped = matches!(
-            value["status"]["phase"].as_str(),
-            Some("Failed" | "Succeeded")
-        );
-        if stopped || !value["metadata"]["deletionTimestamp"].is_null() {
-            return Ok(None);
-        }
-        Ok(value["metadata"]["uid"].as_str().map(str::to_owned))
-    }
-
-    /// Whether any pod holds the name, running or not.
-    pub fn exists(&self, pod: &Pod) -> Result<bool> {
-        Ok(self.lookup(pod)?.is_some())
-    }
-
-    pub fn delete(&self, pod: &Pod) -> Result<()> {
-        if !self.exists(pod)? {
-            return Ok(());
-        }
-        self.run(
-            pod,
-            &[
-                "delete",
-                "pod",
-                &pod.name,
-                "--ignore-not-found",
-                "--wait=false",
-            ],
-            None,
-        )
-        .map(drop)
-    }
-
-    /// Wait up to `wait` for no pod to hold the name, as after a delete,
-    /// watching rather than polling; whether the name is free.
-    pub fn gone(&self, pod: &Pod, wait: Duration) -> Result<bool> {
-        let timeout = format!("--timeout={}s", wait.as_secs().max(1));
-        let target = format!("pod/{}", pod.name);
-        match self.run(pod, &["wait", "--for=delete", &target, &timeout], None) {
-            Ok(_) => Ok(true),
-            Err(error) if error.0.contains("timed out") => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
     /// kubectl on the pod's context and namespace.
     fn command(&self, pod: &Pod) -> Command {
         let mut command = Command::new(&self.program);
@@ -278,7 +65,7 @@ impl Kubectl {
     fn run(&self, pod: &Pod, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
         let mut command = self.command(pod);
         // a cluster that stopped answering fails the call instead of holding
-        // it. commands in the pod go through InPod without this limit; they
+        // it. commands in the pod go through exec without this limit; they
         // last as long as the command.
         command.arg("--request-timeout=60s").args(args);
         let mut input = input;
@@ -378,21 +165,142 @@ impl Kubectl {
     }
 }
 
-/// Commands in the work container of one pod.
-struct InPod<'a> {
-    kubectl: &'a Kubectl,
-    pod: &'a Pod,
-}
+impl Provider for Kubectl {
+    fn kind(&self) -> &'static str {
+        "pod"
+    }
 
-impl Exec for InPod<'_> {
-    fn exec(&self, argv: &[&str], stdin: bool) -> Command {
-        let mut command = self.kubectl.command(self.pod);
+    /// Whether the pod's context answers, naming the known contexts when it
+    /// does not.
+    fn check(&self, pod: &Pod) -> Result<()> {
+        self.run(
+            pod,
+            &[
+                "get",
+                "namespace",
+                &pod.namespace,
+                "--ignore-not-found",
+                "--output",
+                "name",
+            ],
+            None,
+        )
+        .map(drop)
+        .map_err(|error| {
+            // a mistyped context is the common case; name the real ones.
+            let known = self
+                .run(pod, &["config", "get-contexts", "--output", "name"], None)
+                .map(|names| {
+                    String::from_utf8_lossy(&names)
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            let known = if known.is_empty() {
+                String::new()
+            } else {
+                format!("; contexts: {known}")
+            };
+            Error(format!(
+                "cannot reach context {}: {error}{known}",
+                pod.context
+            ))
+        })
+    }
+
+    fn create(
+        &self,
+        pod: &Pod,
+        progress: &dyn Fn(&str),
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<String> {
+        if !self.exists(pod)? {
+            progress(&format!(
+                "Creating pod {}/{} on {}",
+                pod.namespace, pod.name, pod.context
+            ));
+            let manifest = serde_json::to_vec(&manifest(pod)).map_err(|e| Error(e.to_string()))?;
+            let apply = ["apply", "--filename", "-"];
+            match self.run(pod, &apply, Some(&manifest)) {
+                // create the namespace only when it is missing, so plain
+                // pod access suffices for an existing one.
+                Err(error) if error.0.contains("namespaces") && error.0.contains("not found") => {
+                    progress(&format!("Creating namespace {}", pod.namespace));
+                    self.run(pod, &["create", "namespace", &pod.namespace], None)?;
+                    self.run(pod, &apply, Some(&manifest))?;
+                }
+                other => {
+                    other?;
+                }
+            }
+        }
+        progress(&format!(
+            "Starting {} (the first pull of an image can take minutes)",
+            pod.image
+        ));
+        self.wait_running(pod, progress, cancelled)
+    }
+
+    /// The pod's UID while it can run tools; `None` when it is gone, has
+    /// stopped (as an evicted pod does, keeping its object), or is being
+    /// deleted.
+    fn uid(&self, pod: &Pod) -> Result<Option<String>> {
+        let Some(value) = self.lookup(pod)? else {
+            return Ok(None);
+        };
+        let stopped = matches!(
+            value["status"]["phase"].as_str(),
+            Some("Failed" | "Succeeded")
+        );
+        if stopped || !value["metadata"]["deletionTimestamp"].is_null() {
+            return Ok(None);
+        }
+        Ok(value["metadata"]["uid"].as_str().map(str::to_owned))
+    }
+
+    fn exists(&self, pod: &Pod) -> Result<bool> {
+        Ok(self.lookup(pod)?.is_some())
+    }
+
+    /// Watches rather than polls.
+    fn gone(&self, pod: &Pod, wait: Duration) -> Result<bool> {
+        let timeout = format!("--timeout={}s", wait.as_secs().max(1));
+        let target = format!("pod/{}", pod.name);
+        match self.run(pod, &["wait", "--for=delete", &target, &timeout], None) {
+            Ok(_) => Ok(true),
+            Err(error) if error.0.contains("timed out") => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn delete(&self, pod: &Pod) -> Result<()> {
+        if !self.exists(pod)? {
+            return Ok(());
+        }
+        self.run(
+            pod,
+            &[
+                "delete",
+                "pod",
+                &pod.name,
+                "--ignore-not-found",
+                "--wait=false",
+            ],
+            None,
+        )
+        .map(drop)
+    }
+
+    /// `kubectl exec` in the pod's work container.
+    fn exec(&self, pod: &Pod, argv: &[&str], stdin: bool) -> Command {
+        let mut command = self.command(pod);
         command.arg("exec");
         if stdin {
             command.arg("--stdin");
         }
         command
-            .args([self.pod.name.as_str(), "--container", "work", "--"])
+            .args([pod.name.as_str(), "--container", "work", "--"])
             .args(argv);
         command
     }
@@ -402,11 +310,7 @@ impl Exec for InPod<'_> {
 /// empty directories.
 pub fn manifest(pod: &Pod) -> Value {
     let workspace = pod.workspace.to_string_lossy();
-    let (worker, socket) = (compute::worker(HOME), compute::socket(HOME));
-    // the pod waits for the server to place its worker, then serves on.
-    let serve = format!(
-        "until [ -x {worker} ]; do sleep 1; done; exec {worker} worker serve --socket {socket} \"$0\""
-    );
+    let serve = compute::serve(HOME);
     let mut mounts = vec![
         json!({"name": "workspace", "mountPath": workspace}),
         json!({"name": "ev", "mountPath": HOME}),
@@ -473,12 +377,15 @@ pub fn manifest(pod: &Pod) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compute::{Limits, Worker};
+    use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
     #[test]
     fn manifests_are_hardened_and_mount_the_workspace_at_its_server_path() {
         let pod = Pod {
+            provider: String::new(),
             context: "kind-ev".into(),
             namespace: "ev".into(),
             name: "ev-abc".into(),
@@ -536,7 +443,7 @@ mod tests {
             path: Some("/ev".into()),
             bundle: String::new(),
         };
-        let error = kubectl.check(&pod, &worker).unwrap_err();
+        let error = compute::check(&kubectl, &worker, &pod).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -564,6 +471,7 @@ mod tests {
         std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let pod = Pod {
+            provider: String::new(),
             context: "kind-ev".into(),
             namespace: "ev".into(),
             name: "ev-abc".into(),
@@ -637,7 +545,7 @@ exit 0
         let lines = std::sync::Mutex::new(Vec::new());
         let progress = |line: &str| lines.lock().unwrap().push(line.to_owned());
         assert_eq!(
-            kubectl.start(&pod, &worker, &progress, &|| false).unwrap(),
+            compute::start(&kubectl, &worker, &pod, &progress, &|| false).unwrap(),
             "u1"
         );
         let cluster = "--context kind-ev --namespace ev --request-timeout=60s";
@@ -677,7 +585,7 @@ exit 0
         );
 
         // a running pod with the same worker is only looked up and checked.
-        kubectl.start(&pod, &worker, &|_| {}, &|| false).unwrap();
+        compute::start(&kubectl, &worker, &pod, &|_| {}, &|| false).unwrap();
         assert_eq!(
             calls(dir.path()),
             [
@@ -694,9 +602,11 @@ exit 0
     #[test]
     fn workspace_commands_run_the_worker_through_exec() {
         let (dir, kubectl, pod) = logging_kubectl();
-        assert!(!kubectl.unpacked(&pod).unwrap());
-        kubectl.unpack(&pod, &mut b"archive".as_slice()).unwrap();
-        let (mut child, _, _) = kubectl.connect(&pod).unwrap();
+        assert!(!compute::instance(&kubectl, &pod).unpacked().unwrap());
+        compute::instance(&kubectl, &pod)
+            .unpack(&mut b"archive".as_slice())
+            .unwrap();
+        let (mut child, _, _) = compute::instance(&kubectl, &pod).connect().unwrap();
         child.wait().unwrap();
         kubectl.delete(&pod).unwrap();
         let exec = "--context kind-ev --namespace ev exec";
@@ -761,8 +671,8 @@ exit 0
             "printf 'partial archive'; echo 'archive command failed' >&2; exit 7",
         );
         let mut bytes = Vec::new();
-        let error = kubectl
-            .snapshot(&pod, &mut |reader| {
+        let error = compute::instance(&kubectl, &pod)
+            .snapshot(&mut |reader| {
                 reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
                 Ok(())
             })
@@ -779,8 +689,8 @@ exit 0
         // exec keeps the sleeper as the child, with no orphan holding stderr.
         let (_dir, kubectl, pod) = streaming_kubectl("printf x; exec sleep 30");
         let started = Instant::now();
-        let error = kubectl
-            .snapshot(&pod, &mut |reader| {
+        let error = compute::instance(&kubectl, &pod)
+            .snapshot(&mut |reader| {
                 let mut byte = [0];
                 reader.read_exact(&mut byte).map_err(|e| e.to_string())?;
                 Err("consumer rejected archive".into())
@@ -805,8 +715,8 @@ exit 0
                 Ok(())
             };
             match operation {
-                "pack" => kubectl.pack(&pod, &mut consume),
-                _ => kubectl.snapshot(&pod, &mut consume),
+                "pack" => compute::instance(&kubectl, &pod).pack(&mut consume),
+                _ => compute::instance(&kubectl, &pod).snapshot(&mut consume),
             }
             .unwrap();
             let mut expected = vec![

@@ -17,7 +17,17 @@ const IDLE: Duration = Duration::from_mins(5);
 /// Run `command`, such as `kubectl get` or a command in an instance, and
 /// return what it printed. `input` is streamed to it while other threads
 /// read its output, so a large archive never sits in memory.
-pub(crate) fn run(mut command: Command, input: Option<&mut dyn Read>) -> Result<Vec<u8>> {
+pub(crate) fn run(command: Command, input: Option<&mut dyn Read>) -> Result<Vec<u8>> {
+    run_within(command, input, COMMAND_LIMIT)
+}
+
+/// [`run`], killing the command once it has run for `limit`, as for a
+/// control call that a stalled engine would otherwise hold.
+pub(crate) fn run_within(
+    mut command: Command,
+    input: Option<&mut dyn Read>,
+    limit: Duration,
+) -> Result<Vec<u8>> {
     let name = name(&command);
     command
         .stdin(if input.is_some() {
@@ -83,16 +93,16 @@ pub(crate) fn run(mut command: Command, input: Option<&mut dyn Read>) -> Result<
             _ => Ok(()),
         };
         // a command that stops making progress must not hold the server.
-        let deadline = Instant::now() + COMMAND_LIMIT;
+        let deadline = Instant::now() + limit;
         let status = loop {
             match child.try_wait() {
-                Ok(Some(status)) => break Ok(status),
+                Ok(Some(status)) => break Ok(Some(status)),
                 Ok(None) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 Ok(None) => {
                     let _ = child.kill();
-                    break child.wait();
+                    break child.wait().map(|_| None);
                 }
                 Err(error) => break Err(error),
             }
@@ -100,7 +110,12 @@ pub(crate) fn run(mut command: Command, input: Option<&mut dyn Read>) -> Result<
         (output.join(), errors.join(), written, status)
     });
     drop(watchdog);
-    let status = status?;
+    let Some(status) = status? else {
+        return Err(Error(format!(
+            "{name} did not finish in {}s",
+            limit.as_secs()
+        )));
+    };
     let errors = errors.unwrap_or_default();
     if !status.success() {
         return Err(Error(failure(&name, &errors)));
@@ -289,6 +304,16 @@ fn failure(name: &str, stderr: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bounded_run_is_killed_at_its_limit() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exec sleep 30"]);
+        let started = Instant::now();
+        let error = run_within(command, None, Duration::from_millis(200)).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(error.0, "sh did not finish in 0s");
+    }
 
     #[test]
     fn failures_keep_the_last_message() {

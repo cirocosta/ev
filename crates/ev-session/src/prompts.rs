@@ -30,10 +30,15 @@ pub(crate) fn compose(session: &Value, annotations: bool) -> String {
     }
     if let Some(pod) = session["pod"].as_object() {
         let field = |key: &str| pod.get(key).and_then(Value::as_str).unwrap_or("");
+        let (instance, place) = if field("provider") == "docker" {
+            ("a Docker container", "container")
+        } else {
+            ("a Kubernetes pod", "pod")
+        };
         section(
             &mut result,
             &format!(
-                "Pod: your shell, experiment, and file tools run in a Kubernetes pod of your own, from image {}, limited to {} CPUs and {} of memory. Install what you need with the image's package manager; nothing outside the pod changes. The server copies the working directory back after each turn, leaving out what Git ignores, so keep work there. Commands still running when the session closes are stopped.",
+                "Pod: your shell, experiment, and file tools run in {instance} of your own, from image {}, limited to {} CPUs and {} of memory. Install what you need with the image's package manager; nothing outside the {place} changes. The server copies the working directory back after each turn, leaving out what Git ignores, so keep work there. Commands still running when the session closes are stopped.",
                 field("image"),
                 field("cpu"),
                 field("memory")
@@ -148,6 +153,13 @@ mod tests {
             false,
         );
         assert!(pod.contains("from image rust:1, limited to 8 CPUs and 12Gi of memory"));
+        assert!(pod.contains("run in a Kubernetes pod of your own"));
+        let container = compose(
+            &json!({"cwd":"/w","pod":{"provider":"docker","image":"rust:1","cpu":"8","memory":"12Gi"}}),
+            false,
+        );
+        assert!(container.contains("run in a Docker container of your own"));
+        assert!(container.contains("nothing outside the container changes"));
         assert!(!pod.contains(SUBAGENTS.trim()));
         assert!(compose(&json!({"cwd":"/w"}), false).contains(SUBAGENTS.trim()));
     }

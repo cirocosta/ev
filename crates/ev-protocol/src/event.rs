@@ -1590,13 +1590,18 @@ pub struct SessionVolume {
     pub inputs: Vec<VolumeInput>,
 }
 
-/// The pod a session's tools run in: a Kubernetes context of the server,
-/// the pod's namespace, name and image, its CPU, memory and workspace
-/// limits as Kubernetes quantities, and what the context's settings add:
-/// claims mounted at paths, such as caches, and environment variables.
+/// The pod a session's tools run in: its provider, a context of the
+/// server's Kubernetes or Docker configuration, the pod's namespace, name
+/// and image, its CPU, memory and workspace limits as Kubernetes
+/// quantities, and what the context's settings add: claims or volumes
+/// mounted at paths, such as caches, and environment variables.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct SessionPod {
+    /// `docker` for a container; empty for a Kubernetes pod, as every pod
+    /// recorded before providers existed.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub provider: String,
     pub context: String,
     pub namespace: String,
     pub name: String,
@@ -1612,6 +1617,19 @@ pub struct SessionPod {
     /// `runtimeClassName`; see [`POD_SPEC_FIELDS`].
     #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
     pub spec: serde_json::Map<String, serde_json::Value>,
+}
+
+impl SessionPod {
+    /// Where the pod runs, for people: `pod NAMESPACE/NAME on CONTEXT`, or
+    /// `container NAME on CONTEXT` for Docker.
+    #[must_use]
+    pub fn place(&self) -> String {
+        if self.provider == "docker" {
+            format!("container {} on {}", self.name, self.context)
+        } else {
+            format!("pod {}/{} on {}", self.namespace, self.name, self.context)
+        }
+    }
 }
 
 /// The pod spec fields a context's settings may set: where and how the pod
@@ -1659,7 +1677,7 @@ pub fn overlaps(a: &str, b: &str) -> bool {
 }
 
 /// A request to run a session's tools in a pod on `context`, a kubeconfig
-/// context of the server, with an optional image.
+/// or Docker context of the server, with an optional image.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PodRequest {

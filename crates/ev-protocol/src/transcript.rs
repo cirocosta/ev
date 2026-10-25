@@ -764,10 +764,7 @@ impl Transcript {
                 }
                 let _ = std::fmt::Write::write_fmt(
                     &mut inputs,
-                    format_args!(
-                        "in pod {}/{} on {} ({})",
-                        pod.namespace, pod.name, pod.context, pod.image
-                    ),
+                    format_args!("in {} ({})", pod.place(), pod.image),
                 );
             }
             self.entries.push(Entry::Setup(Box::new(Setup {

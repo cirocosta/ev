@@ -1,15 +1,217 @@
-//! Instances that run a session's tools, such as pods. Whatever creates an
-//! instance, ev uses it the same way through [`Exec`], which runs a command
-//! in it: [`Instance`] places ev's worker, fills the workspace, connects to
-//! the worker, and copies the workspace back.
+//! A session's pod: the instance its tools run in, on any [`Provider`],
+//! such as a Kubernetes cluster or a Docker engine. A provider creates,
+//! finds, and removes pods and runs commands in them; ev uses every pod the
+//! same way through [`Exec`]: [`Instance`] places ev's worker, fills the
+//! workspace, connects to the worker, and copies the workspace back.
 mod process;
 
-pub(crate) use process::run;
 pub use process::spawn;
+pub(crate) use process::{run, run_within};
 
+use crate::docker::Docker;
+use crate::pod::Kubectl;
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::Duration;
+
+/// Where a pod keeps ev's worker: a directory of its own.
+pub const HOME: &str = "/ev";
+/// The provider of a pod that names none.
+pub const KUBERNETES: &str = "kubernetes";
+pub const DOCKER: &str = "docker";
+
+/// A session's pod, as its journal records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pod {
+    /// The provider, such as `docker`; empty for Kubernetes.
+    pub provider: String,
+    /// The provider's context: a kubeconfig or Docker context.
+    pub context: String,
+    /// The Kubernetes namespace; empty for other providers.
+    pub namespace: String,
+    pub name: String,
+    pub image: String,
+    pub session: String,
+    /// The workspace path, the same inside the pod as on the server.
+    pub workspace: PathBuf,
+    pub limits: Limits,
+    /// Environment variables of the pod, set when it is created.
+    pub environment: BTreeMap<String, String>,
+    /// Paths in the pod to the volumes or claims mounted there, such as
+    /// shared caches.
+    pub mounts: BTreeMap<String, String>,
+    /// Kubernetes pod spec fields that place the pod, merged over ev's own.
+    pub spec: serde_json::Map<String, Value>,
+}
+
+/// Resource bounds of a pod, as Kubernetes quantities; the defaults suit
+/// one agent's builds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limits {
+    pub cpu: String,
+    pub memory: String,
+    pub disk: String,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            cpu: "2".into(),
+            memory: "4Gi".into(),
+            disk: "20Gi".into(),
+        }
+    }
+}
+
+/// A kind of compute that runs pods: what is specific to creating,
+/// finding, and removing them, and to running a command in one.
+///
+/// Every method is safe to repeat. `create` creates nothing while any
+/// instance holds the pod's name. A pod's UID changes whenever its instance
+/// may have been replaced, so a session never takes another instance's
+/// files for its own; `uid` and `exists` refuse an instance that belongs
+/// to another session.
+pub trait Provider: Send + Sync {
+    /// What progress calls an instance, such as `pod` or `container`.
+    fn kind(&self) -> &'static str;
+    /// Whether the pod's context answers, before a session records anything.
+    fn check(&self, pod: &Pod) -> Result<()>;
+    /// Create the instance unless one holds the pod's name, and wait until
+    /// it runs. Returns its UID.
+    fn create(
+        &self,
+        pod: &Pod,
+        progress: &dyn Fn(&str),
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<String>;
+    /// The UID while the instance can run tools; `None` when it is gone,
+    /// has stopped, or is being removed.
+    fn uid(&self, pod: &Pod) -> Result<Option<String>>;
+    /// Whether any instance holds the pod's name, running or not.
+    fn exists(&self, pod: &Pod) -> Result<bool>;
+    /// Wait up to `wait` for no instance to hold the pod's name, as after a
+    /// delete; whether the name is free.
+    fn gone(&self, pod: &Pod, wait: Duration) -> Result<bool>;
+    /// Remove the instance; succeeds when there is none.
+    fn delete(&self, pod: &Pod) -> Result<()>;
+    /// A command that runs `argv` in the instance, each argument unchanged,
+    /// passing standard input through when `stdin` is set.
+    fn exec(&self, pod: &Pod, argv: &[&str], stdin: bool) -> Command;
+}
+
+/// The providers this server runs pods on.
+#[derive(Debug, Clone, Default)]
+pub struct Providers {
+    pub kubernetes: Kubectl,
+    pub docker: Docker,
+}
+
+impl Providers {
+    /// The provider a pod names: Kubernetes when it names none.
+    pub fn get(&self, name: &str) -> Result<&dyn Provider> {
+        match name {
+            "" | KUBERNETES => Ok(&self.kubernetes),
+            DOCKER => Ok(&self.docker),
+            other => Err(Error(format!(
+                "pods have no provider {other:?}; use {KUBERNETES} or {DOCKER}"
+            ))),
+        }
+    }
+}
+
+/// Create the pod if it is missing, wait for it to run, and place the
+/// worker in it. Returns the pod's UID; each step is safe to repeat.
+pub fn start(
+    provider: &dyn Provider,
+    worker: &Worker,
+    pod: &Pod,
+    progress: &dyn Fn(&str),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<String> {
+    // fail in seconds, not after an image pull, when no worker exists.
+    worker.check()?;
+    let uid = provider.create(pod, progress, cancelled)?;
+    instance(provider, pod).place(worker, progress)?;
+    Ok(uid)
+}
+
+/// Whether `worker` is installed and the pod's context answers, before a
+/// session records anything.
+pub fn check(provider: &dyn Provider, worker: &Worker, pod: &Pod) -> Result<()> {
+    worker.check()?;
+    provider.check(pod)
+}
+
+/// The pod as an instance ev runs its worker in.
+pub fn instance<'a>(provider: &'a dyn Provider, pod: &'a Pod) -> Instance<'a, InPod<'a>> {
+    Instance::new(
+        InPod { provider, pod },
+        provider.kind(),
+        HOME,
+        &pod.workspace,
+    )
+}
+
+/// Commands in one pod, through its provider.
+pub struct InPod<'a> {
+    provider: &'a dyn Provider,
+    pod: &'a Pod,
+}
+
+impl Exec for InPod<'_> {
+    fn exec(&self, argv: &[&str], stdin: bool) -> Command {
+        self.provider.exec(self.pod, argv, stdin)
+    }
+}
+
+/// Bytes of a Kubernetes quantity such as `20Gi` or `500M`.
+pub fn quantity(value: &str) -> Option<u64> {
+    let digits = value
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(value.len());
+    let number: u64 = value[..digits].parse().ok()?;
+    let scale: u64 = match &value[digits..] {
+        "" => 1,
+        "Ki" => 1 << 10,
+        "Mi" => 1 << 20,
+        "Gi" => 1 << 30,
+        "Ti" => 1 << 40,
+        "k" => 1_000,
+        "M" => 1_000_000,
+        "G" => 1_000_000_000,
+        "T" => 1_000_000_000_000,
+        _ => return None,
+    };
+    number.checked_mul(scale)
+}
+
+/// Thousandths of a CPU in a Kubernetes quantity such as `2`, `1.5`, or
+/// `500m`; `None` for zero or anything else.
+pub fn millicpus(value: &str) -> Option<u64> {
+    if let Some(millis) = value.strip_suffix('m') {
+        return millis.parse().ok().filter(|millis| *millis > 0);
+    }
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if whole.is_empty()
+        || fraction.len() > 3
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let fraction: u64 = format!("{fraction:0<3}").parse().ok()?;
+    whole
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1000)?
+        .checked_add(fraction)
+        .filter(|millis| *millis > 0)
+}
 
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -193,6 +395,15 @@ impl<'a, E: Exec> Instance<'a, E> {
         command.extend(args);
         process::stream(self.exec.exec(&command, false), consume)
     }
+}
+
+/// The command of a pod's shell, given the workspace as `$0`: wait for the
+/// server to place the worker in `home`, then serve the tools on.
+pub(crate) fn serve(home: &str) -> String {
+    let (worker, socket) = (worker(home), socket(home));
+    format!(
+        "until [ -x {worker} ]; do sleep 1; done; exec {worker} worker serve --socket {socket} \"$0\""
+    )
 }
 
 /// The worker's path in an instance whose worker lives in `home`.

@@ -218,7 +218,7 @@ fn a_pod_runs_the_tools_and_hands_its_workspace_back_on_close() {
     assert_eq!(pod.name, format!("ev-{id}"));
     assert_eq!(pod.namespace, "ev");
     assert_eq!(pod.image, IMAGE);
-    assert_eq!(pod.limits, ev_remote::pod::Limits::default());
+    assert_eq!(pod.limits, ev_remote::compute::Limits::default());
     assert!(lock(&session.inner).state.runnable());
     assert!(recorded_uid(&lock(&session.inner).journal.records).is_some());
 
@@ -882,4 +882,81 @@ fn idle_pods_are_deleted_and_come_back_on_the_next_call() {
     let read = tools.execute(&call("read_file", json!({"path":"kept.md"})), &never);
     assert!(read.text.starts_with("note:"), "{}", read.text);
     assert!(read.text.contains("kept"), "{}", read.text);
+}
+
+#[test]
+fn docker_settings_record_a_container_with_no_namespace() {
+    let fixture = Fixture::new();
+    let settings = fixture
+        .manager
+        .config
+        .config_directory
+        .join("settings.json");
+    let write = |entry: Value| {
+        fs::write(&settings, json!({"pods": {"colima": entry}}).to_string()).unwrap();
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write(
+        json!({"provider": "docker", "cpu": "500m", "memory": "1Gi", "mounts": {"/cache": "cargo"}}),
+    );
+    let session = fixture.create(&new_id(), "colima").unwrap();
+    let header = lock(&session.inner).state.session["pod"].clone();
+    assert_eq!(header["provider"], "docker");
+    assert_eq!(header["namespace"], "");
+    let started = fixture.pods.started.lock().unwrap().last().unwrap().clone();
+    assert_eq!(started.provider, "docker");
+    assert_eq!(Fixture::pod(&session).provider, "docker");
+
+    // the default provider records nothing, as pods did before providers.
+    write(json!({"provider": "kubernetes"}));
+    let session = fixture.create(&new_id(), "colima").unwrap();
+    let header = lock(&session.inner).state.session["pod"].clone();
+    assert!(header.get("provider").is_none(), "{header}");
+    assert_eq!(header["namespace"], "ev");
+
+    for (entry, expected) in [
+        (
+            json!({"provider": "podman"}),
+            "pods.colima.provider must be",
+        ),
+        (
+            json!({"provider": "docker", "namespace": "ev"}),
+            "apply to Kubernetes only",
+        ),
+        (
+            json!({"provider": "docker", "spec": {"runtimeClassName": "gvisor"}}),
+            "apply to Kubernetes only",
+        ),
+        (
+            json!({"provider": "docker", "cpu": "lots"}),
+            "pods.colima.cpu must be a CPU quantity",
+        ),
+        (
+            json!({"provider": "docker", "memory": "1.5Gi"}),
+            "pods.colima.memory must be a byte quantity",
+        ),
+        // docker takes no limit as none, and needs a hundredth of a CPU.
+        (
+            json!({"provider": "docker", "memory": "0"}),
+            "pods.colima.memory must be a byte quantity of at least 6Mi",
+        ),
+        (
+            json!({"provider": "docker", "cpu": "1m"}),
+            "pods.colima.cpu must be a CPU quantity of at least 10m",
+        ),
+        (
+            json!({"provider": "docker", "mounts": {"/x,type=bind,source=/": "cargo"}}),
+            "pods.colima.mounts maps",
+        ),
+        (
+            json!({"provider": "docker", "image": "--privileged"}),
+            "one image reference",
+        ),
+    ] {
+        write(entry.clone());
+        let Err(refused) = fixture.create(&new_id(), "colima") else {
+            panic!("accepted {entry}");
+        };
+        assert!(refused.to_string().contains(expected), "{entry}: {refused}");
+    }
 }
