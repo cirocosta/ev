@@ -97,6 +97,50 @@ fn header(session: &Session) -> SessionVolume {
 }
 
 #[test]
+fn resource_preconditions_reject_retargeting_but_allow_recorded_retries() {
+    let fixture = Fixture::new();
+    let inputs = json!([{"name":"api","resource":"app","endpoint":fixture.source,"branch":"main"}]);
+    let id = new_id();
+    let session = fixture.create(&id, &inputs).unwrap();
+    let changed = fixture.root.join("changed");
+    fs::create_dir(&changed).unwrap();
+    git(&changed, &["init", "-q", "-b", "main"]);
+    fs::write(changed.join("README"), "other\n").unwrap();
+    git(&changed, &["add", "README"]);
+    git(&changed, &["commit", "-qm", "other"]);
+    let catalog = Catalog::open(
+        fixture
+            .manager
+            .config
+            .config_directory
+            .join("settings.json"),
+    )
+    .unwrap();
+    let previous = catalog.get("app").unwrap();
+    catalog
+        .put(
+            "app",
+            Definition {
+                repository: changed.to_string_lossy().into_owned(),
+                base_branch: "main".into(),
+            },
+            Some(previous),
+        )
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        &session,
+        &fixture.create(&id, &inputs).unwrap()
+    ));
+    let error = fixture.create(&new_id(), &inputs).err().unwrap();
+    assert!(error.to_string().contains("changed"), "{error}");
+    let mut branch = inputs;
+    branch[0]["endpoint"] = json!(changed);
+    branch[0]["branch"] = json!("release");
+    let error = fixture.create(&new_id(), &branch).err().unwrap();
+    assert!(error.to_string().contains("changed"), "{error}");
+}
+
+#[test]
 fn sessions_from_one_version_share_its_volume_and_write_independently() {
     let fixture = Fixture::new();
     let (a, b) = (new_id(), new_id());

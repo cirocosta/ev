@@ -70,24 +70,41 @@ impl Manager {
         .map_err(store_error)
     }
 
-    /// Apply only a derived mapping; never rewrite historical journals.
-    pub fn associate_legacy_project(&self, info: &mut Value) -> Result<()> {
-        if let Some(id) = self.effective_project_id(info)? {
-            info["project_id"] = json!(id);
+    /// Apply one derived catalog snapshot; never rewrite historical journals.
+    pub fn associate_legacy_projects(&self, infos: &mut [Value]) -> Result<()> {
+        if !infos.iter().any(|info| {
+            info["project_id"].as_str().is_none() && Self::legacy_repository(info).is_some()
+        }) {
+            return Ok(());
+        }
+        let projects = self
+            .work_projects()?
+            .legacy_projects()
+            .map_err(store_error)?;
+        for info in infos {
+            if info["project_id"].as_str().is_some() {
+                continue;
+            }
+            if let Some(id) = Self::legacy_repository(info).and_then(|repo| projects.get(repo)) {
+                info["project_id"] = json!(id);
+            }
         }
         Ok(())
+    }
+
+    fn legacy_repository(info: &Value) -> Option<&str> {
+        ["repository", "repo"]
+            .iter()
+            .find_map(|key| info[*key].as_str().filter(|s| !s.is_empty()))
+            .or_else(|| info["workspace"]["repository"].as_str())
+            .or_else(|| info["discovery"]["repository"].as_str())
     }
 
     fn effective_project_id(&self, info: &Value) -> Result<Option<String>> {
         if let Some(id) = info["project_id"].as_str() {
             return Ok(Some(id.into()));
         }
-        let repository = ["repository", "repo"]
-            .iter()
-            .find_map(|key| info[*key].as_str().filter(|s| !s.is_empty()))
-            .or_else(|| info["workspace"]["repository"].as_str())
-            .or_else(|| info["discovery"]["repository"].as_str());
-        repository.map_or(Ok(None), |repo| {
+        Self::legacy_repository(info).map_or(Ok(None), |repo| {
             self.work_projects()?
                 .legacy_project(repo)
                 .map_err(store_error)
@@ -1867,6 +1884,21 @@ mod tests {
         assert_eq!(fork.info()["project_id"], project.id);
         assert_eq!(session.events()[0], original[0]);
         assert!(original[0]["session"].get("project_id").is_none());
+        let explicit = new_id();
+        let mut summaries = vec![json!({"repo":"example.com/app"}); 512];
+        summaries.push(json!({"repo":"example.com/app","project_id":explicit}));
+        summaries.push(json!({"repo":"example.com/unknown"}));
+        fixture
+            .manager
+            .associate_legacy_projects(&mut summaries)
+            .unwrap();
+        assert!(
+            summaries[..512]
+                .iter()
+                .all(|info| info["project_id"] == project.id)
+        );
+        assert_eq!(summaries[512]["project_id"], explicit);
+        assert!(summaries[513].get("project_id").is_none());
     }
 
     #[test]

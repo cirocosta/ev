@@ -273,7 +273,10 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
                 "volume session request must be at most 64 KiB",
             ));
         }
-        let mut request: Value = decode(&bytes, &["id", "inputs", "settings", "env", "pod"])?;
+        let mut request: Value = decode(
+            &bytes,
+            &["id", "project_id", "inputs", "settings", "env", "pod"],
+        )?;
         if !app.trusted {
             // a network caller must not read server directories or reach a
             // cluster the server's owner did not list for it.
@@ -1141,6 +1144,58 @@ mod tests {
                 .await
                 .status(),
             StatusCode::NOT_FOUND
+        );
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn organizational_project_volume_http_preserves_inputs_and_retry() {
+        let (root, app) = fixture(true);
+        let project = ev_protocol::WorkProject {
+            id: "a".repeat(32),
+            name: "Research".into(),
+            description: None,
+        };
+        app.sessions
+            .work_projects()
+            .unwrap()
+            .put(project.clone(), None)
+            .unwrap();
+        let source = root.path().join("notes");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("interview.md"), "original").unwrap();
+        let id = "b".repeat(32);
+        let body = json!({"id":id,"project_id":project.id,"inputs":[{"name":"notes","directory":source}],"settings":{"provider":"codex","model":"m","permissions":"ask"}}).to_string();
+        let mut original = None;
+        for _ in 0..2 {
+            let response = request(app.clone(), "POST", "/v1/volume-sessions", &body).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            let terminal: Value = serde_json::from_slice(
+                bytes
+                    .split(|b| *b == b'\n')
+                    .rfind(|line| !line.is_empty())
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(terminal["type"], "result", "{terminal}");
+            let info = &terminal["result"];
+            assert_eq!(info["project_id"], project.id);
+            assert_eq!(info["provisioning"]["ready"], true);
+            let copied =
+                std::path::Path::new(info["cwd"].as_str().unwrap()).join("notes/interview.md");
+            if let Some(handle) = &original {
+                assert_eq!(&info["volume"]["handle"], handle);
+                assert_eq!(std::fs::read_to_string(&copied).unwrap(), "edited");
+            } else {
+                assert_eq!(std::fs::read_to_string(&copied).unwrap(), "original");
+                std::fs::write(&copied, "edited").unwrap();
+                original = Some(info["volume"]["handle"].clone());
+            }
+        }
+        assert_eq!(
+            app.sessions.get(&id).unwrap().events()[0]["session"]["project_id"],
+            project.id
         );
         app.sessions.shutdown().unwrap();
     }

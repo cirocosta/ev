@@ -35,14 +35,14 @@ pub(crate) fn dispatch(
             Ok(json_response(json!(app.sessions.work_projects()?.get(id)?)))
         }
         ("PUT", ["v1", "project-catalog", id]) => {
-            let value: Value = decode(body, &["definition", "previous"])?;
-            if value.get("previous").is_none() {
-                return Err(ServerError::invalid("provide previous project or null"));
-            }
             #[derive(Deserialize)]
             struct Put {
                 definition: ev_protocol::WorkProject,
                 previous: Option<ev_protocol::WorkProject>,
+            }
+            let value: Value = decode(body, &["definition", "previous"])?;
+            if value.get("previous").is_none() {
+                return Err(ServerError::invalid("provide previous project or null"));
             }
             let request: Put =
                 serde_json::from_value(value).map_err(|e| ServerError::invalid(e.to_string()))?;
@@ -51,7 +51,7 @@ pub(crate) fn dispatch(
             }
             app.sessions
                 .work_projects()?
-                .put(request.definition.clone(), request.previous)?;
+                .put(request.definition.clone(), request.previous.as_ref())?;
             Ok(json_response(json!(request.definition)))
         }
         ("DELETE", ["v1", "project-catalog", id]) => {

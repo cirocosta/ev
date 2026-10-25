@@ -185,8 +185,12 @@ A pod request adds `"pod":{"context":"NAME","image":"IMAGE"}`; see
 [pods](pods.md). An input object has `name` and either `resource` with an
 optional full `commit`, `volume` with an optional `path`, or `directory`, an
 absolute path on the server. The server records each
-resource input with its resolved `commit`, `endpoint`, and `branch`; requests
-must leave those two empty. A volume object has `handle`, `copy_mode`
+resource input with its resolved `commit`, `endpoint`, and `branch`. A request
+may supply `endpoint` or `branch` as a precondition on that resource definition;
+a mismatch is refused, never used as an alternate fetch target. Omit both to
+resolve the current definition. Optional `project_id` associates the session
+with an organizational [project](projects.md), independently of its inputs.
+A volume object has `handle`, `copy_mode`
 (`reflink` or `copy` for copied inputs, `none` for files written directly), `labels`, `created`, and `path`. The session
 summary carries `volume`: the session's own `handle` and its resolved
 `inputs`, and `pod` for a pod session. Refusals because a volume is in use return `409 / conflict`.
