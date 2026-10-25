@@ -21,6 +21,8 @@ struct Fake {
     snapshots: AtomicUsize,
     /// Make the next snapshot fail.
     fail_snapshot: AtomicBool,
+    /// Make the next lookup of a pod's UID fail.
+    fail_uid: AtomicBool,
 }
 
 impl Fake {
@@ -80,6 +82,9 @@ impl Pods for Fake {
         })
     }
     fn uid(&self, pod: &Pod) -> std::result::Result<Option<String>, String> {
+        if self.fail_uid.swap(false, Ordering::Relaxed) {
+            return Err("the cluster stopped answering".into());
+        }
         Ok(self.uids.lock().unwrap().get(&pod.name).cloned())
     }
     fn pack(
@@ -747,6 +752,17 @@ fn turns_that_ran_nothing_in_the_pod_copy_nothing() {
     let copies = fixture.pods.snapshots.load(Ordering::Relaxed);
     fixture.manager.checkpoint_pod(&session).unwrap();
     assert_eq!(fixture.pods.snapshots.load(Ordering::Relaxed), copies);
+    // a copy whose ownership check fails stays pending too.
+    let wrote = session.toolset().execute(
+        &call("write_file", json!({"path":"b.md","content":"b\n"})),
+        &AtomicBool::new(false),
+    );
+    assert!(!wrote.failed, "{}", wrote.text);
+    fixture.pods.fail_uid.store(true, Ordering::Relaxed);
+    assert!(fixture.manager.checkpoint_pod(&session).is_err());
+    assert!(!cwd(&session).join("b.md").exists());
+    fixture.manager.checkpoint_pod(&session).unwrap();
+    assert!(cwd(&session).join("b.md").is_file());
 }
 
 #[test]
