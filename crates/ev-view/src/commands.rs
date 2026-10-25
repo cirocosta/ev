@@ -123,7 +123,7 @@ impl GoalSupport {
             Self::Available => None,
             Self::Loading => Some("Checking whether this server supports goals…"),
             Self::Unavailable => Some(
-                "Goals unavailable: enable Jev with \"routines\": {\"jev\": {\"on\": true}} in the server's ~/.ev/settings.json, then restart ev and reopen this session; older servers may need an upgrade",
+                "Goals unavailable: on the executing server, enable Decisions in Settings > Defaults with a provider connection that has an API key, then reopen this session",
             ),
             Self::Failed => Some("Could not check goal availability; reopen this session to retry"),
         }
