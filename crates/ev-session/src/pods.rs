@@ -299,8 +299,12 @@ impl Manager {
             return refuse("your whole home directory".into());
         }
         // state below the directory is fine when Git ignores it, since the
-        // copy leaves ignored paths out.
-        let ignored = ev_store::volume::git_ignored(&path);
+        // copy leaves ignored paths out. Git runs only when it can matter.
+        let ignored = if state.starts_with(&path) || config.starts_with(&path) {
+            ev_store::volume::git_ignored(&path)
+        } else {
+            std::collections::BTreeSet::new()
+        };
         let copied = |other: &std::path::Path| {
             other
                 .strip_prefix(&path)
@@ -433,19 +437,9 @@ impl Manager {
             }
             Some(_) => {}
         }
-        let volumes = self.volume_store()?;
-        let handle = text(&description["volume"], "handle").to_owned();
-        let limit = quantity(&pod.limits.disk).unwrap_or(PACK_LIMIT);
-        let mut prepared = None;
-        pods.pack(&pod, &mut |archive| {
-            prepared = Some(
-                volumes
-                    .prepare_replace(&handle, archive, limit)
-                    .map_err(|error| error.to_string())?,
-            );
-            Ok(())
-        })
-        .map_err(|error| {
+        let prepared = self
+            .copy_back(&description, &pod, |consume| pods.pack(&pod, consume))
+            .map_err(|error| {
             SessionError::unavailable(format!(
                 "copying the pod's workspace back failed; the pod is kept and closing again retries: {error}"
             ))
@@ -566,23 +560,13 @@ impl Manager {
         if closed {
             return Ok(());
         }
-        let volumes = self.volume_store()?;
-        let handle = text(&description["volume"], "handle").to_owned();
-        let limit = quantity(&pod.limits.disk).unwrap_or(PACK_LIMIT);
-        let mut prepared = None;
-        pods.snapshot(&pod, &mut |archive| {
-            prepared = Some(
-                volumes
-                    .prepare_replace(&handle, archive, limit)
-                    .map_err(|error| error.to_string())?,
-            );
-            Ok(())
-        })
-        // a pod that is gone or replaced has nothing to copy.
-        .or_else(|error| match ours() {
-            Ok(false) => Ok(()),
-            _ => Err(SessionError::unavailable(error)),
-        })?;
+        let prepared = self
+            .copy_back(&description, &pod, |consume| pods.snapshot(&pod, consume))
+            // a pod that is gone or replaced has nothing to copy.
+            .or_else(|error| match ours() {
+                Ok(false) => Ok(None),
+                _ => Err(SessionError::unavailable(error)),
+            })?;
         // the pod may have been replaced while it was read; a UID never
         // comes back, so checking again after the copy is enough.
         let Some(prepared) = prepared.filter(|_| ours().unwrap_or(false)) else {
@@ -596,6 +580,31 @@ impl Manager {
         }
         drop(owner);
         Ok(())
+    }
+
+    /// Stream the pod's workspace, as `copy` reads it, into a replacement for
+    /// the session's volume; the caller commits it once the copy is whole.
+    fn copy_back(
+        &self,
+        description: &Value,
+        pod: &Pod,
+        copy: impl FnOnce(
+            &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
+        ) -> std::result::Result<(), String>,
+    ) -> std::result::Result<Option<ev_store::volume::Replacement>, String> {
+        let volumes = self.volume_store().map_err(|error| error.to_string())?;
+        let handle = text(&description["volume"], "handle");
+        let limit = quantity(&pod.limits.disk).unwrap_or(PACK_LIMIT);
+        let mut prepared = None;
+        copy(&mut |archive| {
+            prepared = Some(
+                volumes
+                    .prepare_replace(handle, archive, limit)
+                    .map_err(|error| error.to_string())?,
+            );
+            Ok(())
+        })?;
+        Ok(prepared)
     }
 
     /// Start a new pod for an open session whose pod is gone, filled from the
