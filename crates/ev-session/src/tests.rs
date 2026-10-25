@@ -1662,3 +1662,135 @@ fn prompt_capture_preserves_numeric_schemas_and_opaque_historical_tools() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+fn settings_for_test() -> Settings {
+    Settings {
+        provider: "test".into(),
+        model: "test-model".into(),
+        permissions: "full-access".into(),
+        ..Settings::default()
+    }
+}
+
+/// Run `each` on `threads` threads released at once.
+fn at_once<T: Send>(threads: usize, each: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let barrier = std::sync::Barrier::new(threads);
+    thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|n| {
+                let (barrier, each) = (&barrier, &each);
+                scope.spawn(move || {
+                    barrier.wait();
+                    each(n)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    })
+}
+
+#[test]
+fn concurrent_creates_of_one_id_make_one_session() {
+    let (root, manager, _) = fixture(&Script::new(Vec::new()));
+    let id = new_id();
+    let cwd = root.to_str().unwrap();
+    let sessions = at_once(8, |_| {
+        manager
+            .create(&id, cwd, Vec::new(), settings_for_test(), None)
+            .unwrap()
+    });
+    assert!(sessions.iter().all(|s| Arc::ptr_eq(s, &sessions[0])));
+    let journal = fs::read_to_string(root.join("sessions").join(format!("{id}.jsonl"))).unwrap();
+    assert_eq!(journal.lines().count(), 1, "one session record");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn concurrent_loads_and_creates_of_one_id_make_one_session() {
+    let (root, manager, session) = fixture(&Script::new(Vec::new()));
+    let id = text(&session.info(), "id").to_owned();
+    manager.shutdown().unwrap();
+    drop((manager, session));
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(Script::new(Vec::new())));
+    let manager = Manager::open(config).unwrap();
+    let cwd = root.to_str().unwrap();
+    let sessions = at_once(8, |n| {
+        if n % 2 == 0 {
+            manager.get(&id).unwrap()
+        } else {
+            manager
+                .create(&id, cwd, Vec::new(), settings_for_test(), None)
+                .unwrap()
+        }
+    });
+    assert!(sessions.iter().all(|s| Arc::ptr_eq(s, &sessions[0])));
+    assert_eq!(lock(&manager.sessions).len(), 1);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn concurrent_creates_and_loads_of_different_ids_all_succeed() {
+    let (root, manager, session) = fixture(&Script::new(Vec::new()));
+    let existing = text(&session.info(), "id").to_owned();
+    let cwd = root.to_str().unwrap();
+    let ids: Vec<_> = (0..8).map(|_| new_id()).collect();
+    let created = at_once(8, |n| {
+        manager
+            .create(&ids[n], cwd, Vec::new(), settings_for_test(), None)
+            .unwrap()
+    });
+    for (session, id) in created.iter().zip(&ids) {
+        assert_eq!(text(&session.info(), "id"), id);
+    }
+    manager.shutdown().unwrap();
+    drop((manager, session, created));
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(Script::new(Vec::new())));
+    let manager = Manager::open(config).unwrap();
+    let mut all = ids.clone();
+    all.push(existing);
+    let loaded = at_once(all.len(), |n| manager.get(&all[n]).unwrap());
+    for (session, id) in loaded.iter().zip(&all) {
+        assert_eq!(text(&session.info(), "id"), id);
+    }
+    assert_eq!(lock(&manager.sessions).len(), all.len());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_reserved_id_holds_back_its_own_create_and_fences_but_not_other_ids() {
+    let (root, manager, _) = fixture(&Script::new(Vec::new()));
+    let (held, other) = (new_id(), new_id());
+    let cwd = root.to_str().unwrap();
+    let reservation = manager.operations.reserve(manager.admit(&held), &held);
+    // another id creates while `held` is reserved.
+    manager
+        .create(&other, cwd, Vec::new(), settings_for_test(), None)
+        .unwrap();
+    let released = Arc::new(AtomicBool::new(false));
+    let (create, fence) = thread::scope(|scope| {
+        let create = scope.spawn(|| {
+            let session = manager
+                .create(&held, cwd, Vec::new(), settings_for_test(), None)
+                .unwrap();
+            assert!(released.load(Ordering::Acquire));
+            session
+        });
+        let fence = scope.spawn(|| {
+            let _fence = manager.operation();
+            released.load(Ordering::Acquire)
+        });
+        thread::sleep(Duration::from_millis(50));
+        released.store(true, Ordering::Release);
+        drop(reservation);
+        (create.join().unwrap(), fence.join().unwrap())
+    });
+    assert!(fence, "the fence waited for the reservation");
+    assert_eq!(text(&create.info(), "id"), held);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

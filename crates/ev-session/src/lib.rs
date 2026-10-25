@@ -14,6 +14,7 @@ mod journal;
 mod lifecycle;
 mod marks;
 mod memory;
+mod operations;
 mod peers;
 #[cfg(feature = "perf")]
 #[doc(hidden)]
@@ -128,7 +129,7 @@ impl Config {
 pub struct Manager {
     config: Arc<Config>,
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
-    operations: Arc<Mutex<()>>,
+    operations: Arc<operations::Operations>,
     stopped: Arc<AtomicBool>,
     /// Summaries of unloaded sessions, kept across restarts.
     peeks: Arc<Mutex<summaries::Peeks>>,
@@ -154,7 +155,7 @@ impl Manager {
         let manager = Self {
             config: Arc::new(config),
             sessions: Arc::new(Mutex::new(HashMap::new())),
-            operations: Arc::new(Mutex::new(())),
+            operations: Arc::default(),
             stopped: Arc::new(AtomicBool::new(false)),
             peeks: Arc::new(Mutex::new(peeks)),
             listing: Arc::default(),
@@ -182,22 +183,107 @@ impl Manager {
             environment,
         )
     }
-    pub fn create_raw(&self, description: Value, environment: Vec<String>) -> Result<Arc<Session>> {
-        let _operation = self.operation();
-        self.create_raw_locked(description, environment)
+    /// Create a session, or return the one `id` already names. Discovery,
+    /// `git config`, and the journal's creation and first record run
+    /// outside the operation lock, under a reservation of `id`.
+    pub fn create_raw(
+        &self,
+        mut description: Value,
+        environment: Vec<String>,
+    ) -> Result<Arc<Session>> {
+        let id = self.check_new(&description)?;
+        let parent_id = local_parent(&description);
+        let (reservation, parent) = loop {
+            let operation = self.admit(&id);
+            if self.stopped.load(Ordering::Acquire) {
+                return Err(SessionError::closed());
+            }
+            if let Some(session) = lock(&self.sessions).get(&id).cloned() {
+                return Ok(session);
+            }
+            let reservation = self.operations.reserve(operation, &id);
+            // file work stays outside the lock; while `id` is reserved, no
+            // other create, load, or fenced operation adds its journal.
+            if self.path(&id).exists() {
+                drop(reservation);
+                match self.get(&id) {
+                    Ok(session) => return Ok(session),
+                    // an empty journal a crash left behind was removed.
+                    Err(error) if error.code == ErrorCode::NotFound && !self.path(&id).exists() => {
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            // read the parent on each pass: the one a previous pass loaded
+            // may have been archived or unloaded since.
+            let mut parent = None;
+            if let Some(parent_id) = parent_id {
+                parent = lock(&self.sessions).get(parent_id).cloned();
+                if parent.is_none() {
+                    // a load can wait for a fence, which waits for `id`.
+                    drop(reservation);
+                    self.get(parent_id)?;
+                    continue;
+                }
+            }
+            break (reservation, parent);
+        };
+        self.discover(&mut description)?;
+        // the parent's state lock can be held across a sync, so check it
+        // under the reservation, as late as possible: archive closes the
+        // parent after it releases the fence.
+        if let Some(parent) = &parent {
+            admit_child(parent)?;
+        }
+        let session = self.write_new(&id, description, environment)?;
+        lock(&self.sessions).insert(id, session.clone());
+        drop(reservation);
+        Ok(session)
     }
+    /// `create_raw` for a caller that holds the operation fence.
     fn create_raw_locked(
         &self,
         mut description: Value,
         environment: Vec<String>,
     ) -> Result<Arc<Session>> {
+        let id = self.check_new(&description)?;
+        if let Some(session) = lock(&self.sessions).get(&id).cloned() {
+            return Ok(session);
+        }
+        let path = self.path(&id);
+        if path.exists() {
+            match self.load_locked(&id) {
+                Ok(session) => return Ok(session),
+                Err(error) if error.code == ErrorCode::NotFound && !path.exists() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let mut parent = None;
+        if let Some(parent_id) = local_parent(&description) {
+            let loaded = lock(&self.sessions).get(parent_id).cloned();
+            parent = Some(match loaded {
+                Some(parent) => parent,
+                None => self.load_locked(parent_id)?,
+            });
+        }
+        self.discover(&mut description)?;
+        if let Some(parent) = &parent {
+            admit_child(parent)?;
+        }
+        let session = self.write_new(&id, description, environment)?;
+        lock(&self.sessions).insert(id, session.clone());
+        Ok(session)
+    }
+    /// Check a new session's description; returns its id.
+    fn check_new(&self, description: &Value) -> Result<String> {
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionError::closed());
         }
-        let id = text(&description, "id").to_owned();
+        let id = text(description, "id").to_owned();
         validate_id(&id)?;
-        let cwd = text(&description, "cwd").to_owned();
-        if !Path::new(&cwd).is_absolute() || (!managed(&description) && !Path::new(&cwd).is_dir()) {
+        let cwd = text(description, "cwd");
+        if !Path::new(cwd).is_absolute() || (!managed(description) && !Path::new(cwd).is_dir()) {
             return Err(SessionError::invalid(
                 "session directory must be an existing absolute directory",
             ));
@@ -214,34 +300,16 @@ impl Manager {
                 return Err(SessionError::invalid("parent needs a call id"));
             }
         }
-        if let Some(session) = lock(&self.sessions).get(&id).cloned() {
-            return Ok(session);
+        Ok(id)
+    }
+    /// Fill in the instructions, skills, and repository of an unmanaged
+    /// session from its directory.
+    fn discover(&self, description: &mut Value) -> Result<()> {
+        if managed(description) {
+            return Ok(());
         }
-        let path = self.path(&id);
-        if path.exists() {
-            match self.load_locked(&id) {
-                Ok(session) => return Ok(session),
-                Err(error) if error.code == ErrorCode::NotFound && !path.exists() => {}
-                Err(error) => return Err(error),
-            }
-        }
-        if description["parent"].is_object() && text(&description["parent"], "machine").is_empty() {
-            let parent_id = text(&description["parent"], "session");
-            let loaded_parent = lock(&self.sessions).get(parent_id).cloned();
-            let parent = if let Some(parent) = loaded_parent {
-                parent
-            } else {
-                self.load_locked(parent_id)?
-            };
-            let parent_state = lock(&parent.inner);
-            if parent_state.state.session["parent"].is_object() {
-                return Err(SessionError::invalid("subagents cannot start subagents"));
-            }
-            if parent_state.state.closed {
-                return Err(SessionError::closed());
-            }
-        }
-        if description.get("instructions").is_none() && !managed(&description) {
+        let cwd = text(description, "cwd").to_owned();
+        if description.get("instructions").is_none() {
             let discovery = ev_store::instructions::discover(
                 Path::new(&cwd),
                 &self.config.user_home,
@@ -258,14 +326,13 @@ impl Manager {
             );
             description["skills"] = json!(skills.catalog);
             for warning in skills.warnings {
-                let instructions = text(&description, "instructions").to_owned();
+                let instructions = text(description, "instructions").to_owned();
                 description["instructions"] = json!(format!(
                     "{instructions}\nSkill discovery warning (skipped): {warning}"
                 ));
             }
         }
-        if !managed(&description)
-            && description.get("repository").is_none()
+        if description.get("repository").is_none()
             && let Ok(output) = std::process::Command::new("git")
                 .args(["-C", &cwd, "config", "--get", "remote.origin.url"])
                 .output()
@@ -275,7 +342,17 @@ impl Manager {
             description["repository"] =
                 json!(ev_store::project::normalize_repository(origin.trim()));
         }
-        let journal = Journal::create(&path)?;
+        Ok(())
+    }
+    /// Create the journal of `id` and record its session; the caller holds
+    /// the fence or a reservation of `id`.
+    fn write_new(
+        &self,
+        id: &str,
+        description: Value,
+        environment: Vec<String>,
+    ) -> Result<Arc<Session>> {
+        let journal = Journal::create(&self.path(id))?;
         let session = Session::new(self.config.clone(), journal, environment);
         *lock(&session.manager) = Some(self.downgrade());
         {
@@ -288,31 +365,57 @@ impl Manager {
                 AppendClass::Normal,
             )?;
         }
-        lock(&self.sessions).insert(id, session.clone());
         Ok(session)
     }
+    /// The loaded session `id`, loading it if needed. The journal is read,
+    /// replayed, and recovered outside the operation lock, under a
+    /// reservation of `id`.
     pub fn get(&self, id: &str) -> Result<Arc<Session>> {
         validate_id(id)?;
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
             return Ok(session);
         }
-        let _operation = self.operation();
+        let operation = self.admit(id);
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
             return Ok(session);
         }
-        self.load_locked(id)
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(SessionError::closed());
+        }
+        let reservation = self.operations.reserve(operation, id);
+        let session = self.open_session(id)?;
+        self.publish_loaded(id, &session)?;
+        drop(reservation);
+        Ok(session)
     }
-    /// The operation lock for create and load; the `perf` feature counts
-    /// how long callers wait for it.
-    fn operation(&self) -> MutexGuard<'_, ()> {
+    /// The operation fence for lifecycle work: no create or load runs
+    /// while it is held. The `perf` feature counts the wait.
+    fn operation(&self) -> operations::Operation<'_> {
         #[cfg(feature = "perf")]
         let started = std::time::Instant::now();
-        let operation = lock(&self.operations);
+        let operation = self.operations.fence();
         #[cfg(feature = "perf")]
         perf::counters::operation(started.elapsed());
         operation
     }
+    /// The operation lock for a create or load of `id`. The `perf`
+    /// feature counts the wait.
+    fn admit(&self, id: &str) -> operations::Operation<'_> {
+        #[cfg(feature = "perf")]
+        let started = std::time::Instant::now();
+        let operation = self.operations.admit(id);
+        #[cfg(feature = "perf")]
+        perf::counters::operation(started.elapsed());
+        operation
+    }
+    /// `get` for a caller that holds the operation fence.
     fn load_locked(&self, id: &str) -> Result<Arc<Session>> {
+        let session = self.open_session(id)?;
+        self.publish_loaded(id, &session)?;
+        Ok(session)
+    }
+    /// Open, replay, and recover the journal of `id`.
+    fn open_session(&self, id: &str) -> Result<Arc<Session>> {
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionError::closed());
         }
@@ -353,12 +456,17 @@ impl Manager {
             }
             session.recover(&mut owner)?;
         }
+        Ok(session)
+    }
+    /// Make a recovered session visible, then resume its children and
+    /// bug reports.
+    fn publish_loaded(&self, id: &str, session: &Arc<Session>) -> Result<()> {
         lock(&self.sessions).insert(id.to_owned(), session.clone());
         session.resume_delegations();
         if let Some(service) = &self.config.bugs {
-            service.resume(&session)?;
+            service.resume(session)?;
         }
-        Ok(session)
+        Ok(())
     }
     pub fn describe(&self, id: &str) -> Result<Value> {
         validate_id(id)?;
@@ -506,7 +614,7 @@ impl Manager {
     }
     pub fn shutdown(&self) -> Result<()> {
         self.stopped.store(true, Ordering::Release);
-        let operation = lock(&self.operations);
+        let operation = self.operation();
         let sessions: Vec<_> = lock(&self.sessions).values().cloned().collect();
         drop(operation);
         let mut failure = None;
@@ -1300,6 +1408,25 @@ fn frame(kind: &str, key: &str, value: Value) -> Value {
     let mut frame = json!({"time":now(),"type":kind});
     frame[key] = value;
     frame
+}
+
+/// The parent session on this server that a new session's description
+/// names, if any.
+fn local_parent(description: &Value) -> Option<&str> {
+    (description["parent"].is_object() && text(&description["parent"], "machine").is_empty())
+        .then(|| text(&description["parent"], "session"))
+}
+
+/// Refuse a child for a parent that is itself a child or is closed.
+fn admit_child(parent: &Session) -> Result<()> {
+    let parent = lock(&parent.inner);
+    if parent.state.session["parent"].is_object() {
+        return Err(SessionError::invalid("subagents cannot start subagents"));
+    }
+    if parent.state.closed {
+        return Err(SessionError::closed());
+    }
+    Ok(())
 }
 
 /// Whether the server prepares this session's directory after recording it:

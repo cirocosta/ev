@@ -75,7 +75,7 @@ impl Manager {
         project_id: Option<&str>,
     ) -> Result<Arc<Session>> {
         validate_id(id)?;
-        let _operation = lock(&self.operations);
+        let _operation = self.operation();
         if let Some(existing) = self.existing_lifecycle(id)? {
             let info = existing.info();
             if info["project_id"].as_str() != project_id {
@@ -117,7 +117,7 @@ impl Manager {
                 "invalid fork source, target or sequence",
             ));
         }
-        let _operation = lock(&self.operations);
+        let _operation = self.operation();
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionError::closed());
         }
@@ -332,7 +332,7 @@ impl Manager {
         validate_id(id)?;
         let session = self.get(id)?;
         let _lifecycle = lock(&session.lifecycle);
-        let operation = lock(&self.operations);
+        let operation = self.operation();
         if !lock(&self.sessions)
             .get(id)
             .is_some_and(|current| Arc::ptr_eq(current, &session))
@@ -466,7 +466,7 @@ impl Manager {
             Err(error) => return Err(error),
         };
         let lifecycle = loaded.as_ref().map(|session| lock(&session.lifecycle));
-        let operation = lock(&self.operations);
+        let operation = self.operation();
         if loaded.is_some() && !self.path(id).exists() {
             return Ok(());
         }
@@ -688,7 +688,7 @@ impl Manager {
         let hash = hash_json(&request)?;
         let provisioner = self.provisioner()?;
         let session = {
-            let _operation = lock(&self.operations);
+            let _operation = self.operation();
             if let Some(session) = self.existing_lifecycle(&request.id)? {
                 if text(
                     &lock(&session.inner).state.session["workspace"],

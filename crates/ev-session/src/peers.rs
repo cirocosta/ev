@@ -162,7 +162,7 @@ impl Manager {
         if let Some(session) = loaded {
             return session.receive_mail(mail);
         }
-        let operation = lock(&self.operations);
+        let operation = self.operation();
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionError::closed());
         }

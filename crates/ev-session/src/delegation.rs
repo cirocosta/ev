@@ -17,7 +17,7 @@ pub(crate) const MAX_ACTIVE_CHILDREN: usize = 20;
 pub(crate) struct ManagerLink {
     config: Weak<Config>,
     sessions: Weak<Mutex<HashMap<String, Arc<Session>>>>,
-    operations: Weak<Mutex<()>>,
+    operations: Weak<crate::operations::Operations>,
     stopped: Weak<AtomicBool>,
     peeks: Weak<Mutex<crate::summaries::Peeks>>,
     listing: Weak<Mutex<()>>,

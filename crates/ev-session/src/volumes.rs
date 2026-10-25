@@ -85,7 +85,7 @@ impl Manager {
         // filled in, so rerunning the same command resumes the session.
         let hash = request.identity_hash()?;
         let existing = {
-            let _operation = lock(&self.operations);
+            let _operation = self.operation();
             self.existing_volumes(&request.id, &hash)?
         };
         let session = if let Some(session) = existing {
@@ -105,7 +105,7 @@ impl Manager {
                 }
                 (None, _) => None,
             };
-            let _operation = lock(&self.operations);
+            let _operation = self.operation();
             if let Some(session) = self.existing_volumes(&request.id, &hash)? {
                 session
             } else {
