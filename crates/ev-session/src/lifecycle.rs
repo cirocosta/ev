@@ -1862,8 +1862,15 @@ mod tests {
     #[test]
     fn legacy_repository_project_mapping_does_not_rewrite_history() {
         let fixture = Fixture::new();
-        fs::write(fixture.manager.config.config_directory.join("settings.json"),
+        let legacy = fixture
+            .manager
+            .config
+            .config_directory
+            .join("settings.json");
+        fs::write(&legacy,
             br#"{"projects":{"old-name":{"repository":"https://example.com/app.git","base_branch":"main"}}}"#).unwrap();
+        // the catalog refuses settings others can read, whatever the umask.
+        fs::set_permissions(&legacy, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         let session = fixture.manager.create_raw_locked(json!({"id":new_id(),"cwd":fixture.root,"settings":settings(),"repository":"example.com/app"}), Vec::new()).unwrap();
         let original = session.events();
         let project = fixture

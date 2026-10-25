@@ -161,6 +161,12 @@ mod tests {
             std::fs::create_dir(&home).unwrap();
             let settings = home.join("settings.json");
             std::fs::write(&settings, serde_json::json!({"projects":{"app":{"repository":repository,"base_branch":"main"}}}).to_string()).unwrap();
+            // the catalog refuses settings others can read, whatever the umask.
+            std::fs::set_permissions(
+                &settings,
+                std::os::unix::fs::PermissionsExt::from_mode(0o600),
+            )
+            .unwrap();
             let legacy = crate::project::Catalog::open(settings).unwrap();
             Catalog::open(home.join("catalog/catalog.json"), &legacy)
                 .unwrap()
@@ -183,6 +189,8 @@ mod tests {
         let path = root.path().join("settings.json");
         let bytes = br#"{"projects":{"z":{"repository":"https://example.com/a.git","base_branch":"main"},"a":{"repository":"https://example.com/a","base_branch":"main"}}}"#;
         std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
         let legacy = crate::project::Catalog::open(&path).unwrap();
         let store = Catalog::open(root.path().join("catalog/catalog.json"), &legacy).unwrap();
         let entries = store.list().unwrap();
