@@ -1619,6 +1619,12 @@ pub struct SessionPod {
     /// existed.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub provider: String,
+    /// The `compute` entry of the server's settings that placed the pod,
+    /// whose settings, such as `idle`, apply to it while it runs. Empty
+    /// for a pod placed by a `pods` entry, or recorded before pools
+    /// existed: its pool is its context.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pool: String,
     pub context: String,
     pub namespace: String,
     pub name: String,
@@ -1758,6 +1764,8 @@ pub fn overlaps(a: &str, b: &str) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PodRequest {
+    /// The pool to run in, listed under `compute` or `pods` in the
+    /// server's settings, or a context of the server, with its defaults.
     pub context: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub image: String,

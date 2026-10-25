@@ -183,6 +183,9 @@ pub(crate) fn project(app: App, request: Value, environment: Vec<String>) -> Res
 
 pub(crate) fn volumes(app: App, request: Value, environment: Vec<String>) -> Response {
     let manager = app.sessions.clone();
+    // a network caller must not reach a cluster the server's owner did not
+    // list for it; the session decides from the settings it places by.
+    let listed_only = !app.trusted;
     prepared(
         app,
         "Pulling inputs and composing the session volume",
@@ -190,7 +193,7 @@ pub(crate) fn volumes(app: App, request: Value, environment: Vec<String>) -> Res
         Duration::from_mins(20),
         move |cancel, progress| {
             Ok(manager
-                .create_volumes(request, environment, cancel, progress)?
+                .create_volumes(request, environment, listed_only, cancel, progress)?
                 .info())
         },
     )

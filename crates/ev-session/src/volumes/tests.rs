@@ -49,6 +49,7 @@ impl Fixture {
         self.manager.create_volumes(
             json!({"id":id,"inputs":inputs,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
             Vec::new(),
+            false,
             &CancellationToken::new(),
             &|_| {},
         )
@@ -463,9 +464,13 @@ fn organizational_project_volume_identity_and_legacy_hash_are_preserved() {
     );
     let mut request = json!({"id":new_id(),"inputs":[],"project_id":project.id,"settings":{"provider":"codex","model":"test-model","permissions":"ask"}});
     let create = |request| {
-        fixture
-            .manager
-            .create_volumes(request, Vec::new(), &CancellationToken::new(), &|_| {})
+        fixture.manager.create_volumes(
+            request,
+            Vec::new(),
+            false,
+            &CancellationToken::new(),
+            &|_| {},
+        )
     };
     let session = create(request.clone()).unwrap();
     assert_eq!(session.info()["project_id"], project.id);

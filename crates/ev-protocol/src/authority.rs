@@ -1296,12 +1296,21 @@ fn check_pod(s: &Value) -> Result<()> {
     {
         return Err("a pod runs a volume session and is named after it".into());
     }
+    // a pool names a settings entry; selectors read `=` and `,` as their
+    // own, so a name never holds them.
+    // a present key holds a string, as a typed pod reads it.
+    if p.get("pool").is_some_and(|pool| {
+        pool.as_str()
+            .is_none_or(|pool| !plain(pool, 253) || pool.contains(['=', ',']))
+    }) {
+        return Err("a pod's pool is plain text of at most 253 bytes, without = or ,".into());
+    }
     // only an SSH machine gives the session a directory of its own, its
     // home, with the workspace in it and ev's worker beside it; kubectl
     // and docker keep both at fixed paths. it mounts no claims.
     let own = text(p, "workspace");
     let ssh = text(p, "provider") == "ssh";
-    if !p["workspace"].is_null() && !p["workspace"].is_string()
+    if p.get("workspace").is_some_and(|own| !own.is_string())
         || ssh == own.is_empty()
         || ssh && (!crate::event::pod_workspace_path(own) || !bare("mounts"))
     {
@@ -2149,6 +2158,12 @@ mod tests {
             "workspace_ready",
             json!({"id":id,"path":cwd,"pod_uid":"u1"}),
         );
+        // a typed pod refuses null for a string, so the authority does.
+        let error = check_pod(&header(json!({"workspace":null}))).unwrap_err();
+        assert!(
+            error.contains("only an SSH pod keeps a workspace"),
+            "{error}"
+        );
         let long = format!("/{}/work", "a".repeat(1020));
         for bad in [
             // kubectl and docker keep the workspace at the volume's path.
@@ -2183,6 +2198,75 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn a_pod_records_its_pool_only_when_it_has_one() {
+        let id = "a".repeat(32);
+        let volume = "b".repeat(32);
+        let header = |extra: Value| {
+            let mut pod = json!({"context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
+                "image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"});
+            for (key, value) in extra.as_object().unwrap() {
+                pod[key] = value.clone();
+            }
+            json!({"id":id,"cwd":format!("/state/volumes/live/{volume}/data"),
+                "volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[]},
+                "pod":pod})
+        };
+        // a header without a pool keeps its bytes.
+        let plain = header(json!({}));
+        let pod: crate::event::SessionPod = serde_json::from_value(plain["pod"].clone()).unwrap();
+        assert_eq!(pod.pool, "");
+        assert_eq!(
+            serde_json::to_string(&pod).unwrap(),
+            format!(
+                r#"{{"context":"kind-ev","namespace":"ev","name":"ev-{id}","image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"}}"#
+            )
+        );
+        let pooled = header(json!({"pool":"gpu"}));
+        let mut s = AuthoritativeState::default();
+        apply(&mut s, "session", "session", pooled.clone());
+        let pod: crate::event::SessionPod = serde_json::from_value(pooled["pod"].clone()).unwrap();
+        assert_eq!(pod.pool, "gpu");
+        assert_eq!(serde_json::to_value(&pod).unwrap(), pooled["pod"]);
+        let long = "p".repeat(254);
+        for bad in [
+            json!({"pool":""}),
+            json!({"pool":"two words"}),
+            json!({"pool":"line\nbreak"}),
+            json!({"pool":"os=linux"}),
+            json!({"pool":"a,b"}),
+            json!({"pool":long}),
+        ] {
+            let mut s = AuthoritativeState::default();
+            let error = s
+                .apply(&event(&s, "session", "session", header(bad.clone())))
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("pool is plain text"),
+                "{bad}: {error}"
+            );
+        }
+        // a typed pod refuses null for a string, so the authority's own
+        // check does too, wherever a header reaches it.
+        let error = check_pod(&header(json!({"pool":null}))).unwrap_err();
+        assert!(error.contains("pool is plain text"), "{error}");
+        for bad in [json!({"pool":7}), json!({"pool":["gpu"]})] {
+            let mut s = AuthoritativeState::default();
+            assert!(
+                s.apply(&event(&s, "session", "session", header(bad.clone())))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        let mut s = AuthoritativeState::default();
+        apply(
+            &mut s,
+            "session",
+            "session",
+            header(json!({"pool":"p".repeat(253)})),
+        );
     }
 
     #[test]

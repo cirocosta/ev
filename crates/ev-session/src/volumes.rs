@@ -37,16 +37,26 @@ impl Manager {
         Volumes::open(self.state_directory()?.join("volumes")).map_err(store_error)
     }
 
-    /// Create a session from inputs; `progress` hears each slow step.
+    /// Create a session from inputs; `progress` hears each slow step. With
+    /// `listed_only`, as for a network caller, a pod must run in a pool
+    /// that the server's settings list.
     pub fn create_volumes(
         &self,
         raw: Value,
         environment: Vec<String>,
+        listed_only: bool,
         cancellation: &CancellationToken,
         progress: &(dyn Fn(&str) + Sync),
     ) -> Result<Arc<Session>> {
         let request: Request = serde_json::from_value(raw)?;
         validate_id(&request.id)?;
+        // one read of settings admits the pool and places the pod, even
+        // when the request resumes a session.
+        let pool = request
+            .pod
+            .as_ref()
+            .map(|pod| self.request_pool(pod, listed_only))
+            .transpose()?;
         // the identity is what was asked for, not the defaults a client
         // filled in, so rerunning the same command resumes the session.
         let legacy_hash = match &request.pod {
@@ -73,7 +83,8 @@ impl Manager {
             let pod = request
                 .pod
                 .as_ref()
-                .map(|pod| self.plan_pod(&request.id, pod))
+                .zip(pool.as_ref())
+                .map(|(pod, pool)| self.plan_pod(&request.id, pod, pool))
                 .transpose()?;
             let _operation = lock(&self.operations);
             if let Some(session) = self.existing_volumes(&request.id, &hash)? {

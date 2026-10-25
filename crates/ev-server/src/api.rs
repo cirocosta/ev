@@ -277,25 +277,16 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
             &bytes,
             &["id", "project_id", "inputs", "settings", "env", "pod"],
         )?;
-        if !app.trusted {
-            // a network caller must not read server directories or reach a
-            // cluster the server's owner did not list for it.
-            if request["inputs"]
+        // a network caller must not read server directories; the session
+        // admits its pool.
+        if !app.trusted
+            && request["inputs"]
                 .as_array()
                 .is_some_and(|inputs| inputs.iter().any(|i| i.get("directory").is_some()))
-            {
-                return Err(ServerError::forbidden(
-                    "directory inputs are only for the server's own machine",
-                ));
-            }
-            if let Some(pod) = request.get("pod")
-                && let context = pod["context"].as_str().unwrap_or("")
-                && (context.is_empty() || app.sessions.pod_settings(context)?.is_none())
-            {
-                return Err(ServerError::forbidden(format!(
-                    "list {context} under pods in the server's settings to run pods there"
-                )));
-            }
+        {
+            return Err(ServerError::forbidden(
+                "directory inputs are only for the server's own machine",
+            ));
         }
         let environment = request_environment(&app, &mut request)?;
         return Ok(crate::stream::volumes(app, request, environment));
@@ -1346,6 +1337,71 @@ mod tests {
     async fn value(response: Response) -> Value {
         serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap()
     }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn network_callers_may_name_only_listed_pools() {
+        let (root, app) = fixture(false);
+        let home = root.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // limits the session refuses, so a placed pod stops before it
+        // reaches a cluster.
+        std::fs::write(
+            home.join("settings.json"),
+            json!({"pods": {"kind-ev": {"cpu": "two cpus"}},
+                "compute": {"gpu": {"context": "kind-ev", "cpu": "two cpus",
+                    "labels": {"accelerator": "l4"}}}})
+            .to_string(),
+        )
+        .unwrap();
+        let create = |pool: &str| {
+            let body = json!({"id":"0123456789abcdef0123456789abcdef","inputs":[],
+                "pod":{"context":pool},
+                "settings":{"provider":"codex","model":"m","permissions":"ask"}});
+            Request::builder()
+                .method("POST")
+                .uri("/v1/volume-sessions")
+                .header("X-Ev-Client", "test")
+                .header("Authorization", "Bearer secret")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let outcome = |pool: &str| {
+            let app = app.clone();
+            let request = create(pool);
+            async move {
+                let response = crate::router(app).oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+                let last: Value = serde_json::from_slice(
+                    bytes
+                        .split(|b| *b == b'\n')
+                        .rfind(|line| !line.is_empty())
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(last["type"], "error", "{last}");
+                last
+            }
+        };
+        // a listed pool is placed from its own settings.
+        for (listed, key) in [("kind-ev", "pods.kind-ev"), ("gpu", "compute.gpu")] {
+            let placed = outcome(listed).await;
+            assert_eq!(
+                placed["message"],
+                format!("settings {key}.cpu must be a Kubernetes quantity such as 2 or 4Gi"),
+                "{placed}"
+            );
+        }
+        // a context only a pool names is not itself a pool.
+        let refused = outcome("kind-other").await;
+        assert_eq!(refused["code"], "forbidden", "{refused}");
+        assert_eq!(
+            refused["message"],
+            "list kind-other under compute or pods in the server's settings to run pods there"
+        );
+        assert_eq!(outcome("").await["code"], "invalid");
+        app.sessions.shutdown().unwrap();
+    }
+
     #[tokio::test]
     async fn remote_auth_refuses_browser_and_wrong_token() {
         let (_root, app) = fixture(false);

@@ -206,6 +206,7 @@ impl Fixture {
                 "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
                 "pod":{"context":context}}),
             Vec::new(),
+            false,
             &CancellationToken::new(),
             &|_| {},
         )
@@ -216,6 +217,22 @@ impl Fixture {
         let path = self.manager.config.config_directory.join("settings.json");
         fs::write(&path, json!({ "pods": pods }).to_string()).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// Write the server's whole settings.json.
+    fn settings_json(&self, settings: &Value) {
+        let path = self.manager.config.config_directory.join("settings.json");
+        fs::write(&path, settings.to_string()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// Stop the manager and open its state again, as a restarted server.
+    fn reopen(&mut self) {
+        let mut config = Config::clone(&self.manager.config);
+        // a new manager starts services of its own.
+        config.bugs = None;
+        self.manager.shutdown().unwrap();
+        self.manager = Manager::open(config).unwrap();
     }
 
     fn pod(session: &Session) -> Pod {
@@ -500,6 +517,7 @@ fn an_unreachable_cluster_or_a_home_directory_records_nothing() {
                 "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
                 "pod":{"context":"kind-ev"}}),
             Vec::new(),
+            false,
             &CancellationToken::new(),
             &|_| {},
         );
@@ -560,6 +578,7 @@ fn claude_never_runs_its_own_tools_for_a_pod_session() {
                     "effort":"medium","permissions":"full-access"},
                 "pod":{"context":"kind-test"}}),
             Vec::new(),
+            false,
             &CancellationToken::new(),
             &|_| {},
         )
@@ -1919,4 +1938,167 @@ fn live_ssh_leaves_nothing_after_its_supervisor_is_killed_outright() {
     assert_eq!(left("sleep 31"), 0);
     assert_eq!(left(&format!("{home}/")), 0);
     assert_eq!(marked(), 0);
+}
+
+#[test]
+fn a_pods_entry_and_a_compute_entry_plan_the_same_pod_apart_from_its_pool() {
+    let fixture = Fixture::new();
+    let entry = json!({"image": "rust:1", "cpu": "1", "memory": "2Gi", "idle": "5m",
+        "env": {"CARGO_HOME": "/cache/home"}, "spec": {"runtimeClassName": "gvisor"}});
+    let plan = |context: &str| {
+        let request = ev_protocol::PodRequest {
+            context: context.into(),
+            ..ev_protocol::PodRequest::default()
+        };
+        let pool = fixture.manager.request_pool(&request, false)?;
+        fixture.manager.plan_pod(&"a".repeat(32), &request, &pool)
+    };
+    fixture.settings_json(&json!({"pods": {"kind-test": entry}}));
+    let listed = plan("kind-test").unwrap();
+    assert_eq!(listed.pool, "");
+    assert_eq!(listed.image, "rust:1");
+    // a pods entry records what it did before pools existed.
+    assert!(
+        serde_json::to_value(&listed).unwrap().get("pool").is_none(),
+        "{listed:?}"
+    );
+
+    // a pool of its own name on the context, and another one sharing it.
+    let mut own = entry.clone();
+    own["provider"] = json!("kubernetes");
+    let mut gpu = entry.clone();
+    gpu["context"] = json!("kind-test");
+    gpu["labels"] = json!({"accelerator": "l4", "arch": "amd64"});
+    gpu["explicit"] = json!(true);
+    fixture.settings_json(&json!({"compute": {"kind-test": own, "gpu": gpu}}));
+    for name in ["kind-test", "gpu"] {
+        let mut computed = plan(name).unwrap();
+        assert_eq!(computed.pool, name);
+        assert_eq!(computed.context, "kind-test");
+        computed.pool.clear();
+        assert_eq!(computed, listed, "{name}");
+    }
+
+    // a pool's errors name its key; a context no pool names gets defaults.
+    fixture.settings_json(&json!({"compute": {"gpu": {"context": "kind-test", "idle": "soon"}}}));
+    assert_eq!(
+        plan("gpu").unwrap_err().to_string(),
+        "settings compute.gpu.idle must be a duration such as 90s, 30m, or 2h"
+    );
+    let defaults = plan("kind-test").unwrap();
+    assert_eq!(
+        (defaults.pool.as_str(), defaults.image.as_str()),
+        ("", IMAGE)
+    );
+    // the pool's context is the one checked.
+    fixture.settings_json(&json!({"compute": {"far": {"context": "unreachable"}}}));
+    assert!(
+        plan("far")
+            .unwrap_err()
+            .to_string()
+            .contains("cannot reach")
+    );
+    fixture.settings_json(&json!({"compute": {"x": {}}, "pods": {"x": {}}}));
+    assert_eq!(
+        plan("x").unwrap_err().to_string(),
+        "settings compute.x and pods.x both define x; keep one"
+    );
+}
+
+/// Use the session's pod, so its worker answers, and end a turn.
+fn use_and_end_a_turn(session: &Arc<Session>) {
+    let wrote = session.toolset().execute(
+        &call("write_file", json!({"path":"kept.md","content":"kept\n"})),
+        &AtomicBool::new(false),
+    );
+    assert!(!wrote.failed, "{}", wrote.text);
+    session.submit("client", crate::tests::input("go")).unwrap();
+    crate::tests::done(session);
+}
+
+#[test]
+fn pools_on_one_context_each_free_their_pods_on_their_own_idle_time() {
+    let fixture = Fixture::new();
+    fixture.settings_json(&json!({"compute": {
+        "quick": {"context": "kind-test", "idle": "1s"},
+        "patient": {"context": "kind-test", "idle": "1h"},
+    }, "pods": {"kind-test": {}}}));
+    let quick = fixture.create(&new_id(), "quick").unwrap();
+    let patient = fixture.create(&new_id(), "patient").unwrap();
+    let listed = fixture.create(&new_id(), "kind-test").unwrap();
+    for session in [&quick, &patient, &listed] {
+        use_and_end_a_turn(session);
+    }
+    crate::tests::wait(|| fixture.pods.uid(&Fixture::pod(&quick)).unwrap().is_none());
+    std::thread::sleep(Duration::from_millis(1500));
+    for session in [&patient, &listed] {
+        assert!(fixture.pods.uid(&Fixture::pod(session)).unwrap().is_some());
+    }
+}
+
+#[test]
+fn a_restarted_server_finds_a_pods_settings_by_its_recorded_pool() {
+    let mut fixture = Fixture::new();
+    // the context's own entry has no idle time; the pool's has.
+    fixture.settings_json(
+        &json!({"compute": {"quick": {"context": "kind-test", "idle": "1s"}},
+        "pods": {"kind-test": {}}}),
+    );
+    let id = new_id();
+    let session = fixture.create(&id, "quick").unwrap();
+    let header = lock(&session.inner).state.session["pod"].clone();
+    assert_eq!(
+        (header["pool"].as_str(), header["context"].as_str()),
+        (Some("quick"), Some("kind-test"))
+    );
+    drop(session);
+    fixture.reopen();
+    let session = fixture.manager.get(&id).unwrap();
+    let description = lock(&session.inner).state.session.clone();
+    assert_eq!(session_pool(&description), "quick");
+    assert_eq!(Fixture::pod(&session).context, "kind-test");
+    use_and_end_a_turn(&session);
+    let pod = Fixture::pod(&session);
+    crate::tests::wait(|| fixture.pods.uid(&pod).unwrap().is_none());
+    // a pod recorded before pools uses its context's settings.
+    let mut old = description.clone();
+    old["pod"].as_object_mut().unwrap().remove("pool");
+    assert_eq!(session_pool(&old), "kind-test");
+}
+
+#[test]
+fn a_pod_recorded_before_pools_takes_only_a_pool_on_its_own_context() {
+    let fixture = Fixture::new();
+    fixture.settings_json(&json!({"pods": {"kind-test": {}}}));
+    let session = fixture.create(&new_id(), "kind-test").unwrap();
+    let pod = Fixture::pod(&session);
+    assert!(
+        lock(&session.inner).state.session["pod"]
+            .get("pool")
+            .is_none()
+    );
+    // a pool of the context's name now runs pods elsewhere: not this one's.
+    fixture.settings_json(&json!({"compute": {"kind-test": {"context": "prod", "idle": "1s"}}}));
+    use_and_end_a_turn(&session);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(fixture.pods.uid(&pod).unwrap().is_some());
+    // one on the pod's own context is the pod's pool.
+    fixture.settings_json(&json!({"compute": {"kind-test": {"idle": "1s"}}}));
+    use_and_end_a_turn(&session);
+    crate::tests::wait(|| fixture.pods.uid(&pod).unwrap().is_none());
+}
+
+#[test]
+fn editing_a_pools_labels_keeps_its_running_pods_idle_time() {
+    let fixture = Fixture::new();
+    fixture.settings_json(&json!({"compute": {"quick": {"context": "kind-test", "idle": "1s"}}}));
+    let session = fixture.create(&new_id(), "quick").unwrap();
+    let pod = Fixture::pod(&session);
+    fixture.settings_json(
+        &json!({"compute": {"quick": {"context": "kind-test", "idle": "1s",
+        "labels": {"os": "darwin"}}}}),
+    );
+    assert!(fixture.create(&new_id(), "quick").is_err());
+    use_and_end_a_turn(&session);
+    crate::tests::wait(|| fixture.pods.uid(&pod).unwrap().is_none());
 }

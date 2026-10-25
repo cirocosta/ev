@@ -157,8 +157,10 @@ impl Drop for Reaped {
     }
 }
 
-/// One context's entry under `pods` in settings.json.
-#[derive(Debug, Default, Clone, Deserialize)]
+/// One context's entry under `pods` in settings.json, and the pod fields
+/// of an entry under `compute`; see [`Pool`]. The fields of `pods`
+/// entries stay as they are: pool fields go under `compute`.
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PodSettings {
     /// `docker` runs pods as containers on the Docker context of this
@@ -264,35 +266,52 @@ fn duration(text: &str) -> Option<std::time::Duration> {
 }
 
 impl Manager {
-    /// The settings of `context`, or `None` when settings do not list it.
-    pub fn pod_settings(&self, context: &str) -> Result<Option<PodSettings>> {
+    /// The server's settings.json, or `null` when it has none.
+    fn server_settings(&self) -> Result<Value> {
         let path = self.config.config_directory.join("settings.json");
-        let settings: Value = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        settings["pods"]
-            .get(context)
-            .map(|entry| serde_json::from_value(entry.clone()))
-            .transpose()
-            .map_err(|e| SessionError::invalid(format!("settings pods.{context}: {e}")))
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Value::Null),
+            Err(error) => Err(error.into()),
+        }
     }
 
-    /// The pod a new session will record: its request completed from the
-    /// context's settings and checked against the cluster.
-    pub(crate) fn plan_pod(
+    /// The pool a new pod session asks for, which admits the request and
+    /// then places its pod. With `listed_only`, as for network callers, it
+    /// must be listed under `compute` or `pods`.
+    pub(crate) fn request_pool(
         &self,
-        id: &str,
         request: &ev_protocol::PodRequest,
-    ) -> Result<ev_protocol::SessionPod> {
+        listed_only: bool,
+    ) -> Result<Pool> {
         if request.context.is_empty() {
             return Err(SessionError::invalid(
                 "a pod session names a kubeconfig or Docker context: --pod CONTEXT",
             ));
         }
-        let settings = self.pod_settings(&request.context)?.unwrap_or_default();
-        let at = |field: &str| format!("settings pods.{}.{field}", request.context);
+        pools::place(&self.server_settings()?, &request.context, listed_only)
+    }
+
+    /// The pool whose settings apply to a running session's pod: the one
+    /// it recorded or, for a pod recorded before pools, the pool of its
+    /// context's name, if that pool still runs pods on the context.
+    fn running_pool(&self, description: &Value) -> Result<Option<Pool>> {
+        let header = &description["pod"];
+        let recorded = !text(header, "pool").is_empty();
+        let pool = pools::find(&self.server_settings()?, session_pool(description))?;
+        Ok(pool.filter(|pool| recorded || pool.context == text(header, "context")))
+    }
+
+    /// The pod a new session will record: its request completed from the
+    /// settings of its pool and checked against the cluster.
+    pub(crate) fn plan_pod(
+        &self,
+        id: &str,
+        request: &ev_protocol::PodRequest,
+        pool: &Pool,
+    ) -> Result<ev_protocol::SessionPod> {
+        let at = |field: &str| pool.at(field);
+        let settings = pool.settings.clone();
         let provider = provider(&settings, &at)?;
         let kubernetes = provider.is_empty();
         if settings
@@ -301,14 +320,19 @@ impl Manager {
             .is_some_and(|idle| duration(idle).is_none())
         {
             return Err(SessionError::invalid(format!(
-                "settings pods.{}.idle must be a duration such as 90s, 30m, or 2h",
-                request.context
+                "{} must be a duration such as 90s, 30m, or 2h",
+                at("idle")
             )));
         }
         let limits = Limits::default();
         let mut pod = ev_protocol::SessionPod {
             provider: provider.clone(),
-            context: request.context.clone(),
+            pool: if pool.recorded() {
+                pool.name.clone()
+            } else {
+                String::new()
+            },
+            context: pool.context.clone(),
             namespace: if kubernetes {
                 settings.namespace.unwrap_or_else(|| NAMESPACE.into())
             } else {
@@ -590,7 +614,7 @@ impl Manager {
     }
 
     /// After a pod session's turn, delete its pod once it has been idle for
-    /// its context's `idle` time, with no turn and no running command, so
+    /// its pool's `idle` time, with no turn and no running command, so
     /// open sessions do not hold a cluster's resources. The next tool call
     /// starts the pod again from the volume.
     pub(crate) fn hibernate_when_idle(&self, session: &std::sync::Arc<Session>) -> Result<()> {
@@ -598,9 +622,10 @@ impl Manager {
         let Some(pod) = session_pod(&description) else {
             return Ok(());
         };
+        // the pool the session recorded, as its context may hold others.
         let Some(idle) = self
-            .pod_settings(&pod.context)?
-            .and_then(|settings| settings.idle)
+            .running_pool(&description)?
+            .and_then(|pool| pool.settings.idle)
             .and_then(|idle| duration(&idle))
         else {
             return Ok(());
@@ -925,6 +950,15 @@ pub(crate) fn pod_workspace(description: &Value) -> &str {
     }
 }
 
+/// The pool whose settings apply to a session's pod: the one it recorded,
+/// or its context, as for pods recorded before pools existed.
+pub(crate) fn session_pool(description: &Value) -> &str {
+    match text(&description["pod"], "pool") {
+        "" => text(&description["pod"], "context"),
+        pool => pool,
+    }
+}
+
 /// The pod a session's header records.
 pub(crate) fn session_pod(description: &Value) -> Option<Pod> {
     let header = &description["pod"];
@@ -1133,6 +1167,9 @@ pub(crate) fn refuse_open_fork(
     }
     Ok(())
 }
+
+mod pools;
+pub(crate) use pools::Pool;
 
 #[cfg(test)]
 mod tests;
