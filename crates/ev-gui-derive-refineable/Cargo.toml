@@ -1,0 +1,24 @@
+[package]
+name = "ev-gui-derive-refineable"
+version = "0.1.0"
+edition = "2024"
+description = "gpui_derive_refineable 0.2.2 from Zed's gpui, vendored into ev"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+proc-macro = true
+path = "src/derive_refineable.rs"
+doctest = false
+
+[dependencies]
+proc-macro2 = { version = "1.0.93" }
+quote = { version = "1.0.9" }
+syn = { version = "2.0.101", features = ["full", "extra-traits", "visit-mut"] }
+
+[lints.rust]
+unexpected_cfgs = "allow"
+
+# vendored from gpui: lints come on module by module as the code is rewritten.
+[lints.clippy]
+all = { level = "allow", priority = -1 }

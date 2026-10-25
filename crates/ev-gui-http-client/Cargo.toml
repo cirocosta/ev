@@ -1,0 +1,41 @@
+[package]
+name = "ev-gui-http-client"
+version = "0.1.0"
+edition = "2024"
+description = "gpui_http_client 0.2.2 from Zed's gpui, vendored into ev"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "src/http_client.rs"
+doctest = false
+
+[features]
+test-support = []
+
+[dependencies]
+anyhow = { version = "1.0.86" }
+async-compression = { version = "0.4", features = ["gzip", "futures-io"] }
+async-fs = { version = "2.1" }
+async-tar = { version = "0.5.0-zed", package = "zed-async-tar" }
+bytes = { version = "1.0" }
+derive_more = { version = "0.99.17" }
+futures = { version = "0.3" }
+http = { version = "1.1" }
+http-body = { version = "1.0" }
+log = { version = "0.4.16", features = ["kv_unstable_serde", "serde"] }
+parking_lot = { version = "0.12.1" }
+reqwest = { version = "0.12.15-zed", features = ["charset", "http2", "macos-system-configuration", "multipart", "rustls-tls-native-roots", "socks", "stream"], default-features = false, package = "zed-reqwest" }
+serde = { version = "1.0.221", features = ["derive", "rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+sha2 = { version = "0.10" }
+tempfile = { version = "3.20.0" }
+url = { version = "2.2" }
+util = { path = "../ev-gui-util", package = "ev-gui-util" }
+
+[lints.rust]
+unexpected_cfgs = "allow"
+
+# vendored from gpui: lints come on module by module as the code is rewritten.
+[lints.clippy]
+all = { level = "allow", priority = -1 }
