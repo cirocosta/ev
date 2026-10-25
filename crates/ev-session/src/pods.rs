@@ -662,6 +662,13 @@ impl Manager {
         let id = guests
             .start(guest, progress, cancelled)
             .map_err(SessionError::unavailable)?;
+        // a session closing or a request given up need not wait for a copy.
+        if cancelled() {
+            return Err(SessionError::conflict(format!(
+                "starting the {} was cancelled",
+                guest.noun()
+            )));
+        }
         if !guests.unpacked(guest).map_err(SessionError::unavailable)? {
             progress(&format!(
                 "Copying the session's inputs into the {}",
@@ -714,10 +721,15 @@ impl Manager {
         };
         let guests = self.config.guests.clone();
         let noun = guest.noun();
-        // the workspace already came back; a discard and a partial copy of
-        // the inputs are not the session's work.
-        if complete || discard || !ready {
+        // the workspace already came back, and a discard is not the
+        // session's work.
+        if complete || discard {
             return Ok(());
+        }
+        if !ready {
+            // a partial copy of the inputs is not the session's work; a
+            // failed removal fails the close, so closing again retries.
+            return guests.delete(&guest).map_err(SessionError::unavailable);
         }
         let Some(recorded) = recorded else {
             return Err(SessionError::conflict(format!(
