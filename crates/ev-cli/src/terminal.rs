@@ -15,7 +15,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::{
     cursor,
@@ -23,7 +23,7 @@ use crossterm::{
         self, DisableBracketedPaste, EnableBracketedPaste, Event as TerminalEvent, KeyCode,
         KeyEvent, KeyEventKind, KeyModifiers,
     },
-    execute,
+    execute, queue,
     terminal::{disable_raw_mode, enable_raw_mode},
 };
 use ev_client::{Client, Create, SessionInfo, Signal};
@@ -56,6 +56,8 @@ impl Drop for Raw {
 }
 
 enum Update {
+    Terminal(TerminalEvent),
+    ReadFailed(io::Error),
     Follow(Signal),
     Finished(Completion),
     Located(Box<(Client, SessionInfo, String)>),
@@ -68,6 +70,110 @@ enum Update {
 struct Envelope {
     generation: u64,
     update: Update,
+}
+
+/// Updates handled before the composer is painted again, so a burst
+/// paints once and a flood still paints.
+const BATCH: usize = 64;
+/// The least time between paints for changes that leave the transcript
+/// and the draft alone, such as streamed text; others paint at once.
+const FRAME: Duration = Duration::from_millis(16);
+
+/// What a handled update asks of the composer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Paint {
+    Unchanged,
+    Soon,
+    Now,
+}
+
+/// Paces composer paints so fast streamed text paints once a frame.
+#[derive(Default)]
+struct Pacer {
+    painted: Option<Instant>,
+    due: Option<Instant>,
+}
+impl Pacer {
+    /// How long the loop may wait for updates before a paint is due.
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        self.due.map(|due| due.saturating_duration_since(now))
+    }
+    /// Reports whether to paint at `now` after `paint`.
+    fn paint(&mut self, paint: Paint, now: Instant) -> bool {
+        let due = match paint {
+            Paint::Unchanged => match self.due {
+                Some(due) => due,
+                None => return false,
+            },
+            Paint::Soon => self
+                .due
+                .unwrap_or_else(|| self.painted.map_or(now, |painted| painted + FRAME)),
+            Paint::Now => now,
+        };
+        if due > now {
+            self.due = Some(due);
+            return false;
+        }
+        self.painted = Some(now);
+        self.due = None;
+        true
+    }
+}
+/// How long the terminal reader waits between checks that it should stop.
+const READ_POLL: Duration = Duration::from_millis(40);
+
+/// Reads terminal input on its own thread into the update queue, so the
+/// loop wakes for whichever of input and updates arrives first.
+struct Reader {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Reader {
+    fn start(sender: mpsc::SyncSender<Envelope>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
+            while !stopped.load(Ordering::Acquire) {
+                let update = match event::poll(READ_POLL) {
+                    Ok(false) => continue,
+                    Ok(true) => event::read().map_or_else(Update::ReadFailed, Update::Terminal),
+                    Err(error) => Update::ReadFailed(error),
+                };
+                let failed = matches!(update, Update::ReadFailed(_));
+                let mut envelope = Envelope {
+                    generation: u64::MAX,
+                    update,
+                };
+                // a full queue must not keep the reader from stopping.
+                loop {
+                    match sender.try_send(envelope) {
+                        Ok(()) => break,
+                        Err(mpsc::TrySendError::Disconnected(_)) => return,
+                        Err(mpsc::TrySendError::Full(pending)) => envelope = pending,
+                    }
+                    if stopped.load(Ordering::Acquire) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if failed {
+                    return;
+                }
+            }
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 #[allow(clippy::struct_excessive_bools)] // independent display, lifecycle, and watcher state.
@@ -109,6 +215,10 @@ struct Ui<'a> {
     voice_following: bool,
     voice_stop: Arc<AtomicBool>,
     output: io::Stdout,
+    tty: bool,
+    color: bool,
+    // held open so each paint measures the width without reopening it.
+    window: Option<std::fs::File>,
     composer: std::cell::RefCell<Option<editor::Footprint>>,
     shell_output: feed::ShellOutput,
 }
@@ -132,6 +242,7 @@ pub fn run(
     client.claim(&session.id)?;
     let raw = Raw::enter()?;
     let (sender, receiver) = mpsc::sync_channel(64);
+    let reader = Reader::start(sender.clone());
     let mut ui = Ui::new(app, client, session, args, prompt, sender);
     ui.print(&format!(
         "ev session {} | {}\n/help lists commands; Ctrl-D detaches",
@@ -143,29 +254,39 @@ pub fn run(
         ui.watch_voice(app.paths.client(&app.id));
     }
     ui.redraw()?;
+    let mut pacer = Pacer::default();
     let result = (|| {
         while !ui.done {
-            while let Ok(envelope) = receiver.try_recv() {
-                if envelope.generation == ui.generation || envelope.generation == u64::MAX {
-                    ui.update(envelope.update)?;
-                }
+            // the ui holds a sender, so the queue stays open.
+            let first = match pacer.wait(Instant::now()) {
+                Some(wait) => match receiver.recv_timeout(wait) {
+                    Ok(envelope) => Some(envelope),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                },
+                None => match receiver.recv() {
+                    Ok(envelope) => Some(envelope),
+                    Err(mpsc::RecvError) => break,
+                },
+            };
+            let mut paint = match first {
+                Some(first) => ui.batch(first, &receiver)?,
+                None => Paint::Unchanged,
+            };
+            // a print erased the composer, which returns with the text.
+            if ui.composer.borrow().is_none() {
+                paint = Paint::Now;
             }
-            if event::poll(Duration::from_millis(40))? {
-                match event::read()? {
-                    TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => ui.key(key)?,
-                    TerminalEvent::Paste(text) => {
-                        ui.draft.insert(&text);
-                        ui.redraw()?;
-                    }
-                    TerminalEvent::Resize(_, _) => ui.redraw()?,
-                    _ => {}
-                }
+            if pacer.paint(paint, Instant::now()) {
+                ui.redraw()?;
             }
         }
         Ok(())
     })();
 
     let _ = ui.print("");
+    drop(receiver);
+    drop(reader);
     drop(raw);
     result
 }
@@ -183,6 +304,7 @@ impl<'a> Ui<'a> {
         let requests = Requests::new(sender.clone(), current_generation.clone());
         let stream = stream::Stream::new(sender.clone());
         let controller = client.id().to_owned();
+        let tty = io::stdout().is_terminal();
         Self {
             app,
             client,
@@ -224,22 +346,36 @@ impl<'a> Ui<'a> {
             voice_following: false,
             voice_stop: Arc::new(AtomicBool::new(false)),
             output: io::stdout(),
+            tty,
+            color: feed::colors(
+                tty,
+                std::env::var_os("NO_COLOR").is_some(),
+                std::env::var("TERM").ok().as_deref(),
+            ),
+            window: tty.then(|| std::fs::File::open("/dev/tty").ok()).flatten(),
             composer: std::cell::RefCell::new(None),
             shell_output: feed::ShellOutput::default(),
         }
     }
 
     fn color(&self) -> bool {
-        feed::colors(
-            self.output.is_terminal(),
-            std::env::var_os("NO_COLOR").is_some(),
-            std::env::var("TERM").ok().as_deref(),
-        )
+        self.color
+    }
+
+    /// The terminal width, as `crossterm::terminal::size` measures it.
+    fn columns(&self) -> u16 {
+        self.window
+            .as_ref()
+            .and_then(|window| rustix::termios::tcgetwinsize(window).ok())
+            .map_or_else(
+                || crossterm::terminal::size().map_or(80, |(columns, _)| columns),
+                |size| size.ws_col,
+            )
     }
 
     fn print(&self, text: &str) -> Result<()> {
         let mut out = self.output.lock();
-        if self.output.is_terminal() {
+        if self.tty {
             self.erase_composer(&mut out)?;
             write!(
                 out,
@@ -255,11 +391,10 @@ impl<'a> Ui<'a> {
 
     fn erase_composer(&self, out: &mut impl Write) -> io::Result<()> {
         if let Some(previous) = self.composer.take() {
-            let (columns, _) = crossterm::terminal::size().unwrap_or((80, 24));
-            let up = previous.rows_above_cursor(usize::from(columns));
+            let up = previous.rows_above_cursor(usize::from(self.columns()));
             write!(out, "\r")?;
             if up > 0 {
-                execute!(out, cursor::MoveUp(u16::try_from(up).unwrap_or(u16::MAX)))?;
+                queue!(out, cursor::MoveUp(u16::try_from(up).unwrap_or(u16::MAX)))?;
             }
             // only the composer and its reflowed tail lie below this anchor.
             write!(out, "\x1b[J")?;
@@ -276,7 +411,7 @@ impl<'a> Ui<'a> {
         } else {
             "> "
         };
-        let (columns, _) = crossterm::terminal::size().unwrap_or((80, 24));
+        let columns = self.columns();
         let mut preview = stream_preview(&self.streamed.text);
         if preview.is_empty() && self.voice.here(&self.session.id) && !self.voice.partial.is_empty()
         {
@@ -315,7 +450,7 @@ impl<'a> Ui<'a> {
                 preview = format!("[{}] ", display_text(&parts.join("; ")));
             }
         }
-        if !self.output.is_terminal() {
+        if !self.tty {
             return Ok(());
         }
         self.erase_composer(&mut out)?;
@@ -328,7 +463,7 @@ impl<'a> Ui<'a> {
             layout.draft,
         )?;
         if layout.after > 0 {
-            execute!(
+            queue!(
                 out,
                 cursor::MoveLeft(u16::try_from(layout.after).unwrap_or(u16::MAX))
             )?;
@@ -422,8 +557,47 @@ impl<'a> Ui<'a> {
         Ok(())
     }
 
-    fn update(&mut self, update: Update) -> Result<()> {
+    /// Handles `first` and the envelopes already queued behind it, at most
+    /// `BATCH`, and reports what the composer needs.
+    fn batch(&mut self, first: Envelope, queue: &mpsc::Receiver<Envelope>) -> Result<Paint> {
+        let mut paint = self.receive(first)?;
+        for _ in 1..BATCH {
+            if self.done {
+                break;
+            }
+            let Ok(envelope) = queue.try_recv() else {
+                break;
+            };
+            paint = paint.max(self.receive(envelope)?);
+        }
+        Ok(paint)
+    }
+
+    /// Handles `envelope` unless it belongs to an earlier session, and
+    /// reports what the composer needs.
+    fn receive(&mut self, envelope: Envelope) -> Result<Paint> {
+        if envelope.generation == self.generation || envelope.generation == u64::MAX {
+            self.update(envelope.update)
+        } else {
+            Ok(Paint::Unchanged)
+        }
+    }
+
+    fn update(&mut self, update: Update) -> Result<Paint> {
         match update {
+            Update::Terminal(TerminalEvent::Key(key)) if key.kind != KeyEventKind::Release => {
+                self.key(key)?;
+                return Ok(Paint::Now);
+            }
+            Update::Terminal(TerminalEvent::Paste(text)) => {
+                self.draft.insert(&text);
+                return Ok(Paint::Now);
+            }
+            Update::Terminal(TerminalEvent::Resize(_, _)) => return Ok(Paint::Now),
+            Update::Terminal(_) | Update::Follow(Signal::Connected | Signal::KeepAlive) => {
+                return Ok(Paint::Unchanged);
+            }
+            Update::ReadFailed(error) => return Err(error.into()),
             Update::Print(text) => self.print(&text)?,
             Update::Closed => self.done = true,
             Update::WatchVoice(client) => self.watch_voice(client),
@@ -473,9 +647,8 @@ impl<'a> Ui<'a> {
                 self.replies.clear();
                 self.print("ev: history cursor reset; replaying")?;
             }
-            Update::Follow(Signal::Connected | Signal::KeepAlive) => return Ok(()),
         }
-        self.redraw()
+        Ok(Paint::Soon)
     }
 
     fn switch(&mut self, session: SessionInfo) -> Result<()> {
@@ -730,8 +903,7 @@ impl<'a> Ui<'a> {
 
     /// Prints a code-mode program's nested call or result under its program.
     fn nested(&mut self, event: Event) -> Result<()> {
-        let width =
-            usize::from(crossterm::terminal::size().unwrap_or((80, 24)).0).saturating_sub(2);
+        let width = usize::from(self.columns()).saturating_sub(2);
         let text = if let Some(nested) = event.codemode_call {
             self.shell_output.record(&nested.call);
             feed::action_at(&nested.call, width)
@@ -747,7 +919,7 @@ impl<'a> Ui<'a> {
     fn message(&mut self, seq: u64, message: Option<ev_protocol::Message>) -> Result<()> {
         self.last_message = seq;
         if let Some(message) = message {
-            let width = usize::from(crossterm::terminal::size().unwrap_or((80, 24)).0);
+            let width = usize::from(self.columns());
             if message.role == "tool" {
                 let rendered = self.shell_output.render(
                     &message.tool_call_id,
@@ -872,7 +1044,7 @@ impl<'a> Ui<'a> {
                 self.draft.edit(key);
             }
         }
-        self.redraw()
+        Ok(())
     }
 
     fn interrupt(&self) {
@@ -1618,6 +1790,69 @@ mod tests {
             display_text("answer\x1b[2J\rnext\nline"),
             "answer\\u{1b}[2J\\u{d}next\nline"
         );
+    }
+
+    #[test]
+    fn a_burst_of_updates_paints_once_and_a_flood_still_paints() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        let (sender, queue) = mpsc::sync_channel(4 * BATCH);
+        let status = |generation| {
+            Envelope {
+            generation,
+            update: Update::Follow(Signal::Event(Box::new(
+                serde_json::from_value(serde_json::json!({"type":"status","time":"2026-10-23T00:00:00Z","status":{"activity":"reading"}}))
+                    .unwrap(),
+            ))),
+        }
+        };
+        for _ in 0..2 * BATCH {
+            sender.send(status(0)).unwrap();
+        }
+        assert_eq!(ui.batch(status(0), &queue).unwrap(), Paint::Soon);
+        assert_eq!(ui.activity, "reading");
+        assert_eq!(queue.try_iter().count(), BATCH + 1);
+        // an earlier session's update changes nothing to paint.
+        assert_eq!(ui.batch(status(7), &queue).unwrap(), Paint::Unchanged);
+    }
+
+    #[test]
+    fn streamed_changes_paint_once_a_frame_and_input_paints_at_once() {
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let mut pacer = Pacer::default();
+        assert_eq!(pacer.wait(at(0)), None);
+        assert!(pacer.paint(Paint::Soon, at(0)));
+        // changes inside the frame wait for its end.
+        assert!(!pacer.paint(Paint::Soon, at(5)));
+        assert!(!pacer.paint(Paint::Soon, at(9)));
+        assert_eq!(pacer.wait(at(10)), Some(Duration::from_millis(6)));
+        assert!(!pacer.paint(Paint::Unchanged, at(15)));
+        assert!(pacer.paint(Paint::Unchanged, at(16)));
+        assert_eq!(pacer.wait(at(16)), None);
+        assert!(!pacer.paint(Paint::Unchanged, at(40)));
+        // input paints at once and starts a new frame.
+        assert!(!pacer.paint(Paint::Soon, at(20)));
+        assert!(pacer.paint(Paint::Now, at(21)));
+        assert_eq!(pacer.wait(at(21)), None);
+        assert!(!pacer.paint(Paint::Soon, at(30)));
+        assert!(pacer.paint(Paint::Soon, at(37)));
+    }
+
+    #[test]
+    fn the_terminal_reader_stops_while_the_queue_is_full() {
+        let (sender, _queue) = mpsc::sync_channel(1);
+        sender
+            .send(Envelope {
+                generation: 0,
+                update: Update::Closed,
+            })
+            .unwrap();
+        let reader = Reader::start(sender);
+        std::thread::sleep(READ_POLL);
+        let started = std::time::Instant::now();
+        drop(reader);
+        assert!(started.elapsed() < 10 * READ_POLL);
     }
 
     #[test]
