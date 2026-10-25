@@ -896,7 +896,7 @@ fn idle_pods_are_deleted_and_come_back_on_the_next_call() {
     let started = tools.execute(
         &call(
             "shell",
-            json!({"action":"run","command":"sleep 3","yield_ms":0}),
+            json!({"action":"run","command":"sleep 3; echo late > late.md","yield_ms":0}),
         ),
         &never,
     );
@@ -906,17 +906,14 @@ fn idle_pods_are_deleted_and_come_back_on_the_next_call() {
     std::thread::sleep(std::time::Duration::from_millis(1500));
     assert!(fixture.pods.uid(&pod).unwrap().is_some());
 
-    // once idle with nothing running, the pod goes, and returns on use.
-    // the worker is asked, so a command that ended after the last call
-    // no longer holds the pod.
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    session
-        .submit("client", crate::tests::input("again"))
-        .unwrap();
+    // once the command ends, the next idle check copies what it wrote
+    // and deletes the pod, with no turn in between; the pod returns on use.
     crate::tests::wait(|| fixture.pods.uid(&pod).unwrap().is_none());
     tools.close();
-    let read = tools.execute(&call("read_file", json!({"path":"kept.md"})), &never);
+    let read = tools.execute(&call("read_file", json!({"path":"late.md"})), &never);
     assert!(read.text.starts_with("note:"), "{}", read.text);
+    assert!(read.text.contains("late"), "{}", read.text);
+    let read = tools.execute(&call("read_file", json!({"path":"kept.md"})), &never);
     assert!(read.text.contains("kept"), "{}", read.text);
 }
 
