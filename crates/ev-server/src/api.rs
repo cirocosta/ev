@@ -694,7 +694,7 @@ fn session_route(
         return match (method.as_str(), tail) {
             ("GET", ["file"]) => Ok(json_response(crate::files::read(&root, path)?)),
             ("POST", ["file"]) => {
-                let request: Value = decode(body, &["path", "content", "version"])?;
+                let request: Value = decode(body, &["path", "content", "version", "git_head"])?;
                 Ok(json_response(
                     session.save_skill_file(client, skill, request)?,
                 ))
@@ -846,7 +846,7 @@ fn session_route(
         }
         ("GET", ["changes"]) => Ok(json_response(session.changes()?)),
         ("POST", ["file"]) => {
-            let request: Value = decode(body, &["path", "content", "version"])?;
+            let request: Value = decode(body, &["path", "content", "version", "git_head"])?;
             Ok(json_response(session.save_file(client, request)?))
         }
         ("GET", ["file"]) => Ok(json_response(crate::files::read(
@@ -1633,6 +1633,8 @@ mod tests {
         let original = file.clone();
         assert_eq!(file["content"], "before\n");
         file["content"] = json!("after\n");
+        // response-only metadata is accepted but cannot supply the saved baseline.
+        file["git_head"] = json!("untrusted submitted baseline");
         let response = request(
             app.clone(),
             "POST",
