@@ -54,7 +54,12 @@ fn resolve(source: &str, document: &str) -> Result<Location, String> {
     {
         return Err("Invalid image path".into());
     }
-    if source.contains(':') {
+    // only a colon before any `/`, `?`, or `#` ends a scheme.
+    if source
+        .split(['/', '?', '#'])
+        .next()
+        .is_some_and(|head| head.contains(':'))
+    {
         let url = reqwest::Url::parse(source).map_err(|_| "Invalid image URL")?;
         if !matches!(url.scheme(), "http" | "https")
             || url.host_str().is_none()
@@ -199,6 +204,20 @@ mod tests {
         for path in ["%2e%2e%2fsecret", "%5csecret", "%00", "%zz", "%2"] {
             assert!(resolve(path, "a.md").is_err(), "{path}");
         }
+    }
+    #[test]
+    fn a_colon_after_the_path_is_not_a_scheme() {
+        for path in ["a.png?t=1:2", "a.png#x:y"] {
+            assert_eq!(
+                resolve(path, "docs/a.md"),
+                Ok(Location::Local("docs/a.png".into())),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            resolve("img/a:b.png", "a.md"),
+            Err("Invalid image path".into())
+        );
     }
     #[test]
     fn private_web_literals_are_rejected() {
