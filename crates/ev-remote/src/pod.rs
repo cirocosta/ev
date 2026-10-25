@@ -602,6 +602,10 @@ pub fn manifest(pod: &Pod) -> Value {
                 "workingDir": workspace,
                 "env": pod.environment.iter()
                     .map(|(name, value)| json!({"name": name, "value": value}))
+                    // nproc reports the node's processors; this makes it, and
+                    // so make -j$(nproc), honor the pod's CPU limit.
+                    .chain([json!({"name": "OMP_NUM_THREADS", "valueFrom": {
+                        "resourceFieldRef": {"resource": "limits.cpu"}}})])
                     .collect::<Vec<_>>(),
                 "command": ["sh", "-c",
                     "until [ -x /ev/ev ]; do sleep 1; done; exec /ev/ev worker serve --socket /ev/sock \"$0\"",
@@ -760,8 +764,12 @@ mod tests {
         let value = manifest(&pod);
         let spec = &value["spec"];
         assert_eq!(
-            spec["containers"][0]["env"],
-            json!([{"name": "GIT_AUTHOR_NAME", "value": "Ada"}])
+            spec["containers"][0]["env"][0],
+            json!({"name": "GIT_AUTHOR_NAME", "value": "Ada"})
+        );
+        assert_eq!(
+            spec["containers"][0]["env"][1]["valueFrom"]["resourceFieldRef"]["resource"],
+            "limits.cpu"
         );
         assert_eq!(spec["automountServiceAccountToken"], false);
         assert_eq!(spec["enableServiceLinks"], false);
