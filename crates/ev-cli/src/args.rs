@@ -14,6 +14,8 @@ const COMMON: &[&str] = &[
     "project-retry",
     "input",
     "id",
+    "pod",
+    "image",
 ];
 
 /// Options that may repeat, each occurrence adding a value.
@@ -95,6 +97,13 @@ impl Args {
                 return Err(Error::Usage(format!("unknown option --{name}")));
             }
         }
+        parsed.check_combinations()?;
+        Ok(parsed)
+    }
+
+    /// Reject flags that cannot go together.
+    fn check_combinations(&self) -> Result<()> {
+        let parsed = self;
         if !matches!(parsed.get("permissions"), "" | "ask" | "full-access") {
             return Err(Error::Usage(
                 "--permissions must be full-access or ask".into(),
@@ -119,8 +128,24 @@ impl Args {
                 "--input builds the session's own volume; it excludes --project and --cwd".into(),
             ));
         }
-        if parsed.has("id") && !parsed.has("input") {
-            return Err(Error::Usage("--id retries a session with --input".into()));
+        if parsed.has("pod")
+            && ["project", "project-retry", "cwd"]
+                .iter()
+                .any(|flag| parsed.has(flag))
+        {
+            return Err(Error::Usage(
+                "--pod runs the session in its own volume; it excludes --project and --cwd".into(),
+            ));
+        }
+        if parsed.has("image") && !parsed.has("pod") {
+            return Err(Error::Usage(
+                "--image chooses the image of a --pod session".into(),
+            ));
+        }
+        if parsed.has("id") && !parsed.has("input") && !parsed.has("pod") {
+            return Err(Error::Usage(
+                "--id retries a session with --input or --pod".into(),
+            ));
         }
         if parsed.has("base") && !parsed.has("project") {
             return Err(Error::Usage("--base requires --project".into()));
@@ -142,7 +167,7 @@ impl Args {
                 "--project-retry cannot override the saved request".into(),
             ));
         }
-        Ok(parsed)
+        Ok(())
     }
 
     pub fn set_remote(&mut self, machine: String) {
@@ -213,5 +238,8 @@ mod tests {
         assert!(parse(&["--input", "api=app", "--cwd", "/tmp"]).is_err());
         assert!(parse(&["--input", "api=app", "--project", "app"]).is_err());
         assert!(parse(&["--id", "abc"]).is_err());
+        assert!(parse(&["--pod", "kind-ev", "--cwd", "/tmp"]).is_err());
+        assert!(parse(&["--image", "rust:1"]).is_err());
+        assert!(parse(&["--pod", "kind-ev", "--image", "rust:1", "--id", "x"]).is_ok());
     }
 }
