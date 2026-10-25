@@ -4,6 +4,7 @@ use super::{Error, Result};
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The most a command may print for ev to read.
@@ -54,8 +55,10 @@ pub(crate) fn run_within(
         .stderr
         .take()
         .ok_or_else(|| Error("no error pipe".into()))?;
+    let stdin = child.stdin.take();
+    let child = Arc::new(Mutex::new(child));
     // the limit holds while input is still being written, too.
-    let watchdog = Watchdog::start(child.id(), limit);
+    let watchdog = Watchdog::start(child.clone(), limit);
     let activity = watchdog.activity.clone();
     let (output, errors, written, status) = std::thread::scope(|scope| {
         let output = scope.spawn(|| {
@@ -85,7 +88,7 @@ pub(crate) fn run_within(
             let _ = (&mut stderr).take(64 << 10).read_to_end(&mut bytes);
             bytes
         });
-        let written = match (input, child.stdin.take()) {
+        let written = match (input, stdin) {
             (Some(input), Some(mut stdin)) => io::copy(
                 &mut Touching {
                     inner: input,
@@ -96,32 +99,26 @@ pub(crate) fn run_within(
             .map(drop),
             _ => Ok(()),
         };
-        // a command that stops making progress must not hold the server.
-        let deadline = Instant::now() + limit;
+        // the watchdog kills a command that stops making progress.
         let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(Some(status)),
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Ok(None) => {
-                    let _ = child.kill();
-                    break child.wait().map(|_| None);
-                }
+            // the lock is released before sleeping, for the watchdog.
+            let polled = locked(&child).try_wait();
+            match polled {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
                 Err(error) => break Err(error),
             }
         };
-        // the child is reaped; its pid may be reused.
         watchdog.stop();
         (output.join(), errors.join(), written, status)
     });
-    let status = status?.filter(|_| !watchdog.fired());
-    let Some(status) = status else {
+    let status = status?;
+    if watchdog.fired() {
         return Err(Error(format!(
             "{name} did not finish in {}s",
             limit.as_secs()
         )));
-    };
+    }
     let errors = errors.unwrap_or_default();
     if !status.success() {
         return Err(Error(failure(&name, &errors)));
@@ -157,7 +154,8 @@ pub(crate) fn stream(
         let _ = (&mut stderr).take(64 << 10).read_to_end(&mut bytes);
         bytes
     });
-    let watchdog = Watchdog::start(child.id(), STREAM);
+    let child = Arc::new(Mutex::new(child));
+    let watchdog = Watchdog::start(child.clone(), STREAM);
     let consumed = consume(&mut Touching {
         inner: &mut stdout,
         activity: watchdog.activity.clone(),
@@ -165,10 +163,10 @@ pub(crate) fn stream(
     drop(watchdog);
     if consumed.is_err() {
         // whatever the instance still sends is not wanted.
-        let _ = child.kill();
+        let _ = locked(&child).kill();
     }
     drop(stdout);
-    let status = wait_for(&mut child, Duration::from_secs(30))?;
+    let status = wait_for(&mut locked(&child), Duration::from_secs(30))?;
     let errors = errors.join().unwrap_or_default();
     consumed.map_err(|error| Error(format!("reading the workspace failed: {error}")))?;
     if !status.success() {
@@ -204,7 +202,9 @@ fn name(command: &Command) -> String {
 }
 
 /// Kills a process that makes no progress for [`IDLE`] or runs past its
-/// limit; stopping or dropping it stops watching.
+/// limit; stopping or dropping it stops watching. It kills through the
+/// shared [`Child`], which signals nothing once the child is reaped, so
+/// a process that reused its pid is never killed.
 struct Watchdog {
     activity: std::sync::Arc<Activity>,
     done: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -232,7 +232,7 @@ impl Activity {
 }
 
 impl Watchdog {
-    fn start(pid: u32, limit: Duration) -> Self {
+    fn start(child: Arc<Mutex<Child>>, limit: Duration) -> Self {
         use std::sync::atomic::Ordering;
         let activity = std::sync::Arc::new(Activity {
             start: Instant::now(),
@@ -247,12 +247,7 @@ impl Watchdog {
                     let late = activity.start.elapsed() > limit;
                     if late || activity.idle() > IDLE {
                         fired.store(late, Ordering::Release);
-                        if let Ok(pid) = i32::try_from(pid) {
-                            let _ = nix::sys::signal::kill(
-                                nix::unistd::Pid::from_raw(pid),
-                                nix::sys::signal::Signal::SIGKILL,
-                            );
-                        }
+                        let _ = locked(&child).kill();
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(200));
@@ -279,6 +274,10 @@ impl Drop for Watchdog {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+fn locked(child: &Mutex<Child>) -> MutexGuard<'_, Child> {
+    child.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Records progress on every read.
