@@ -20,6 +20,10 @@ use std::time::Duration;
 /// has bash, git and common build tools.
 pub const IMAGE: &str = "buildpack-deps:stable";
 pub const NAMESPACE: &str = "ev";
+/// The provider of machines reached over SSH, which give each session a
+/// directory of its own. No server runs it yet, so a session that names it
+/// fails its check; the session's records already allow for it.
+const SSH: &str = "ssh";
 /// The most a pod's workspace may bring back when its disk limit cannot be
 /// read.
 const PACK_LIMIT: u64 = 64 << 30;
@@ -60,6 +64,12 @@ pub trait Pods: Send + Sync {
     /// Whether the worker is installed and the pod's context and namespace
     /// can be reached, before anything is copied or recorded.
     fn check(&self, pod: &Pod) -> std::result::Result<(), String>;
+    /// The session's own directory in its instance, when the pod's
+    /// provider gives it one: the pod's home, holding its workspace. `None`
+    /// keeps the workspace at the session volume's path.
+    fn directory(&self, _pod: &Pod) -> std::result::Result<Option<String>, String> {
+        Ok(None)
+    }
 }
 
 /// Pods on the clusters and engines of the server's kubeconfig and Docker
@@ -135,6 +145,9 @@ impl Pods for Compute {
     fn check(&self, pod: &Pod) -> std::result::Result<(), String> {
         compute::check(self.provider(pod)?, &self.worker, pod).map_err(|e| e.0)
     }
+    fn directory(&self, pod: &Pod) -> std::result::Result<Option<String>, String> {
+        self.provider(pod)?.directory(pod).map_err(|e| e.0)
+    }
 }
 
 /// Ends the relay when its connection is dropped.
@@ -177,6 +190,7 @@ fn provider(settings: &PodSettings, at: &dyn Fn(&str) -> String) -> Result<Strin
     let provider = match settings.provider.as_deref() {
         None | Some(compute::KUBERNETES) => String::new(),
         Some(compute::DOCKER) => compute::DOCKER.to_owned(),
+        Some(SSH) => SSH.to_owned(),
         Some(_) => {
             return Err(SessionError::invalid(format!(
                 "{} must be {} or {}",
@@ -186,11 +200,17 @@ fn provider(settings: &PodSettings, at: &dyn Fn(&str) -> String) -> Result<Strin
             )));
         }
     };
-    if provider == compute::DOCKER && (settings.namespace.is_some() || !settings.spec.is_empty()) {
+    if !provider.is_empty() && (settings.namespace.is_some() || !settings.spec.is_empty()) {
         return Err(SessionError::invalid(format!(
             "{} and {} apply to Kubernetes only",
             at("namespace"),
             at("spec")
+        )));
+    }
+    if provider == SSH && !settings.mounts.is_empty() {
+        return Err(SessionError::invalid(format!(
+            "{} apply to Kubernetes and Docker only",
+            at("mounts")
         )));
     }
     Ok(provider)
@@ -275,7 +295,7 @@ impl Manager {
         let settings = self.pod_settings(&request.context)?.unwrap_or_default();
         let at = |field: &str| format!("settings pods.{}.{field}", request.context);
         let provider = provider(&settings, &at)?;
-        let docker = provider == compute::DOCKER;
+        let kubernetes = provider.is_empty();
         if settings
             .idle
             .as_deref()
@@ -287,13 +307,13 @@ impl Manager {
             )));
         }
         let limits = Limits::default();
-        let pod = ev_protocol::SessionPod {
+        let mut pod = ev_protocol::SessionPod {
             provider: provider.clone(),
             context: request.context.clone(),
-            namespace: if docker {
-                String::new()
-            } else {
+            namespace: if kubernetes {
                 settings.namespace.unwrap_or_else(|| NAMESPACE.into())
+            } else {
+                String::new()
             },
             name: format!("ev-{id}"),
             image: if request.image.is_empty() {
@@ -307,8 +327,9 @@ impl Manager {
             mounts: settings.mounts,
             env: settings.env,
             spec: settings.spec,
+            workspace: String::new(),
         };
-        if !docker && !ev_protocol::dns_label(&pod.namespace) {
+        if kubernetes && !ev_protocol::dns_label(&pod.namespace) {
             return Err(SessionError::invalid(format!(
                 "{} must be a lowercase DNS label",
                 at("namespace")
@@ -333,6 +354,7 @@ impl Manager {
             image: pod.image.clone(),
             session: id.into(),
             workspace: PathBuf::new(),
+            home: compute::HOME.into(),
             environment: BTreeMap::new(),
             mounts: BTreeMap::new(),
             spec: pod.spec.clone(),
@@ -346,7 +368,31 @@ impl Manager {
             .pods
             .check(&target)
             .map_err(SessionError::unavailable)?;
+        if pod.provider == SSH {
+            pod.workspace = self.own_workspace(&target)?;
+        }
         Ok(pod)
+    }
+
+    /// The workspace an SSH pod keeps in the directory its provider gives
+    /// the session, as its machine cannot use the server's paths. Kubectl
+    /// and docker keep theirs at the volume's path, so only SSH asks.
+    fn own_workspace(&self, target: &Pod) -> Result<String> {
+        let home = self
+            .config
+            .pods
+            .directory(target)
+            .map_err(SessionError::unavailable)?
+            .ok_or_else(|| {
+                SessionError::unavailable("the pod's provider gave the session no directory")
+            })?;
+        let workspace = format!("{home}/{}", ev_protocol::POD_WORKSPACE);
+        if !ev_protocol::pod_workspace_path(&workspace) {
+            return Err(SessionError::unavailable(format!(
+                "the pod's provider gave the session the directory {home:?}; it must be a clean absolute path of letters, digits, '.', '_', and '-'"
+            )));
+        }
+        Ok(workspace)
     }
 
     /// A directory input must not copy ev's own state or configuration, or
@@ -807,7 +853,12 @@ impl Manager {
         let pod = session_pod(description)?;
         let pods = self.config.pods.clone();
         let session = std::sync::Arc::downgrade(session);
-        let root = pod.workspace.clone();
+        // the worker names files in its workspace; the journal, by the
+        // volume's path, where the same files come back.
+        let (instance, server) = (
+            pod.workspace.clone(),
+            PathBuf::from(text(description, "cwd")),
+        );
         let restarted = std::sync::Arc::new(AtomicBool::new(false));
         let notice = restarted.clone();
         let touched = session.clone();
@@ -853,7 +904,7 @@ impl Manager {
             pods.connect(&pod)
         });
         let runner = std::sync::Arc::new(Restarting {
-            inner: remote.with_warm(warm).within(root),
+            inner: remote.with_warm(warm).mapped(instance, server),
             notice,
             session: touched,
         });
@@ -866,12 +917,33 @@ impl Manager {
     }
 }
 
+/// The workspace a pod session's tools see: the pod's own, or the session
+/// volume's path, as on Kubernetes and Docker.
+pub(crate) fn pod_workspace(description: &Value) -> &str {
+    match text(&description["pod"], "workspace") {
+        "" => text(description, "cwd"),
+        own => own,
+    }
+}
+
 /// The pod a session's header records.
 pub(crate) fn session_pod(description: &Value) -> Option<Pod> {
     let header = &description["pod"];
     if !header.is_object() {
         return None;
     }
+    // a pod with its own workspace keeps its worker beside it. the
+    // authority admits a workspace only as HOME/work, so it has a home;
+    // a pod header must never read as none, or closing would skip copying
+    // the workspace back.
+    let home = match text(header, "workspace") {
+        "" => compute::HOME,
+        own => {
+            let home = ev_protocol::pod_home(own);
+            debug_assert!(home.is_some(), "the authority admitted workspace {own:?}");
+            home.unwrap_or(compute::HOME)
+        }
+    };
     Some(Pod {
         provider: text(header, "provider").into(),
         context: text(header, "context").into(),
@@ -879,7 +951,8 @@ pub(crate) fn session_pod(description: &Value) -> Option<Pod> {
         name: text(header, "name").into(),
         image: text(header, "image").into(),
         session: text(description, "id").into(),
-        workspace: PathBuf::from(text(description, "cwd")),
+        workspace: PathBuf::from(pod_workspace(description)),
+        home: home.into(),
         environment: header["env"]
             .as_object()
             .into_iter()

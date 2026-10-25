@@ -1276,14 +1276,13 @@ fn check_pod(s: &Value) -> Result<()> {
             && !value.chars().any(|c| c.is_whitespace() || c.is_control())
     };
     let label = crate::event::dns_label;
-    // a Kubernetes pod lives in a namespace; a Docker container has none,
-    // so an older server, which reads every pod as Kubernetes, refuses it.
+    let bare = |key: &str| p[key].as_object().is_none_or(serde_json::Map::is_empty);
+    // a Kubernetes pod lives in a namespace; a Docker container or an SSH
+    // machine has none, so an older server, which reads every pod as
+    // Kubernetes, refuses them.
     let placed = match text(p, "provider") {
         "" => label(text(p, "namespace")),
-        "docker" => {
-            text(p, "namespace").is_empty()
-                && p["spec"].as_object().is_none_or(serde_json::Map::is_empty)
-        }
+        "docker" | "ssh" => text(p, "namespace").is_empty() && bare("spec"),
         _ => false,
     };
     if !present(s, "volume")
@@ -1296,6 +1295,20 @@ fn check_pod(s: &Value) -> Result<()> {
         || text(p, "name") != format!("ev-{}", text(s, "id"))
     {
         return Err("a pod runs a volume session and is named after it".into());
+    }
+    // only an SSH machine gives the session a directory of its own, its
+    // home, with the workspace in it and ev's worker beside it; kubectl
+    // and docker keep both at fixed paths. it mounts no claims.
+    let own = text(p, "workspace");
+    let ssh = text(p, "provider") == "ssh";
+    if !p["workspace"].is_null() && !p["workspace"].is_string()
+        || ssh == own.is_empty()
+        || ssh && (!crate::event::pod_workspace_path(own) || !bare("mounts"))
+    {
+        return Err(
+            "only an SSH pod keeps a workspace of its own, at HOME/work for a clean absolute HOME, and it mounts nothing"
+                .into(),
+        );
     }
     let entries = |key: &str| p[key].as_object().map_or(0, serde_json::Map::len);
     // docker reads a mount as comma-separated keys; a path must not add any.
@@ -2083,6 +2096,89 @@ mod tests {
             let mut s = AuthoritativeState::default();
             assert!(
                 s.apply(&event(&s, "session", "session", header(bad.clone())))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_ssh_pod_keeps_its_workspace_under_a_home_of_its_own() {
+        let id = "a".repeat(32);
+        let volume = "b".repeat(32);
+        let cwd = format!("/state/volumes/live/{volume}/data");
+        let header = |extra: Value| {
+            let mut pod = json!({"context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
+                "image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"});
+            for (key, value) in extra.as_object().unwrap() {
+                pod[key] = value.clone();
+            }
+            json!({"id":id,"cwd":cwd,
+                "volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[]},
+                "pod":pod})
+        };
+        let ssh = |extra: Value| {
+            let mut pod = json!({"provider":"ssh","namespace":"",
+                "workspace":"/home/dev/.ev/s1/work"});
+            for (key, value) in extra.as_object().unwrap() {
+                pod[key] = value.clone();
+            }
+            header(pod)
+        };
+        // a pod without one records nothing new, byte for byte.
+        let plain = header(json!({}));
+        let pod: crate::event::SessionPod = serde_json::from_value(plain["pod"].clone()).unwrap();
+        assert_eq!(pod.workspace(&cwd), cwd);
+        assert_eq!(
+            serde_json::to_string(&pod).unwrap(),
+            format!(
+                r#"{{"context":"kind-ev","namespace":"ev","name":"ev-{id}","image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"}}"#
+            )
+        );
+
+        let own = ssh(json!({"env":{"A":"b"}}));
+        let mut s = AuthoritativeState::default();
+        apply(&mut s, "session", "session", own.clone());
+        let pod: crate::event::SessionPod = serde_json::from_value(own["pod"].clone()).unwrap();
+        assert_eq!(pod.workspace(&cwd), "/home/dev/.ev/s1/work");
+        assert_eq!(serde_json::to_value(&pod).unwrap(), own["pod"]);
+        // readiness still names the session's volume.
+        apply(
+            &mut s,
+            "workspace_ready",
+            "workspace_ready",
+            json!({"id":id,"path":cwd,"pod_uid":"u1"}),
+        );
+        let long = format!("/{}/work", "a".repeat(1020));
+        for bad in [
+            // kubectl and docker keep the workspace at the volume's path.
+            header(json!({"workspace":"/home/dev/.ev/s1/work"})),
+            header(json!({"provider":"docker","namespace":"",
+                "workspace":"/home/dev/.ev/s1/work"})),
+            header(json!({"workspace":7})),
+            // an SSH pod needs one, and has no namespace, spec, or mounts.
+            ssh(json!({"workspace":""})),
+            ssh(json!({"workspace":null})),
+            ssh(json!({"namespace":"ev"})),
+            ssh(json!({"spec":{"runtimeClassName":"gvisor"}})),
+            ssh(json!({"mounts":{"/cache":"cargo"}})),
+            ssh(json!({"workspace":"relative/work"})),
+            ssh(json!({"workspace":"/"})),
+            ssh(json!({"workspace":"/work"})),
+            ssh(json!({"workspace":"/home/dev"})),
+            ssh(json!({"workspace":"/home/dev/"})),
+            ssh(json!({"workspace":"/home/dev/work/"})),
+            ssh(json!({"workspace":"/home/../etc/work"})),
+            ssh(json!({"workspace":"/home/./dev/work"})),
+            ssh(json!({"workspace":"/home//dev/work"})),
+            ssh(json!({"workspace":"/home/a b/work"})),
+            ssh(json!({"workspace":"/home/$(id)/work"})),
+            ssh(json!({"workspace":long})),
+            ssh(json!({"workspace":7})),
+        ] {
+            let mut s = AuthoritativeState::default();
+            assert!(
+                s.apply(&event(&s, "session", "session", bad.clone()))
                     .is_err(),
                 "{bad}"
             );

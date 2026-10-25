@@ -1633,9 +1633,25 @@ pub struct SessionPod {
     /// `runtimeClassName`; see [`POD_SPEC_FIELDS`].
     #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
     pub spec: serde_json::Map<String, serde_json::Value>,
+    /// The workspace inside the instance, `HOME/work` under a directory
+    /// its provider gave the session, which only an `ssh` pod records;
+    /// empty for the session's `cwd`, as on Kubernetes and Docker. See
+    /// [`pod_workspace_path`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub workspace: String,
 }
 
 impl SessionPod {
+    /// The workspace inside the instance: its own, or the session's `cwd`.
+    #[must_use]
+    pub fn workspace<'a>(&'a self, cwd: &'a str) -> &'a str {
+        if self.workspace.is_empty() {
+            cwd
+        } else {
+            &self.workspace
+        }
+    }
+
     /// Where the pod runs, for people: `pod NAMESPACE/NAME on CONTEXT`, or
     /// `container NAME on CONTEXT` for Docker.
     #[must_use]
@@ -1684,6 +1700,38 @@ pub fn pod_mount_path(path: &str) -> bool {
             .components()
             .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
         && !overlaps(path, "/ev")
+}
+
+/// The last component of a pod's own workspace; its parent is the pod's
+/// home, where ev's worker lives.
+pub const POD_WORKSPACE: &str = "work";
+
+/// Whether a pod may keep its own workspace at `path`: `HOME/work` for a
+/// home that is a clean absolute path, not `/`, of POSIX portable file name
+/// characters, as the home is written into the instance's shell commands.
+pub fn pod_workspace_path(path: &str) -> bool {
+    path.len() <= 1024
+        && pod_home(path).is_some_and(|home| {
+            home.strip_prefix('/').is_some_and(|rest| {
+                rest.split('/').all(|part| {
+                    !part.is_empty()
+                        && part != "."
+                        && part != ".."
+                        && part
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+                })
+            })
+        })
+}
+
+/// The home of a pod whose own workspace is `workspace`: its parent, when
+/// the workspace is `HOME/work`.
+pub fn pod_home(workspace: &str) -> Option<&str> {
+    workspace
+        .strip_suffix(POD_WORKSPACE)?
+        .strip_suffix('/')
+        .filter(|home| !home.is_empty())
 }
 
 /// Whether one path contains the other, component by component.

@@ -396,6 +396,7 @@ mod tests {
             image: "buildpack-deps:stable-scm".into(),
             session: "abc".into(),
             workspace: "/state/volumes/live/h/data".into(),
+            home: compute::HOME.into(),
             limits: Limits::default(),
             environment: BTreeMap::from([("GIT_AUTHOR_NAME".into(), "Ada".into())]),
             mounts: BTreeMap::from([("/cache/cargo".into(), "cargo".into())]),
@@ -482,6 +483,7 @@ mod tests {
             image: "rust:1".into(),
             session: "abc".into(),
             workspace: "/work with spaces".into(),
+            home: compute::HOME.into(),
             limits: Limits::default(),
             environment: BTreeMap::new(),
             mounts: BTreeMap::new(),
@@ -622,6 +624,34 @@ exit 0
                 format!("{exec} --stdin ev-abc --container work -- /ev/ev worker connect /ev/sock"),
                 // nothing holds the name, so nothing is deleted.
                 "--context kind-ev --namespace ev --request-timeout=60s get pod ev-abc --ignore-not-found --output json".into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_instance_keeps_its_worker_in_the_pods_home() {
+        let (dir, kubectl, mut pod) = logging_kubectl();
+        pod.home = "/home/dev/.ev/s1".into();
+        pod.workspace = "/home/dev/.ev/s1/work".into();
+        let instance = compute::instance(&kubectl, &pod);
+        assert!(!instance.unpacked().unwrap());
+        instance.unpack(&mut b"archive".as_slice()).unwrap();
+        let (mut child, _, _) = instance.connect().unwrap();
+        child.wait().unwrap();
+        let exec = "--context kind-ev --namespace ev exec";
+        let home = "/home/dev/.ev/s1";
+        assert_eq!(
+            calls(dir.path()),
+            [
+                format!(
+                    "{exec} ev-abc --container work -- sh -c test -e {home}/unpacked && echo yes || true"
+                ),
+                format!(
+                    "{exec} --stdin ev-abc --container work -- {home}/ev worker unpack {home}/work {home}/unpacked"
+                ),
+                format!(
+                    "{exec} --stdin ev-abc --container work -- {home}/ev worker connect {home}/sock"
+                ),
             ]
         );
     }

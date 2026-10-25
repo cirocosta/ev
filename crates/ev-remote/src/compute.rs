@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
-/// Where a pod keeps ev's worker: a directory of its own.
+/// Where a pod keeps ev's worker unless its provider gives the session a
+/// directory of its own.
 pub const HOME: &str = "/ev";
 /// The provider of a pod that names none.
 pub const KUBERNETES: &str = "kubernetes";
@@ -35,8 +36,12 @@ pub struct Pod {
     pub name: String,
     pub image: String,
     pub session: String,
-    /// The workspace path, the same inside the pod as on the server.
+    /// The workspace path inside the pod: the server's, unless the
+    /// provider gave the session a [`Provider::directory`].
     pub workspace: PathBuf,
+    /// Where the pod keeps ev's worker and its socket: [`HOME`], or the
+    /// provider's directory for the session.
+    pub home: String,
     pub limits: Limits,
     /// Environment variables of the pod, set when it is created.
     pub environment: BTreeMap<String, String>,
@@ -79,6 +84,13 @@ pub trait Provider: Send + Sync {
     fn kind(&self) -> &'static str;
     /// Whether the pod's context answers, before a session records anything.
     fn check(&self, pod: &Pod) -> Result<()>;
+    /// A directory of the session's own in the instance, as an absolute
+    /// path, for a provider whose instances cannot use the server's paths:
+    /// the pod's home, with the workspace in it. `None` keeps the worker in
+    /// [`HOME`] and the workspace at the server's path.
+    fn directory(&self, _pod: &Pod) -> Result<Option<String>> {
+        Ok(None)
+    }
     /// Create the instance unless one holds the pod's name, and wait until
     /// it runs. Returns its UID.
     fn create(
@@ -157,7 +169,7 @@ pub fn instance<'a>(provider: &'a dyn Provider, pod: &'a Pod) -> Instance<'a, In
     Instance::new(
         InPod { provider, pod },
         provider.kind(),
-        HOME,
+        &pod.home,
         &pod.workspace,
     )
 }

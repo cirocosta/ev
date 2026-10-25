@@ -12,7 +12,9 @@ const SESSIONS: &str = include_str!("../prompts/sessions.md");
 
 pub(crate) fn compose(session: &Value, annotations: bool) -> String {
     let mut result = SYSTEM.trim_end().to_owned();
-    if let Some(cwd) = session["cwd"].as_str().filter(|cwd| !cwd.is_empty()) {
+    // a pod session's tools work in the pod's workspace.
+    let cwd = crate::pods::pod_workspace(session);
+    if !cwd.is_empty() {
         result.push_str("\n\nWorking directory: ");
         result.push_str(cwd);
     }
@@ -162,5 +164,14 @@ mod tests {
         assert!(container.contains("nothing outside the container changes"));
         assert!(!pod.contains(SUBAGENTS.trim()));
         assert!(compose(&json!({"cwd":"/w"}), false).contains(SUBAGENTS.trim()));
+        assert!(pod.contains("\n\nWorking directory: /w\n"));
+        // a pod with a workspace of its own names that one.
+        let own = compose(
+            &json!({"cwd":"/w","pod":{"image":"rust:1","cpu":"8","memory":"12Gi",
+                "workspace":"/home/dev/.ev/s/work"}}),
+            false,
+        );
+        assert!(own.contains("\n\nWorking directory: /home/dev/.ev/s/work\n"));
+        assert!(!own.contains("/w\n"));
     }
 }

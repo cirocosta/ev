@@ -275,8 +275,9 @@ pub struct Remote {
     /// Connects ahead of a first call when that needs no other work; `None`
     /// when it would.
     warm: Option<Box<dyn Fn() -> std::io::Result<Option<Link>> + Send + Sync>>,
-    /// Paths the worker may report on; facts naming others are dropped.
-    root: Option<std::path::PathBuf>,
+    /// The root of the paths the worker may report on, and the same
+    /// directory on the server; facts naming other paths are dropped.
+    root: Option<(std::path::PathBuf, std::path::PathBuf)>,
     connection: Mutex<Option<Arc<Connection>>>,
     /// Serializes connecting, which can be slow, without blocking calls on
     /// a live connection.
@@ -333,31 +334,50 @@ impl Remote {
         }
     }
 
-    /// Trust the worker's facts only about files below `root`, as for a
-    /// worker in a pod whose code could claim anything.
+    /// Trust the worker's facts only about files below `instance`, its
+    /// workspace, as for a worker in a pod whose code could claim anything,
+    /// and name each by its path below `server`, where the session keeps
+    /// the same files; the same directory keeps the worker's paths.
     #[must_use]
-    pub fn within(mut self, root: impl Into<std::path::PathBuf>) -> Self {
-        self.root = Some(root.into());
+    pub fn mapped(
+        mut self,
+        instance: impl Into<std::path::PathBuf>,
+        server: impl Into<std::path::PathBuf>,
+    ) -> Self {
+        self.root = Some((instance.into(), server.into()));
         self
     }
 
     /// Keep what a worker may say about its own tool call: no memory, plan
-    /// or subagent facts, and files only below the root.
+    /// or subagent facts, and files only below the root, named by their
+    /// server paths.
     fn sanitize(&self, facts: Option<Box<Facts>>) -> Option<Facts> {
         let mut facts = *facts?;
         facts.memory = None;
         facts.plan = None;
         facts.subagent = None;
-        if let Some(root) = &self.root {
-            let outside = |path: &str| !inside(root, std::path::Path::new(path));
-            if facts.edit.as_ref().is_some_and(|edit| outside(&edit.path)) {
+        if let Some((instance, server)) = &self.root {
+            let map = |path: &mut String| {
+                map_path(instance, server, std::path::Path::new(path))
+                    .map(|mapped| *path = mapped)
+                    .is_some()
+            };
+            if facts.edit.as_mut().is_some_and(|edit| !map(&mut edit.path)) {
                 facts.edit = None;
             }
-            if facts.diff.as_ref().is_some_and(|diff| outside(&diff.path)) {
+            if facts.diff.as_mut().is_some_and(|diff| !map(&mut diff.path)) {
                 facts.diff = None;
             }
-            if facts.read.as_ref().is_some_and(|read| outside(&read.path)) {
+            if facts.read.as_mut().is_some_and(|read| !map(&mut read.path)) {
                 facts.read = None;
+            }
+            // a test run names files as its runner does, often relative or
+            // as packages; only those in the workspace move to the server's.
+            for file in facts.tests.iter_mut().flat_map(|tests| &mut tests.files) {
+                map(&mut file.file);
+                for case in &mut file.cases {
+                    map(&mut case.location);
+                }
             }
         }
         Some(facts)
@@ -625,6 +645,32 @@ fn bounded_lines(mut input: impl BufRead) -> impl Iterator<Item = String> {
             Ok(_) => String::from_utf8(line).ok(),
         }
     })
+}
+
+/// The path on the server of `path`, a path below `instance` in a worker's
+/// instance, as the same path below `server`; `None` for any other path.
+pub(crate) fn map_path(
+    instance: &std::path::Path,
+    server: &std::path::Path,
+    path: &std::path::Path,
+) -> Option<String> {
+    if !inside(instance, path) {
+        return None;
+    }
+    // the same directory keeps the path as the worker wrote it.
+    if instance == server {
+        return path.to_str().map(str::to_owned);
+    }
+    // rebuilt from its parts, a path below cannot replace the server's.
+    let mut mapped = server.to_path_buf();
+    for component in path.strip_prefix(instance).ok()?.components() {
+        match component {
+            std::path::Component::Normal(part) => mapped.push(part),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    mapped.to_str().map(str::to_owned)
 }
 
 /// Whether `path` is `root` or below it, by its components.

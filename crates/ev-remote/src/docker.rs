@@ -485,6 +485,7 @@ mod tests {
             image: "rust:1".into(),
             session: "abc".into(),
             workspace: "/work".into(),
+            home: compute::HOME.into(),
             limits: Limits {
                 cpu: "1500m".into(),
                 memory: "1Gi".into(),

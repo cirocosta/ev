@@ -82,7 +82,7 @@ fn shell(session: &SessionInfo, remote: bool, kubectl: &OsStr) -> Result<()> {
         "-c",
         LOGIN,
         "sh",
-        &session.cwd,
+        pod.workspace(&session.cwd),
     ]))?
     .wait()?;
     exited(status)
@@ -126,7 +126,7 @@ fn container(session: &SessionInfo, remote: bool, docker: &OsStr) -> Result<()> 
         "-c",
         LOGIN,
         "sh",
-        &session.cwd,
+        pod.workspace(&session.cwd),
     ]))?
     .wait()?;
     exited(status)

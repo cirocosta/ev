@@ -347,7 +347,7 @@ fn facts_outside_the_root_or_about_the_session_are_dropped() {
     std::fs::create_dir(&workspace).unwrap();
     let directory = workspace.clone();
     let remote = Remote::new(move || link(directory.clone(), &Arc::new(AtomicUsize::new(0))))
-        .within(&workspace);
+        .mapped(&workspace, &workspace);
     let never = AtomicBool::new(false);
     let inside = remote
         .run(
@@ -369,6 +369,145 @@ fn facts_outside_the_root_or_about_the_session_are_dropped() {
         .0;
     assert!(outside.facts.is_none_or(|facts| facts.edit.is_none()));
     assert!(!inside_path(&workspace, &workspace.join("../b.txt")));
+}
+
+#[test]
+fn mapped_facts_name_server_paths_and_others_are_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = dir.path().join("instance").join("work");
+    let server = dir.path().join("server").join("data");
+    std::fs::create_dir_all(&instance).unwrap();
+    let directory = instance.clone();
+    let remote = Remote::new(move || link(directory.clone(), &Arc::new(AtomicUsize::new(0))))
+        .mapped(&instance, &server);
+    let never = AtomicBool::new(false);
+    let run = |name: &str, arguments: serde_json::Value| {
+        remote.run(&call(name, arguments), &never, false)
+    };
+    let wrote = run("write_file", json!({"path":"src/a.txt","content":"x\n"}))
+        .unwrap()
+        .0
+        .facts
+        .unwrap();
+    let expected = server.join("src/a.txt").display().to_string();
+    assert_eq!(wrote.edit.unwrap().path, expected);
+    assert_eq!(wrote.diff.unwrap().path, expected);
+    // the worker wrote in its own workspace, not the server's.
+    assert!(instance.join("src/a.txt").is_file());
+    assert!(!server.exists());
+    let read = run("read_file", json!({"path":instance.join("src/a.txt")}))
+        .unwrap()
+        .0
+        .facts
+        .unwrap();
+    assert_eq!(read.read.unwrap().path, expected);
+
+    // outside the instance's workspace, or escaping it, nothing is said.
+    let elsewhere = dir.path().join("b.txt");
+    let escaping = format!("{}/../b.txt", instance.display());
+    for path in [
+        elsewhere.display().to_string(),
+        "../b.txt".into(),
+        escaping,
+        server.join("c.txt").display().to_string(),
+    ] {
+        let facts = run("write_file", json!({"path":path,"content":"x"}))
+            .unwrap()
+            .0
+            .facts;
+        assert!(
+            facts.is_none_or(|facts| facts.edit.is_none() && facts.diff.is_none()),
+            "{path}"
+        );
+    }
+
+    assert_eq!(
+        map_path(&instance, &server, &instance),
+        Some(server.display().to_string())
+    );
+    assert_eq!(
+        map_path(&instance, &server, &instance.join("x/./y")),
+        Some(server.join("x/y").display().to_string())
+    );
+    assert_eq!(
+        map_path(
+            &instance,
+            &server,
+            std::path::Path::new(&format!("{}//y", instance.display()))
+        ),
+        Some(server.join("y").display().to_string())
+    );
+    for path in [
+        instance.join("../work/x"),
+        instance.join("x/../../y"),
+        dir.path().join("instance/workspace/x"),
+        "work/x".into(),
+    ] {
+        assert_eq!(
+            map_path(&instance, &server, &path),
+            None,
+            "{}",
+            path.display()
+        );
+    }
+    // the same root on both sides keeps the path as written.
+    let same = instance.join("./x");
+    assert_eq!(
+        map_path(&instance, &instance, &same),
+        Some(same.display().to_string())
+    );
+}
+
+#[test]
+fn test_facts_name_workspace_files_by_their_server_paths() {
+    let instance = std::path::Path::new("/home/dev/.ev/s1/work");
+    let server = std::path::Path::new("/state/volumes/live/v/data");
+    let case = |location: &str| ev_protocol::TestCase {
+        name: "t".into(),
+        status: ev_protocol::TEST_FAIL.into(),
+        location: location.into(),
+        ..Default::default()
+    };
+    let file = |file: &str, cases| ev_protocol::TestFile {
+        file: file.into(),
+        tests: 1,
+        cases,
+    };
+    let facts = Facts {
+        tests: Some(ev_protocol::TestFacts {
+            runner: "go".into(),
+            files: vec![
+                file(
+                    "/home/dev/.ev/s1/work/pkg/a_test.go",
+                    vec![case("/home/dev/.ev/s1/work/pkg/a_test.go:12")],
+                ),
+                // relative names, packages, and other paths stay as they are.
+                file(
+                    "example.com/m/pkg",
+                    vec![case("src/lib.rs:3:5"), case("/usr/lib/x.py:1")],
+                ),
+                file("/home/dev/.ev/s1/work/../x_test.go", vec![case("")]),
+            ],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let remote = Remote::new(|| Err(std::io::Error::other("unused"))).mapped(instance, server);
+    let files = remote
+        .sanitize(Some(Box::new(facts.clone())))
+        .unwrap()
+        .tests
+        .unwrap()
+        .files;
+    assert_eq!(files[0].file, "/state/volumes/live/v/data/pkg/a_test.go");
+    assert_eq!(
+        files[0].cases[0].location,
+        "/state/volumes/live/v/data/pkg/a_test.go:12"
+    );
+    assert_eq!(files[1..], facts.tests.as_ref().unwrap().files[1..]);
+    // the same directory on both sides changes nothing.
+    let same = Remote::new(|| Err(std::io::Error::other("unused"))).mapped(instance, instance);
+    assert_eq!(same.sanitize(Some(Box::new(facts.clone()))), Some(facts));
 }
 
 fn inside_path(root: &std::path::Path, path: &std::path::Path) -> bool {

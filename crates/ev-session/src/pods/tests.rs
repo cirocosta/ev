@@ -26,11 +26,25 @@ struct Fake {
 }
 
 impl Fake {
+    /// The pod's own files: its home when its provider gave it one.
     fn pod_dir(&self, pod: &Pod) -> PathBuf {
-        self.root.join(&pod.name)
+        if pod.home == compute::HOME {
+            self.root.join(&pod.name)
+        } else {
+            PathBuf::from(&pod.home)
+        }
     }
     fn workspace(&self, pod: &Pod) -> PathBuf {
-        self.pod_dir(pod).join("workspace")
+        if pod.home == compute::HOME {
+            self.pod_dir(pod).join("workspace")
+        } else {
+            pod.workspace.clone()
+        }
+    }
+    /// Where the context `own-dir` gives each session a directory, as a
+    /// provider whose instances cannot use the server's paths would.
+    fn homes(&self) -> PathBuf {
+        self.root.with_file_name("vm")
     }
 }
 
@@ -139,6 +153,13 @@ impl Pods for Fake {
         }
         Ok(())
     }
+    fn directory(&self, pod: &Pod) -> std::result::Result<Option<String>, String> {
+        Ok(match pod.context.as_str() {
+            "own-dir" => Some(self.homes().join(&pod.name).display().to_string()),
+            "bad-dir" => Some("relative/dir".into()),
+            _ => None,
+        })
+    }
 }
 
 struct Fixture {
@@ -188,6 +209,13 @@ impl Fixture {
             &CancellationToken::new(),
             &|_| {},
         )
+    }
+
+    /// Write `pods` as the server's pod settings.
+    fn settings(&self, pods: &Value) {
+        let path = self.manager.config.config_directory.join("settings.json");
+        fs::write(&path, json!({ "pods": pods }).to_string()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
     fn pod(session: &Session) -> Pod {
@@ -1078,6 +1106,256 @@ fn a_workspace_over_its_limit_says_how_to_close() {
         error.to_string().contains("close with --discard-workspace"),
         "{error}"
     );
+}
+
+/// A model that answers with `replies` in turn and keeps each request's
+/// instructions.
+#[derive(Clone, Default)]
+struct Script {
+    replies: Arc<Mutex<std::collections::VecDeque<ev_protocol::model::Message>>>,
+    instructions: Arc<Mutex<Vec<String>>>,
+}
+
+impl ev_provider::Provider for Script {
+    fn model(&self) -> &'static str {
+        "test-model"
+    }
+    fn complete(
+        &self,
+        request: &ev_provider::Request,
+        _: &AtomicBool,
+        _: &mut dyn FnMut(ev_provider::Progress),
+    ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
+        self.instructions
+            .lock()
+            .unwrap()
+            .push(request.instructions.clone());
+        let message = self.replies.lock().unwrap().pop_front().unwrap_or_else(|| {
+            ev_protocol::model::Message {
+                role: "assistant".into(),
+                text: "done".into(),
+                ..Default::default()
+            }
+        });
+        Ok(ev_provider::Response {
+            message,
+            ..Default::default()
+        })
+    }
+}
+
+impl crate::RuntimeFactory for Script {
+    fn provider(
+        &self,
+        _: &crate::Settings,
+    ) -> std::result::Result<Box<dyn ev_provider::Provider>, ev_provider::Error> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+impl Fixture {
+    /// A fixture whose sessions' model makes `call` once, then is done.
+    fn scripted(call: ev_protocol::model::ToolCall) -> (Self, Script) {
+        let mut fixture = Self::new();
+        let script = Script::default();
+        script
+            .replies
+            .lock()
+            .unwrap()
+            .push_back(ev_protocol::model::Message {
+                role: "assistant".into(),
+                tool_calls: vec![call],
+                ..Default::default()
+            });
+        let mut config = (*fixture.manager.config).clone();
+        config.runtime = Some(Arc::new(script.clone()));
+        fixture.manager.shutdown().unwrap();
+        fixture.manager = Manager::open(config).unwrap();
+        (fixture, script)
+    }
+}
+
+#[test]
+fn a_pod_with_a_directory_of_its_own_journals_the_volumes_paths() {
+    let (fixture, script) = Fixture::scripted(ev_protocol::model::ToolCall {
+        id: "write-notes".into(),
+        name: "write_file".into(),
+        arguments: json!({"path":"notes.md","content":"from the instance\n"}),
+    });
+    fixture.settings(&json!({"own-dir": {"provider": "ssh"}}));
+    let id = new_id();
+    let session = fixture.create(&id, "own-dir").unwrap();
+
+    // the header records the instance's workspace in the provider's
+    // directory, which is not the volume's path.
+    let home = fixture.pods.homes().join(format!("ev-{id}"));
+    let instance = home.join("work");
+    let volume = cwd(&session);
+    assert!(!instance.starts_with(&volume) && !volume.starts_with(&home));
+    let header = lock(&session.inner).state.session["pod"].clone();
+    assert_eq!(header["provider"], "ssh");
+    assert_eq!(header["namespace"], "");
+    assert_eq!(header["workspace"], instance.display().to_string());
+    let pod = Fixture::pod(&session);
+    assert_eq!(pod.workspace, instance);
+    assert_eq!(pod.home, home.display().to_string());
+    // the inputs went to the instance's workspace; Git trusts it there.
+    assert!(instance.join("src/lib.rs").is_file());
+    let started = fixture.pods.started.lock().unwrap().last().unwrap().clone();
+    assert_eq!(started.home, pod.home);
+    assert_eq!(started.environment["GIT_CONFIG_KEY_0"], "safe.directory");
+    assert_eq!(
+        started.environment["GIT_CONFIG_VALUE_0"],
+        instance.display().to_string()
+    );
+
+    // the model sees and approves the instance's paths.
+    session.claim("client").unwrap();
+    session
+        .submit("client", crate::tests::input("write notes"))
+        .unwrap();
+    crate::tests::wait(|| text(&session.info(), "status") == "approval");
+    let approval = session.info()["approval"].clone();
+    assert_eq!(
+        approval["effect"],
+        format!("write {}", instance.join("notes.md").display())
+    );
+    session
+        .decide(
+            "client",
+            ev_protocol::Decision {
+                approval: text(&approval, "id").into(),
+                approved: true,
+                reason: String::new(),
+            },
+        )
+        .unwrap();
+    crate::tests::done(&session);
+    let instructions = script.instructions.lock().unwrap()[0].clone();
+    assert!(
+        instructions.contains(&format!("\n\nWorking directory: {}\n", instance.display())),
+        "{instructions}"
+    );
+    assert!(!instructions.contains(&volume.display().to_string()));
+    assert!(instance.join("notes.md").is_file());
+
+    // the journal names the file by the volume's path, where it lands.
+    let events = session.events();
+    let result = events
+        .iter()
+        .find(|event| text(&event["message"], "tool_call_id") == "write-notes")
+        .unwrap();
+    let expected = volume.join("notes.md").display().to_string();
+    assert_eq!(
+        result["message"]["facts"]["edit"]["path"], expected,
+        "{result}"
+    );
+    assert_eq!(
+        result["message"]["facts"]["diff"]["path"], expected,
+        "{result}"
+    );
+    crate::tests::wait(|| volume.join("notes.md").is_file());
+    assert_eq!(
+        fs::read_to_string(volume.join("notes.md")).unwrap(),
+        "from the instance\n"
+    );
+    let changes = session.changes().unwrap();
+    assert_eq!(changes["files"][0]["path"], expected, "{changes}");
+    assert_eq!(changes["files"][0]["added"], 1, "{changes}");
+
+    // closing brings back what the turn's copy lacks and frees the
+    // directory with the pod.
+    let late = session.toolset().execute(
+        &call("write_file", json!({"path":"late.md","content":"late\n"})),
+        &AtomicBool::new(false),
+    );
+    assert!(!late.failed, "{}", late.text);
+    assert!(!volume.join("late.md").exists());
+    fixture
+        .manager
+        .archive(&id, "client", false, false)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(volume.join("late.md")).unwrap(),
+        "late\n"
+    );
+    assert!(volume.join("src/lib.rs").is_file());
+    assert!(!home.exists());
+}
+
+#[test]
+fn pods_without_a_directory_record_and_see_the_volumes_path() {
+    let fixture = Fixture::new();
+    let session = fixture.create(&new_id(), "kind-ev").unwrap();
+    let description = lock(&session.inner).state.session.clone();
+    assert!(
+        description["pod"].get("workspace").is_none(),
+        "{description}"
+    );
+    let recorded: ev_protocol::SessionPod =
+        serde_json::from_value(description["pod"].clone()).unwrap();
+    assert_eq!(serde_json::to_value(&recorded).unwrap(), description["pod"]);
+    let pod = Fixture::pod(&session);
+    assert_eq!(pod.workspace, cwd(&session));
+    assert_eq!(pod.home, compute::HOME);
+    assert_eq!(*session.toolset().directory(), cwd(&session));
+    assert!(
+        crate::prompts::compose(&description, false).contains(&format!(
+            "\n\nWorking directory: {}\n",
+            cwd(&session).display()
+        ))
+    );
+}
+
+#[test]
+fn only_ssh_pods_ask_for_a_directory_which_must_be_clean() {
+    let mut fixture = Fixture::new();
+    let refused = |context: &str, expected: &str| {
+        let id = new_id();
+        let Err(error) = fixture.create(&id, context) else {
+            panic!("{context} made a session");
+        };
+        assert!(error.to_string().contains(expected), "{context}: {error}");
+        assert!(!fixture.manager.path(&id).exists());
+    };
+    fixture.settings(&json!({
+        "bad-dir": {"provider": "ssh"},
+        "no-dir": {"provider": "ssh"},
+        "own-dir": {"provider": "ssh", "mounts": {"/cache": "cargo"}},
+        "spec": {"provider": "ssh", "spec": {"runtimeClassName": "gvisor"}},
+    }));
+    refused("bad-dir", "\"relative/dir\"");
+    refused("no-dir", "gave the session no directory");
+    refused(
+        "own-dir",
+        "pods.own-dir.mounts apply to Kubernetes and Docker only",
+    );
+    refused("spec", "pods.spec.spec apply to Kubernetes only");
+
+    // kubectl and docker keep the volume's path, whatever a provider says.
+    for provider in ["kubernetes", "docker"] {
+        fixture.settings(&json!({"own-dir": {"provider": provider}}));
+        let session = fixture.create(&new_id(), "own-dir").unwrap();
+        let header = lock(&session.inner).state.session["pod"].clone();
+        assert!(header.get("workspace").is_none(), "{header}");
+        assert_eq!(Fixture::pod(&session).home, compute::HOME);
+    }
+
+    // the server has no SSH provider yet, so a real one refuses it.
+    let mut config = (*fixture.manager.config).clone();
+    config.pods = Arc::new(Compute::installed());
+    fixture.manager.shutdown().unwrap();
+    fixture.manager = Manager::open(config).unwrap();
+    fixture.settings(&json!({"own-dir": {"provider": "ssh"}}));
+    let id = new_id();
+    let Err(error) = fixture.create(&id, "own-dir") else {
+        panic!("made an SSH session");
+    };
+    assert!(
+        error.to_string().contains("pods have no provider \"ssh\""),
+        "{error}"
+    );
+    assert!(!fixture.manager.path(&id).exists());
 }
 
 /// The Docker context that live tests run pods on: `default`, or the one

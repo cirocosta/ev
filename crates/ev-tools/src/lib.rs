@@ -100,6 +100,9 @@ pub struct ToolSet {
     skills: Vec<ev_protocol::Skill>,
     /// Runs the core tools elsewhere, such as in the session's pod.
     runner: Option<Arc<dyn worker::Runner>>,
+    /// Where this server keeps the files of `directory`, when the tools
+    /// run in an instance that keeps them elsewhere.
+    server: Option<PathBuf>,
 }
 impl ToolSet {
     pub fn new(directory: PathBuf, environment: BTreeMap<String, String>) -> Self {
@@ -109,6 +112,26 @@ impl ToolSet {
             extensions: Vec::new(),
             skills: Vec::new(),
             runner: None,
+            server: None,
+        }
+    }
+    /// Name `directory`'s files on this server by their paths below
+    /// `server`, for tools that run in an instance whose workspace this
+    /// server holds at another path.
+    #[must_use]
+    pub fn with_server_directory(mut self, server: PathBuf) -> Self {
+        self.server = Some(server);
+        self
+    }
+    /// Where this server keeps `path`, a path the tools resolve: the path
+    /// itself, unless the instance keeps the workspace elsewhere; `None`
+    /// for a path outside that workspace, which the server lacks.
+    fn on_server(&self, path: &Path) -> Option<PathBuf> {
+        match &self.server {
+            Some(server) if *server != self.directory => {
+                worker::map_path(&self.directory, server, path).map(PathBuf::from)
+            }
+            _ => Some(path.to_path_buf()),
         }
     }
     /// Send the core tools to `runner` instead of running them here.
@@ -282,9 +305,17 @@ impl ToolSet {
                 }
                 let path = resolve(&self.directory, &a.path);
                 let mut effect = format!("edit {}", path.display());
-                if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink())
-                    && let Ok(target) = std::fs::canonicalize(path)
+                // the server holds the same files, maybe at another path;
+                // a link to them is named as the instance sees it.
+                if let Some(local) = self.on_server(&path)
+                    && std::fs::symlink_metadata(&local).is_ok_and(|m| m.file_type().is_symlink())
+                    && let Ok(target) = std::fs::canonicalize(local)
                 {
+                    let target = match &self.server {
+                        Some(server) => worker::map_path(server, &self.directory, &target)
+                            .map_or(target, PathBuf::from),
+                        None => target,
+                    };
                     let _ = write!(effect, " (a link to {})", target.display());
                 }
                 Ok(Some(effect))
@@ -821,6 +852,58 @@ mod tests {
         assert_eq!(result.facts.unwrap().read.unwrap().end, 0);
         fs::write(directory.path().join("bad"), [0xff, 0xfe]).unwrap();
         assert!(run(&tools, "read_file", json!({"path":"bad"})).failed);
+    }
+    #[test]
+    fn edit_approval_looks_for_links_where_the_server_keeps_the_files() {
+        let directory = tempfile::tempdir().unwrap();
+        // canonical, so the link's target maps back on macOS's /var too.
+        let server = directory.path().canonicalize().unwrap();
+        fs::write(server.join("target"), "same").unwrap();
+        symlink("target", server.join("link")).unwrap();
+        symlink("/etc/hosts", server.join("away")).unwrap();
+        let edit = |tools: &ToolSet, path: &str| {
+            tools
+                .effect(&call(
+                    "edit_file",
+                    json!({"path":path,"old_string":"same","new_string":"x"}),
+                ))
+                .unwrap()
+                .unwrap()
+        };
+        // the instance's workspace is not on the server; its files are.
+        let instance = Path::new("/home/dev/.ev/s1/work");
+        let tools = set(instance).with_server_directory(server.clone());
+        assert_eq!(
+            edit(&tools, "link"),
+            "edit /home/dev/.ev/s1/work/link (a link to /home/dev/.ev/s1/work/target)"
+        );
+        assert_eq!(edit(&tools, "target"), "edit /home/dev/.ev/s1/work/target");
+        let hosts = fs::canonicalize("/etc/hosts").unwrap();
+        assert_eq!(
+            edit(&tools, "away"),
+            format!(
+                "edit /home/dev/.ev/s1/work/away (a link to {})",
+                hosts.display()
+            )
+        );
+        // the server's own path, or one outside the workspace, is not
+        // what the instance names.
+        let own = server.join("link").display().to_string();
+        assert_eq!(edit(&tools, &own), format!("edit {own}"));
+        assert_eq!(
+            edit(&tools, "../work/link"),
+            "edit /home/dev/.ev/s1/work/link (a link to /home/dev/.ev/s1/work/target)"
+        );
+        // the same directory on both sides is probed as before.
+        let same = set(&server).with_server_directory(server.clone());
+        assert_eq!(
+            edit(&same, &own),
+            format!("edit {own} (a link to {})", server.join("target").display())
+        );
+        let outside = tempfile::tempdir().unwrap();
+        let elsewhere = outside.path().canonicalize().unwrap().join("link");
+        symlink(server.join("target"), &elsewhere).unwrap();
+        assert!(edit(&same, &elsewhere.display().to_string()).contains("a link to"));
     }
     #[test]
     fn edit_rejects_ambiguity_and_preserves_symlink_and_mode() {

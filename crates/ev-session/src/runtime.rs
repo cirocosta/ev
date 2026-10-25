@@ -206,18 +206,7 @@ impl Session {
             .get_or_init(|| {
                 let description = lock(&self.inner).state.session.clone();
                 if description["pod"].is_object() {
-                    // the pod runs the core tools; host integrations would
-                    // escape it, so a pod session does without them.
-                    let tools = ev_tools::ToolSet::new(cwd.clone(), crate::BTreeMap::new())
-                        .with_skills(skills.clone());
-                    let runner = self
-                        .manager()
-                        .ok()
-                        .and_then(|manager| manager.pod_runner(self, &description));
-                    return Arc::new(match runner {
-                        Some(runner) => tools.with_runner(runner),
-                        None => tools.with_runner(Arc::new(crate::pods::Unavailable)),
-                    });
+                    return self.pod_toolset(&description, cwd.clone(), skills.clone());
                 }
                 let weak = Arc::downgrade(self);
                 let blobs: ev_tools::integrations::BlobStore = Arc::new(move |bytes| {
@@ -291,6 +280,28 @@ impl Session {
                 Arc::new(tools)
             })
             .clone()
+    }
+    /// The pod runs the core tools in its workspace; host integrations
+    /// would escape it, so a pod session does without them. The session's
+    /// volume, `cwd`, holds the same files on this server.
+    fn pod_toolset(
+        self: &Arc<Self>,
+        description: &Value,
+        cwd: PathBuf,
+        skills: Vec<ev_protocol::Skill>,
+    ) -> Arc<ev_tools::ToolSet> {
+        let workspace = PathBuf::from(crate::pods::pod_workspace(description));
+        let tools = ev_tools::ToolSet::new(workspace, crate::BTreeMap::new())
+            .with_server_directory(cwd)
+            .with_skills(skills);
+        let runner = self
+            .manager()
+            .ok()
+            .and_then(|manager| manager.pod_runner(self, description));
+        Arc::new(match runner {
+            Some(runner) => tools.with_runner(runner),
+            None => tools.with_runner(Arc::new(crate::pods::Unavailable)),
+        })
     }
     pub(crate) fn request(
         self: &Arc<Self>,
