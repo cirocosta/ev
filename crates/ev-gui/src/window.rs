@@ -1371,6 +1371,17 @@ impl Window {
         }
     }
 
+    /// Draws the window again with `view` and its ancestors painted anew
+    /// and every other cached view reused: for state of an element that
+    /// `view` drew, such as its pressed style or its tooltip. Unlike
+    /// [`Window::refresh`], it does not repaint every view.
+    pub(crate) fn repaint_view(&mut self, view: EntityId) {
+        if self.invalidator.not_drawing() {
+            self.mark_view_dirty(view);
+            self.invalidator.set_dirty(true);
+        }
+    }
+
     /// Close this window.
     pub fn remove_window(&mut self) {
         self.removed = true;
