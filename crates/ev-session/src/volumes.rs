@@ -493,6 +493,23 @@ impl Manager {
 
     /// Create a volume from a tar stream under `handle`. A volume already
     /// live with the same labels is returned as is, so a copy is idempotent.
+    /// Create a volume from a checkout another machine sent as a tar stream,
+    /// dropping links that point outside it. A live handle is returned as is.
+    pub fn upload_volume(
+        &self,
+        handle: &str,
+        labels: BTreeMap<String, String>,
+        archive: impl std::io::Read,
+    ) -> Result<Volume> {
+        let spec = Spec {
+            handle: handle.to_owned(),
+            labels,
+        };
+        self.volume_store()?
+            .import_checkout(&spec, archive)
+            .map_err(store_error)
+    }
+
     pub fn import_volume(
         &self,
         handle: &str,

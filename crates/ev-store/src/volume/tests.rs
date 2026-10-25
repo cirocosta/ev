@@ -627,3 +627,33 @@ fn git_objects_are_archived_after_the_refs_that_name_them() {
     assert!(at(".git/refs/heads/main") < at(".git/objects"), "{names:?}");
     assert!(at(".git/packed-refs") < at(".git/objects"), "{names:?}");
 }
+
+#[test]
+fn checkouts_from_elsewhere_drop_links_that_leave_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    stdfs::create_dir(&work).unwrap();
+    stdfs::write(work.join("lib.rs"), "code").unwrap();
+    symlink("/usr/bin/python3", work.join("python")).unwrap();
+    symlink("lib.rs", work.join("inside")).unwrap();
+    let mut archive = Vec::new();
+    export_dir(&work, &BTreeSet::new(), &mut archive).unwrap();
+    let (_store, volumes) = store();
+    let strict = Spec {
+        handle: "a".repeat(32),
+        ..spec()
+    };
+    assert!(volumes.import(&strict, archive.as_slice()).is_err());
+    let checkout = Spec {
+        handle: "b".repeat(32),
+        ..spec()
+    };
+    let volume = volumes
+        .import_checkout(&checkout, archive.as_slice())
+        .unwrap();
+    assert!(stdfs::symlink_metadata(volume.path.join("python")).is_err());
+    assert_eq!(
+        stdfs::read_to_string(volume.path.join("inside")).unwrap(),
+        "code"
+    );
+}

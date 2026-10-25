@@ -143,10 +143,21 @@ impl Volumes {
     /// Importing a handle that is already live with the same labels returns
     /// it without reading the stream, so a retried copy is a no-op.
     pub fn import(&self, spec: &Spec, archive: impl Read) -> Result<Volume> {
+        self.import_with(spec, archive, false)
+    }
+
+    /// Like [`Volumes::import`], for a checkout sent from another machine:
+    /// links that point outside it meant something only there, so they are
+    /// dropped, as a pod drops them, instead of failing the import.
+    pub fn import_checkout(&self, spec: &Spec, archive: impl Read) -> Result<Volume> {
+        self.import_with(spec, archive, true)
+    }
+
+    fn import_with(&self, spec: &Spec, archive: impl Read, drop_escaping: bool) -> Result<Volume> {
         match self.stage(spec)? {
             Stage::Live(volume) => Ok(volume),
             Stage::Staged(staged) => {
-                unpack(archive, &staged.data(), false)?;
+                unpack(archive, &staged.data(), drop_escaping)?;
                 staged.publish()
             }
         }

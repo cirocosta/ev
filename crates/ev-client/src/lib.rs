@@ -1194,7 +1194,7 @@ fn answer_status(response: http::Response, path: &str, expected: u16) -> Result<
     Ok(body)
 }
 
-fn decode<T: DeserializeOwned>(path: &str, body: &[u8]) -> Result<T, Error> {
+pub(crate) fn decode<T: DeserializeOwned>(path: &str, body: &[u8]) -> Result<T, Error> {
     serde_json::from_slice(body).map_err(|err| Error::Decode(format!("{path}: {err}")))
 }
 
