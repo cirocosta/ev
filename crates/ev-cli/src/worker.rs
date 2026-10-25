@@ -13,6 +13,9 @@ pub fn run(input: &[String]) -> Result<()> {
     let words: Vec<&str> = input.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["serve", "--socket", socket, directory] => {
+            if std::process::id() == 1 {
+                return supervise(input);
+            }
             // the pod's own environment, never the server's.
             let environment: BTreeMap<String, String> = std::env::vars().collect();
             let tools = ev_tools::ToolSet::new(directory.into(), environment);
@@ -61,11 +64,34 @@ pub fn run(input: &[String]) -> Result<()> {
     }
 }
 
-/// Kill every process in the pod but its first, the worker, and this one,
+/// Keep all broad waits in a separate process from the shell manager.
+fn supervise(input: &[String]) -> Result<()> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.arg("worker").args(input);
+    let _worker = command.spawn()?;
+    loop {
+        reap_child()?;
+    }
+}
+
+fn reap_child() -> std::io::Result<()> {
+    match rustix::process::waitpid(None, rustix::process::WaitOptions::empty()) {
+        Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
+        // packing kills the tool worker too. keep PID 1 alive until the pod
+        // is deleted, including when there are temporarily no children.
+        Err(rustix::io::Errno::CHILD) => {
+            std::thread::sleep(Duration::from_millis(20));
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Kill every process in the pod but its first (the reaper) and this one,
 /// such as daemons a command started with setsid or nohup.
 fn stop_everything_else() {
     // repeat until none remain, so a process that forks or respawns during a
-    // pass cannot survive; zombies stay until the worker reaps them.
+    // pass cannot survive; zombies stay until PID 1 reaps them.
     for _ in 0..50 {
         let others = others();
         if others.is_empty() {
@@ -78,7 +104,7 @@ fn stop_everything_else() {
     }
 }
 
-/// Live processes other than the worker and this one.
+/// Live processes other than PID 1 and this one.
 fn others() -> Vec<rustix::process::Pid> {
     let me = std::process::id();
     let Ok(entries) = std::fs::read_dir("/proc") else {
@@ -97,4 +123,59 @@ fn others() -> Vec<rustix::process::Pid> {
         })
         .filter_map(|pid| rustix::process::Pid::from_raw(i32::try_from(pid).ok()?))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reaper_preserves_descendant_status() {
+        const CHILD: &str = "EV_TEST_WORKER_REAPER";
+        if std::env::var_os(CHILD).is_some() {
+            // a separate test process keeps waitpid(-1) away from the test
+            // harness's other children. the shell owns its child's status.
+            let directory = tempfile::tempdir().unwrap();
+            let marker = directory.path().join("status");
+            let mut child = std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    "sh -c 'exit 37' & wait $!; printf '%s' $? > \"$1\"",
+                    "sh",
+                ])
+                .arg(&marker)
+                .spawn()
+                .unwrap();
+            reap_child().unwrap();
+            assert_eq!(std::fs::read_to_string(marker).unwrap(), "37");
+            assert!(child.try_wait().is_err());
+
+            #[cfg(target_os = "linux")]
+            {
+                // emulate PID 1 adoption without requiring a PID namespace.
+                rustix::process::set_child_subreaper(Some(rustix::process::Pid::INIT)).unwrap();
+                let output = std::process::Command::new("sh")
+                    .args(["-c", "sleep 0.05 >/dev/null 2>&1 & echo $!"])
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                let pid = String::from_utf8(output.stdout).unwrap();
+                reap_child().unwrap();
+                assert!(!Path::new(&format!("/proc/{}", pid.trim())).exists());
+            }
+            // no children is normal after the pack sweep, not an exit.
+            reap_child().unwrap();
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker::tests::reaper_preserves_descendant_status",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
 }
