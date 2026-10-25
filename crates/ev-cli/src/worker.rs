@@ -204,6 +204,12 @@ mod tests {
         // a socket file left by a worker that is gone is not enough.
         drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
         assert!(socket.exists());
+        // a process another test forks holds the listener until it execs.
+        let released = Instant::now() + Duration::from_secs(2);
+        while std::os::unix::net::UnixStream::connect(&socket).is_ok() && Instant::now() < released
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(!wait_for(&socket, Duration::from_millis(300)));
         std::fs::remove_file(&socket).unwrap();
         let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
