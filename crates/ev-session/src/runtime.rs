@@ -141,7 +141,13 @@ impl Session {
                         .manager()
                         .and_then(|manager| manager.checkpoint_pod(&session))
                     {
+                        // the pod holds the turn's only copy; keep it.
                         eprintln!("ev pod checkpoint: {error}");
+                    } else if let Err(error) = session
+                        .manager()
+                        .and_then(|manager| manager.hibernate_when_idle(&session))
+                    {
+                        eprintln!("ev pod idle: {error}");
                     }
                 });
             }

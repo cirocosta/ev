@@ -152,6 +152,22 @@ pub struct PodSettings {
     pub env: BTreeMap<String, String>,
     /// Pod spec fields that place the pod, such as `runtimeClassName`.
     pub spec: serde_json::Map<String, Value>,
+    /// How long a pod may sit idle before it is deleted, such as `30m`;
+    /// the session's next tool call starts it again from the volume.
+    pub idle: Option<String>,
+}
+
+/// A duration such as `90s`, `30m`, or `2h`.
+fn duration(text: &str) -> Option<std::time::Duration> {
+    let (number, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit())?);
+    let number: u64 = number.parse().ok()?;
+    let seconds = match unit {
+        "s" => number,
+        "m" => number.checked_mul(60)?,
+        "h" => number.checked_mul(3600)?,
+        _ => return None,
+    };
+    (seconds > 0).then(|| std::time::Duration::from_secs(seconds))
 }
 
 impl Manager {
@@ -183,6 +199,16 @@ impl Manager {
             ));
         }
         let settings = self.pod_settings(&request.context)?.unwrap_or_default();
+        if settings
+            .idle
+            .as_deref()
+            .is_some_and(|idle| duration(idle).is_none())
+        {
+            return Err(SessionError::invalid(format!(
+                "settings pods.{}.idle must be a duration such as 90s, 30m, or 2h",
+                request.context
+            )));
+        }
         let limits = Limits::default();
         let pod = ev_protocol::SessionPod {
             context: request.context.clone(),
@@ -430,6 +456,61 @@ impl Manager {
         // the work is home; a pod left behind must not undo that.
         let _ = pods.delete(&pod);
         Ok(())
+    }
+
+    /// After a pod session's turn, delete its pod once it has been idle for
+    /// its context's `idle` time, with no turn and no running command, so
+    /// open sessions do not hold a cluster's resources. The next tool call
+    /// starts the pod again from the volume.
+    pub(crate) fn hibernate_when_idle(&self, session: &std::sync::Arc<Session>) -> Result<()> {
+        let description = lock(&session.inner).state.session.clone();
+        let Some(pod) = session_pod(&description) else {
+            return Ok(());
+        };
+        let Some(idle) = self
+            .pod_settings(&pod.context)?
+            .and_then(|settings| settings.idle)
+            .and_then(|idle| duration(&idle))
+        else {
+            return Ok(());
+        };
+        let busy = |owner: &crate::Inner| {
+            owner.state.closed || owner.state.turn.is_some() || !owner.state.queue().is_empty()
+        };
+        let deadline = std::time::Instant::now() + idle;
+        let mut owner = lock(&session.inner);
+        while !busy(&owner) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            owner = session
+                .changed
+                .wait_timeout(owner, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        if busy(&owner) {
+            return Ok(());
+        }
+        drop(owner);
+        // a running command, such as a dev server, keeps its pod.
+        if session
+            .toolset()
+            .shell_list()
+            .iter()
+            .any(|shell| shell.running)
+        {
+            return Ok(());
+        }
+        let _copying = lock(&session.checkpoint);
+        if busy(&lock(&session.inner)) {
+            return Ok(());
+        }
+        self.config
+            .pods
+            .delete(&pod)
+            .map_err(SessionError::unavailable)
     }
 
     /// Copy a running pod session's workspace into its volume, as after a

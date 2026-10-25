@@ -785,3 +785,59 @@ fn a_closed_session_that_restarted_its_pod_can_be_forked() {
         .unwrap();
     fixture.manager.fork(&id, &new_id(), boundary).unwrap();
 }
+
+#[test]
+fn idle_pods_are_deleted_and_come_back_on_the_next_call() {
+    let fixture = Fixture::new();
+    let settings = fixture
+        .manager
+        .config
+        .config_directory
+        .join("settings.json");
+    let configure = |idle: &str| {
+        fs::write(
+            &settings,
+            json!({"pods": {"kind-test": {"idle": idle}}}).to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    configure("soon");
+    assert!(fixture.create(&new_id(), "kind-test").is_err());
+    configure("1s");
+    let session = fixture.create(&new_id(), "kind-test").unwrap();
+    let pod = Fixture::pod(&session);
+    let tools = session.toolset();
+    let never = AtomicBool::new(false);
+    let wrote = tools.execute(
+        &call("write_file", json!({"path":"kept.md","content":"kept\n"})),
+        &never,
+    );
+    assert!(!wrote.failed, "{}", wrote.text);
+    // a running command keeps the pod past its idle time.
+    let started = tools.execute(
+        &call(
+            "shell",
+            json!({"action":"run","command":"sleep 3","yield_ms":0}),
+        ),
+        &never,
+    );
+    assert!(!started.failed, "{}", started.text);
+    session.submit("client", crate::tests::input("go")).unwrap();
+    crate::tests::done(&session);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(fixture.pods.uid(&pod).unwrap().is_some());
+
+    // once idle with nothing running, the pod goes, and returns on use.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let listed = tools.execute(&call("shell", json!({"action":"list"})), &never);
+    assert!(!listed.failed, "{}", listed.text);
+    session
+        .submit("client", crate::tests::input("again"))
+        .unwrap();
+    crate::tests::wait(|| fixture.pods.uid(&pod).unwrap().is_none());
+    tools.close();
+    let read = tools.execute(&call("read_file", json!({"path":"kept.md"})), &never);
+    assert!(read.text.starts_with("note:"), "{}", read.text);
+    assert!(read.text.contains("kept"), "{}", read.text);
+}
