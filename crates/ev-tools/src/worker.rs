@@ -39,6 +39,11 @@ pub trait Runner: Send + Sync {
     ) -> Result<(ToolResult, codemode::Data)>;
     /// The background processes the runner keeps.
     fn shells(&self) -> Vec<shell::Info>;
+    /// The background processes as the worker reports them now, or `None`
+    /// when asking would need a new connection.
+    fn current_shells(&self) -> Option<Vec<shell::Info>> {
+        Some(self.shells())
+    }
     /// Keep `id` from naming a new shell, as recovery does for recorded ones.
     fn reserve_shell_id(&self, id: &str);
     fn close(&self);
@@ -338,6 +343,8 @@ impl Remote {
         }
         let connection = Arc::new(self.open()?);
         *lock(&self.connection) = Some(connection.clone());
+        // another worker, as after a restart, has none of the old shells.
+        lock(&self.shells).clear();
         Ok(connection)
     }
 
@@ -365,6 +372,17 @@ impl Remote {
         deadline: Option<Duration>,
     ) -> Result<Option<Reply>> {
         let connection = self.connection()?;
+        self.exchange_on(&connection, id, request, cancelled, deadline)
+    }
+
+    fn exchange_on(
+        &self,
+        connection: &Connection,
+        id: u64,
+        request: &Request,
+        cancelled: Option<&AtomicBool>,
+        deadline: Option<Duration>,
+    ) -> Result<Option<Reply>> {
         let (sender, receiver) = mpsc::channel();
         match lock(&connection.pending).as_mut() {
             Some(pending) => pending.insert(id, sender),
@@ -375,7 +393,7 @@ impl Remote {
             }
         };
         if let Err(error) = connection.send(request) {
-            self.abandon(&connection);
+            self.abandon(connection);
             return Err(ToolError(format!(
                 "the worker connection was lost before the call was sent: {error}"
             )));
@@ -401,7 +419,7 @@ impl Remote {
                 }
                 // a worker that ignores cancellation must not hold the turn.
                 Some(sent) if sent.elapsed() > CANCEL_WAIT => {
-                    self.abandon(&connection);
+                    self.abandon(connection);
                     return Ok(None);
                 }
                 _ => {}
@@ -504,6 +522,19 @@ impl Runner for Remote {
 
     fn shells(&self) -> Vec<shell::Info> {
         lock(&self.shells).clone()
+    }
+
+    fn current_shells(&self) -> Option<Vec<shell::Info>> {
+        let connection = self.current()?;
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let request = Request::Shells { id };
+        match self.exchange_on(&connection, id, &request, None, Some(LISTING_WAIT)) {
+            Ok(Some(Reply::Shells { shells, .. })) => {
+                lock(&self.shells).clone_from(&shells);
+                Some(shells)
+            }
+            _ => None,
+        }
     }
 
     fn reserve_shell_id(&self, id: &str) {

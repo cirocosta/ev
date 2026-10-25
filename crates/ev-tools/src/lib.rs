@@ -146,6 +146,20 @@ impl ToolSet {
             None => self.shells.list(),
         }
     }
+    /// The shells as they are now, not as the last call left them; `None`
+    /// when a remote worker has no open connection to ask.
+    pub fn current_shells(&self) -> Option<Vec<shell::Info>> {
+        match &self.runner {
+            Some(runner) => runner.current_shells(),
+            None => Some(self.shells.list()),
+        }
+    }
+    /// Drop the connection to a remote worker; the next call opens another.
+    pub fn disconnect(&self) {
+        if let Some(runner) = &self.runner {
+            runner.close();
+        }
+    }
     pub fn begin_turn(&self) {
         for extension in &self.extensions {
             extension.begin_turn();

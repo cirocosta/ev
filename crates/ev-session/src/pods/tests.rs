@@ -18,6 +18,9 @@ struct Fake {
     fail_pack: AtomicBool,
     /// Each pod started, as the cluster was asked for it.
     started: Mutex<Vec<Pod>>,
+    snapshots: AtomicUsize,
+    /// Make the next snapshot fail.
+    fail_snapshot: AtomicBool,
 }
 
 impl Fake {
@@ -102,6 +105,10 @@ impl Pods for Fake {
         pod: &Pod,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
+        self.snapshots.fetch_add(1, Ordering::Relaxed);
+        if self.fail_snapshot.swap(false, Ordering::Relaxed) {
+            return Err("the cluster stopped answering".into());
+        }
         let mut archive = Vec::new();
         ev_store::volume::snapshot_dir(
             &self.workspace(pod),
@@ -707,6 +714,30 @@ fn every_turn_end_checkpoints_the_pod() {
 }
 
 #[test]
+fn turns_that_ran_nothing_in_the_pod_copy_nothing() {
+    let fixture = Fixture::new();
+    let session = fixture.create(&new_id(), "kind-ev").unwrap();
+    fixture.manager.checkpoint_pod(&session).unwrap();
+    assert_eq!(fixture.pods.snapshots.load(Ordering::Relaxed), 0);
+    let wrote = session.toolset().execute(
+        &call("write_file", json!({"path":"a.md","content":"a\n"})),
+        &AtomicBool::new(false),
+    );
+    assert!(!wrote.failed, "{}", wrote.text);
+    // a failed copy stays pending and is tried again.
+    fixture.pods.fail_snapshot.store(true, Ordering::Relaxed);
+    assert!(fixture.manager.checkpoint_pod(&session).is_err());
+    fixture.manager.checkpoint_pod(&session).unwrap();
+    assert_eq!(
+        fs::read_to_string(cwd(&session).join("a.md")).unwrap(),
+        "a\n"
+    );
+    let copies = fixture.pods.snapshots.load(Ordering::Relaxed);
+    fixture.manager.checkpoint_pod(&session).unwrap();
+    assert_eq!(fixture.pods.snapshots.load(Ordering::Relaxed), copies);
+}
+
+#[test]
 fn a_discarding_close_does_not_wait_for_a_checkpoint() {
     let fixture = Fixture::new();
     let id = new_id();
@@ -829,9 +860,9 @@ fn idle_pods_are_deleted_and_come_back_on_the_next_call() {
     assert!(fixture.pods.uid(&pod).unwrap().is_some());
 
     // once idle with nothing running, the pod goes, and returns on use.
+    // the worker is asked, so a command that ended after the last call
+    // no longer holds the pod.
     std::thread::sleep(std::time::Duration::from_secs(2));
-    let listed = tools.execute(&call("shell", json!({"action":"list"})), &never);
-    assert!(!listed.failed, "{}", listed.text);
     session
         .submit("client", crate::tests::input("again"))
         .unwrap();

@@ -1,7 +1,7 @@
 //! Sessions whose tools run in their own Kubernetes pod. The server keeps the
 //! journal, model calls, credentials and approvals; the pod runs the core
-//! tools in a copy of the session's volume, which comes back when the session
-//! closes. Plugging in a cluster means having a kubeconfig context.
+//! tools in a copy of the session's volume, which comes back after each turn
+//! and when the session closes. Plugging in a cluster means having a kubeconfig context.
 use crate::journal::AppendClass;
 use crate::lifecycle::{store_error, validate_history};
 use crate::{ErrorCode, Manager, PathBuf, Result, Session, SessionError, Value, json, lock, text};
@@ -11,6 +11,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 /// The image a pod runs when neither the request nor settings name one: it
@@ -494,45 +495,53 @@ impl Manager {
             return Ok(());
         }
         drop(owner);
-        // a running command, such as a dev server, keeps its pod.
+        // a running command, such as a dev server, keeps its pod; so does
+        // a worker that cannot be asked without reconnecting.
+        let tools = session.toolset();
+        match tools.current_shells() {
+            Some(shells) if !shells.iter().any(|shell| shell.running) => {}
+            _ => return Ok(()),
+        }
+        let _copying = lock(&session.checkpoint);
+        if busy(&lock(&session.inner)) {
+            return Ok(());
+        }
+        // what a command did after the turn's copy goes home first.
+        if session.pod_pending.swap(false, Ordering::AcqRel) {
+            self.checkpoint_once(session)
+                .inspect_err(|_| session.pod_pending.store(true, Ordering::Release))?;
+        }
+        self.config
+            .pods
+            .delete(&pod)
+            .map_err(SessionError::unavailable)?;
+        // the next call reconnects, and so starts the pod again at once.
+        tools.disconnect();
+        Ok(())
+    }
+
+    /// Copy a running pod session's workspace into its volume, as after a
+    /// turn: the volume follows the session, so viewers see its files, its
+    /// commits can be fetched, and a lost pod loses only the work since.
+    /// One copy runs at a time; a turn that ends during a copy waits and
+    /// copies after it, unless that copy already took its work. A turn that
+    /// ran nothing in the pod copies nothing, and a failed copy is retried.
+    pub(crate) fn checkpoint_pod(&self, session: &std::sync::Arc<Session>) -> Result<()> {
+        // a command still running may change files after the turn.
         if session
             .toolset()
             .shell_list()
             .iter()
             .any(|shell| shell.running)
         {
-            return Ok(());
+            session.pod_pending.store(true, Ordering::Release);
         }
         let _copying = lock(&session.checkpoint);
-        if busy(&lock(&session.inner)) {
+        if !session.pod_pending.swap(false, Ordering::AcqRel) {
             return Ok(());
         }
-        self.config
-            .pods
-            .delete(&pod)
-            .map_err(SessionError::unavailable)
-    }
-
-    /// Copy a running pod session's workspace into its volume, as after a
-    /// turn: the volume follows the session, so viewers see its files, its
-    /// commits can be fetched, and a lost pod loses only the work since.
-    /// One copy runs at a time; a turn that ends during a copy has the
-    /// holder copy again, so the volume ends at the latest turn.
-    pub(crate) fn checkpoint_pod(&self, session: &Session) -> Result<()> {
-        loop {
-            session.checkpoint_again.store(true, Ordering::Release);
-            let Ok(copying) = session.checkpoint.try_lock() else {
-                return Ok(());
-            };
-            while session.checkpoint_again.swap(false, Ordering::AcqRel) {
-                self.checkpoint_once(session)?;
-            }
-            drop(copying);
-            // a turn that ended as the lock was released found it held.
-            if !session.checkpoint_again.load(Ordering::Acquire) {
-                return Ok(());
-            }
-        }
+        self.checkpoint_once(session)
+            .inspect_err(|_| session.pod_pending.store(true, Ordering::Release))
     }
 
     fn checkpoint_once(&self, session: &Session) -> Result<()> {
@@ -554,7 +563,7 @@ impl Manager {
                 .map(|uid| uid.as_ref() == Some(&recorded))
                 .map_err(SessionError::unavailable)
         };
-        if closed || !ours()? {
+        if closed {
             return Ok(());
         }
         let volumes = self.volume_store()?;
@@ -569,7 +578,11 @@ impl Manager {
             );
             Ok(())
         })
-        .map_err(SessionError::unavailable)?;
+        // a pod that is gone or replaced has nothing to copy.
+        .or_else(|error| match ours() {
+            Ok(false) => Ok(()),
+            _ => Err(SessionError::unavailable(error)),
+        })?;
         // the pod may have been replaced while it was read; a UID never
         // comes back, so checking again after the copy is enough.
         let Some(prepared) = prepared.filter(|_| ours().unwrap_or(false)) else {
@@ -674,8 +687,9 @@ impl Manager {
         let pods = self.config.pods.clone();
         let session = std::sync::Arc::downgrade(session);
         let root = pod.workspace.clone();
-        let notice = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let restarted = notice.clone();
+        let restarted = std::sync::Arc::new(AtomicBool::new(false));
+        let notice = restarted.clone();
+        let touched = session.clone();
         let remote = ev_tools::worker::Remote::new(move || {
             let lost = |why: &str| {
                 io::Error::other(format!(
@@ -696,12 +710,13 @@ impl Manager {
                 .manager()
                 .and_then(|manager| manager.restart_pod(&session, &pod))
                 .map_err(|error| lost(&format!("is gone and could not start again ({error})")))?;
-            *lock(&restarted) = Some(RESTARTED);
+            restarted.store(true, Ordering::Release);
             pods.connect(&pod)
         });
         Some(std::sync::Arc::new(Restarting {
             inner: remote.within(root),
             notice,
+            session: touched,
         }))
     }
 }
@@ -820,10 +835,12 @@ pub(crate) fn recorded_uid(records: &[std::sync::Arc<Value>]) -> Option<String> 
 const RESTARTED: &str = "note: the session's pod was gone, so ev started a new one from the session's files as of the last turn; changes since then and running commands were lost.\n";
 
 /// A pod session's runner: the pod's worker, with a note on the first
-/// result after the server started the pod again.
+/// result after the server started the pod again. Each call marks the pod
+/// as holding work the volume may lack.
 struct Restarting {
     inner: ev_tools::worker::Remote,
-    notice: std::sync::Arc<std::sync::Mutex<Option<&'static str>>>,
+    notice: std::sync::Arc<AtomicBool>,
+    session: std::sync::Weak<Session>,
 }
 
 impl ev_tools::worker::Runner for Restarting {
@@ -833,14 +850,20 @@ impl ev_tools::worker::Runner for Restarting {
         cancelled: &std::sync::atomic::AtomicBool,
         structured: bool,
     ) -> ev_tools::Result<(ev_tools::ToolResult, ev_tools::codemode::Data)> {
+        if let Some(session) = self.session.upgrade() {
+            session.pod_pending.store(true, Ordering::Release);
+        }
         let (mut result, data) = self.inner.run(call, cancelled, structured)?;
-        if let Some(notice) = lock(&self.notice).take() {
-            result.text.insert_str(0, notice);
+        if self.notice.swap(false, Ordering::AcqRel) {
+            result.text.insert_str(0, RESTARTED);
         }
         Ok((result, data))
     }
     fn shells(&self) -> Vec<ev_tools::shell::Info> {
         self.inner.shells()
+    }
+    fn current_shells(&self) -> Option<Vec<ev_tools::shell::Info>> {
+        self.inner.current_shells()
     }
     fn reserve_shell_id(&self, id: &str) {
         self.inner.reserve_shell_id(id);
