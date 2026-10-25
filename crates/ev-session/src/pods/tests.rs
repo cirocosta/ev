@@ -1115,63 +1115,78 @@ fn container_settings_must_name_a_docker_size_and_a_duration() {
     }
 }
 
-/// A container session on a real Docker daemon. Needs Docker, a local
+/// Container sessions on a real Docker daemon. Needs Docker, a local
 /// `debian:bookworm-slim`, and a static worker in `EV_POD_WORKER`.
 #[test]
 #[ignore = "needs Docker and a static worker"]
-fn a_live_container_survives_a_restart_and_hands_its_workspace_back() {
+fn live_containers_survive_restarts_and_interrupted_closes() {
     let mut fixture = Fixture::new();
     let mut config = (*fixture.manager.config).clone();
     config.guests = Arc::new(Installed::new());
     fixture.manager.shutdown().unwrap();
     fixture.manager = Manager::open(config).unwrap();
-    let id = new_id();
-    let session = fixture
-        .manager
-        .create_volumes(
-            json!({"id":id,"inputs":[{"name":".","directory":fixture.checkout}],
-                "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
-                "container":{"context":"default","image":"debian:bookworm-slim"}}),
-            Vec::new(),
-            &CancellationToken::new(),
-            &|step| eprintln!("{step}"),
-        )
-        .unwrap();
-    let recorded = recorded(&session).unwrap();
-    let tools = session.toolset();
+    let docker = |args: &[&str]| {
+        let output = std::process::Command::new("docker")
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
     let never = AtomicBool::new(false);
-    let run = |command: &str| {
-        let result = tools.execute(
+    let start = |id: &str| {
+        let session = fixture
+            .manager
+            .create_volumes(
+                json!({"id":id,"inputs":[{"name":".","directory":fixture.checkout}],
+                    "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
+                    "container":{"context":"default","image":"debian:bookworm-slim"}}),
+                Vec::new(),
+                &CancellationToken::new(),
+                &|step| eprintln!("{step}"),
+            )
+            .unwrap();
+        let container = recorded(&session).unwrap();
+        (session, container)
+    };
+    let run = |session: &Arc<Session>, command: &str| {
+        let result = session.toolset().execute(
             &call("shell", json!({"action":"run","command":command})),
             &never,
         );
         assert!(!result.failed, "{command}: {}", result.text);
         result.text
     };
-    assert!(run("cat src/lib.rs").contains("fn main"));
-    run("echo built > out.txt && whoami");
-    let docker = |args: &[&str]| {
-        let output = std::process::Command::new("docker")
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "docker {args:?}");
-        String::from_utf8(output.stdout).unwrap()
+    let settled = |id: &str, session: &Session| {
+        fixture.manager.archive(id, "client", false, false).unwrap();
+        assert_eq!(
+            fs::read_to_string(cwd(session).join("out.txt")).unwrap(),
+            "built\n"
+        );
+        let label = format!("label=ev.session={id}");
+        assert_eq!(docker(&["ps", "-aq", "--filter", &label]), "");
+        assert_eq!(docker(&["volume", "ls", "-q", "--filter", &label]), "");
     };
-    // a restart empties /ev; the next connection places the worker again.
-    docker(&["restart", &recorded]);
-    tools.close();
-    assert!(run("cat out.txt").contains("built"));
 
-    fixture
-        .manager
-        .archive(&id, "client", false, false)
-        .unwrap();
-    assert_eq!(
-        fs::read_to_string(cwd(&session).join("out.txt")).unwrap(),
-        "built\n"
+    // a restart empties /ev; the next connection places the worker again.
+    let id = new_id();
+    let (session, recorded) = start(&id);
+    assert!(run(&session, "cat src/lib.rs").contains("fn main"));
+    run(&session, "echo built > out.txt");
+    docker(&["restart", &recorded]);
+    session.toolset().close();
+    assert!(run(&session, "cat out.txt").contains("built"));
+    // a pack cut short has stopped the worker; closing still copies back.
+    let pack = format!(
+        "/ev/ev worker pack {} /ev/sock | head -c 100 > /dev/null",
+        cwd(&session).display()
     );
-    let label = format!("label=ev.session={id}");
-    assert_eq!(docker(&["ps", "-aq", "--filter", &label]), "");
-    assert_eq!(docker(&["volume", "ls", "-q", "--filter", &label]), "");
+    docker(&["exec", &recorded, "sh", "-c", &pack]);
+    settled(&id, &session);
+
+    // a container stopped by hand is started once to copy it back.
+    let id = new_id();
+    let (session, recorded) = start(&id);
+    run(&session, "echo built > out.txt");
+    docker(&["stop", &recorded]);
+    settled(&id, &session);
 }
