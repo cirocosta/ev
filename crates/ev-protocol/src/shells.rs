@@ -34,20 +34,32 @@ pub struct ShellObservation {
     pub truncated: bool,
 }
 
-// identity validation skips output without allocating it, even for rejected observations.
+// identity validation skips output without allocating it; only a result
+// that fails the full parse below needs it.
 #[derive(Deserialize)]
 struct Identity<'a> {
     #[serde(borrow)]
     id: Cow<'a, str>,
 }
 
-// required literal output prevents incomplete JSON objects from looking like observations.
+// one pass reads the identity and the observation, so the output is
+// scanned once. required literal output prevents incomplete JSON objects
+// from looking like observations.
 #[derive(Deserialize)]
+struct Parsed<'a> {
+    #[serde(borrow)]
+    id: Cow<'a, str>,
+    output: Option<String>,
+    running: Option<bool>,
+    exit_code: Option<i64>,
+    #[serde(default)]
+    truncated: bool,
+}
+
 struct Observation {
     output: String,
     running: Option<bool>,
     exit_code: Option<i64>,
-    #[serde(default)]
     truncated: bool,
 }
 
@@ -160,24 +172,43 @@ fn decode(
     if result.skipped {
         return None;
     }
-    let identity = serde_json::from_str::<Identity<'_>>(&result.text).ok();
+    // an observation that fails the full parse may still carry a valid identity.
+    let (identity, json) = match serde_json::from_str::<Parsed<'_>>(&result.text) {
+        Ok(Parsed {
+            id,
+            output,
+            running,
+            exit_code,
+            truncated,
+        }) => (
+            Some(id),
+            output.map(|output| Observation {
+                output,
+                running,
+                exit_code,
+                truncated,
+            }),
+        ),
+        Err(_) => (
+            serde_json::from_str::<Identity<'_>>(&result.text)
+                .ok()
+                .map(|identity| identity.id),
+            None,
+        ),
+    };
     let facts = result.facts.as_ref().and_then(|f| f.shell.as_ref());
     if let (Some(f), Some(j)) = (facts, identity.as_ref())
-        && f.id != j.id
+        && f.id != *j
     {
         return None;
     }
-    let complete_identity = identity.is_some();
     let id = match facts {
         Some(f) => Cow::Borrowed(f.id.as_str()),
-        None => identity?.id,
+        None => identity?,
     };
     if id.is_empty() || !accepts(&id) {
         return None;
     }
-    let json = complete_identity
-        .then(|| serde_json::from_str::<Observation>(&result.text).ok())
-        .flatten();
     if json.is_none() && facts.is_none() {
         return None;
     }
@@ -206,4 +237,157 @@ fn decode(
             output: json.map(|j| j.output),
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use serde::Deserialize;
+
+    use super::{ShellObservation, decode};
+    use crate::{Facts, ShellFacts, ToolResult};
+
+    // the two-pass decoding that the single pass replaced, kept to show
+    // both accept and refuse the same results with the same observation.
+    fn two_pass(result: &ToolResult, accepted: &str) -> Option<(String, ShellObservation)> {
+        #[derive(Deserialize)]
+        struct Identity<'a> {
+            #[serde(borrow)]
+            id: Cow<'a, str>,
+        }
+        #[derive(Deserialize)]
+        struct Observation {
+            output: String,
+            running: Option<bool>,
+            exit_code: Option<i64>,
+            #[serde(default)]
+            truncated: bool,
+        }
+        if result.skipped {
+            return None;
+        }
+        let identity = serde_json::from_str::<Identity<'_>>(&result.text).ok();
+        let facts = result.facts.as_ref().and_then(|f| f.shell.as_ref());
+        if let (Some(f), Some(j)) = (facts, identity.as_ref())
+            && f.id != j.id
+        {
+            return None;
+        }
+        let complete_identity = identity.is_some();
+        let id = match facts {
+            Some(f) => Cow::Borrowed(f.id.as_str()),
+            None => identity?.id,
+        };
+        if id.is_empty() || id != accepted {
+            return None;
+        }
+        let json = complete_identity
+            .then(|| serde_json::from_str::<Observation>(&result.text).ok())
+            .flatten();
+        if json.is_none() && facts.is_none() {
+            return None;
+        }
+        let running = facts
+            .and_then(|f| {
+                if f.background {
+                    Some(true)
+                } else {
+                    f.exit_code.map(|_| false)
+                }
+            })
+            .or_else(|| json.as_ref().and_then(|j| j.running));
+        let exit_code =
+            facts.map_or_else(|| json.as_ref().and_then(|j| j.exit_code), |f| f.exit_code);
+        let truncated =
+            facts.is_some_and(|f| f.truncated) || json.as_ref().is_none_or(|j| j.truncated);
+        Some((
+            id.into_owned(),
+            ShellObservation {
+                at: (0, 0),
+                seq: 1,
+                running,
+                exit_code,
+                truncated,
+                output: json.map(|j| j.output),
+            },
+        ))
+    }
+
+    fn result(text: &str, facts: Option<ShellFacts>, skipped: bool) -> ToolResult {
+        ToolResult {
+            attachments: None,
+            time: crate::Time::default(),
+            text: text.into(),
+            failed: false,
+            interrupted: false,
+            skipped,
+            facts: facts.map(|shell| {
+                Box::new(Facts {
+                    shell: Some(shell),
+                    ..Facts::default()
+                })
+            }),
+            run: None,
+        }
+    }
+
+    #[test]
+    fn single_pass_matches_two_pass_decoding() {
+        let texts = [
+            r#"{"id":"sh1","running":false,"exit_code":0,"output":"a\nb"}"#,
+            r#"{"exit_code":0,"id":"sh1","output":"x","running":true,"truncated":true}"#,
+            r#"{"id":"sh1","output":null,"exit_code":1}"#,
+            r#"{"id":"sh1","exit_code":1}"#,
+            r#"{"id":"sh1","running":"yes","output":"x"}"#,
+            r#"{"id":"sh1","exit_code":"0","output":"x"}"#,
+            r#"{"id":"sh1","truncated":1,"output":"x"}"#,
+            r#"{"id":"sh1","output":"x","output":"y"}"#,
+            r#"{"id":"sh1","id":"sh2","output":"x"}"#,
+            r#"{"id":"sh\"1","output":"esc \"q\""}"#,
+            r#"{"id":"sh1","output":"x","extra":{"nested":[1,2]}}"#,
+            r#"{"id":"","output":"x"}"#,
+            r#"{"id":7,"output":"x"}"#,
+            r#"{"output":"x"}"#,
+            r#"{"id":"sh1","output":"x"} trailing"#,
+            r#"{"id":"sh2","output":"x"}"#,
+            r#"["sh1"]"#,
+            "plain text output",
+            "",
+        ];
+        let facts = [
+            None,
+            Some(ShellFacts {
+                id: "sh1".into(),
+                exit_code: Some(0),
+                ..ShellFacts::default()
+            }),
+            Some(ShellFacts {
+                id: "sh1".into(),
+                background: true,
+                truncated: true,
+                ..ShellFacts::default()
+            }),
+            Some(ShellFacts {
+                id: "sh2".into(),
+                ..ShellFacts::default()
+            }),
+        ];
+        for text in texts {
+            for fact in &facts {
+                for skipped in [false, true] {
+                    for accepted in ["sh1", "sh2", "sh\"1"] {
+                        let r = result(text, fact.clone(), skipped);
+                        let single = decode((0, 0), 1, &r, |id| id == accepted)
+                            .map(|(id, o)| (id.into_owned(), o));
+                        assert_eq!(
+                            single,
+                            two_pass(&r, accepted),
+                            "{text} {fact:?} {skipped} {accepted}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
