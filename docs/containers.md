@@ -66,10 +66,10 @@ reboots. Its files survive in the container's volume; its processes and
 background shells do not. The next tool call places a fresh worker and goes
 on.
 
-A container stopped by hand, or one that exited, still has its files: the
-next tool call or `ev close ID` starts it again, and that call's result
-begins with a note that running commands were lost. While stopped, it is not
-safe from `docker container prune`.
+A container stopped by hand, paused, or exited still has its files: the
+next tool call or `ev close ID` starts it again. After a tool call starts
+it, the call's result begins with a note that running commands were lost.
+While stopped, it is not safe from `docker container prune`.
 
 ev records the container's ID when the session becomes ready. When that
 container is gone, as after a prune, the next tool call removes whatever is
@@ -82,8 +82,8 @@ Deleting a session removes its container when Docker answers. Otherwise
 remove it yourself:
 
 ```sh
-docker rm -f -v $(docker ps -aq --filter label=ev.session=ID)
-docker volume rm $(docker volume ls -q --filter label=ev.session=ID)
+docker --context CONTEXT rm -f -v $(docker --context CONTEXT ps -aq --filter label=ev.session=ID)
+docker --context CONTEXT volume rm $(docker --context CONTEXT volume ls -q --filter label=ev.session=ID)
 ```
 
 ## Configure contexts
@@ -143,8 +143,8 @@ processes. It is not a sandbox for hostile code.
   capability in `/v1/info` marks support.
 - ev sets no CPU limit: rootless Docker often lacks the CPU controller.
 - Podman's Docker shim has no contexts and is unsupported.
-- `ev pod ID` opens shells in pods only; use
-  `docker --context CONTEXT exec -it ev-ID sh` for a container.
+- `ev pod ID` opens shells in pods only; for a container session it prints
+  the `docker --context CONTEXT exec -it ev-ID sh` to run instead.
 - Close container sessions before downgrading the server: an older server
   would treat a container session's journal as a plain volume session and
   run its tools on the host.

@@ -6,6 +6,10 @@
 //! session's volume on the server, and `/ev`, where the server places a
 //! static `ev` that serves the tools on a Unix socket. The pod's command waits
 //! for that binary, so any image with a shell works and nothing is published.
+use crate::Error;
+pub use crate::exec::spawn;
+use crate::exec::{Bounds, STREAM};
+use crate::worker::{SOCKET, Worker, workspace_arg};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{self, Read};
@@ -49,11 +53,6 @@ impl Default for Limits {
         }
     }
 }
-
-use crate::Error;
-pub use crate::exec::spawn;
-use crate::exec::{Bounds, STREAM};
-use crate::worker::{SOCKET, Worker, workspace_arg};
 
 pub type Result<T> = std::result::Result<T, Error>;
 

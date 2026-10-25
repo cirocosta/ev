@@ -1285,7 +1285,8 @@ impl ev_tools::worker::Runner for Unavailable {
         _: bool,
     ) -> ev_tools::Result<(ev_tools::ToolResult, ev_tools::codemode::Data)> {
         Err(ev_tools::ToolError(
-            "the session's guest is unavailable; close the session to keep its volume".into(),
+            "the session's pod or container is unavailable; close the session to keep its volume"
+                .into(),
         ))
     }
     fn shells(&self) -> Vec<ev_tools::shell::Info> {

@@ -1090,6 +1090,9 @@ struct KeySave {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use tower::ServiceExt;
+
     #[test]
     fn network_callers_reach_only_listed_guest_contexts() {
         let listed = |section: &str, context: &str| Ok(section == "containers" && context == "lab");
@@ -1105,9 +1108,6 @@ mod tests {
             serde_json::json!({"container":{"context":"lab"},"inputs":[{"name":".","directory":"/srv"}]})
         ));
     }
-
-    use super::*;
-    use tower::ServiceExt;
 
     #[tokio::test]
     async fn session_errors_preserve_http_status_and_wire_body() {

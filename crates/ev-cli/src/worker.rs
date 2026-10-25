@@ -1,5 +1,5 @@
-//! `ev worker`: what runs inside a session's pod. The server starts it and
-//! talks to it; people do not run it themselves.
+//! `ev worker`: what runs inside a session's pod or container. The server
+//! starts it and talks to it; people do not run it themselves.
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -17,7 +17,7 @@ pub fn run(input: &[String]) -> Result<()> {
                 worker.arg("worker").args(input);
                 std::process::exit(supervise(worker, &packing(socket))?);
             }
-            // the pod's own environment, never the server's.
+            // the guest's own environment, never the server's.
             let environment: BTreeMap<String, String> = std::env::vars().collect();
             let tools = ev_tools::ToolSet::new(directory.into(), environment);
             Ok(ev_tools::worker::serve_socket(tools, Path::new(socket))?)
@@ -68,7 +68,7 @@ pub fn run(input: &[String]) -> Result<()> {
                 return Err(error.into());
             }
             stop_everything_else();
-            // what Git ignores, such as build output, stayed out of the pod
+            // what Git ignores, such as build output, stayed out of the guest
             // when it was filled; keep it out of the copy back too.
             let directory = Path::new(directory);
             let ignored = ev_store::volume::git_ignored(directory);
@@ -119,8 +119,8 @@ fn packing(socket: &str) -> std::path::PathBuf {
 
 /// Keep all broad waits in a separate process from the shell manager: run
 /// `worker` and reap every child until it exits. A worker that exits outside
-/// a pack ends the pod with its code, so the session reports the pod gone
-/// instead of waiting on one that never answers.
+/// a pack ends the pod or container with its code, so the session reports
+/// it gone instead of waiting on one that never answers.
 fn supervise(mut worker: std::process::Command, packing: &Path) -> Result<i32> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -137,8 +137,9 @@ fn supervise(mut worker: std::process::Command, packing: &Path) -> Result<i32> {
             loop {
                 tokio::select! {
                     _ = terminate.recv() => {
-                        // the pod is being deleted, which ev does only after
-                        // its pack; a pack's marker must not hold the pod.
+                        // the guest is being stopped or deleted, which ev
+                        // does only after its pack; a pack's marker must not
+                        // hold it.
                         let _ = rustix::process::kill_process(worker, rustix::process::Signal::TERM);
                         return Ok(0);
                     }
@@ -162,14 +163,14 @@ fn reap_child(
 ) -> std::io::Result<Option<(rustix::process::Pid, rustix::process::WaitStatus)>> {
     match rustix::process::waitpid(None, options) {
         Ok(reaped) => Ok(reaped),
-        // packing kills the tool worker too. keep PID 1 alive until the pod
-        // is deleted, including when there are no children for a while.
+        // packing kills the tool worker too. keep PID 1 alive until the
+        // guest is deleted, including when there are no children for a while.
         Err(rustix::io::Errno::INTR | rustix::io::Errno::CHILD) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
 
-/// Kill every process in the pod but its first (the reaper) and this one,
+/// Kill every process in the guest but its first (the reaper) and this one,
 /// such as daemons a command started with setsid or nohup.
 fn stop_everything_else() {
     // repeat until none remain, so a process that forks or respawns during a

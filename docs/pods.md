@@ -7,7 +7,8 @@ runs shell commands and file tools in it. The server copies the files back
 after each turn and when the session closes.
 
 Plugging in a cluster means having a kubeconfig context on the server. ev
-needs no operator, no service, and no image of its own.
+needs no operator, no service, and no image of its own. To run tools in a
+Docker container instead, see [containers](containers.md).
 
 ## Try it with kind
 
@@ -132,9 +133,9 @@ made during the copy never leaves a copied ref without its object. Saving
 files through the server is refused; change files through the session.
 
 Closing stops the session, ends every process in the pod but PID 1 and the
-packing process, copies the workspace back into the volume, and deletes the
-pod. Only then is the archive complete; closing again changes nothing. If
-the copy fails, the volume is unchanged, the pod is kept, and `ev close`
+packing process, and copies the workspace back into the volume. Then the
+archive is complete, and ev deletes the pod; closing again changes nothing.
+If the copy fails, the volume is unchanged, the pod is kept, and `ev close`
 again retries. Until the archive is complete, the volume cannot be
 exported, pulled, used as an input, or forked. Links that point outside the
 workspace are dropped from the copy, and it may be no larger than the pod's

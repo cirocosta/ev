@@ -504,8 +504,7 @@ impl AuthoritativeState {
         if !present(&self.session, "container")
             || self.closed
             || !self.workspace.as_ref().is_some_and(|w| flag(w, "ready"))
-            || id.len() != 64
-            || !id.bytes().all(|c| c.is_ascii_hexdigit())
+            || !hex(id, 64)
         {
             return Err("only an open, ready container session restarts its container".into());
         }

@@ -26,7 +26,14 @@ fn shell(session: &SessionInfo, remote: bool, kubectl: &OsStr) -> Result<()> {
     let pod = session
         .pod
         .as_ref()
-        .ok_or_else(|| Error::Message(format!("session {} has no pod", session.id)))?;
+        .ok_or_else(|| match &session.container {
+            // a container is a docker exec away.
+            Some(container) => Error::Message(format!(
+                "session {} runs in a container, not a pod: docker --context {} exec -it {} sh",
+                session.id, container.context, container.name
+            )),
+            None => Error::Message(format!("session {} has no pod", session.id)),
+        })?;
     if remote {
         let contexts =
             output(Command::new(kubectl).args(["config", "get-contexts", "-o", "name"]))?;

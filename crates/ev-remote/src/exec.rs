@@ -185,8 +185,8 @@ pub fn spawn(command: &mut Command) -> io::Result<Child> {
     }
 }
 
-/// Kills a process that makes no progress for [`IDLE`]; dropping it stops
-/// watching.
+/// Kills a process that runs past its limit or, when asked, makes no
+/// progress for [`IDLE`]; stopping or dropping it stops watching.
 struct Watchdog {
     activity: std::sync::Arc<Activity>,
     done: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -241,9 +241,7 @@ impl Watchdog {
         }
         Self { activity, done }
     }
-}
 
-impl Watchdog {
     fn stop(&self) {
         self.done.store(true, std::sync::atomic::Ordering::Release);
     }

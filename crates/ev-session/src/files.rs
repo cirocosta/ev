@@ -322,7 +322,7 @@ impl Session {
     }
     pub fn changes(&self) -> Result<Value> {
         let events = self.records();
-        // a pod reports its own edits; never read a server file it names.
+        // a guest reports its own edits; never read a server file it names.
         let confined = {
             let owner = lock(&self.inner);
             crate::pods::confined(&owner.state.session)

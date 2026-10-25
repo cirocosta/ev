@@ -72,8 +72,8 @@ impl Manager {
         } else {
             let inputs = self.resolve_inputs(&request.inputs, cancellation)?;
             let cancelled = || cancellation.is_cancelled();
-            // reach the cluster before anything is copied or recorded, and
-            // outside the manager's lock.
+            // reach the cluster or the daemon before anything is copied or
+            // recorded, and outside the manager's lock.
             let pod = request
                 .pod
                 .as_ref()

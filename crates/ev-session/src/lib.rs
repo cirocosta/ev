@@ -550,7 +550,7 @@ pub struct Session {
     blob_lock: Mutex<()>,
     memory_edits: Mutex<()>,
     lifecycle: Mutex<()>,
-    /// Held while a pod session's workspace is copied into its volume.
+    /// Held while a guest session's workspace is copied into its volume.
     checkpoint: Mutex<()>,
     /// A turn ended since the copy in progress began.
     /// Whether the pod may hold work its volume lacks: a tool ran there, or
