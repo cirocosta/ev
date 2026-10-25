@@ -470,9 +470,7 @@ impl Background {
         let root = self.manager.get(id)?;
         let batch = {
             let owner = lock(&root.inner);
-            if !observable(&owner) {
-                return Err(SessionError::closed());
-            }
+            observation_eligible(&owner)?;
             companion_batch(&owner)?
         };
         if batch.sources.is_empty() {
@@ -704,16 +702,26 @@ struct Batch {
     milestones: Vec<Value>,
 }
 fn observable(owner: &Inner) -> bool {
+    observation_eligible(owner).is_ok()
+}
+fn observation_eligible(owner: &Inner) -> Result<()> {
     let s = &owner.state;
-    !owner.stopping
-        && owner.broken.is_none()
-        && !s.closed
-        && s.archive.is_none()
-        && s.delete.is_none()
-        && !s.session["aside"].is_object()
-        && !s.session["companion"].is_object()
-        && !s.session["parent"].is_object()
-        && !s.session["general"].as_bool().unwrap_or(false)
+    if owner.stopping || s.closed || s.archive.is_some() || s.delete.is_some() {
+        return Err(SessionError::closed());
+    }
+    if let Some(error) = &owner.broken {
+        return Err(error.clone());
+    }
+    if s.session["aside"].is_object()
+        || s.session["companion"].is_object()
+        || s.session["parent"].is_object()
+        || s.session["general"].as_bool().unwrap_or(false)
+    {
+        return Err(SessionError::conflict(
+            "AI title and summary refresh is not supported for general, aside, child, or companion sessions",
+        ));
+    }
+    Ok(())
 }
 fn companion_batch(owner: &Inner) -> Result<Batch> {
     let label = owner.state.view.label.as_ref();
@@ -956,9 +964,7 @@ fn proposal(root: &Session, batch: &Batch, text_value: &str) -> Result<Value> {
 }
 fn publish_observation(root: &Session, observation: Value) -> Result<Value> {
     let mut owner = lock(&root.inner);
-    if !observable(&owner) {
-        return Err(SessionError::closed());
-    }
+    observation_eligible(&owner)?;
     if owner
         .state
         .view
