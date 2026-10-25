@@ -102,6 +102,15 @@ and several decoders, delivering in order before it waits: decoding an
 18 MB replay 30.5 ms to 9.9 ms (p50; instruction and allocation counts
 see only the calling thread).
 
+## 9. Rendering measured, and quads shaded cheaply (761aa92e, 1c2d0304)
+
+Perf cases now render off the screen (render.stream, render.scroll,
+render.represent) and report GPU time. On the M2 at 2880x1800, a frame
+of the long transcript spent ~0.5 ms of its ~0.69 ms GPU time on 77
+quads and 0.035 ms on 1477 glyphs; solid quads without borders or
+rounding now skip reading the quad: GPU -17% to -23%. Frames shown
+again after input are now presented only on variable-rate displays.
+
 ## Tried and dropped
 
 - A stable counting sort for scene primitives, applied in place by
@@ -120,6 +129,10 @@ see only the calling thread).
   them: the background prefold -21% instructions and -71% bytes, but
   applying the replay on the view's thread +5% to +23% instructions
   (session.open 2.7 ms to 4.1 ms), for reasons the profile did not show.
+- Dropping quads that show nothing (transparent, borderless) in
+  paint_quad: no GPU time saved, as the flat solid path shades them
+  cheaply, and 1.6% to 3.2% more CPU instructions, likely from the draw
+  orders the scene then sorts.
 - Each div's style computed once and kept in the frame arena: every
   case 1% to 3% slower; cloning the 624-byte Style costs more than the
   refinements it saved.
