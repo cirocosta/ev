@@ -1178,6 +1178,15 @@ fn idle_containers_are_freed_only_once_their_turn_came_home() {
         .unwrap();
     crate::tests::wait(|| fixture.guests.uid(&container).is_none());
     assert!(cwd(&session).join("turn.md").is_file());
+    // nothing of the workspace was lost, and the note says so.
+    tools.close();
+    let read = tools.execute(&call("read_file", json!({"path":"turn.md"})), &never);
+    assert!(
+        read.text
+            .starts_with("note: the session's container was freed while idle"),
+        "{}",
+        read.text
+    );
 }
 
 #[test]

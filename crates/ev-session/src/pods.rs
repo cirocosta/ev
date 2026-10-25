@@ -811,6 +811,7 @@ impl Manager {
             .guests
             .delete(&guest)
             .map_err(SessionError::unavailable)?;
+        session.guest_freed.store(true, Ordering::Release);
         // the next call reconnects, and so starts the guest again at once.
         tools.disconnect();
         Ok(())
@@ -1049,9 +1050,16 @@ impl Manager {
                         "the session's {noun} is gone and could not start again ({error}); the session's volume keeps its files as of the last turn, and closing keeps that copy"
                     ))
                 })?;
-            *lock(&noticed) = Some(format!(
-                "note: the session's {noun} was gone, so ev started a new one from the session's files as of the last turn; changes since then and running commands were lost.\n"
-            ));
+            // a guest freed while idle took nothing of the workspace along.
+            *lock(&noticed) = Some(if session.guest_freed.swap(false, Ordering::AcqRel) {
+                format!(
+                    "note: the session's {noun} was freed while idle, so ev started a new one from the session's files; what was outside the working directory, such as installed packages, is as the image has it.\n"
+                )
+            } else {
+                format!(
+                    "note: the session's {noun} was gone, so ev started a new one from the session's files as of the last turn; changes since then and running commands were lost.\n"
+                )
+            });
             let recorded = {
                 let owner = lock(&session.inner);
                 guest_id(&owner.state)

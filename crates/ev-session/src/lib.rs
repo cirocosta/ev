@@ -556,6 +556,8 @@ pub struct Session {
     /// Whether the pod may hold work its volume lacks: a tool ran there, or
     /// a command kept running, since the last copy.
     pod_pending: AtomicBool,
+    /// The guest was freed while idle, with its work copied home.
+    guest_freed: AtomicBool,
     manager: Mutex<Option<ManagerLink>>,
     observer_cancel: Arc<AtomicBool>,
     /// A child's verified task tree for one turn.
@@ -624,6 +626,7 @@ impl Session {
             blob_lock: Mutex::new(()),
             checkpoint: Mutex::new(()),
             pod_pending: AtomicBool::new(false),
+            guest_freed: AtomicBool::new(false),
             memory_edits: Mutex::new(()),
             lifecycle: Mutex::new(()),
             manager: Mutex::new(None),
