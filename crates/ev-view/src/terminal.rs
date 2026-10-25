@@ -300,8 +300,8 @@ impl Terminal {
             div()
                 .w_full()
                 .font_family(theme::MONO)
-                .text_size(px(12.))
-                .line_height(px(21.))
+                .text_size(px(11.))
+                .line_height(px(18.))
                 .child(
                     div()
                         .pl_3()
