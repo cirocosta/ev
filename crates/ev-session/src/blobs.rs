@@ -27,7 +27,7 @@ impl Session {
         }
         let path = directory.join(&reference);
         // a stored copy that no longer matches its hash is replaced.
-        if path.exists() && self.blob(&reference).is_ok() {
+        if self.blob(&reference).is_ok() {
             return Ok(description);
         }
         let used = fs::read_dir(&directory)?
