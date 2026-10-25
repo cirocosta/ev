@@ -1,9 +1,9 @@
 use crate::{Result, ToolError, ToolResult, cut, resolve};
 use ev_protocol::{Facts, SearchFacts};
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Deserialize)]
@@ -61,6 +61,7 @@ pub(crate) fn glob(
         a.limit,
         cancelled,
         data,
+        1,
         |relative, _| {
             Ok(if matcher.matches(relative) {
                 vec![Hit {
@@ -81,6 +82,7 @@ pub(crate) fn grep(
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let query =
         Regex::new(&a.query).map_err(|e| ToolError(format!("invalid regular expression: {e}")))?;
+    let prefilter = whole_file(&a.query);
     let include = if a.include.is_empty() {
         None
     } else {
@@ -91,6 +93,7 @@ pub(crate) fn grep(
         a.limit,
         cancelled,
         data,
+        GREP_BATCH,
         |relative, path| {
             if include.as_ref().is_some_and(|m| !m.matches(relative)) {
                 return Ok(vec![]);
@@ -98,6 +101,14 @@ pub(crate) fn grep(
             let Ok(text) = crate::files::read_text_limit(path, 4 << 20) else {
                 return Ok(vec![]);
             };
+            // one pass over the file rules out most of them; files it
+            // admits are checked line by line as before.
+            if let Some(prefilter) = &prefilter
+                && !text.contains('\r')
+                && !prefilter.is_match(&text)
+            {
+                return Ok(vec![]);
+            }
             let mut found = Vec::new();
             for (index, line) in text.lines().enumerate() {
                 if cancelled.load(Ordering::Acquire) {
@@ -113,6 +124,23 @@ pub(crate) fn grep(
             Ok(found)
         },
     )
+}
+/// A regex that matches a file whenever `query` matches one of its lines,
+/// when the file has no carriage returns: `^` and `$` match at line
+/// boundaries, and other syntax means the same in a line as in the file.
+/// Patterns that anchor to the whole text, as `\A` and `\z` do, have none.
+fn whole_file(query: &str) -> Option<Regex> {
+    use regex_syntax::hir::Look;
+    let hir = regex_syntax::ParserBuilder::new()
+        .multi_line(true)
+        .build()
+        .parse(query)
+        .ok()?;
+    let looks = hir.properties().look_set();
+    if looks.contains(Look::Start) || looks.contains(Look::End) {
+        return None;
+    }
+    RegexBuilder::new(query).multi_line(true).build().ok()
 }
 struct Matcher {
     regex: Regex,
@@ -155,28 +183,56 @@ fn glob_matcher(pattern: &str) -> Result<Matcher> {
         basename: !pattern.contains('/'),
     })
 }
+/// Files a content search reads and matches together, in parallel.
+const GREP_BATCH: usize = 128;
+
+/// Match files in walk order, `batch` at a time on several threads; results
+/// keep walk order, so the limit cuts the same matches at any batch size.
 fn collect(
     root: &Path,
     limit: usize,
     cancelled: &AtomicBool,
     data: bool,
-    mut matching: impl FnMut(&str, &Path) -> Result<Vec<Hit>>,
+    batch: usize,
+    matching: impl Fn(&str, &Path) -> Result<Vec<Hit>> + Sync,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let limit = if limit == 0 { 200 } else { limit };
     let mut lines: Vec<Hit> = Vec::new();
     let mut facts = SearchFacts::default();
-    walk(root, root, cancelled, &mut |relative, path| {
-        let found = matching(relative, path)?;
-        if !found.is_empty() {
-            facts.files += 1;
+    // the count reads cgroup limits, so ask once per search.
+    let workers = if batch > 1 {
+        std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(4)
+    } else {
+        1
+    };
+    let mut pending: Vec<(String, PathBuf)> = Vec::with_capacity(batch);
+    let mut take = |pending: &mut Vec<(String, PathBuf)>| -> Result<bool> {
+        for found in match_all(pending, workers, &matching)? {
+            if !found.is_empty() {
+                facts.files += 1;
+            }
+            lines.extend(found);
+            if lines.len() >= limit {
+                facts.limited = true;
+                return Ok(false);
+            }
         }
-        lines.extend(found);
-        if lines.len() >= limit {
-            facts.limited = true;
-            return Ok(false);
-        }
+        pending.clear();
         Ok(true)
+    };
+    let mut going = true;
+    walk(root, cancelled, &mut |relative, path| {
+        pending.push((relative.into(), path.into()));
+        if pending.len() >= batch {
+            going = take(&mut pending)?;
+        }
+        Ok(going)
     })?;
+    if going {
+        take(&mut pending)?;
+    }
     lines.truncate(limit);
     facts.matches = lines.len() as u64;
     let mut text = if lines.is_empty() {
@@ -212,41 +268,110 @@ fn collect(
         data,
     ))
 }
+fn match_all(
+    files: &[(String, PathBuf)],
+    workers: usize,
+    matching: &(impl Fn(&str, &Path) -> Result<Vec<Hit>> + Sync),
+) -> Result<Vec<Vec<Hit>>> {
+    if files.len() < 2 || workers == 1 {
+        return files
+            .iter()
+            .map(|(relative, path)| matching(relative, path))
+            .collect();
+    }
+    std::thread::scope(|scope| {
+        let searching: Vec<_> = files
+            .chunks(files.len().div_ceil(workers))
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|(relative, path)| matching(relative, path))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        searching
+            .into_iter()
+            .flat_map(|chunk| chunk.join().expect("search worker"))
+            .collect()
+    })
+}
+/// Visit files under `root` in name order, honoring the repository's ignore
+/// files as Git does, but not hidden files, symlinks, or private trees.
 fn walk(
     root: &Path,
-    path: &Path,
     cancelled: &AtomicBool,
     visit: &mut impl FnMut(&str, &Path) -> Result<bool>,
-) -> Result<bool> {
-    if cancelled.load(Ordering::Acquire) {
-        return Err(ToolError("search interrupted".into()));
-    }
-    let meta = fs::symlink_metadata(path)?;
-    if meta.is_dir() {
-        if path != root
-            && path
-                .file_name()
-                .is_some_and(|n| n == ".git" || n == "node_modules" || n == ".agi.local")
-        {
-            return Ok(true);
+) -> Result<()> {
+    // a missing or unreadable root is an error rather than no matches.
+    fs::symlink_metadata(root)?;
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(false)
+        .git_global(false)
+        .follow_links(false)
+        .sort_by_file_name(std::ffi::OsStr::cmp)
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !entry.file_type().is_some_and(|kind| kind.is_dir())
+                || !matches!(
+                    entry.file_name().to_str(),
+                    Some(".git" | "node_modules" | ".agi.local")
+                )
+        })
+        .build();
+    for entry in walker {
+        if cancelled.load(Ordering::Acquire) {
+            return Err(ToolError("search interrupted".into()));
         }
-        let mut entries = fs::read_dir(path)?.collect::<std::result::Result<Vec<_>, _>>()?;
-        entries.sort_by_key(std::fs::DirEntry::file_name);
-        for entry in entries {
-            if !walk(root, &entry.path(), cancelled, visit)? {
-                return Ok(false);
-            }
+        // an unreadable directory or ignore file below the root skips only
+        // its own entries.
+        let Ok(entry) = entry else { continue };
+        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
         }
-        Ok(true)
-    } else if meta.is_file() {
+        let path = entry.path();
         let relative = path.strip_prefix(root).unwrap_or(path);
         let relative = if relative.as_os_str().is_empty() {
             ".".into()
         } else {
             relative.to_string_lossy()
         };
-        visit(&relative, path)
-    } else {
-        Ok(true)
+        if !visit(&relative, path)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_file_prefilter_admits_every_file_with_a_matching_line() {
+        let files = [
+            "alpha\nbeta\n",
+            "x\n\nfoo bar\nbaz",
+            "tab\there\nend",
+            "ünï cödé\nword",
+            "",
+        ];
+        let queries = [
+            "^beta$", "^$", "foo$", "bar", r"\bbar\b", "^b", "a$", "é$", r"^\s*$", "^", "z$",
+            r"(?m)^x$", "(?i)BETA",
+        ];
+        for pattern in queries {
+            let query = Regex::new(pattern).unwrap();
+            let prefilter = whole_file(pattern).expect("line anchors only");
+            for text in files {
+                if text.lines().any(|line| query.is_match(line)) {
+                    assert!(prefilter.is_match(text), "{pattern:?} in {text:?}");
+                }
+            }
+        }
+        for pattern in [r"\Abeta", r"beta\z", "(?-m)^x"] {
+            assert!(whole_file(pattern).is_none(), "{pattern:?}");
+        }
     }
 }

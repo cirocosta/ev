@@ -200,13 +200,13 @@ impl ToolSet {
             ),
             spec(
                 "glob_files",
-                "List relative file paths matching a glob; ** crosses directories. Patterns without / match file names.",
+                "List relative file paths matching a glob; ** crosses directories. Patterns without / match file names. Skips files the repository ignores; give an ignored directory as path to search it.",
                 json!({"pattern":{"type":"string"},"path":{"type":"string"},"limit":{"type":"integer","minimum":1}}),
                 &["pattern"],
             ),
             spec(
                 "grep_files",
-                "Search UTF-8 files using regular expressions. include restricts file names with a glob. Results are path:line:text.",
+                "Search UTF-8 files using regular expressions. include restricts file names with a glob. Skips files the repository ignores; give an ignored directory as path to search it. Results are path:line:text.",
                 json!({"query":{"type":"string"},"path":{"type":"string"},"include":{"type":"string"},"limit":{"type":"integer","minimum":1}}),
                 &["query"],
             ),
@@ -847,6 +847,27 @@ mod tests {
         );
         let facts = result.facts.unwrap().search.unwrap();
         assert_eq!((facts.matches, facts.files, facts.limited), (1, 1, true));
+    }
+    #[test]
+    fn search_honors_repository_ignore_files_but_not_explicit_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        fs::create_dir(directory.path().join(".git")).unwrap();
+        fs::write(directory.path().join(".gitignore"), "target/\n").unwrap();
+        fs::create_dir_all(directory.path().join("target/debug")).unwrap();
+        fs::write(directory.path().join("target/debug/out.rs"), "needle").unwrap();
+        fs::write(directory.path().join(".hidden.rs"), "needle").unwrap();
+        fs::write(directory.path().join("lib.rs"), "needle").unwrap();
+        let result = run(&tools, "grep_files", json!({"query":"needle"}));
+        assert_eq!(result.text, ".hidden.rs:1: needle\nlib.rs:1: needle");
+        let result = run(&tools, "glob_files", json!({"pattern":"*.rs"}));
+        assert_eq!(result.text, ".hidden.rs\nlib.rs");
+        let result = run(
+            &tools,
+            "grep_files",
+            json!({"query":"needle","path":"target"}),
+        );
+        assert_eq!(result.text, "debug/out.rs:1: needle");
     }
     #[test]
     fn strict_arguments_and_cancellation_prevent_effects() {

@@ -47,6 +47,13 @@ with a maximum of 30 seconds per observation. Long-running processes retain a
 handle for polling or stopping. Session ownership includes process cleanup;
 stopping a shell targets its process group.
 
+`glob_files` and `grep_files` skip what the repository's `.gitignore`,
+`.ignore`, and `.git/info/exclude` files exclude, as well as `.git`,
+`node_modules`, `.agi.local`, and symbolic links. To search an ignored
+directory such as `target`, give it as `path`. `grep_files` reads UTF-8 files
+of at most 4 MiB and searches several files at a time; results keep path
+order.
+
 Native sessions offer `codemode` for chained calls and large intermediate data.
 Its nested calls use the same permissions and approvals; see [Code mode](code-mode.md).
 
