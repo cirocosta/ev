@@ -93,7 +93,7 @@ impl Server {
         Duration::from_millis(self.operation_timeout_ms.unwrap_or(60_000))
     }
     pub fn fingerprint(&self) -> Result<String> {
-        Ok(digest(&go_json(self)?))
+        Ok(digest(&serde_json::to_vec(self)?))
     }
     pub(crate) fn headers(
         &self,
@@ -437,15 +437,6 @@ pub(crate) fn save_json(path: &Path, value: &impl Serialize) -> Result<()> {
         let _ = fs::remove_file(&temp);
     }
     result
-}
-pub(crate) fn go_json(value: &impl Serialize) -> Result<Vec<u8>> {
-    Ok(serde_json::to_string(value)?
-        .replace('&', "\\u0026")
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
-        .into_bytes())
 }
 pub(crate) fn safe_name(name: &str) -> bool {
     !name.is_empty()
@@ -906,18 +897,5 @@ mod tests {
         independent.try_lock_exclusive().unwrap();
         FileExt::unlock(&independent).unwrap();
         drop(inherited);
-    }
-    #[test]
-    fn go_compatible_fingerprint_omits_zeros_and_escapes_html() {
-        let server = Server {
-            transport: "stdio".into(),
-            command: "echo".into(),
-            args: vec!["<>&".into()],
-            ..Default::default()
-        };
-        assert_eq!(
-            String::from_utf8(go_json(&server).unwrap()).unwrap(),
-            r#"{"transport":"stdio","command":"echo","args":["\u003c\u003e\u0026"]}"#
-        );
     }
 }

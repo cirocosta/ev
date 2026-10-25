@@ -1,6 +1,6 @@
 use crate::{
     Config, Entry, Result, check_cancel,
-    config::{create_private_dir, go_json, read_bounded, save_json, validate_http_url},
+    config::{create_private_dir, read_bounded, save_json, validate_http_url},
     digest, err,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -47,7 +47,8 @@ struct Record {
     access_token: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     refresh_token: String,
-    expires_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at: Option<DateTime<Utc>>,
 }
 #[derive(Deserialize)]
 struct Metadata {
@@ -147,9 +148,9 @@ impl Auth {
         let mut record: Record = crate::decode(&bytes)
             .map_err(|_| err("invalid saved MCP OAuth credentials; sign in again"))?;
         validate_record(entry, &record, expected_login)?;
-        if record.expires_at > DateTime::<Utc>::MIN_UTC
-            && record.expires_at.year() > 1
-            && record.expires_at < Utc::now() + chrono::Duration::minutes(1)
+        if record
+            .expires_at
+            .is_some_and(|at| at < Utc::now() + chrono::Duration::minutes(1))
         {
             if record.refresh_token.is_empty() {
                 return Err(err("MCP OAuth access expired; sign in again"));
@@ -300,11 +301,8 @@ impl Auth {
         if !token.refresh_token.is_empty() {
             record.refresh_token = token.refresh_token;
         }
-        record.expires_at = if token.expires_in > 0 {
-            Utc::now() + chrono::Duration::seconds(token.expires_in)
-        } else {
-            zero_time()
-        };
+        record.expires_at = (token.expires_in > 0)
+            .then(|| Utc::now() + chrono::Duration::seconds(token.expires_in));
         Ok(())
     }
     pub fn logout(&self, name: &str, cancel: &AtomicBool) -> Result<()> {
@@ -351,7 +349,7 @@ fn register(
         token_url: metadata.token_endpoint.clone(),
         access_token: String::new(),
         refresh_token: String::new(),
-        expires_at: zero_time(),
+        expires_at: None,
     };
     if record.client_id.is_empty() {
         if metadata.registration_endpoint.is_empty() {
@@ -390,21 +388,13 @@ fn register(
     }
     Ok(record)
 }
-use chrono::Datelike;
-fn zero_time() -> DateTime<Utc> {
-    "0001-01-01T00:00:00Z"
-        .parse()
-        .expect("valid Go zero timestamp")
-}
 fn binding(entry: &Entry) -> Result<String> {
     #[derive(Serialize)]
     struct Binding<'a> {
-        #[serde(rename = "URL")]
         url: &'a str,
-        #[serde(rename = "OAuth")]
         oauth: &'a Option<crate::OAuthConfig>,
     }
-    Ok(digest(&go_json(&Binding {
+    Ok(digest(&serde_json::to_vec(&Binding {
         url: &entry.server.url,
         oauth: &entry.server.oauth,
     })?))
@@ -1042,7 +1032,7 @@ mod integration_tests {
                 token_url: format!("{issuer}/token"),
                 access_token: "access".into(),
                 refresh_token: String::new(),
-                expires_at: Utc::now() + chrono::Duration::hours(1),
+                expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
             },
         )
         .unwrap();
