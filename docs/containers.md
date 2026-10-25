@@ -120,8 +120,9 @@ runs beside the server, which changes what it can affect:
 - The container's workspace lives in Docker's storage, usually on the same
   disk as ev's state. There is no disk limit; a container that fills the
   disk can stop every session from writing its journal. Copying back is
-  capped at 64 GiB; if a close fails for size, remove build output through
-  the session and close again.
+  capped at 64 GiB; if a close fails for size, copy what you need out with
+  `docker cp`, then close with `--discard-workspace`, which keeps the last
+  turn's copy.
 - The container reaches the network through Docker's bridge, including
   services on the host that listen on all addresses.
 - Pulls use the server account's registry credentials, for any image a

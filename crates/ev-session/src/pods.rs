@@ -737,7 +737,7 @@ impl Manager {
             .map_err(|error| {
                 if error.contains("size limit") {
                     retry(format!(
-                        "{error}; remove build output through the session, then close again"
+                        "{error}; copy what you need out of the {noun}, then close with --discard-workspace to keep the last turn's copy"
                     ))
                 } else {
                     retry(error)

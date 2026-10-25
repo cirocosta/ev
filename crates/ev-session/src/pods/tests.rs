@@ -481,10 +481,7 @@ fn a_failed_pack_changes_nothing_and_closing_again_retries() {
     assert!(fixture.pods.uid(&Fixture::guest(&session)).is_some());
     // each ev close is a new client; the retry must not need the first.
     session.claim("retry").unwrap();
-    fixture
-        .manager
-        .archive(&id, "retry", false, false)
-        .unwrap();
+    fixture.manager.archive(&id, "retry", false, false).unwrap();
     assert!(cwd(&session).join("result.txt").is_file());
 }
 
