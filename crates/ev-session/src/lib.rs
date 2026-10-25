@@ -728,10 +728,11 @@ impl Session {
                 "input must have nonempty text or an attachment and fit within 1 MB",
             ));
         }
+        // a voice delegation needs its text; acknowledging an empty one would lose it.
+        voice::prepare_voice_input(&mut input)?;
         if input.text.trim().is_empty() && input.attachments.is_empty() {
             return Ok(());
         }
-        voice::prepare_voice_input(&mut input)?;
         self.resolve_attachments(&mut input)?;
         let mut owner = lock(&self.inner);
         if owner.state.seen(&input.id) {
