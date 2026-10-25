@@ -11,6 +11,8 @@ const OUTPUT_LIMIT: u64 = 1 << 20;
 /// How long a stream may make no progress before it is killed, as when a
 /// node stops answering without closing the connection.
 const IDLE: Duration = Duration::from_mins(5);
+/// How long reading a workspace back may take.
+const STREAM: Duration = Duration::from_hours(1);
 
 /// How a command may run: how long at most, whether it is killed when it
 /// reads and prints nothing for a while, and when its caller gave up.
@@ -57,7 +59,7 @@ pub(crate) fn run(
         .stderr
         .take()
         .ok_or_else(|| Error("no error pipe".into()))?;
-    let watchdog = Watchdog::start(child.id(), bounds.idle);
+    let watchdog = Watchdog::start(child.id(), bounds.idle, bounds.limit);
     let activity = watchdog.activity.clone();
     let name = program.as_str();
     let (output, errors, written, status) = std::thread::scope(|scope| {
@@ -143,7 +145,7 @@ pub(crate) fn stream(
         let _ = (&mut stderr).take(64 << 10).read_to_end(&mut bytes);
         bytes
     });
-    let watchdog = Watchdog::start(child.id(), true);
+    let watchdog = Watchdog::start(child.id(), true, STREAM);
     let consumed = consume(&mut Touching {
         inner: &mut stdout,
         activity: watchdog.activity.clone(),
@@ -207,19 +209,21 @@ impl Activity {
 }
 
 impl Watchdog {
-    /// Watch `pid`; without `armed`, only record activity.
-    fn start(pid: u32, armed: bool) -> Self {
+    /// Kill `pid` after `limit`, or with `idle`, once it stalls for
+    /// [`IDLE`]. Waiting for the process enforces `limit` too, but only
+    /// after its input is written, which a slow guest can hold up.
+    fn start(pid: u32, idle: bool, limit: Duration) -> Self {
         use std::sync::atomic::Ordering;
         let activity = std::sync::Arc::new(Activity {
             start: Instant::now(),
             last: std::sync::atomic::AtomicU64::new(0),
         });
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        if armed {
+        {
             let (activity, done) = (activity.clone(), done.clone());
             std::thread::spawn(move || {
                 while !done.load(Ordering::Acquire) {
-                    if activity.idle() > IDLE {
+                    if idle && activity.idle() > IDLE || activity.start.elapsed() > limit {
                         if let Ok(pid) = i32::try_from(pid) {
                             let _ = nix::sys::signal::kill(
                                 nix::unistd::Pid::from_raw(pid),
@@ -291,6 +295,25 @@ pub(crate) fn failure(stderr: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_still_reading_its_input_stops_at_its_limit() {
+        // reads forever and prints nothing until its input ends.
+        let mut command = Command::new("tail");
+        command.args(["-c", "1"]);
+        let start = Instant::now();
+        let result = run(
+            command,
+            Some(&mut io::repeat(0)),
+            &Bounds::within(Duration::from_secs(1)),
+        );
+        assert!(result.is_err());
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+    }
 
     #[test]
     fn failures_keep_the_last_message() {
