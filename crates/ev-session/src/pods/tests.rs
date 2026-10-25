@@ -1309,7 +1309,7 @@ fn pods_without_a_directory_record_and_see_the_volumes_path() {
 
 #[test]
 fn only_ssh_pods_ask_for_a_directory_which_must_be_clean() {
-    let mut fixture = Fixture::new();
+    let fixture = Fixture::new();
     let refused = |context: &str, expected: &str| {
         let id = new_id();
         let Err(error) = fixture.create(&id, context) else {
@@ -1340,22 +1340,118 @@ fn only_ssh_pods_ask_for_a_directory_which_must_be_clean() {
         assert!(header.get("workspace").is_none(), "{header}");
         assert_eq!(Fixture::pod(&session).home, compute::HOME);
     }
+}
 
-    // the server has no SSH provider yet, so a real one refuses it.
+/// A machine over SSH emulated in a short directory under /tmp: an ssh
+/// that runs the remote command line with `sh` there, as sshd would, a
+/// uname that says Linux, and a worker that reads what ev sends it and
+/// serves for a bounded time.
+struct Machine(PathBuf);
+
+impl Machine {
+    fn new() -> Self {
+        // short, so the session's socket path fits its limit.
+        let root = PathBuf::from(format!("/tmp/evs{}", &new_id()[..8]));
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let d = root.display();
+        let write = |name: &str, script: String| {
+            let path = root.join(name);
+            fs::write(&path, script).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        write(
+            "ssh",
+            format!(
+                "#!/bin/sh\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done\nshift 2\ncd '{d}' && HOME='{d}' PATH='{d}/bin':$PATH exec sh -c \"$*\"\n"
+            ),
+        );
+        write(
+            "bin/uname",
+            "#!/bin/sh\ncase $1 in -s) echo Linux ;; *) PATH=${PATH#*:} exec uname \"$@\" ;; esac\n".into(),
+        );
+        if !std::process::Command::new("sh")
+            .args(["-c", "command -v setsid"])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+        {
+            write("bin/setsid", "#!/bin/sh\nexec \"$@\"\n".into());
+        }
+        if !std::process::Command::new("sh")
+            .args(["-c", "command -v flock"])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+        {
+            write("bin/flock", "#!/bin/sh\nexit 0\n".into());
+        }
+        write(
+            "worker",
+            "#!/bin/sh\ncase $2 in\nserve) touch \"$4.supervisor\"; i=0; while [ \"$i\" -lt 60 ]; do sleep 1; i=$((i + 1)); done ;;\nunpack) cat > /dev/null && touch \"$4\" ;;\n*) cat > /dev/null ;;\nesac\n".into(),
+        );
+        Self(root)
+    }
+
+    /// The server's pods, through the real providers, with ssh reaching
+    /// this machine.
+    fn compute(&self) -> Compute {
+        Compute {
+            providers: Providers {
+                ssh: ev_remote::ssh::Ssh::new(self.0.join("ssh")),
+                ..Providers::default()
+            },
+            worker: Worker {
+                path: Some(self.0.join("worker")),
+                bundle: String::new(),
+            },
+        }
+    }
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn an_ssh_pod_takes_its_workspace_from_the_machine_through_the_real_provider() {
+    let mut fixture = Fixture::new();
+    let machine = Machine::new();
+    let compute = Arc::new(machine.compute());
     let mut config = (*fixture.manager.config).clone();
-    config.pods = Arc::new(Compute::installed());
+    config.pods = compute.clone();
     fixture.manager.shutdown().unwrap();
     fixture.manager = Manager::open(config).unwrap();
-    fixture.settings(&json!({"own-dir": {"provider": "ssh"}}));
+    fixture.settings(&json!({"box": {"provider": "ssh"}}));
     let id = new_id();
-    let Err(error) = fixture.create(&id, "own-dir") else {
-        panic!("made an SSH session");
-    };
-    assert!(
-        error.to_string().contains("pods have no provider \"ssh\""),
-        "{error}"
+    let session = fixture.create(&id, "box").unwrap();
+
+    // the machine's ~/.cache/ev/pods, with links resolved.
+    let home = fs::canonicalize(&machine.0)
+        .unwrap()
+        .join(format!(".cache/ev/pods/ev-{id}"));
+    let header = lock(&session.inner).state.session["pod"].clone();
+    assert_eq!(header["provider"], "ssh");
+    assert_eq!(header["context"], "box");
+    assert_eq!(header["workspace"], home.join("work").display().to_string());
+    let pod = Fixture::pod(&session);
+    assert_eq!(pod.home, home.display().to_string());
+    assert_eq!(
+        fs::read_to_string(home.join("session")).unwrap(),
+        format!("{id}\n")
     );
-    assert!(!fixture.manager.path(&id).exists());
+    assert!(home.join("unpacked").exists());
+    assert!(recorded_uid(&lock(&session.inner).journal.records).is_some());
+    assert_eq!(
+        compute.uid(&pod).unwrap(),
+        recorded_uid(&lock(&session.inner).journal.records)
+    );
+
+    compute.delete(&pod).unwrap();
+    assert!(!home.exists());
 }
 
 /// The Docker context that live tests run pods on: `default`, or the one
@@ -1575,4 +1671,252 @@ fn live_docker_pods_let_the_images_own_user_run_git() {
         .unwrap();
     drop(leftovers);
     assert_eq!(docker(&["image", "ls", "--quiet", &image]), "");
+}
+
+/// The SSH host live tests use: `EV_SSH_TEST_HOST`, an alias that the
+/// server's ssh, or the program in `EV_SSH`, resolves.
+fn ssh_host() -> String {
+    std::env::var("EV_SSH_TEST_HOST").expect("set EV_SSH_TEST_HOST to an SSH alias")
+}
+
+fn ssh_program() -> std::ffi::OsString {
+    std::env::var_os("EV_SSH").unwrap_or_else(|| "ssh".into())
+}
+
+/// Run `script` with `sh` on the live host: whether it succeeded, and what
+/// it printed.
+fn on_host(script: &str) -> (bool, String) {
+    let quoted = ev_remote::ssh::shell_quote(script);
+    let output = std::process::Command::new(ssh_program())
+        .args(["-o", "BatchMode=yes", "-n", "--", &ssh_host(), "sh", "-c"])
+        .arg(quoted)
+        .output()
+        .unwrap();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
+}
+
+impl Fixture {
+    /// Pods on the live host's machine, with a context variable that the
+    /// remote shell must not expand.
+    fn ssh(host: &str) -> Self {
+        let mut fixture = Self::new();
+        let mut config = (*fixture.manager.config).clone();
+        config.pods = Arc::new(Compute::installed());
+        fixture.manager.shutdown().unwrap();
+        fixture.manager = Manager::open(config).unwrap();
+        fixture.settings(&json!({host: {"provider": "ssh",
+            "env": {"EV_LIVE": "it's \"q\" $HOME"}}}));
+        fixture
+    }
+}
+
+/// Deletes a live test's directory and worker on its host, even when the
+/// test fails.
+struct OnHost(Pod);
+
+impl Drop for OnHost {
+    fn drop(&mut self) {
+        let _ = ev_remote::ssh::Ssh::default().delete(&self.0);
+    }
+}
+
+/// Needs an SSH host in `EV_SSH_TEST_HOST` whose key is known, a Linux
+/// account there, and a static worker for it in `EV_POD_WORKER`.
+#[test]
+#[ignore = "needs an SSH host and a static worker"]
+fn live_ssh_machines_run_tools_revive_their_worker_and_clean_up() {
+    let host = ssh_host();
+    let fixture = Fixture::ssh(&host);
+    let never = AtomicBool::new(false);
+    let id = new_id();
+    let session = fixture.create(&id, &host).unwrap();
+    let pod = Fixture::pod(&session);
+    let _cleanup = OnHost(pod.clone());
+    let home = pod.home.clone();
+    assert!(
+        home.ends_with(&format!("/.cache/ev/pods/ev-{id}")),
+        "{home}"
+    );
+    let run = |command: &str| {
+        let result = session.toolset().execute(
+            &call("shell", json!({"action":"run","command":command})),
+            &never,
+        );
+        assert!(!result.failed, "{command}: {}", result.text);
+        result.text
+    };
+    let uid = || recorded_uid(&lock(&session.inner).journal.records).unwrap();
+
+    // the tools run in the machine's directory, with the context's
+    // variables as values.
+    let out = run(
+        "pwd; uname -s; cat src/lib.rs; [ \"$EV_LIVE\" = 'it'\\''s \"q\" $HOME' ] && echo env-ok",
+    );
+    for expected in [&format!("{home}/work"), "Linux", "fn main", "env-ok"] {
+        assert!(out.contains(expected), "{expected}: {out}");
+    }
+    let wrote = session.toolset().execute(
+        &call(
+            "write_file",
+            json!({"path":"notes.md","content":"from the machine\n"}),
+        ),
+        &never,
+    );
+    assert!(!wrote.failed, "{}", wrote.text);
+    run("nohup sleep 300 > /dev/null 2>&1 & echo detached");
+    fixture.manager.checkpoint_pod(&session).unwrap();
+    assert_eq!(
+        fs::read_to_string(cwd(&session).join("notes.md")).unwrap(),
+        "from the machine\n"
+    );
+
+    // a tool worker that dies takes its supervisor's tree with it; the
+    // next call starts both again on the same files, under the same UID.
+    let first = uid();
+    let (_, pid) = on_host(&format!("cat {home}/pid"));
+    let pid = pid.trim().to_owned();
+    let (killed, _) = on_host(&format!("pkill -KILL -P {pid} -f 'worker serve'"));
+    assert!(killed);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while on_host(&format!("test -d /proc/{pid}")).0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the supervisor stayed"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(
+        !on_host("pgrep -x -f 'sleep 300'").0,
+        "a detached command stayed"
+    );
+    session.toolset().close();
+    let again = run("cat notes.md");
+    assert!(again.contains("from the machine"), "{again}");
+    assert_eq!(uid(), first);
+    let (_, revived) = on_host(&format!("cat {home}/pid"));
+    assert_ne!(revived.trim(), pid);
+
+    // closing copies the work back, stops the tree, and removes the
+    // directory.
+    run("echo built > out.txt; nohup sleep 301 > /dev/null 2>&1 &");
+    fixture
+        .manager
+        .archive(&id, "client", false, false)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(cwd(&session).join("out.txt")).unwrap(),
+        "built\n"
+    );
+    assert!(!on_host(&format!("test -e {home}")).0);
+    // a bracket keeps pgrep's own shell, which names the pattern, out.
+    assert!(!on_host(&format!("pgrep -f '[{}]{}/'", &home[..1], &home[1..])).0);
+    assert!(!on_host("pgrep -x -f 'sleep 301'").0);
+    assert!(
+        on_host(&format!(
+            "test -d {}",
+            Path::new(&home).parent().unwrap().display()
+        ))
+        .0
+    );
+}
+
+/// Needs what [`live_ssh_machines_run_tools_revive_their_worker_and_clean_up`]
+/// needs.
+#[test]
+#[ignore = "needs an SSH host and a static worker"]
+fn live_ssh_refuses_a_host_whose_key_is_not_known() {
+    let fixture = Fixture::ssh(&ssh_host());
+    let session = fixture.create(&new_id(), &ssh_host()).unwrap();
+    let pod = Fixture::pod(&session);
+    let _cleanup = OnHost(pod.clone());
+    // a host whose key is not known is refused, never admitted.
+    let stranger = fixture.root.join("stranger-ssh");
+    fs::write(
+        &stranger,
+        format!(
+            "#!/bin/sh\nexec '{}' -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null \"$@\"\n",
+            Path::new(&ssh_program()).display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&stranger, fs::Permissions::from_mode(0o700)).unwrap();
+    let error = ev_remote::ssh::Ssh::new(&stranger).check(&pod).unwrap_err();
+    assert!(
+        error.0.contains("Host key verification failed")
+            && error.0.contains("never accepts an unknown"),
+        "{error}"
+    );
+}
+
+/// Needs what [`live_ssh_machines_run_tools_revive_their_worker_and_clean_up`]
+/// needs.
+#[test]
+#[ignore = "needs an SSH host and a static worker"]
+fn live_ssh_leaves_nothing_after_its_supervisor_is_killed_outright() {
+    let host = ssh_host();
+    let fixture = Fixture::ssh(&host);
+    let never = AtomicBool::new(false);
+    let id = new_id();
+    let session = fixture.create(&id, &host).unwrap();
+    let pod = Fixture::pod(&session);
+    let _cleanup = OnHost(pod.clone());
+    let home = pod.home.clone();
+    let run = |command: &str| {
+        let result = session.toolset().execute(
+            &call("shell", json!({"action":"run","command":command})),
+            &never,
+        );
+        assert!(!result.failed, "{command}: {}", result.text);
+        result.text
+    };
+    // processes of the account by command line; the bracket keeps the
+    // asking shell, which names the pattern, out.
+    let left = |pattern: &str| {
+        let (_, out) = on_host(&format!(
+            "pgrep -u \"$(id -u)\" -f '[{}]{}' || true",
+            &pattern[..1],
+            &pattern[1..]
+        ));
+        out.split_whitespace().count()
+    };
+    let marked = || {
+        let (_, out) = on_host(&format!(
+            "for f in /proc/[0-9]*/environ; do tr '\\0' '\\n' 2>/dev/null < \"$f\" | grep -qxF 'EV_POD_HOME={home}' && echo \"$f\"; done; true"
+        ));
+        out.split_whitespace().count()
+    };
+
+    run("(sleep 311 > /dev/null 2>&1 &); echo detached");
+    assert_eq!(left("sleep 311"), 1);
+    // nothing tears down a tree whose supervisor is killed outright; its
+    // orphans keep the session's mark.
+    let (killed, _) = on_host(&format!(
+        "kill -9 $(cat {home}/pid); pkill -9 -f '[{}]{}/ev worker'; true",
+        &home[..1],
+        &home[1..]
+    ));
+    assert!(killed);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while left(&format!("{home}/ev worker serve")) > 0 {
+        assert!(std::time::Instant::now() < deadline, "the tree stayed");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(left("sleep 311"), 1);
+    session.toolset().close();
+    // starting the worker again sweeps them.
+    run("(sleep 312 > /dev/null 2>&1 &); echo again");
+    assert_eq!(left("sleep 311"), 0);
+    assert_eq!(left("sleep 312"), 1);
+
+    fixture
+        .manager
+        .archive(&id, "client", false, false)
+        .unwrap();
+    assert!(!on_host(&format!("test -e {home}")).0);
+    assert_eq!(left("sleep 31"), 0);
+    assert_eq!(left(&format!("{home}/")), 0);
+    assert_eq!(marked(), 0);
 }

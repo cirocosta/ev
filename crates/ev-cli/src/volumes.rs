@@ -93,7 +93,7 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         eprintln!("ev: volume {} at {}", volume.handle, session.cwd);
     }
     if let Some(pod) = &session.pod {
-        eprintln!("ev: tools run in {} ({})", pod.place(), pod.image);
+        eprintln!("ev: tools run in {}", pod.describe());
     }
     Ok(session)
 }

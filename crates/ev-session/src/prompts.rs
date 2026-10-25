@@ -32,20 +32,25 @@ pub(crate) fn compose(session: &Value, annotations: bool) -> String {
     }
     if let Some(pod) = session["pod"].as_object() {
         let field = |key: &str| pod.get(key).and_then(Value::as_str).unwrap_or("");
-        let (instance, place) = if field("provider") == "docker" {
-            ("a Docker container", "container")
-        } else {
-            ("a Kubernetes pod", "pod")
+        // a machine over SSH shares its account; say so, and claim no
+        // limits it does not enforce.
+        let text = match field("provider") {
+            "ssh" => "Machine: your shell, experiment, and file tools run on a Linux machine reached over SSH, in a directory of your own on a shared account. Nothing isolates you: files and processes outside the working directory belong to the machine and its other users, so change them only when asked. CPU and memory limits are not enforced. The server copies the working directory back after each turn, leaving out what Git ignores, so keep work there. Commands still running when the session closes are stopped.".to_owned(),
+            provider => {
+                let (instance, place) = if provider == "docker" {
+                    ("a Docker container", "container")
+                } else {
+                    ("a Kubernetes pod", "pod")
+                };
+                format!(
+                    "Pod: your shell, experiment, and file tools run in {instance} of your own, from image {}, limited to {} CPUs and {} of memory. Install what you need with the image's package manager; nothing outside the {place} changes. The server copies the working directory back after each turn, leaving out what Git ignores, so keep work there. Commands still running when the session closes are stopped.",
+                    field("image"),
+                    field("cpu"),
+                    field("memory")
+                )
+            }
         };
-        section(
-            &mut result,
-            &format!(
-                "Pod: your shell, experiment, and file tools run in {instance} of your own, from image {}, limited to {} CPUs and {} of memory. Install what you need with the image's package manager; nothing outside the {place} changes. The server copies the working directory back after each turn, leaving out what Git ignores, so keep work there. Commands still running when the session closes are stopped.",
-                field("image"),
-                field("cpu"),
-                field("memory")
-            ),
-        );
+        section(&mut result, &text);
     }
     if !session["aside"].is_object() {
         section(&mut result, CODEMODE);
@@ -172,6 +177,18 @@ mod tests {
             false,
         );
         assert!(own.contains("\n\nWorking directory: /home/dev/.ev/s/work\n"));
+        // a machine over SSH promises no isolation and no limits.
+        let machine = compose(
+            &json!({"cwd":"/w","pod":{"provider":"ssh","image":"rust:1","cpu":"8",
+                "memory":"12Gi","workspace":"/home/dev/.cache/ev/pods/ev-s/work"}}),
+            false,
+        );
+        assert!(machine.contains("run on a Linux machine reached over SSH"));
+        assert!(machine.contains("Nothing isolates you"));
+        assert!(machine.contains("CPU and memory limits are not enforced"));
+        assert!(machine.contains("copies the working directory back after each turn"));
+        assert!(!machine.contains("rust:1") && !machine.contains("12Gi"));
+        assert!(!machine.contains(SUBAGENTS.trim()));
         assert!(!own.contains("/w\n"));
     }
 }

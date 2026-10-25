@@ -1,12 +1,13 @@
-//! Sessions whose tools run in a pod of their own: a Kubernetes pod or a
-//! Docker container. The server keeps the journal, model calls, credentials
-//! and approvals; the pod runs the core tools in a copy of the session's
-//! volume, which comes back after each turn and when the session closes.
-//! Plugging in compute means having a kubeconfig or Docker context.
+//! Sessions whose tools run in a pod of their own: a Kubernetes pod, a
+//! Docker container, or a directory on a machine reached over SSH. The
+//! server keeps the journal, model calls, credentials and approvals; the
+//! pod runs the core tools in a copy of the session's volume, which comes
+//! back after each turn and when the session closes. Plugging in compute
+//! means having a kubeconfig or Docker context, or an SSH host.
 use crate::journal::AppendClass;
 use crate::lifecycle::{store_error, validate_history};
 use crate::{ErrorCode, Manager, PathBuf, Result, Session, SessionError, Value, json, lock, text};
-use ev_remote::compute::{self, Limits, Pod, Provider, Providers, Started, Worker};
+use ev_remote::compute::{self, Limits, Pod, Provider, Providers, SSH, Started, Worker};
 use ev_tools::worker::Link;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -20,10 +21,6 @@ use std::time::Duration;
 /// has bash, git and common build tools.
 pub const IMAGE: &str = "buildpack-deps:stable";
 pub const NAMESPACE: &str = "ev";
-/// The provider of machines reached over SSH, which give each session a
-/// directory of its own. No server runs it yet, so a session that names it
-/// fails its check; the session's records already allow for it.
-const SSH: &str = "ssh";
 /// The most a pod's workspace may bring back when its disk limit cannot be
 /// read.
 const PACK_LIMIT: u64 = 64 << 30;
@@ -165,7 +162,8 @@ impl Drop for Reaped {
 #[serde(default, deny_unknown_fields)]
 pub struct PodSettings {
     /// `docker` runs pods as containers on the Docker context of this
-    /// name; `kubernetes`, the default, on the kubeconfig context.
+    /// name, `ssh` as directories on the machine this SSH alias reaches;
+    /// `kubernetes`, the default, on the kubeconfig context.
     pub provider: Option<String>,
     pub namespace: Option<String>,
     pub image: Option<String>,
@@ -193,10 +191,11 @@ fn provider(settings: &PodSettings, at: &dyn Fn(&str) -> String) -> Result<Strin
         Some(SSH) => SSH.to_owned(),
         Some(_) => {
             return Err(SessionError::invalid(format!(
-                "{} must be {} or {}",
+                "{} must be {}, {}, or {}",
                 at("provider"),
                 compute::KUBERNETES,
-                compute::DOCKER
+                compute::DOCKER,
+                SSH
             )));
         }
     };
@@ -989,7 +988,10 @@ fn git_config(home: &Path, workspace: &Path) -> BTreeMap<String, String> {
             .output()
             .ok()?;
         let value = String::from_utf8(output.stdout).ok()?.trim().to_owned();
-        (output.status.success() && !value.is_empty()).then_some(value)
+        // pods take plain values; a docker env file or an ssh machine's
+        // reads them one a line.
+        (output.status.success() && !value.is_empty() && !value.chars().any(char::is_control))
+            .then_some(value)
     };
     let mut entries = vec![(
         "safe.directory".to_owned(),

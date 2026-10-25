@@ -1,5 +1,5 @@
-//! `ev pod`: a shell in a pod session's pod or container, to look at what
-//! the agent does.
+//! `ev pod`: a shell in a pod session's pod, container, or machine, to look
+//! at what the agent does.
 use std::ffi::OsStr;
 use std::process::{Command, Output, Stdio};
 
@@ -20,13 +20,14 @@ const LOGIN: &str =
     "cd \"$1\" && if command -v bash >/dev/null; then exec bash -l; else exec sh; fi";
 
 pub fn open(session: &SessionInfo, remote: bool) -> Result<()> {
-    if session
-        .pod
-        .as_ref()
-        .is_some_and(|pod| pod.provider == ev_remote::compute::DOCKER)
-    {
+    let provider = session.pod.as_ref().map(|pod| pod.provider.as_str());
+    if provider == Some(ev_remote::compute::DOCKER) {
         let docker = std::env::var_os("EV_DOCKER").unwrap_or_else(|| "docker".into());
         return container(session, remote, &docker);
+    }
+    if provider == Some(ev_remote::compute::SSH) {
+        let ssh = std::env::var_os("EV_SSH").unwrap_or_else(|| "ssh".into());
+        return machine(session, remote, &ssh);
     }
     let kubectl = std::env::var_os("EV_KUBECTL").unwrap_or_else(|| "kubectl".into());
     shell(session, remote, &kubectl)
@@ -129,6 +130,49 @@ fn container(session: &SessionInfo, remote: bool, docker: &OsStr) -> Result<()> 
         pod.workspace(&session.cwd),
     ]))?
     .wait()?;
+    exited(status)
+}
+
+/// What `ev pod` passes ssh for a machine session's shell.
+const SSH_OPTIONS: &[&str] = &[
+    "ForwardAgent=no",
+    "ForwardX11=no",
+    "ClearAllForwardings=yes",
+    "PermitLocalCommand=no",
+    "RemoteCommand=none",
+    "ControlMaster=no",
+    "ControlPath=none",
+];
+
+/// A login shell in an SSH session's workspace, through this machine's ssh
+/// and its configuration.
+fn machine(session: &SessionInfo, remote: bool, ssh: &OsStr) -> Result<()> {
+    let pod = pod(session)?;
+    // the alias is the server's; here it may name another host or none.
+    if remote {
+        return Err(Error::Message(format!(
+            "session {}'s machine is reached through the remote server's SSH configuration; run ev pod on that machine",
+            session.id
+        )));
+    }
+    if !ev_remote::ssh::valid_alias(&pod.context) {
+        return Err(Error::Message(format!(
+            "session {} names no SSH host ev can use: {:?}",
+            session.id, pod.context
+        )));
+    }
+    // ssh hands the remote shell one command line; quote the path in it.
+    let workspace = ev_remote::ssh::shell_quote(pod.workspace(&session.cwd));
+    let command = format!(
+        "if [ -d {workspace} ]; then cd {workspace} && exec \"${{SHELL:-sh}}\" -l; fi; echo 'ev: the session has no directory on this machine now; its next tool call makes one' >&2; exit 1"
+    );
+    // a terminal and the person's own prompts, but nothing forwarded to
+    // the machine, and no master shared with other connections.
+    let mut ssh = Command::new(ssh);
+    for option in SSH_OPTIONS {
+        ssh.args(["-o", option]);
+    }
+    let status = ev_remote::pod::spawn(ssh.args(["-t", "--", &pod.context, &command]))?.wait()?;
     exited(status)
 }
 
@@ -281,6 +325,65 @@ mod tests {
             error.to_string().contains("has no container now"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn machine_sessions_open_a_login_shell_in_their_workspace_over_ssh() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().display().to_string();
+        // the workspace path survives the remote shell's parsing.
+        let workspace = dir.path().join("a b'c $HOME");
+        fs::create_dir(&workspace).unwrap();
+        let (_scripts, login) = script(&format!("pwd -P > '{root}/pwd'; exit 37"));
+        let (_ssh_dir, ssh) = script(&format!(
+            "printf '%s\\n' \"$@\" > '{root}/args'\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nSHELL='{}' exec sh -c \"$*\"",
+            login.display()
+        ));
+        let mut session = session();
+        if let Some(pod) = session.pod.as_mut() {
+            pod.provider = "ssh".into();
+            pod.context = "dev@box".into();
+            pod.namespace.clear();
+            pod.workspace = workspace.display().to_string();
+        }
+        let refused = machine(&session, true, ssh.as_os_str()).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("remote server's SSH configuration"),
+            "{refused}"
+        );
+        assert!(matches!(
+            machine(&session, false, ssh.as_os_str()),
+            Err(Error::Child(37))
+        ));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("pwd"))
+                .unwrap()
+                .trim_end(),
+            fs::canonicalize(&workspace).unwrap().display().to_string()
+        );
+        let arguments = fs::read_to_string(dir.path().join("args")).unwrap();
+        let options = SSH_OPTIONS
+            .iter()
+            .flat_map(|option| ["-o\n", option, "\n"])
+            .collect::<String>();
+        assert!(
+            arguments.starts_with(&format!("{options}-t\n--\ndev@box\nif [ -d ")),
+            "{arguments}"
+        );
+        assert!(options.contains("ForwardAgent=no") && options.contains("ControlPath=none"));
+
+        // an idle session's directory is gone until its next tool call.
+        fs::remove_dir(&workspace).unwrap();
+        assert!(matches!(
+            machine(&session, false, ssh.as_os_str()),
+            Err(Error::Child(1))
+        ));
+        if let Some(pod) = session.pod.as_mut() {
+            pod.context = "-oProxyCommand=x".into();
+        }
+        assert!(machine(&session, false, ssh.as_os_str()).is_err());
     }
 
     #[test]

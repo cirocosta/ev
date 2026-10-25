@@ -1607,15 +1607,16 @@ pub struct SessionVolume {
 }
 
 /// The pod a session's tools run in: its provider, a context of the
-/// server's Kubernetes or Docker configuration, the pod's namespace, name
-/// and image, its CPU, memory and workspace limits as Kubernetes
+/// server's Kubernetes, Docker, or SSH configuration, the pod's namespace,
+/// name and image, its CPU, memory and workspace limits as Kubernetes
 /// quantities, and what the context's settings add: claims or volumes
 /// mounted at paths, such as caches, and environment variables.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct SessionPod {
-    /// `docker` for a container; empty for a Kubernetes pod, as every pod
-    /// recorded before providers existed.
+    /// `docker` for a container, `ssh` for a machine reached over SSH;
+    /// empty for a Kubernetes pod, as every pod recorded before providers
+    /// existed.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub provider: String,
     pub context: String,
@@ -1652,14 +1653,26 @@ impl SessionPod {
         }
     }
 
-    /// Where the pod runs, for people: `pod NAMESPACE/NAME on CONTEXT`, or
-    /// `container NAME on CONTEXT` for Docker.
+    /// Where the pod runs, for people: `pod NAMESPACE/NAME on CONTEXT`,
+    /// `container NAME on CONTEXT` for Docker, or `machine NAME on HOST`
+    /// for a machine reached over SSH.
     #[must_use]
     pub fn place(&self) -> String {
-        if self.provider == "docker" {
-            format!("container {} on {}", self.name, self.context)
+        match self.provider.as_str() {
+            "docker" => format!("container {} on {}", self.name, self.context),
+            "ssh" => format!("machine {} on {}", self.name, self.context),
+            _ => format!("pod {}/{} on {}", self.namespace, self.name, self.context),
+        }
+    }
+
+    /// Where the pod runs and from which image; a machine over SSH runs
+    /// no image, so it names its workspace instead.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        if self.provider == "ssh" {
+            format!("{} ({})", self.place(), self.workspace)
         } else {
-            format!("pod {}/{} on {}", self.namespace, self.name, self.context)
+            format!("{} ({})", self.place(), self.image)
         }
     }
 }
@@ -1895,6 +1908,29 @@ pub struct WorkspaceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pod_says_where_it_runs_for_each_provider() {
+        let mut pod = SessionPod {
+            context: "kind-ev".into(),
+            namespace: "ev".into(),
+            name: "ev-abc".into(),
+            image: "rust:1".into(),
+            ..SessionPod::default()
+        };
+        assert_eq!(pod.describe(), "pod ev/ev-abc on kind-ev (rust:1)");
+        pod.provider = "docker".into();
+        pod.namespace.clear();
+        assert_eq!(pod.describe(), "container ev-abc on kind-ev (rust:1)");
+        pod.provider = "ssh".into();
+        pod.context = "dev@box".into();
+        pod.workspace = "/home/dev/.cache/ev/pods/ev-abc/work".into();
+        assert_eq!(pod.place(), "machine ev-abc on dev@box");
+        assert_eq!(
+            pod.describe(),
+            "machine ev-abc on dev@box (/home/dev/.cache/ev/pods/ev-abc/work)"
+        );
+    }
 
     #[test]
     fn usage_adds_reported_costs() {

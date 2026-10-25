@@ -776,10 +776,8 @@ impl Transcript {
                 if !inputs.is_empty() {
                     inputs.push(' ');
                 }
-                let _ = std::fmt::Write::write_fmt(
-                    &mut inputs,
-                    format_args!("in {} ({})", pod.place(), pod.image),
-                );
+                let _ =
+                    std::fmt::Write::write_fmt(&mut inputs, format_args!("in {}", pod.describe()));
             }
             self.entries.push(Entry::Setup(Box::new(Setup {
                 start: e.time,

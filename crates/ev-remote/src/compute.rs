@@ -1,8 +1,9 @@
 //! A session's pod: the instance its tools run in, on any [`Provider`],
-//! such as a Kubernetes cluster or a Docker engine. A provider creates,
-//! finds, and removes pods and runs commands in them; ev uses every pod the
-//! same way through [`Exec`]: [`Instance`] places ev's worker, fills the
-//! workspace, connects to the worker, and copies the workspace back.
+//! such as a Kubernetes cluster, a Docker engine, or a machine over SSH. A
+//! provider creates, finds, and removes pods and runs commands in them; ev
+//! uses every pod the same way through [`Exec`]: [`Instance`] places ev's
+//! worker, fills the workspace, connects to the worker, and copies the
+//! workspace back.
 mod process;
 
 pub use process::spawn;
@@ -10,6 +11,7 @@ pub(crate) use process::{run, run_within};
 
 use crate::docker::Docker;
 use crate::pod::Kubectl;
+use crate::ssh::Ssh;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{self, Read};
@@ -23,13 +25,17 @@ pub const HOME: &str = "/ev";
 /// The provider of a pod that names none.
 pub const KUBERNETES: &str = "kubernetes";
 pub const DOCKER: &str = "docker";
+/// Linux machines reached over SSH, which give each session a directory of
+/// its own.
+pub const SSH: &str = "ssh";
 
 /// A session's pod, as its journal records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pod {
     /// The provider, such as `docker`; empty for Kubernetes.
     pub provider: String,
-    /// The provider's context: a kubeconfig or Docker context.
+    /// The provider's context: a kubeconfig or Docker context, or an SSH
+    /// alias or `user@host`.
     pub context: String,
     /// The Kubernetes namespace; empty for other providers.
     pub namespace: String,
@@ -119,6 +125,7 @@ pub trait Provider: Send + Sync {
 pub struct Providers {
     pub kubernetes: Kubectl,
     pub docker: Docker,
+    pub ssh: Ssh,
 }
 
 impl Providers {
@@ -127,8 +134,9 @@ impl Providers {
         match name {
             "" | KUBERNETES => Ok(&self.kubernetes),
             DOCKER => Ok(&self.docker),
+            SSH => Ok(&self.ssh),
             other => Err(Error(format!(
-                "pods have no provider {other:?}; use {KUBERNETES} or {DOCKER}"
+                "pods have no provider {other:?}; use {KUBERNETES}, {DOCKER}, or {SSH}"
             ))),
         }
     }
@@ -304,7 +312,10 @@ impl<'a, E: Exec> Instance<'a, E> {
         );
         let out = self.run(&["sh", "-c", &probe], None)?;
         let out = String::from_utf8_lossy(&out);
-        let mut lines = out.lines();
+        // the probe's are the last three lines; a machine's login shell
+        // may print before them.
+        let lines: Vec<&str> = out.lines().collect();
+        let mut lines = lines[lines.len().saturating_sub(3)..].iter().copied();
         let arch = lines.next().unwrap_or("").trim().to_owned();
         let installed = lines
             .next()
