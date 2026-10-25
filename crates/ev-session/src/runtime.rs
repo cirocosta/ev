@@ -131,7 +131,20 @@ impl Session {
                     owner.recovery_usage = usage;
                 }
             }
+            let pod = owner.state.session["pod"].is_object();
             drop(owner);
+            if pod {
+                let session = session.clone();
+                // the copy takes seconds; the next turn need not wait for it.
+                thread::spawn(move || {
+                    if let Err(error) = session
+                        .manager()
+                        .and_then(|manager| manager.checkpoint_pod(&session))
+                    {
+                        eprintln!("ev pod checkpoint: {error}");
+                    }
+                });
+            }
             if catch_unwind(AssertUnwindSafe(|| session.after_turn(&cancel))).is_err() {
                 let mut owner = lock(&session.inner);
                 owner.auditing = false;

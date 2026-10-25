@@ -329,10 +329,37 @@ impl Kubectl {
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> Result<()> {
         let workspace = path(&pod.workspace)?;
+        self.stream(pod, &["pack", workspace, SOCKET], consume)
+            .map_err(|error| Error(format!("packing the workspace failed: {}", error.0)))
+    }
+
+    /// Hand the workspace to `consume` as a tar stream while the pod keeps
+    /// running, as between turns.
+    pub fn snapshot(
+        &self,
+        pod: &Pod,
+        consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
+    ) -> Result<()> {
+        let workspace = path(&pod.workspace)?;
+        // a pod placed by an older ev has no snapshot command; it fails each
+        // time and changes nothing.
+        self.stream(pod, &["snapshot", workspace], consume)
+            .map_err(|error| Error(format!("copying the workspace failed: {}", error.0)))
+    }
+
+    /// Run `ev worker` with `args` in the pod and hand its output to
+    /// `consume`; fails unless both finish cleanly.
+    fn stream(
+        &self,
+        pod: &Pod,
+        args: &[&str],
+        consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
+    ) -> Result<()> {
         let mut command = self.command(pod);
         command
             .args(["exec", &pod.name, "--container", "work", "--"])
-            .args(["/ev/ev", "worker", "pack", workspace, SOCKET]);
+            .args(["/ev/ev", "worker"])
+            .args(args);
         let mut child = command.spawn()?;
         let mut stdout = child
             .stdout
@@ -362,10 +389,7 @@ impl Kubectl {
         let errors = errors.join().unwrap_or_default();
         consumed.map_err(|error| Error(format!("reading the workspace failed: {error}")))?;
         if !status.success() {
-            return Err(Error(format!(
-                "packing the workspace failed: {}",
-                failure(&errors)
-            )));
+            return Err(Error(failure(&errors)));
         }
         Ok(())
     }

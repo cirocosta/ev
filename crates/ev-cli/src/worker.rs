@@ -6,8 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::{Error, Result};
 
-const USAGE: &str =
-    "worker serve --socket PATH DIR | connect PATH | unpack DIR MARKER | pack DIR SOCKET";
+const USAGE: &str = "worker serve --socket PATH DIR | connect PATH | unpack DIR MARKER | pack DIR SOCKET | snapshot DIR";
 
 pub fn run(input: &[String]) -> Result<()> {
     let words: Vec<&str> = input.iter().map(String::as_str).collect();
@@ -65,6 +64,13 @@ pub fn run(input: &[String]) -> Result<()> {
             let directory = Path::new(directory);
             let ignored = ev_store::volume::git_ignored(directory);
             ev_store::volume::export_dir(directory, &ignored, std::io::stdout().lock())
+                .map_err(|error| Error::Message(error.to_string()))
+        }
+        ["snapshot", directory] => {
+            // between turns, with the session's programs still running.
+            let directory = Path::new(directory);
+            let ignored = ev_store::volume::git_ignored(directory);
+            ev_store::volume::snapshot_dir(directory, &ignored, std::io::stdout().lock())
                 .map_err(|error| Error::Message(error.to_string()))
         }
         _ => Err(Error::Usage(USAGE.into())),

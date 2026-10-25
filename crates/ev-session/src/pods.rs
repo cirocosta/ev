@@ -10,6 +10,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 /// The image a pod runs when neither the request nor settings name one: it
 /// has bash, git and common build tools.
@@ -37,6 +38,12 @@ pub trait Pods: Send + Sync {
     /// Stop the pod's shells and hand its workspace's tar stream to
     /// `consume`; fails unless both finish cleanly.
     fn pack(
+        &self,
+        pod: &Pod,
+        consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
+    ) -> std::result::Result<(), String>;
+    /// Hand the workspace's tar stream to `consume` while the pod runs on.
+    fn snapshot(
         &self,
         pod: &Pod,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
@@ -96,6 +103,13 @@ impl Pods for Kube {
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
         self.kubectl.pack(pod, consume).map_err(|e| e.0)
+    }
+    fn snapshot(
+        &self,
+        pod: &Pod,
+        consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
+    ) -> std::result::Result<(), String> {
+        self.kubectl.snapshot(pod, consume).map_err(|e| e.0)
     }
     fn delete(&self, pod: &Pod) -> std::result::Result<(), String> {
         self.kubectl.delete(pod).map_err(|e| e.0)
@@ -325,6 +339,9 @@ impl Manager {
     /// the volume stays as it is. A pod that is gone has nothing to bring
     /// back; one that was replaced holds someone else's files.
     pub(crate) fn finish_pod(&self, session: &Session, discard: bool) -> Result<()> {
+        // a checkpoint still copying must not land after the final copy; a
+        // discard copies nothing, and need not wait on a cluster that left.
+        let _copying = (!discard).then(|| lock(&session.checkpoint));
         let (description, recorded) = {
             let owner = lock(&session.inner);
             (
@@ -387,6 +404,78 @@ impl Manager {
         }
         // the work is home; a pod left behind must not undo that.
         let _ = pods.delete(&pod);
+        Ok(())
+    }
+
+    /// Copy a running pod session's workspace into its volume, as after a
+    /// turn: the volume follows the session, so viewers see its files, its
+    /// commits can be fetched, and a lost pod loses only the work since.
+    /// One copy runs at a time; a turn that ends during a copy has the
+    /// holder copy again, so the volume ends at the latest turn.
+    pub(crate) fn checkpoint_pod(&self, session: &Session) -> Result<()> {
+        loop {
+            session.checkpoint_again.store(true, Ordering::Release);
+            let Ok(copying) = session.checkpoint.try_lock() else {
+                return Ok(());
+            };
+            while session.checkpoint_again.swap(false, Ordering::AcqRel) {
+                self.checkpoint_once(session)?;
+            }
+            drop(copying);
+            // a turn that ended as the lock was released found it held.
+            if !session.checkpoint_again.load(Ordering::Acquire) {
+                return Ok(());
+            }
+        }
+    }
+
+    fn checkpoint_once(&self, session: &Session) -> Result<()> {
+        let (description, recorded, closed) = {
+            let owner = lock(&session.inner);
+            (
+                owner.state.session.clone(),
+                recorded_uid(&owner.journal.records),
+                owner.state.closed,
+            )
+        };
+        let (Some(pod), Some(recorded)) = (session_pod(&description), recorded) else {
+            return Ok(());
+        };
+        let pods = self.config.pods.clone();
+        // a replaced pod's files are not the session's work.
+        let ours = || {
+            pods.uid(&pod)
+                .map(|uid| uid.as_ref() == Some(&recorded))
+                .map_err(SessionError::unavailable)
+        };
+        if closed || !ours()? {
+            return Ok(());
+        }
+        let volumes = self.volume_store()?;
+        let handle = text(&description["volume"], "handle").to_owned();
+        let limit = quantity(&pod.limits.disk).unwrap_or(PACK_LIMIT);
+        let mut prepared = None;
+        pods.snapshot(&pod, &mut |archive| {
+            prepared = Some(
+                volumes
+                    .prepare_replace(&handle, archive, limit)
+                    .map_err(|error| error.to_string())?,
+            );
+            Ok(())
+        })
+        .map_err(SessionError::unavailable)?;
+        // the pod may have been replaced while it was read; a UID never
+        // comes back, so checking again after the copy is enough.
+        let Some(prepared) = prepared.filter(|_| ours().unwrap_or(false)) else {
+            return Ok(());
+        };
+        // closing marks the session closed before its final copy; deciding
+        // under the session's lock keeps a discarded close discarded.
+        let owner = lock(&session.inner);
+        if !owner.state.closed {
+            prepared.commit().map_err(store_error)?;
+        }
+        drop(owner);
         Ok(())
     }
 
