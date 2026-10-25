@@ -20,12 +20,16 @@ use crate::feed::{self, Watched};
 use crate::icons::{self, Icon};
 use crate::theme;
 
+pub(crate) mod demo;
 #[cfg(feature = "perf")]
 pub mod perf;
+#[cfg(test)]
+mod sidebar_tests;
 
 /// How many facts a panel draws before it offers to show the rest: a
 /// page of 200 facts would take tens of milliseconds a frame.
 const SHOWN: usize = 40;
+const GROUP_SHOWN: usize = 3;
 
 /// A fact in a session's panel shows about three lines of the
 /// inspector, cut at a word, until the reader asks for more.
@@ -152,6 +156,65 @@ struct Undo {
     _expire: Task<()>,
 }
 
+// keys describe ownership, not the machine or session that wrote a fact.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum GroupKey {
+    Project(String),
+    Machine,
+    Session(String),
+    Other(String, String),
+}
+
+impl GroupKey {
+    fn of(fact: &Fact) -> Self {
+        match fact.level.as_str() {
+            LEVEL_PROJECT => Self::Project(fact.scope.clone()),
+            LEVEL_MACHINE => Self::Machine,
+            LEVEL_SESSION => Self::Session(fact.scope.clone()),
+            _ => Self::Other(fact.level.clone(), fact.scope.clone()),
+        }
+    }
+
+    fn id(&self, control: &str) -> String {
+        format!("memory-{control}-{self:?}")
+    }
+
+    fn title(&self, scope: &Scope) -> String {
+        match self {
+            Self::Project(key) if key.is_empty() => "Project".into(),
+            Self::Project(key) => format!(
+                "Project · {}",
+                key.strip_prefix("github.com/").unwrap_or(key)
+            ),
+            Self::Machine => "Machine".into(),
+            Self::Session(id) if matches!(scope, Scope::Session(current) if current == id) => {
+                "This session".into()
+            }
+            Self::Session(id) => format!("Session · {}", id.chars().take(8).collect::<String>()),
+            Self::Other(level, _) => cards::capitalize(level),
+        }
+    }
+}
+
+struct FactGroup {
+    key: GroupKey,
+    rows: Vec<usize>,
+}
+
+struct GroupReveal {
+    open: bool,
+    limit: usize,
+}
+
+impl GroupReveal {
+    fn new(key: &GroupKey) -> Self {
+        Self {
+            open: matches!(key, GroupKey::Project(_)),
+            limit: GROUP_SHOWN,
+        }
+    }
+}
+
 pub struct MemoryPanel {
     client: Client,
     connection: u64,
@@ -173,8 +236,14 @@ pub struct MemoryPanel {
     expanded: HashSet<String>,
     /// The rows to draw, built when the facts change, not per frame.
     rows: Vec<Shown>,
+    /// Session-only groups, rebuilt with the rows rather than on every frame.
+    groups: Vec<FactGroup>,
+    reveals: HashMap<GroupKey, GroupReveal>,
+    /// The latest successful edit stays visible until the reader folds it away.
+    saved: Option<String>,
     proposals: Vec<Proposal>,
     pub project: String,
+    machine: String,
     /// Why the server could not list the facts.
     error: Option<String>,
     /// The last change the server refused, shown under its fact until
@@ -245,8 +314,12 @@ impl MemoryPanel {
             replaced: HashMap::new(),
             expanded: HashSet::new(),
             rows: Vec::new(),
+            groups: Vec::new(),
+            reveals: HashMap::new(),
+            saved: None,
             proposals: Vec::new(),
             project: String::new(),
+            machine: String::new(),
             error: None,
             refusal: None,
             editing: None,
@@ -275,7 +348,7 @@ impl MemoryPanel {
             known.is_none_or(|f| f.text != u.fact.text || f.level != u.fact.level)
         });
         self.uses = uses.to_vec();
-        self.rows = self.shown();
+        self.rebuild_rows();
         if stale {
             self.refresh(cx);
         }
@@ -294,9 +367,95 @@ impl MemoryPanel {
         if !list.project.is_empty() {
             self.project = std::mem::take(&mut list.project);
         }
+        if !list.machine.is_empty() {
+            self.machine = std::mem::take(&mut list.machine);
+        }
         self.proposals = proposals.into_iter().filter(|p| self.concerns(p)).collect();
         self.tidied = list.tidied;
+        self.rebuild_rows();
+    }
+
+    fn rebuild_rows(&mut self) {
         self.rows = self.shown();
+        self.groups.clear();
+        if !matches!(self.scope, Scope::Session(_)) {
+            return;
+        }
+        let mut groups = std::collections::BTreeMap::<GroupKey, Vec<usize>>::new();
+        for (ix, row) in self.rows.iter().enumerate() {
+            groups.entry(GroupKey::of(&row.fact)).or_default().push(ix);
+        }
+        self.groups = groups
+            .into_iter()
+            .map(|(key, rows)| FactGroup { key, rows })
+            .collect();
+    }
+
+    fn protected(&self, row: usize) -> bool {
+        let id = &self.rows[row].fact.id;
+        self.editing.as_ref().is_some_and(|e| e.id == *id)
+            || self.moving.as_ref() == Some(id)
+            || self.refusal.as_ref().is_some_and(|r| r.id == *id)
+            || self.busy.contains(id)
+    }
+
+    fn row_revealed(&self, row: usize) -> bool {
+        self.protected(row) || self.saved.as_ref() == Some(&self.rows[row].fact.id)
+    }
+
+    fn reveal_saved(&mut self, fact: &Fact) {
+        if matches!(self.scope, Scope::Session(_)) && !fact.forgotten {
+            let key = GroupKey::of(fact);
+            self.reveals
+                .entry(key.clone())
+                .or_insert_with(|| GroupReveal::new(&key))
+                .open = true;
+            self.saved = Some(fact.id.clone());
+        }
+    }
+
+    fn clear_saved(&mut self, key: &GroupKey) {
+        if self.groups.iter().find(|g| g.key == *key).is_some_and(|g| {
+            g.rows
+                .iter()
+                .any(|&ix| self.saved.as_ref() == Some(&self.rows[ix].fact.id))
+        }) {
+            self.saved = None;
+        }
+    }
+
+    fn group_open(&self, group: &FactGroup) -> bool {
+        self.reveals
+            .get(&group.key)
+            .map_or(matches!(group.key, GroupKey::Project(_)), |r| r.open)
+            || group.rows.iter().any(|&row| self.protected(row))
+    }
+
+    fn group_limit(&self, key: &GroupKey) -> usize {
+        self.reveals.get(key).map_or(GROUP_SHOWN, |r| r.limit)
+    }
+
+    fn show_more(&mut self, key: &GroupKey) {
+        let limit = self.group_limit(key);
+        let Some(group) = self.groups.iter().find(|group| group.key == *key) else {
+            return;
+        };
+        // protected rows already show; count only genuinely hidden facts.
+        let next = group
+            .rows
+            .iter()
+            .enumerate()
+            .skip(limit)
+            .filter(|(_, row)| !self.row_revealed(**row))
+            .take(GROUP_SHOWN)
+            .last()
+            .map_or(limit, |(ix, _)| ix + 1);
+        let reveal = self
+            .reveals
+            .entry(key.clone())
+            .or_insert_with(|| GroupReveal::new(key));
+        reveal.open = true;
+        reveal.limit = next;
     }
 
     /// Whether a proposal is about a fact of this panel.
@@ -481,7 +640,7 @@ impl MemoryPanel {
                 pinned: false,
             };
             let client = self.client.clone();
-            self.send(cx, String::new(), move || client.add_fact(&draft).map(drop));
+            self.send_result(cx, String::new(), move || client.add_fact(&draft).map(Some));
         } else {
             let change = FactChange {
                 text: Some(text),
@@ -622,7 +781,7 @@ impl MemoryPanel {
     fn change(&mut self, id: String, change: FactChange, cx: &mut Context<Self>) {
         let client = self.client.clone();
         let fact = id.clone();
-        self.send(cx, id, move || client.change_fact(&fact, &change).map(drop));
+        self.send_result(cx, id, move || client.change_fact(&fact, &change).map(Some));
     }
 
     /// Runs a request off the main thread; the panel shows the fact as
@@ -633,6 +792,15 @@ impl MemoryPanel {
         id: String,
         request: impl FnOnce() -> Result<(), ev_client::Error> + Send + 'static,
     ) {
+        self.send_result(cx, id, move || request().map(|()| None));
+    }
+
+    fn send_result(
+        &mut self,
+        cx: &mut Context<Self>,
+        id: String,
+        request: impl FnOnce() -> Result<Option<Fact>, ev_client::Error> + Send + 'static,
+    ) {
         self.busy.insert(id.clone());
         let connection = self.connection;
         cx.notify();
@@ -641,7 +809,16 @@ impl MemoryPanel {
                 .background_executor()
                 .spawn(async move { request() })
                 .await;
-            let _ = this.update(cx, |panel, cx| panel.sent(connection, id, result, cx));
+            let _ = this.update(cx, |panel, cx| {
+                let result = result.map(|fact| {
+                    if panel.connection == connection
+                        && let Some(fact) = fact
+                    {
+                        panel.reveal_saved(&fact);
+                    }
+                });
+                panel.sent(connection, id, result, cx);
+            });
         })
         .detach();
     }
@@ -757,6 +934,8 @@ enum Part {
     Nothing,
     Row(usize),
     More(usize),
+    Group(usize),
+    GroupControls(usize, usize),
     Undo,
     Error,
     Add,
@@ -782,10 +961,31 @@ impl MemoryPanel {
         if shown.is_empty() && self.current.is_some() {
             parts.push(Part::Nothing);
         }
-        let limit = if self.all { usize::MAX } else { SHOWN };
-        parts.extend((0..shown.len().min(limit)).map(Part::Row));
-        if shown.len() > limit {
-            parts.push(Part::More(shown.len() - limit));
+        if matches!(self.scope, Scope::Session(_)) {
+            for (ix, group) in self.groups.iter().enumerate() {
+                parts.push(Part::Group(ix));
+                if !self.group_open(group) {
+                    continue;
+                }
+                let limit = self.group_limit(&group.key);
+                let mut visible = 0;
+                for (position, &row) in group.rows.iter().enumerate() {
+                    if position < limit || self.row_revealed(row) {
+                        parts.push(Part::Row(row));
+                        visible += 1;
+                    }
+                }
+                let hidden = group.rows.len() - visible;
+                if hidden > 0 || limit > GROUP_SHOWN {
+                    parts.push(Part::GroupControls(ix, hidden));
+                }
+            }
+        } else {
+            let limit = if self.all { usize::MAX } else { SHOWN };
+            parts.extend((0..shown.len().min(limit)).map(Part::Row));
+            if shown.len() > limit {
+                parts.push(Part::More(shown.len() - limit));
+            }
         }
         if self.undo.is_some() {
             parts.push(Part::Undo);
@@ -808,6 +1008,10 @@ impl MemoryPanel {
             }),
             Part::Row(i) => self.row(&self.rows[*i], now, view),
             Part::More(hidden) => more_row(*hidden, view),
+            Part::Group(ix) => self.group_header(*ix, view).into_any_element(),
+            Part::GroupControls(ix, hidden) => {
+                self.group_controls(*ix, *hidden, view).into_any_element()
+            }
             Part::Undo => self
                 .undo
                 .as_ref()
@@ -819,6 +1023,114 @@ impl MemoryPanel {
                 .into_any_element(),
             Part::Add => self.add_row(view),
         }
+    }
+
+    fn group_header(&self, ix: usize, view: &Entity<Self>) -> gpui::Stateful<Div> {
+        let group = &self.groups[ix];
+        let key = group.key.clone();
+        let open = self.group_open(group);
+        let selector = key.id("group");
+        let view = view.clone();
+        sidebar_control(selector.clone())
+            .debug_selector(move || selector.clone())
+            .h(px(24.))
+            .mt_1()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_xs()
+            .text_color(theme::muted())
+            .on_click(move |_, _, cx| {
+                view.update(cx, |panel, cx| {
+                    // never unmount a focused editor or hide its mutation feedback.
+                    if panel
+                        .groups
+                        .iter()
+                        .find(|g| g.key == key)
+                        .is_some_and(|g| g.rows.iter().any(|&row| panel.protected(row)))
+                    {
+                        return;
+                    }
+                    panel.clear_saved(&key);
+                    let reveal = panel
+                        .reveals
+                        .entry(key.clone())
+                        .or_insert_with(|| GroupReveal::new(&key));
+                    reveal.open = !reveal.open;
+                    cx.notify();
+                });
+            })
+            .child(icons::icon(Icon::chevron(open), 12., theme::faint()))
+            .child(div().flex_1().min_w_0().truncate().child(match &group.key {
+                GroupKey::Machine if !self.machine.is_empty() => {
+                    format!("Machine · {}", self.machine)
+                }
+                _ => group.key.title(&self.scope),
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(theme::faint())
+                    .child(group.rows.len().to_string()),
+            )
+    }
+
+    fn group_controls(&self, ix: usize, hidden: usize, view: &Entity<Self>) -> Div {
+        let group = &self.groups[ix];
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .pl(px(20.))
+            .text_xs();
+        if hidden > 0 {
+            let key = group.key.clone();
+            let view = view.clone();
+            let selector = key.id("more");
+            row = row.child(
+                sidebar_control(selector.clone())
+                    .child(format!("Show {} more", hidden.min(GROUP_SHOWN)))
+                    .debug_selector(move || selector.clone())
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |panel, cx| {
+                            panel.show_more(&key);
+                            cx.notify();
+                        });
+                    }),
+            );
+            row = row.child(
+                div()
+                    .text_color(theme::faint())
+                    .child(format!("· {hidden} remaining")),
+            );
+        }
+        if self.group_limit(&group.key) > GROUP_SHOWN {
+            let key = group.key.clone();
+            let view = view.clone();
+            let selector = key.id("fewer");
+            row = row.child(
+                sidebar_control(selector.clone())
+                    .child("Show fewer")
+                    .debug_selector(move || selector.clone())
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |panel, cx| {
+                            panel.clear_saved(&key);
+                            if let Some(reveal) = panel.reveals.get_mut(&key) {
+                                reveal.limit = GROUP_SHOWN;
+                            }
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+        row
     }
 
     /// Focuses the editor that asked for it.
@@ -868,7 +1180,9 @@ impl MemoryPanel {
             .flex()
             .items_start()
             .gap_2()
-            .child(cards::level_chip(&f.level).mt(px(2.)))
+            .when(!matches!(self.scope, Scope::Session(_)), |head| {
+                head.child(cards::level_chip(&f.level).mt(px(2.)))
+            })
             .child(text);
         // the actions follow the words, so they stay near the text on a
         // wide page.
@@ -886,6 +1200,13 @@ impl MemoryPanel {
         let (hover, id) = (view.clone(), f.id.clone());
         let mut row_el = div()
             .id(ElementId::Name(group.clone().into()))
+            .debug_selector({
+                let group = group.clone();
+                move || group.clone()
+            })
+            .when(matches!(self.scope, Scope::Session(_)), |row| {
+                row.pl(px(20.))
+            })
             .on_hover(move |inside, _, cx| {
                 hover.update(cx, |p, cx| p.hover(&id, *inside, cx));
             })
@@ -1296,6 +1617,34 @@ fn editor_box(editor: &Entity<Editor>, saving: bool) -> Div {
         .when(saving, |d| d.opacity(0.6))
         .debug_selector(|| "memory-editing".into())
         .child(editor.clone())
+}
+
+// these controls participate in native keyboard focus; clickable cards swallow
+// mouse-down before GPUI's automatic focus handler.
+fn sidebar_control(id: String) -> gpui::Stateful<Div> {
+    div()
+        .id(ElementId::Name(id.into()))
+        .focusable()
+        .tab_index(0)
+        .cursor_pointer()
+        .text_color(theme::muted())
+        .hover(|s| s.text_color(theme::link()))
+        .focus(|s| s.bg(theme::hover()))
+        .on_key_down(|event, window, cx| {
+            let modifiers = event.keystroke.modifiers;
+            if event.keystroke.key == "tab"
+                && !modifiers.platform
+                && !modifiers.control
+                && !modifiers.alt
+            {
+                if modifiers.shift {
+                    window.focus_prev();
+                } else {
+                    window.focus_next();
+                }
+                cx.stop_propagation();
+            }
+        })
 }
 
 /// A quiet row that shows the facts past the first `SHOWN`.
