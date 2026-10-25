@@ -24,7 +24,7 @@ fn narrow_terminal_keeps_controls_inside_its_surface(cx: &mut gpui::TestAppConte
     view.update(cx, |view, cx| {
         view.tail.observed = true;
         view.tail.running = Some(true);
-        view.act(Action::Menu, cx);
+        view.act(Action::Collapse, cx);
     });
     cx.simulate_resize(gpui::size(px(320.), px(800.)));
     cx.update(|window, cx| window.draw(cx).clear());
@@ -36,12 +36,7 @@ fn narrow_terminal_keeps_controls_inside_its_surface(cx: &mut gpui::TestAppConte
         bounds.left() + px(crate::cards::DISCLOSURE_WIDTH + crate::cards::MARK_WIDTH)
     );
     assert!(title.right() <= status.left());
-    for control in [
-        "collapse-terminal",
-        "copy-terminal",
-        "original-terminal",
-        "terminal-menu",
-    ] {
+    for control in ["collapse-terminal", "copy-terminal", "original-terminal"] {
         let control = cx.debug_bounds(control).unwrap();
         assert!(control.left() >= bounds.left());
         assert!(control.right() <= bounds.right());
@@ -66,8 +61,11 @@ fn collapsed_terminal_uses_compact_activity_spacing(cx: &mut gpui::TestAppContex
 
     let (_, cx) = cx.add_window_view(|_, cx| {
         Actions(
-            (0..2)
-                .map(|_| cx.new(|_| Terminal::new("demo".into(), Rc::new(|_| {}), Rc::new(|_| {}))))
+            ["demo", "python3 - <<'PY'\nimport json\nprint(1)\nPY"]
+                .into_iter()
+                .map(|command| {
+                    cx.new(|_| Terminal::new(command.into(), Rc::new(|_| {}), Rc::new(|_| {})))
+                })
                 .collect(),
         )
     });
@@ -333,7 +331,6 @@ fn long_terminal_command_leaves_fixed_activity_columns(cx: &mut gpui::TestAppCon
     let surface = cx.debug_bounds("process-terminal").unwrap();
     let disclosure = cx.debug_bounds("collapse-terminal").unwrap();
     let icon = cx.debug_bounds("terminal-icon").unwrap();
-    let menu = cx.debug_bounds("terminal-menu").unwrap();
     assert_eq!(disclosure.size.width, px(crate::cards::DISCLOSURE_WIDTH));
     assert_eq!(
         icon.left(),
@@ -344,7 +341,54 @@ fn long_terminal_command_leaves_fixed_activity_columns(cx: &mut gpui::TestAppCon
     assert_eq!(icon.size.width, px(crate::cards::MARK_WIDTH));
     assert_eq!(title.left(), icon.right());
     assert!(title.right() <= status.left());
-    assert!(status.right() <= menu.left());
-    assert_eq!(menu.right(), surface.right());
+    assert_eq!(status.right(), surface.right());
     assert_eq!(surface.size.height, px(24.));
+}
+
+#[test]
+fn command_titles_are_single_line_previews() {
+    for (command, expected) in [
+        ("printf hello", "printf hello"),
+        (
+            "\n \r\npython3 - <<'PY'\r\nprint('😀')\r\nPY\r\n",
+            "python3 - <<'PY' · +2 lines",
+        ),
+        ("\tprintf\thello\u{2028}world", "printf hello world"),
+        ("\n\t", "Terminal"),
+    ] {
+        assert_eq!(command_title(command), expected);
+    }
+}
+
+#[gpui::test]
+fn terminal_actions_only_appear_inside_expansion(cx: &mut gpui::TestAppContext) {
+    let copied = Rc::new(Cell::new(0));
+    let originals = Rc::new(Cell::new(0));
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let copy = copied.clone();
+        let original = originals.clone();
+        Terminal::new(
+            "python3 - <<'PY'\nprint('😀')\nPY".into(),
+            Rc::new(move |_| copy.set(copy.get() + 1)),
+            Rc::new(move |_| original.set(original.get() + 1)),
+        )
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert!(cx.debug_bounds("copy-terminal").is_none());
+    assert!(cx.debug_bounds("original-terminal").is_none());
+    assert!(cx.debug_bounds("terminal-menu").is_none());
+    view.update(cx, |view, cx| view.act(Action::Collapse, cx));
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert!(cx.debug_bounds("terminal-command").unwrap().size.height > px(24.));
+    for id in ["copy-terminal", "original-terminal"] {
+        let control = cx.debug_bounds(id).unwrap();
+        let output = cx.debug_bounds("terminal-output").unwrap();
+        assert!(control.top() >= output.bottom());
+        cx.simulate_click(control.center(), gpui::Modifiers::default());
+    }
+    assert_eq!(copied.get(), 1);
+    assert_eq!(originals.get(), 1);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.command, "python3 - <<'PY'\nprint('😀')\nPY");
+    });
 }

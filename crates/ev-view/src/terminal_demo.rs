@@ -17,6 +17,7 @@ use crate::{
 };
 
 const FIXTURE: &str = include_str!("../../ev-protocol/tests/fixtures/continuous-shell.jsonl");
+const COMPACT_ROWS: &str = include_str!("terminal_demo/compact-rows.jsonl");
 
 pub fn open() {
     Application::new()
@@ -99,6 +100,7 @@ impl Host {
         self.playback = None;
         let events: Vec<Event> = FIXTURE
             .lines()
+            .chain(COMPACT_ROWS.lines())
             .filter(|line| !line.trim().is_empty())
             .map(|line| serde_json::from_str(line).expect("valid synthetic session fixture"))
             .collect();
@@ -208,6 +210,7 @@ mod tests {
     fn synthetic_live_frame_decodes_and_never_changes_durable_replay() {
         let events: Vec<Event> = FIXTURE
             .lines()
+            .chain(COMPACT_ROWS.lines())
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         let expected = ev_protocol::Transcript::from_events(&events);
