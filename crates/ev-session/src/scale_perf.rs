@@ -163,6 +163,7 @@ fn signed_size(bytes: i64) -> String {
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_server_scale_loaded_sessions() {
+    process::raise_fd_limit();
     println!(
         "\n== loaded sessions in one Manager: Manager::get (or create) of N sessions, \
          then the growth per loaded session (fd soft limit {})",
@@ -398,12 +399,15 @@ struct Viewers {
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_server_scale_children() {
+    process::raise_fd_limit();
     println!(
         "\n== concurrent turns: S parents at once, each starting M children with `subagent` \
-         (scripted provider, {} per model call; a child reads a file twice and answers).\n   \
+         (scripted provider, {} per model call; a child reads a file twice and answers; \
+         fd soft limit {}).\n   \
          thr, RSS, heap: process peaks; the allocator keeps freed pages, so RSS includes \
          earlier cases",
-        ms(LATENCY)
+        ms(LATENCY),
+        process::fd_limit()
     );
     println!(
         "{:<12} {:>5} {:>5} {:>8} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>6} {:>6} {:>6} {:>9} {:>9} {:>6} {:>8} {:>8}",
@@ -625,6 +629,16 @@ fn turns(parents: u64, children: usize) -> Viewers {
         thread::sleep(Duration::from_millis(5));
     }
     let polled = started.elapsed();
+    let unfinished: Vec<_> = sessions
+        .iter()
+        .flat_map(|s| lock(&s.inner).state.view.delegations.clone())
+        .filter(|d| d.status != "done")
+        .map(|d| format!("{} {}: {}", d.child, d.status, d.text))
+        .collect();
+    assert!(
+        unfinished.is_empty(),
+        "{case}: children failed: {unfinished:#?}"
+    );
     let spent = counters::since(counts);
     let peak_heap = alloc::peak();
     done.store(true, Ordering::Release);

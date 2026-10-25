@@ -237,6 +237,32 @@ pub mod process {
         std::fs::read_dir(directory).map_or(0, |entries| entries.count() as u64 - 1)
     }
 
+    /// Raise the soft open-file limit to the hard one (at most 65536), as
+    /// `ev serve` does at start, so cases measure the server's limit.
+    pub fn raise_fd_limit() {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes one rlimit.
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
+            return;
+        }
+        for wanted in [limit.rlim_max.min(1 << 16), limit.rlim_max.min(10_240)] {
+            if wanted <= limit.rlim_cur {
+                return;
+            }
+            let raised = libc::rlimit {
+                rlim_cur: wanted,
+                rlim_max: limit.rlim_max,
+            };
+            // SAFETY: setrlimit reads one rlimit.
+            if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const raised) } == 0 {
+                return;
+            }
+        }
+    }
+
     /// The soft open-file limit.
     pub fn fd_limit() -> u64 {
         let mut limit = libc::rlimit {
