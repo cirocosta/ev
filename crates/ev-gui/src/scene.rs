@@ -88,6 +88,85 @@ impl Primitives {
         self.surfaces.sort_by_key(|surface| surface.order);
     }
 
+    /// Appends `other`'s primitives with their orders raised by `base`,
+    /// moved by `offset` and clipped to `clip`.
+    fn extend_placed(
+        &mut self,
+        other: &Primitives,
+        base: DrawOrder,
+        offset: Point<ScaledPixels>,
+        clip: Option<Bounds<ScaledPixels>>,
+    ) {
+        fn placed<T: Clone>(into: &mut Vec<T>, from: &[T], set: impl Fn(&mut T)) {
+            into.reserve(from.len());
+            into.extend(from.iter().map(|item| {
+                let mut item = item.clone();
+                set(&mut item);
+                item
+            }));
+        }
+        let mask = |mask: &mut ContentMask<ScaledPixels>| {
+            mask.bounds.origin = mask.bounds.origin + offset;
+            if let Some(clip) = clip {
+                mask.bounds = mask.bounds.intersect(&clip);
+            }
+        };
+        let moved = |bounds: &mut Bounds<ScaledPixels>| bounds.origin = bounds.origin + offset;
+        placed(&mut self.shadows, &other.shadows, |p| {
+            p.order += base;
+            moved(&mut p.bounds);
+            mask(&mut p.content_mask);
+        });
+        placed(&mut self.quads, &other.quads, |p| {
+            p.order += base;
+            moved(&mut p.bounds);
+            mask(&mut p.content_mask);
+        });
+        placed(&mut self.paths, &other.paths, |p| {
+            p.order += base;
+            moved(&mut p.bounds);
+            mask(&mut p.content_mask);
+            for vertex in &mut p.vertices {
+                vertex.xy_position = vertex.xy_position + offset;
+                mask(&mut vertex.content_mask);
+            }
+        });
+        placed(&mut self.underlines, &other.underlines, |p| {
+            p.order += base;
+            moved(&mut p.bounds);
+            mask(&mut p.content_mask);
+        });
+        placed(
+            &mut self.monochrome_sprites,
+            &other.monochrome_sprites,
+            |p| {
+                p.order += base;
+                moved(&mut p.bounds);
+                mask(&mut p.content_mask);
+                // the transformation applies to the sprite's window position,
+                // p -> r p + t: moving the sprite by d needs t + d - r d.
+                let [[a, b], [c, d]] = p.transformation.rotation_scale;
+                let (x, y) = (offset.x.0, offset.y.0);
+                p.transformation.translation[0] += x - (a * x + b * y);
+                p.transformation.translation[1] += y - (c * x + d * y);
+            },
+        );
+        placed(
+            &mut self.polychrome_sprites,
+            &other.polychrome_sprites,
+            |p| {
+                p.order += base;
+                moved(&mut p.bounds);
+                mask(&mut p.content_mask);
+            },
+        );
+        placed(&mut self.surfaces, &other.surfaces, |p| {
+            p.order += base;
+            moved(&mut p.bounds);
+            mask(&mut p.content_mask);
+        });
+    }
+
     /// Appends `other`'s primitives with their orders raised by `base`.
     fn extend_from(&mut self, other: &Primitives, base: DrawOrder) {
         fn raised<T: Clone>(into: &mut Vec<T>, from: &[T], set: impl Fn(&mut T)) {
@@ -116,6 +195,59 @@ impl Primitives {
     }
 }
 
+/// A sealed chunk where a frame shows it: moved by `offset` from where it
+/// was painted, as a list row that only moved does, and clipped to `clip`.
+#[derive(Clone)]
+pub(crate) struct PlacedChunk {
+    pub(crate) chunk: Rc<SceneChunk>,
+    pub(crate) offset: Point<ScaledPixels>,
+    pub(crate) clip: Option<Bounds<ScaledPixels>>,
+}
+
+impl PlacedChunk {
+    /// The chunk where it was painted.
+    pub(crate) fn new(chunk: Rc<SceneChunk>) -> Self {
+        PlacedChunk {
+            chunk,
+            offset: Point::default(),
+            clip: None,
+        }
+    }
+
+    fn moved(&self) -> bool {
+        self.offset != Point::default() || self.clip.is_some()
+    }
+
+    /// What the placed chunk covers.
+    fn bounds(&self) -> Option<Bounds<ScaledPixels>> {
+        let mut bounds = self.chunk.bounds?;
+        bounds.origin = bounds.origin + self.offset;
+        if let Some(clip) = self.clip {
+            bounds = bounds.intersect(&clip);
+        }
+        (!bounds.is_empty()).then_some(bounds)
+    }
+
+    /// `child`, placed inside this chunk, as placed in the frame.
+    fn place(&self, child: &PlacedChunk) -> PlacedChunk {
+        if !self.moved() {
+            return child.clone();
+        }
+        let clip = child.clip.map(|mut clip| {
+            clip.origin = clip.origin + self.offset;
+            clip
+        });
+        PlacedChunk {
+            chunk: child.chunk.clone(),
+            offset: self.offset + child.offset,
+            clip: match (clip, self.clip) {
+                (Some(a), Some(b)) => Some(a.intersect(&b)),
+                (a, b) => a.or(b),
+            },
+        }
+    }
+}
+
 /// What a cached view painted, sealed: its primitives with draw orders
 /// local to the view, sorted, and the chunks of views it reused, each at
 /// its base order. Reusing the view adds the chunk to the frame whole,
@@ -123,7 +255,7 @@ impl Primitives {
 #[derive(Default)]
 pub(crate) struct SceneChunk {
     primitives: Primitives,
-    children: Vec<(Rc<SceneChunk>, DrawOrder)>,
+    children: Vec<(PlacedChunk, DrawOrder)>,
     /// The union of what the chunk's primitives and layers cover.
     bounds: Option<Bounds<ScaledPixels>>,
     /// The highest order inside the chunk; orders start at 1.
@@ -138,7 +270,7 @@ struct Recorder {
     bounds_tree: BoundsTree<ScaledPixels>,
     layer_stack: Vec<DrawOrder>,
     primitives: Primitives,
-    children: Vec<(Rc<SceneChunk>, DrawOrder)>,
+    children: Vec<(PlacedChunk, DrawOrder)>,
     bounds: Option<Bounds<ScaledPixels>>,
     max_order: DrawOrder,
 }
@@ -171,7 +303,7 @@ pub(crate) struct Scene {
     spare: Vec<Recorder>,
     /// Buffers of chunks no frame holds anymore, for the next chunks.
     spare_primitives: Vec<Primitives>,
-    spare_children: Vec<Vec<(Rc<SceneChunk>, DrawOrder)>>,
+    spare_children: Vec<Vec<(PlacedChunk, DrawOrder)>>,
     pub(crate) shadows: Vec<Shadow>,
     pub(crate) quads: Vec<Quad>,
     pub(crate) paths: Vec<Path<ScaledPixels>>,
@@ -185,12 +317,20 @@ impl Scene {
     pub fn clear(&mut self) {
         // chunks only this frame held give their buffers back.
         for operation in self.paint_operations.drain(..) {
-            if let PaintOperation::Chunk(chunk) = operation {
-                recycle(chunk, &mut self.spare_primitives, &mut self.spare_children);
+            if let PaintOperation::Chunk(placed) = operation {
+                recycle(
+                    placed.chunk,
+                    &mut self.spare_primitives,
+                    &mut self.spare_children,
+                );
             }
         }
-        for (chunk, _) in self.root.children.drain(..) {
-            recycle(chunk, &mut self.spare_primitives, &mut self.spare_children);
+        for (placed, _) in self.root.children.drain(..) {
+            recycle(
+                placed.chunk,
+                &mut self.spare_primitives,
+                &mut self.spare_children,
+            );
         }
         self.root.clear();
         while let Some(mut recorder) = self.open.pop() {
@@ -325,26 +465,30 @@ impl Scene {
 
     /// Adds a sealed chunk to the frame, as a reused view or row does.
     pub(crate) fn insert_chunk(&mut self, chunk: Rc<SceneChunk>) {
+        self.insert_placed(PlacedChunk::new(chunk));
+    }
+
+    /// Adds a sealed chunk to the frame, moved and clipped as `placed` says.
+    pub(crate) fn insert_placed(&mut self, placed: PlacedChunk) {
         let recording_operations = self.recording_operations();
         let recorder = self.recorder();
-        if let Some(bounds) = chunk.bounds {
+        if let Some(bounds) = placed.bounds() {
             match recorder.layer_stack.last().copied() {
                 // inside a layer, every primitive takes the layer's order.
                 Some(order) => {
                     recorder.cover(bounds, order);
-                    flatten_into(&mut recorder.primitives, &chunk, None, order);
+                    flatten_into(&mut recorder.primitives, &placed, None, order);
                 }
                 None => {
-                    let base = recorder
-                        .bounds_tree
-                        .insert_spanning(bounds, chunk.max_order);
-                    recorder.cover(bounds, base + chunk.max_order);
-                    recorder.children.push((chunk.clone(), base));
+                    let max_order = placed.chunk.max_order;
+                    let base = recorder.bounds_tree.insert_spanning(bounds, max_order);
+                    recorder.cover(bounds, base + max_order);
+                    recorder.children.push((placed.clone(), base));
                 }
             }
         }
         if recording_operations {
-            self.paint_operations.push(PaintOperation::Chunk(chunk));
+            self.paint_operations.push(PaintOperation::Chunk(placed));
         }
     }
 
@@ -354,7 +498,7 @@ impl Scene {
                 PaintOperation::Primitive(primitive) => self.insert_primitive(primitive.clone()),
                 PaintOperation::StartLayer(bounds) => self.push_layer(*bounds),
                 PaintOperation::EndLayer => self.pop_layer(),
-                PaintOperation::Chunk(chunk) => self.insert_chunk(chunk.clone()),
+                PaintOperation::Chunk(placed) => self.insert_placed(placed.clone()),
             }
         }
     }
@@ -422,13 +566,13 @@ impl Scene {
 fn recycle(
     chunk: Rc<SceneChunk>,
     primitives: &mut Vec<Primitives>,
-    children: &mut Vec<Vec<(Rc<SceneChunk>, DrawOrder)>>,
+    children: &mut Vec<Vec<(PlacedChunk, DrawOrder)>>,
 ) {
     let Ok(mut chunk) = Rc::try_unwrap(chunk) else {
         return;
     };
     for (child, _) in chunk.children.drain(..) {
-        recycle(child, primitives, children);
+        recycle(child.chunk, primitives, children);
     }
     chunk.primitives.clear();
     primitives.push(chunk.primitives);
@@ -440,20 +584,27 @@ fn recycle(
 /// inside a layer.
 fn flatten_into(
     into: &mut Primitives,
-    chunk: &SceneChunk,
+    placed: &PlacedChunk,
     base: Option<DrawOrder>,
     fixed: DrawOrder,
 ) {
-    match base {
-        Some(base) => into.extend_from(&chunk.primitives, base),
-        None => {
-            let start = into_lengths(into);
-            into.extend_from(&chunk.primitives, 0);
-            set_orders_from(into, start, fixed);
-        }
+    let chunk = &*placed.chunk;
+    let start = base.is_none().then(|| into_lengths(into));
+    match placed.moved() {
+        false => into.extend_from(&chunk.primitives, base.unwrap_or(0)),
+        true => into.extend_placed(
+            &chunk.primitives,
+            base.unwrap_or(0),
+            placed.offset,
+            placed.clip,
+        ),
+    }
+    if let Some(start) = start {
+        set_orders_from(into, start, fixed);
     }
     for (child, child_base) in &chunk.children {
-        flatten_into(into, child, base.map(|base| base + child_base), fixed);
+        let child = placed.place(child);
+        flatten_into(into, &child, base.map(|base| base + child_base), fixed);
     }
 }
 
@@ -506,8 +657,8 @@ pub(crate) enum PaintOperation {
     Primitive(Primitive),
     StartLayer(Bounds<ScaledPixels>),
     EndLayer,
-    /// A cached view's paint, sealed.
-    Chunk(Rc<SceneChunk>),
+    /// A cached view's paint, sealed, where the frame shows it.
+    Chunk(PlacedChunk),
 }
 
 #[derive(Clone)]

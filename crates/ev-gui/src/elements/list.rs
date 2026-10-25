@@ -87,8 +87,6 @@ struct StateInner {
     measuring_behavior: ListMeasuringBehavior,
     /// Rows drawn in the last frame that a later frame may reuse, by index.
     retained: FxHashMap<usize, RetainedRow>,
-    /// Where the list was scrolled when it last drew.
-    retained_scroll_top: Option<ListOffset>,
 }
 
 /// A row the last frame drew, and what reusing it needs: where it was,
@@ -101,8 +99,39 @@ struct RetainedRow {
     prepaint: Range<PrepaintStateIndex>,
     paint: Range<PaintIndex>,
     chunk: Rc<crate::SceneChunk>,
+    /// Where the row was when it painted `chunk`.
+    chunk_origin: Point<Pixels>,
+    /// Whether a frame may reuse the row somewhere else: it drew all
+    /// inside the list, and nothing it drew holds where it is.
+    movable: bool,
     accessed: FxHashSet<EntityId>,
     focus: SmallVec<[FocusId; 2]>,
+}
+
+impl RetainedRow {
+    /// Whether the row can show at `origin` as drawn: where it was, or,
+    /// when it may move, moved by whole device pixels, so its glyphs keep
+    /// their tiles, to where it shows whole and the mouse is not.
+    fn fits(&self, origin: Point<Pixels>, list: Bounds<Pixels>, window: &Window) -> bool {
+        if self.list_bounds != list {
+            return false;
+        }
+        if self.origin == origin {
+            return true;
+        }
+        let scale = window.scale_factor();
+        let delta = (origin - self.origin).scale(scale);
+        let whole = delta.x.0.fract() == 0. && delta.y.0.fract() == 0.;
+        let shown = Bounds::new(origin, self.size);
+        self.movable && whole && inside(shown, list) && !shown.contains(&window.mouse_position())
+    }
+}
+
+fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    inner.left() >= outer.left()
+        && inner.right() <= outer.right()
+        && inner.top() >= outer.top()
+        && inner.bottom() <= outer.bottom()
 }
 
 /// A keyed row in this frame: retained from the last one, or drawn anew
@@ -112,6 +141,10 @@ struct RowFrame {
     reused: bool,
     volatile: bool,
     origin: Point<Pixels>,
+    /// For a reused row, how far it moved since the last frame.
+    delta: Point<Pixels>,
+    chunk_origin: Point<Pixels>,
+    movable: bool,
     accessed: FxHashSet<EntityId>,
     focus: SmallVec<[FocusId; 2]>,
     prepaint: Range<PrepaintStateIndex>,
@@ -126,6 +159,9 @@ impl RowFrame {
             reused: false,
             volatile: false,
             origin: Point::default(),
+            delta: Point::default(),
+            chunk_origin: Point::default(),
+            movable: false,
             accessed: FxHashSet::default(),
             focus: SmallVec::new(),
             prepaint: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
@@ -290,7 +326,6 @@ impl ListState {
             scrollbar_drag_start_height: None,
             measuring_behavior: ListMeasuringBehavior::default(),
             retained: FxHashMap::default(),
-            retained_scroll_top: None,
         })));
         this.splice(0..0, item_count);
         this
@@ -899,15 +934,8 @@ impl StateInner {
         cx: &mut App,
     ) -> Result<LayoutItemsResponse, ListOffset> {
         // a retry after an autoscroll request draws every row anew: the
-        // first try took the last frame's state of the rows it reused. while
-        // the list scrolls, its rows move every frame, and recording them
-        // for reuse would be wasted.
-        let scroll_top = self.logical_scroll_top();
-        let still = self
-            .retained_scroll_top
-            .replace(scroll_top)
-            .is_none_or(|last| last == scroll_top);
-        let row_key = row_key.filter(|_| autoscroll && still);
+        // first try took the last frame's state of the rows it reused.
+        let row_key = row_key.filter(|_| autoscroll);
         window.transact(|window| {
             match self.measuring_behavior {
                 ListMeasuringBehavior::Measure(has_measured) if !has_measured => {
@@ -943,13 +971,24 @@ impl StateInner {
                         .is_none()
                         .then(|| self.retained.get(&item.index))
                         .flatten()
-                        .filter(|row| row.origin == item_origin && row.list_bounds == bounds);
+                        .filter(|row| row.fits(item_origin, bounds, window));
                     if let (Some(retained), Some(row)) = (retained, item.row.as_mut()) {
                         let start = window.prepaint_index();
-                        window.reuse_prepaint(retained.prepaint.clone());
+                        let delta = item_origin - retained.origin;
+                        match delta == Point::default() {
+                            true => window.reuse_prepaint(retained.prepaint.clone()),
+                            false => window.reuse_prepaint_moved(
+                                retained.prepaint.clone(),
+                                delta,
+                                Some(bounds),
+                            ),
+                        }
                         cx.entities.extend_accessed(&retained.accessed);
                         row.prepaint = start..window.prepaint_index();
                         row.reused = true;
+                        row.delta = delta;
+                        row.chunk_origin = retained.chunk_origin;
+                        row.movable = retained.movable;
                         row.accessed.clone_from(&retained.accessed);
                         row.focus.clone_from(&retained.focus);
                     } else {
@@ -1285,8 +1324,18 @@ impl Element for List {
                 match (item.row.as_mut(), item.element.as_mut()) {
                     (Some(row), _) if row.reused => {
                         let retained = &state.retained[&item.index];
-                        window
-                            .reuse_paint_with_chunk(retained.paint.clone(), retained.chunk.clone());
+                        let scale = window.scale_factor();
+                        let offset = row.origin - row.chunk_origin;
+                        let mut placed = crate::PlacedChunk::new(retained.chunk.clone());
+                        if offset != Point::default() {
+                            placed.offset = offset.scale(scale);
+                            placed.clip = Some(bounds.scale(scale));
+                            window
+                                .next_frame
+                                .moved_rows
+                                .push((Bounds::new(row.origin, item.size), current_view));
+                        }
+                        window.reuse_paint_with_chunk(retained.paint.clone(), placed, row.delta);
                         row.paint = start..window.paint_index();
                         row.chunk = Some(retained.chunk.clone());
                     }
@@ -1297,6 +1346,9 @@ impl Element for List {
                         row.volatile |= window.end_row_recording();
                         row.paint = start..window.paint_index();
                         row.chunk = chunk;
+                        row.chunk_origin = row.origin;
+                        row.movable = Window::can_move(&row.prepaint, &row.paint)
+                            && inside(Bounds::new(row.origin, item.size), bounds);
                     }
                     (None, Some(element)) => element.paint(window, cx),
                     (_, None) => {}
@@ -1323,6 +1375,8 @@ impl Element for List {
                     prepaint: row.prepaint,
                     paint: row.paint,
                     chunk,
+                    chunk_origin: row.chunk_origin,
+                    movable: row.movable,
                     accessed: row.accessed,
                     focus: row.focus,
                 },
@@ -1447,9 +1501,10 @@ mod test {
 
     mod retention {
         use crate::{
-            self as gpui, AppContext as _, Context, Element as _, Entity, IntoElement,
-            ListAlignment, ListState, ParentElement as _, Render, Styled, TestAppContext,
-            VisualTestContext, Window, div, list, point, px,
+            self as gpui, AppContext as _, Context, DispatchPhase, Element as _, Entity,
+            InteractiveElement as _, IntoElement, ListAlignment, ListState, MouseMoveEvent,
+            ParentElement as _, Pixels, Point, Render, StatefulInteractiveElement as _, Styled,
+            TestAppContext, VisualTestContext, Window, div, list, point, px,
         };
         use std::{cell::RefCell, rc::Rc};
 
@@ -1553,6 +1608,137 @@ mod test {
             draw(cx, &rendered);
             cx.simulate_mouse_move(point(px(5.), px(25.)), None, crate::Modifiers::none());
             assert_eq!(draw(cx, &rendered), [2]);
+        }
+
+        /// Ten 10px colored rows in a 45px list. Each records which rows
+        /// render, which rows are clicked, and where mouse moves land in
+        /// the bounds it painted at.
+        struct Moving {
+            state: ListState,
+            rendered: Rc<RefCell<Vec<usize>>>,
+            clicked: Rc<RefCell<Vec<usize>>>,
+            moves: Rc<RefCell<Vec<(usize, Point<Pixels>, Point<Pixels>)>>>,
+        }
+
+        impl Render for Moving {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let (rendered, clicked, moves) = (
+                    self.rendered.clone(),
+                    self.clicked.clone(),
+                    self.moves.clone(),
+                );
+                let rows = list(self.state.clone(), move |ix, _, _| {
+                    rendered.borrow_mut().push(ix);
+                    let (clicked, moves) = (clicked.clone(), moves.clone());
+                    div()
+                        .id(ix)
+                        .h(px(10.))
+                        .w_full()
+                        .bg(crate::red())
+                        .on_click(move |_, _, _| clicked.borrow_mut().push(ix))
+                        .child(
+                            crate::canvas(
+                                |_, _, _| {},
+                                move |bounds, _, window, _| {
+                                    window.on_mouse_event(
+                                        move |event: &MouseMoveEvent, phase, window, _| {
+                                            if phase == DispatchPhase::Bubble {
+                                                moves.borrow_mut().push((
+                                                    ix,
+                                                    event.position - bounds.origin,
+                                                    window.mouse_position() - bounds.origin,
+                                                ));
+                                            }
+                                        },
+                                    );
+                                },
+                            )
+                            .size_full(),
+                        )
+                        .into_any()
+                })
+                .row_keys(|ix, _| Some(ix as u64))
+                .w_full()
+                .h_full();
+                div().w(px(100.)).h(px(45.)).child(rows)
+            }
+        }
+
+        type MovingCx<'a> = (
+            &'a mut VisualTestContext,
+            ListState,
+            Rc<RefCell<Vec<usize>>>,
+            Rc<RefCell<Vec<usize>>>,
+            Rc<RefCell<Vec<(usize, Point<Pixels>, Point<Pixels>)>>>,
+        );
+
+        /// Opens the list, draws it, and scrolls it down by one row.
+        fn scrolled(cx: &mut TestAppContext) -> MovingCx<'_> {
+            let state = ListState::new(10, ListAlignment::Top, px(0.));
+            let (rendered, clicked, moves) = Default::default();
+            let (_, cx) = cx.add_window_view({
+                let (state, rendered, clicked, moves) = (
+                    state.clone(),
+                    Rc::clone(&rendered),
+                    Rc::clone(&clicked),
+                    Rc::clone(&moves),
+                );
+                move |_, _| Moving {
+                    state,
+                    rendered,
+                    clicked,
+                    moves,
+                }
+            });
+            cx.simulate_mouse_move(point(px(500.), px(500.)), None, crate::Modifiers::none());
+            draw(cx, &rendered);
+            state.scroll_by(px(10.));
+            (cx, state, rendered, clicked, moves)
+        }
+
+        #[gpui::test]
+        fn rows_that_only_moved_are_drawn_without_rendering(cx: &mut TestAppContext) {
+            let (cx, _, rendered, _, _) = scrolled(cx);
+            // rows 1 to 3 moved up a row; row 4 was cut off, and row 5 is new.
+            assert_eq!(draw(cx, &rendered), [4, 5]);
+            let tops = cx.update(|window, _| {
+                let scale = window.scale_factor();
+                let mut tops: Vec<f32> = window
+                    .rendered_frame
+                    .scene
+                    .quads
+                    .iter()
+                    .map(|quad| quad.bounds.origin.y.0 / scale)
+                    .collect();
+                tops.sort_by(f32::total_cmp);
+                tops
+            });
+            assert_eq!(tops, [0., 10., 20., 30., 40.]);
+        }
+
+        #[gpui::test]
+        fn a_moved_row_sees_the_mouse_where_it_shows(cx: &mut TestAppContext) {
+            let (cx, _, rendered, _, moves) = scrolled(cx);
+            draw(cx, &rendered);
+            moves.borrow_mut().clear();
+            // past the rows' right edge, so no row is drawn again for it.
+            cx.simulate_mouse_move(point(px(150.), px(13.)), None, crate::Modifiers::none());
+            let moves = moves.borrow();
+            // row 2 shows at y 10, where row 3 was painted.
+            let row = moves
+                .iter()
+                .find(|(ix, _, _)| *ix == 2)
+                .expect("row 2 saw the move");
+            assert_eq!(row.1, point(px(150.), px(3.)));
+            assert_eq!(row.2, point(px(150.), px(3.)));
+        }
+
+        #[gpui::test]
+        fn a_click_on_a_moved_row_reaches_it(cx: &mut TestAppContext) {
+            let (cx, _, rendered, clicked, _) = scrolled(cx);
+            draw(cx, &rendered);
+            cx.simulate_click(point(px(5.), px(15.)), crate::Modifiers::none());
+            assert_eq!(*clicked.borrow(), [2]);
         }
 
         /// A list of colored rows inside a cached view, as a transcript

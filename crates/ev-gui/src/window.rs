@@ -483,6 +483,84 @@ type FrameCallback = Box<dyn FnOnce(&mut Window, &mut App)>;
 pub(crate) type AnyMouseListener =
     Box<dyn FnMut(&dyn Any, DispatchPhase, &mut Window, &mut App) + 'static>;
 
+use crate::{MouseDownEvent, MouseExitEvent, ScrollWheelEvent};
+
+/// A mouse event as a listener sees it whose element a frame reused
+/// somewhere else than where it was painted: positions in the window as
+/// it was then.
+enum MovedEvent {
+    Down(MouseDownEvent),
+    Up(MouseUpEvent),
+    Move(MouseMoveEvent),
+    Scroll(ScrollWheelEvent),
+    Exit(MouseExitEvent),
+    Drop(FileDropEvent),
+}
+
+impl MovedEvent {
+    /// `event` for a listener painted `offset` from where it shows, or none
+    /// for an event without a position.
+    fn new(event: &dyn Any, offset: Point<Pixels>) -> Option<Self> {
+        if let Some(event) = event.downcast_ref::<MouseMoveEvent>() {
+            let position = event.position - offset;
+            return Some(MovedEvent::Move(MouseMoveEvent {
+                position,
+                ..event.clone()
+            }));
+        }
+        if let Some(event) = event.downcast_ref::<MouseDownEvent>() {
+            let position = event.position - offset;
+            return Some(MovedEvent::Down(MouseDownEvent {
+                position,
+                ..event.clone()
+            }));
+        }
+        if let Some(event) = event.downcast_ref::<MouseUpEvent>() {
+            let position = event.position - offset;
+            return Some(MovedEvent::Up(MouseUpEvent {
+                position,
+                ..event.clone()
+            }));
+        }
+        if let Some(event) = event.downcast_ref::<ScrollWheelEvent>() {
+            let position = event.position - offset;
+            return Some(MovedEvent::Scroll(ScrollWheelEvent {
+                position,
+                ..event.clone()
+            }));
+        }
+        if let Some(event) = event.downcast_ref::<MouseExitEvent>() {
+            let position = event.position - offset;
+            return Some(MovedEvent::Exit(MouseExitEvent {
+                position,
+                ..event.clone()
+            }));
+        }
+        if let Some(event) = event.downcast_ref::<FileDropEvent>() {
+            let mut event = event.clone();
+            match &mut event {
+                FileDropEvent::Entered { position, .. }
+                | FileDropEvent::Pending { position }
+                | FileDropEvent::Submit { position } => *position = *position - offset,
+                FileDropEvent::Exited => {}
+            }
+            return Some(MovedEvent::Drop(event));
+        }
+        None
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        match self {
+            MovedEvent::Down(event) => event,
+            MovedEvent::Up(event) => event,
+            MovedEvent::Move(event) => event,
+            MovedEvent::Scroll(event) => event,
+            MovedEvent::Exit(event) => event,
+            MovedEvent::Drop(event) => event,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct CursorStyleRequest {
     pub(crate) hitbox_id: Option<HitboxId>,
@@ -690,7 +768,12 @@ pub(crate) struct Frame {
     pub(crate) window_active: bool,
     pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
     accessed_element_states: Vec<(GlobalElementId, TypeId)>,
-    pub(crate) mouse_listeners: Vec<Option<AnyMouseListener>>,
+    /// Each with how far its element moved since it was painted, as a
+    /// list row a frame reused somewhere else does.
+    pub(crate) mouse_listeners: Vec<(Option<AnyMouseListener>, Point<Pixels>)>,
+    /// Where rows reused somewhere else than where they were painted show,
+    /// with the view to draw again for one the mouse is about to act on.
+    pub(crate) moved_rows: Vec<(Bounds<Pixels>, EntityId)>,
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
     pub(crate) hitboxes: Vec<Hitbox>,
@@ -743,6 +826,7 @@ impl Frame {
             element_states: FxHashMap::default(),
             accessed_element_states: Vec::new(),
             mouse_listeners: Vec::new(),
+            moved_rows: Vec::new(),
             dispatch_tree,
             scene: Scene::default(),
             hitboxes: Vec::new(),
@@ -776,6 +860,7 @@ impl Frame {
         self.element_states.clear();
         self.accessed_element_states.clear();
         self.mouse_listeners.clear();
+        self.moved_rows.clear();
         self.dispatch_tree.clear();
         self.scene.clear();
         self.input_handlers.clear();
@@ -893,6 +978,9 @@ pub struct Window {
     pub(crate) focus_lost_listeners: SubscriberSet<(), AnyObserver>,
     default_prevented: bool,
     mouse_position: Point<Pixels>,
+    /// How far the element of the mouse listener running moved since it
+    /// was painted: the listener sees the mouse where it was then.
+    listener_offset: Point<Pixels>,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
     capslock: Capslock,
@@ -1311,6 +1399,7 @@ impl Window {
             focus_lost_listeners: SubscriberSet::new(),
             default_prevented: true,
             mouse_position,
+            listener_offset: Point::default(),
             mouse_hit_test: HitTest::default(),
             modifiers,
             capslock,
@@ -1979,7 +2068,7 @@ impl Window {
 
     /// The position of the mouse relative to the window.
     pub fn mouse_position(&self) -> Point<Pixels> {
-        self.mouse_position
+        self.mouse_position - self.listener_offset
     }
 
     /// The current state of the keyboard's modifiers
@@ -2333,11 +2422,40 @@ impl Window {
     }
 
     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
-        self.next_frame.hitboxes.extend(
-            self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
-                .iter()
-                .cloned(),
+        self.reuse_prepaint_moved(range, Point::default(), None);
+    }
+
+    /// Reuses what `range` of the last frame prepainted for an element
+    /// that moved by `delta` since, with its hitboxes clipped to `clip`.
+    /// It must have no deferred draws, which hold where they draw.
+    pub(crate) fn reuse_prepaint_moved(
+        &mut self,
+        range: Range<PrepaintStateIndex>,
+        delta: Point<Pixels>,
+        clip: Option<Bounds<Pixels>>,
+    ) {
+        debug_assert!(
+            delta == Point::default()
+                || range.start.deferred_draws_index == range.end.deferred_draws_index,
+            "deferred draws cannot move"
         );
+        let hitboxes =
+            &self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index];
+        if delta == Point::default() && clip.is_none() {
+            self.next_frame.hitboxes.extend(hitboxes.iter().cloned());
+        } else {
+            self.next_frame
+                .hitboxes
+                .extend(hitboxes.iter().map(|hitbox| {
+                    let mut hitbox = hitbox.clone();
+                    hitbox.bounds.origin += delta;
+                    hitbox.content_mask.bounds.origin += delta;
+                    if let Some(clip) = clip {
+                        hitbox.content_mask.bounds = hitbox.content_mask.bounds.intersect(&clip);
+                    }
+                    hitbox
+                }));
+        }
         self.next_frame.tooltip_requests.extend(
             self.rendered_frame.tooltip_requests
                 [range.start.tooltips_index..range.end.tooltips_index]
@@ -2421,24 +2539,43 @@ impl Window {
     /// Reuses what `range` of the last frame painted but its scene, for a
     /// list row that adds its own sealed chunk: inside a chunk being
     /// painted, a range keeps no scene operations to replay.
+    /// Whether what an element prepainted in `prepaint` and painted in
+    /// `paint` can be reused somewhere else: deferred draws and input
+    /// handlers hold where they are.
+    pub(crate) fn can_move(
+        prepaint: &Range<PrepaintStateIndex>,
+        paint: &Range<PaintIndex>,
+    ) -> bool {
+        prepaint.start.deferred_draws_index == prepaint.end.deferred_draws_index
+            && paint.start.input_handlers_index == paint.end.input_handlers_index
+    }
+
+    /// `delta` is how far the row moved since the last frame, and
+    /// `placed` its chunk where it shows now.
     pub(crate) fn reuse_paint_with_chunk(
         &mut self,
         range: Range<PaintIndex>,
-        chunk: Rc<crate::SceneChunk>,
+        placed: crate::PlacedChunk,
+        delta: Point<Pixels>,
     ) {
-        self.reuse_paint_outside_scene(&range);
-        self.next_frame.scene.insert_chunk(chunk);
+        self.reuse_paint_outside_scene(&range, delta);
+        self.next_frame.scene.insert_placed(placed);
     }
 
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
-        self.reuse_paint_outside_scene(&range);
+        self.reuse_paint_outside_scene(&range, Point::default());
         self.next_frame.scene.replay(
             range.start.scene_index..range.end.scene_index,
             &self.rendered_frame.scene,
         );
     }
 
-    fn reuse_paint_outside_scene(&mut self, range: &Range<PaintIndex>) {
+    fn reuse_paint_outside_scene(&mut self, range: &Range<PaintIndex>, delta: Point<Pixels>) {
+        debug_assert!(
+            delta == Point::default()
+                || range.start.input_handlers_index == range.end.input_handlers_index,
+            "input handlers cannot move"
+        );
         self.next_frame.cursor_styles.extend(
             self.rendered_frame.cursor_styles
                 [range.start.cursor_styles_index..range.end.cursor_styles_index]
@@ -2455,7 +2592,7 @@ impl Window {
             self.rendered_frame.mouse_listeners
                 [range.start.mouse_listeners_index..range.end.mouse_listeners_index]
                 .iter_mut()
-                .map(|listener| listener.take()),
+                .map(|(listener, offset)| (listener.take(), *offset + delta)),
         );
         self.next_frame.accessed_element_states.extend(
             self.rendered_frame.accessed_element_states[range.start.accessed_element_states_index
@@ -2469,10 +2606,11 @@ impl Window {
         );
 
         #[cfg(any(test, feature = "test-support"))]
-        for (selector, bounds) in self.rendered_frame.debug_bounds_log
+        for (selector, mut bounds) in self.rendered_frame.debug_bounds_log
             [range.start.debug_bounds_index..range.end.debug_bounds_index]
             .to_vec()
         {
+            bounds.origin += delta;
             self.record_debug_bounds(selector, bounds);
         }
         self.text_system.reuse_layouts(
@@ -3654,13 +3792,16 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
 
-        self.next_frame.mouse_listeners.push(Some(Box::new(
-            move |event: &dyn Any, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
-                if let Some(event) = event.downcast_ref() {
-                    handler(event, phase, window, cx)
-                }
-            },
-        )));
+        self.next_frame.mouse_listeners.push((
+            Some(Box::new(
+                move |event: &dyn Any, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
+                    if let Some(event) = event.downcast_ref() {
+                        handler(event, phase, window, cx)
+                    }
+                },
+            )),
+            Point::default(),
+        ));
     }
 
     /// Register a key event listener on the window for the next frame. The type of event
@@ -3907,6 +4048,26 @@ impl Window {
     }
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
+        // a row reused somewhere else than where it was painted shows its
+        // listeners the window as it was then. the mouse acting on one draws
+        // it anew first, as the row under the mouse is not reused, so what
+        // the mouse does there lands where the row shows.
+        if self.invalidator.not_drawing() {
+            let position = self.mouse_position;
+            let mut stale = false;
+            for ix in 0..self.rendered_frame.moved_rows.len() {
+                let (bounds, view) = self.rendered_frame.moved_rows[ix];
+                if bounds.contains(&position) {
+                    self.mark_view_dirty(view);
+                    stale = true;
+                }
+            }
+            if stale {
+                self.invalidator.set_dirty(true);
+                self.draw(cx).clear();
+            }
+        }
+
         let hit_test = self.rendered_frame.hit_test(self.mouse_position());
         if hit_test != self.mouse_hit_test {
             self.mouse_hit_test = hit_test;
@@ -3922,11 +4083,34 @@ impl Window {
 
         let mut mouse_listeners = mem::take(&mut self.rendered_frame.mouse_listeners);
 
+        // the event as moved listeners see it, for the last offset seen:
+        // a row's listeners sit together and share one.
+        let mut moved: Option<(Point<Pixels>, Option<MovedEvent>)> = None;
+        let mut call = |entry: &mut (Option<AnyMouseListener>, Point<Pixels>),
+                        phase: DispatchPhase,
+                        window: &mut Window,
+                        cx: &mut App| {
+            let (listener, offset) = entry;
+            let listener = listener.as_mut().unwrap();
+            if *offset == Point::default() {
+                return listener(event, phase, window, cx);
+            }
+            if moved.as_ref().is_none_or(|(at, _)| at != offset) {
+                moved = Some((*offset, MovedEvent::new(event, *offset)));
+            }
+            let event = match &moved {
+                Some((_, Some(moved))) => moved.as_any(),
+                _ => event,
+            };
+            window.listener_offset = *offset;
+            listener(event, phase, window, cx);
+            window.listener_offset = Point::default();
+        };
+
         // Capture phase, events bubble from back to front. Handlers for this phase are used for
         // special purposes, such as detecting events outside of a given Bounds.
-        for listener in &mut mouse_listeners {
-            let listener = listener.as_mut().unwrap();
-            listener(event, DispatchPhase::Capture, self, cx);
+        for entry in &mut mouse_listeners {
+            call(entry, DispatchPhase::Capture, self, cx);
             if !cx.propagate_event {
                 break;
             }
@@ -3934,9 +4118,8 @@ impl Window {
 
         // Bubble phase, where most normal handlers do their work.
         if cx.propagate_event {
-            for listener in mouse_listeners.iter_mut().rev() {
-                let listener = listener.as_mut().unwrap();
-                listener(event, DispatchPhase::Bubble, self, cx);
+            for entry in mouse_listeners.iter_mut().rev() {
+                call(entry, DispatchPhase::Bubble, self, cx);
                 if !cx.propagate_event {
                     break;
                 }
