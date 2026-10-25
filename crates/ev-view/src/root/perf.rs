@@ -1112,13 +1112,13 @@ fn workbench_resize(cx: &mut App) -> Vec<Sample> {
     samples
 }
 
-/// A companion reuses the retained transcript without creating a conversation.
+/// A right pane reuses the retained transcript without creating a conversation.
 fn companion_scroll(cx: &mut App) -> Vec<Sample> {
     let (window, keys) = workbench_window(cx, 2);
     window
         .update(cx, |root, _, cx| {
             root.select_tab(&keys[0], cx);
-            root.workbench.companion(&keys[0], &keys[1]);
+            root.workbench.open_right(&keys[0], &keys[1]);
             cx.notify();
         })
         .unwrap();

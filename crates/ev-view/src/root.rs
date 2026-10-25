@@ -538,17 +538,7 @@ impl Root {
                     let sidebar = (now[0] - widths[0]).abs() > 0.1;
                     let inspector = (now[1] - widths[1]).abs() > 0.1;
                     widths = now;
-                    let external = root.workbench.columns.len() > 1
-                        || root
-                            .workbench
-                            .columns
-                            .first()
-                            .and_then(|c| c.active.as_ref())
-                            .is_some_and(|owner| {
-                                root.workbench.groups.iter().any(|g| {
-                                    &g.owner == owner && g.mode != workbench::Auxiliary::Hidden
-                                })
-                            });
+                    let external = root.workbench.columns.len() > 1;
                     if sidebar || (inspector && external) {
                         cx.notify();
                     }

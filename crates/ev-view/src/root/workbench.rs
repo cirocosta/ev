@@ -21,26 +21,12 @@ pub(super) struct Workbench {
     pub pending_closes: Vec<Key>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum Auxiliary {
-    #[default]
-    #[serde(alias = "Children")]
-    Hidden,
-    Companion,
-}
+/// A session's context dock: a preview it references without a tab.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Group {
     pub owner: Key,
-    pub companions: Vec<Key>,
-    pub companion: Option<Key>,
     #[serde(default)]
     pub dock: Option<Key>,
-    pub mode: Auxiliary,
-    pub swapped: bool,
-    pub companion_width: f32,
-    // membership remains metadata after conversion, never layout authority.
-    #[serde(default)]
-    independent: bool,
 }
 
 impl Workbench {
@@ -74,21 +60,9 @@ impl Workbench {
         }
         self.columns.retain(|column| !column.tabs.is_empty());
         self.next_id = self.columns.iter().map(|c| c.id).max().unwrap_or(0);
-        self.migrate_companions();
         let mut owners = std::collections::HashSet::new();
         self.groups
             .retain(|group| owners.insert(group.owner.clone()));
-        for group in &mut self.groups {
-            group.companion_width = if group.companion_width.is_finite() {
-                group.companion_width.clamp(400., 1200.)
-            } else {
-                480.
-            };
-            group.mode = Auxiliary::Hidden;
-            group.swapped = false;
-            group.companion = None;
-            group.independent = true;
-        }
         if let Some(key) = &self.focused
             && let Some(column) = self.columns.iter_mut().find(|c| c.tabs.contains(key))
         {
@@ -97,90 +71,6 @@ impl Workbench {
         let seen: std::collections::HashSet<_> = self.references().into_iter().collect();
         if self.focused.as_ref().is_none_or(|key| !seen.contains(key)) {
             self.focused = self.columns.first().and_then(|c| c.active.clone());
-        }
-    }
-
-    fn migrate_companions(&mut self) {
-        // snapshot legacy visibility before inserting columns or migrating nested owners.
-        let mut active: Vec<Key> = self
-            .columns
-            .iter()
-            .filter_map(|c| c.active.clone())
-            .collect();
-        let mut remaining: Vec<_> = self
-            .groups
-            .iter()
-            .filter(|g| !g.independent)
-            .cloned()
-            .collect();
-        loop {
-            let before = remaining.len();
-            remaining.retain(|group| {
-                if !self.references().contains(&group.owner) {
-                    return true;
-                }
-                let selected = group.companion.as_ref();
-                let mut members = group.companions.clone();
-                if let Some(key) = selected
-                    && !members.contains(key)
-                {
-                    members.push(key.clone());
-                }
-                if let Some(key) = group.dock.as_ref()
-                    && self.focused.as_ref() == Some(key)
-                    && !members.contains(key)
-                {
-                    members.push(key.clone());
-                }
-                for key in members {
-                    if key.0.is_empty()
-                        || key.1.is_empty()
-                        || key == group.owner
-                        || self.columns.iter().any(|c| c.tabs.contains(&key))
-                        || (group.dock.as_ref() == Some(&key)
-                            && selected != Some(&key)
-                            && self.focused.as_ref() != Some(&key))
-                    {
-                        continue;
-                    }
-                    if self.columns.is_empty() {
-                        self.add_column();
-                    }
-                    let owner_column = self
-                        .columns
-                        .iter()
-                        .position(|c| c.tabs.contains(&group.owner))
-                        .unwrap_or(0);
-                    if group.mode == Auxiliary::Companion
-                        && active.contains(&group.owner)
-                        && selected == Some(&key)
-                    {
-                        self.add_column();
-                        let mut column = self.columns.pop().unwrap();
-                        column.width = if group.companion_width.is_finite() {
-                            group.companion_width.clamp(400., 1200.)
-                        } else {
-                            480.
-                        };
-                        column.tabs.push(key.clone());
-                        active.push(key.clone());
-                        column.active = Some(key);
-                        self.columns
-                            .insert(owner_column + usize::from(!group.swapped), column);
-                    } else {
-                        self.columns[owner_column].tabs.push(key);
-                    }
-                }
-                false
-            });
-            if remaining.len() == before {
-                break;
-            }
-        }
-        for column in &mut self.columns {
-            if column.active.is_none() {
-                column.active = column.tabs.first().cloned();
-            }
         }
     }
 
@@ -201,14 +91,12 @@ impl Workbench {
                 if !keys.contains(&group.owner) {
                     continue;
                 }
-                let auxiliary = match group.mode {
-                    Auxiliary::Hidden => None,
-                    Auxiliary::Companion => group.companion.as_ref(),
-                };
-                for target in [auxiliary, group.dock.as_ref()].into_iter().flatten() {
-                    if !target.0.is_empty() && !target.1.is_empty() && !keys.contains(target) {
-                        keys.push(target.clone());
-                    }
+                if let Some(target) = &group.dock
+                    && !target.0.is_empty()
+                    && !target.1.is_empty()
+                    && !keys.contains(target)
+                {
+                    keys.push(target.clone());
                 }
             }
             if keys.len() == before {
@@ -244,10 +132,7 @@ impl Workbench {
         let index = self
             .focused
             .as_ref()
-            .and_then(|k| {
-                let owner = self.owner_of(k).unwrap_or_else(|| k.clone());
-                self.columns.iter().position(|c| c.tabs.contains(&owner))
-            })
+            .and_then(|k| self.columns.iter().position(|c| c.tabs.contains(k)))
             .unwrap_or(0);
         self.columns[index].tabs.push(key.clone());
         if self.columns[index].active.is_none() {
@@ -298,7 +183,6 @@ impl Workbench {
             self.add_column();
         }
         let destination = self.columns[index + 1].id;
-        self.detach(key);
         self.place_in_column(key, destination);
     }
 
@@ -318,10 +202,7 @@ impl Workbench {
     pub fn local_tabs(&self) -> &[Key] {
         self.focused
             .as_ref()
-            .and_then(|key| {
-                let owner = self.owner_of(key).unwrap_or_else(|| key.clone());
-                self.columns.iter().find(|c| c.tabs.contains(&owner))
-            })
+            .and_then(|key| self.columns.iter().find(|c| c.tabs.contains(key)))
             .map_or(&[], |c| c.tabs.as_slice())
     }
 
@@ -333,43 +214,10 @@ impl Workbench {
         if !self.groups.iter().any(|g| &g.owner == owner) {
             self.groups.push(Group {
                 owner: owner.clone(),
-                companions: Vec::new(),
-                companion: None,
                 dock: None,
-                mode: Auxiliary::Hidden,
-                swapped: false,
-                companion_width: 480.,
-                independent: true,
             });
         }
         self.groups.iter_mut().find(|g| &g.owner == owner).unwrap()
-    }
-
-    pub fn owner_of(&self, key: &Key) -> Option<Key> {
-        if self.columns.iter().any(|column| column.tabs.contains(key)) {
-            return None;
-        }
-        self.groups
-            .iter()
-            .find(|g| {
-                self.columns
-                    .iter()
-                    .any(|column| column.tabs.contains(&g.owner))
-                    && match g.mode {
-                        Auxiliary::Companion => g.companion.as_ref() == Some(key),
-                        Auxiliary::Hidden => false,
-                    }
-            })
-            .map(|g| g.owner.clone())
-    }
-
-    pub fn detach(&mut self, key: &Key) {
-        for group in &mut self.groups {
-            if group.companion.as_ref() == Some(key) {
-                group.mode = Auxiliary::Hidden;
-                group.swapped = false;
-            }
-        }
     }
 
     /// places a tab independently without changing reader focus or the source selection.
@@ -385,7 +233,6 @@ impl Workbench {
             self.add_column();
         }
         let destination = self.columns[index + 1].id;
-        self.detach(target);
         for column in &mut self.columns {
             if column.id != destination {
                 column.tabs.retain(|key| key != target);
@@ -409,19 +256,11 @@ impl Workbench {
         self.columns.retain(|column| !column.tabs.is_empty());
     }
 
-    pub fn companion(&mut self, source: &Key, target: &Key) {
-        self.open_right(source, target);
-    }
-
     pub fn dock(&mut self, source: &Key, target: &Key) {
         if source == target {
             return;
         }
-        let group = self.group(source);
-        if !group.companions.contains(target) {
-            group.companions.push(target.clone());
-        }
-        group.dock = Some(target.clone());
+        self.group(source).dock = Some(target.clone());
     }
 
     pub fn clear_dock(&mut self, target: &Key) {
@@ -436,10 +275,9 @@ impl Workbench {
         if self.columns.len() < 2 {
             return;
         }
-        let Some(key) = self.focused.clone() else {
+        let Some(owner) = self.focused.clone() else {
             return;
         };
-        let owner = self.owner_of(&key).unwrap_or(key);
         let Some(index) = self.columns.iter().position(|c| c.tabs.contains(&owner)) else {
             return;
         };
@@ -467,10 +305,9 @@ impl Workbench {
     }
 
     pub fn move_to_column(&mut self, backwards: bool) {
-        let Some(key) = self.focused.clone() else {
+        let Some(owner) = self.focused.clone() else {
             return;
         };
-        let owner = self.owner_of(&key).unwrap_or(key);
         if self.columns.len() < 2 {
             self.beside(&owner);
             return;
@@ -490,10 +327,9 @@ impl Workbench {
     }
 
     pub fn reorder(&mut self, backwards: bool) {
-        let Some(key) = self.focused.clone() else {
+        let Some(owner) = self.focused.clone() else {
             return;
         };
-        let owner = self.owner_of(&key).unwrap_or(key);
         if let Some(column) = self.columns.iter_mut().find(|c| c.tabs.contains(&owner))
             && let Some(index) = column.tabs.iter().position(|key| key == &owner)
         {
@@ -508,11 +344,10 @@ impl Workbench {
 
     pub fn adjacent(&self, backwards: bool) -> Option<Key> {
         let focused = self.focused.as_ref()?;
-        let owner = self.owner_of(focused).unwrap_or_else(|| focused.clone());
         let index = self
             .columns
             .iter()
-            .position(|c| c.active.as_ref() == Some(&owner))?;
+            .position(|c| c.active.as_ref() == Some(focused))?;
         let count = self.columns.len();
         self.columns[(index + if backwards { count - 1 } else { 1 }) % count]
             .active
@@ -550,17 +385,13 @@ mod transition_tests {
         ("m".into(), id.into())
     }
     #[test]
-    fn auxiliary_creation_from_auxiliary_promotes_without_changing_focus() {
+    fn right_placement_from_a_right_pane_keeps_focus() {
         let mut bench = Workbench::default();
         bench.focus(&key("a"));
-        bench.companion(&key("a"), &key("b"));
-        bench.group(&key("a")).swapped = true;
-        bench.companion(&key("b"), &key("c"));
+        bench.open_right(&key("a"), &key("b"));
+        bench.open_right(&key("b"), &key("c"));
         assert_eq!(bench.focused, Some(key("a")));
         assert_eq!(bench.columns.len(), 3);
-        assert_eq!(bench.owner_of(&key("c")), None);
-        assert_eq!(bench.owner_of(&key("b")), None);
-        assert_eq!(bench.group(&key("a")).companions, [] as [Key; 0]);
         bench.focus(&key("c"));
         assert_eq!(bench.adjacent(false), Some(key("a")));
         assert_eq!(bench.local_tabs(), vec![key("c")]);
@@ -569,10 +400,10 @@ mod transition_tests {
         assert!(!bench.visible(&key("b")) && bench.visible(&key("c")));
     }
     #[test]
-    fn dock_survives_restore_without_mounting_or_replacing_companion() {
+    fn dock_survives_restore_without_mounting_or_replacing_right_pane() {
         let mut bench = Workbench::default();
         bench.focus(&key("a"));
-        bench.companion(&key("a"), &key("companion"));
+        bench.open_right(&key("a"), &key("right"));
         bench.dock(&key("a"), &key("aside"));
         let mut restored: Workbench =
             serde_json::from_slice(&serde_json::to_vec(&bench).unwrap()).unwrap();
@@ -581,31 +412,29 @@ mod transition_tests {
         assert_eq!(restored, bench);
         assert_eq!(
             restored.references(),
-            vec![key("a"), key("companion"), key("aside")]
+            vec![key("a"), key("right"), key("aside")]
         );
         assert!(!restored.visible(&key("aside")));
-        assert_eq!(restored.owner_of(&key("aside")), None);
         assert_eq!(restored.focused, Some(key("a")));
     }
 
     #[test]
-    fn dock_from_auxiliary_keeps_columns_focus_and_fork_routing() {
+    fn dock_from_right_pane_keeps_columns_focus_and_fork_routing() {
         let mut bench = Workbench::default();
         bench.focus(&key("a"));
-        bench.companion(&key("a"), &key("b"));
+        bench.open_right(&key("a"), &key("b"));
         bench.focus(&key("b"));
         let columns = bench.columns.clone();
         bench.dock(&key("b"), &key("aside"));
         assert_eq!(bench.columns, columns);
         assert_eq!(bench.focused, Some(key("b")));
         assert!(bench.references().contains(&key("aside")));
-        bench.companion(&key("b"), &key("fork"));
+        bench.open_right(&key("b"), &key("fork"));
         assert_eq!(bench.columns.len(), 3);
-        assert_eq!(bench.owner_of(&key("fork")), None);
     }
 
     #[test]
-    fn dock_replacement_and_hide_preserve_recorded_membership() {
+    fn dock_replacement_and_hide_keep_focus() {
         let mut bench = Workbench::default();
         bench.focus(&key("a"));
         bench.dock(&key("a"), &key("old"));
@@ -613,10 +442,7 @@ mod transition_tests {
         assert!(!bench.references().contains(&key("old")));
         assert!(bench.references().contains(&key("new")));
         bench.clear_dock(&key("new"));
-        assert_eq!(
-            bench.group(&key("a")).companions,
-            vec![key("old"), key("new")]
-        );
+        assert_eq!(bench.group(&key("a")).dock, None);
         assert_eq!(
             bench.pending_closes,
             [] as [(std::string::String, std::string::String); 0]
@@ -625,7 +451,7 @@ mod transition_tests {
     }
 
     #[test]
-    fn legacy_group_without_dock_restores() {
+    fn group_without_dock_restores() {
         let mut bench = Workbench::default();
         bench.focus(&key("a"));
         bench.group(&key("a"));
@@ -636,46 +462,10 @@ mod transition_tests {
     }
 
     #[test]
-    fn restore_old_children_mode_as_hidden() {
-        let mut bench: Workbench = serde_json::from_value(serde_json::json!({
-            "columns": [{
-                "id": 1,
-                "tabs": [["m", "a"]],
-                "active": ["m", "a"],
-                "width": 560.0
-            }],
-            "focused": ["m", "child"],
-            "next_id": 1,
-            "groups": [{
-                "owner": ["m", "a"],
-                "companions": [["m", "b"]],
-                "companion": ["m", "b"],
-                "child": ["m", "child"],
-                "mode": "Children",
-                "swapped": false,
-                "companion_width": 480.0,
-                "child_height": 0.45
-            }]
-        }))
-        .unwrap();
-        bench.validate();
-        assert_eq!(bench.groups[0].mode, Auxiliary::Hidden);
-        assert_eq!(bench.groups[0].companions, vec![key("b")]);
-        assert_eq!(bench.groups[0].companion, None);
-        assert_eq!(bench.references(), vec![key("a"), key("b")]);
-        assert_eq!(bench.owner_of(&key("child")), None);
-        assert_eq!(bench.focused, Some(key("a")));
-        let saved = serde_json::to_value(&bench).unwrap();
-        assert_eq!(saved["groups"][0]["mode"], "Hidden");
-        assert!(saved["groups"][0].get("child").is_none());
-        assert!(saved["groups"][0].get("child_height").is_none());
-    }
-    #[test]
     fn restore_rejects_duplicate_mounts_and_repairs_unreadable_dimensions() {
         let mut bench = Workbench::default();
         bench.focus(&key("a"));
-        bench.companion(&key("a"), &key("b"));
-        bench.group(&key("a")).companion_width = f32::NAN;
+        bench.open_right(&key("a"), &key("b"));
         bench.columns[0].width = -1.;
         let mut duplicate = bench.columns[0].clone();
         duplicate.width = f32::NAN;
@@ -683,26 +473,9 @@ mod transition_tests {
         bench.validate();
         assert_eq!(bench.columns.len(), 2);
         assert!(bench.columns[0].width >= 400.);
-        assert!(bench.group(&key("a")).companion_width.is_finite());
         let restored: Workbench =
             serde_json::from_slice(&serde_json::to_vec(&bench).unwrap()).unwrap();
         assert_eq!(restored, bench);
-    }
-
-    fn legacy(
-        bench: &mut Workbench,
-        owner: &str,
-        members: &[&str],
-        selected: Option<&str>,
-        mode: Auxiliary,
-        swapped: bool,
-    ) {
-        let group = bench.group(&key(owner));
-        group.independent = false;
-        group.companions = members.iter().map(|id| key(id)).collect();
-        group.companion = selected.map(key);
-        group.mode = mode;
-        group.swapped = swapped;
     }
 
     fn assert_unique(bench: &Workbench) {
@@ -759,7 +532,7 @@ mod transition_tests {
         let mut bench = Workbench::default();
         bench.focus(&key("a"));
         bench.ensure(&key("other"));
-        bench.companion(&key("a"), &key("right"));
+        bench.open_right(&key("a"), &key("right"));
         bench.focus(&key("other"));
         bench.remove(&key("a"));
         assert!(bench.visible(&key("right")));
@@ -805,7 +578,7 @@ mod transition_tests {
         bench.ensure(&key("inactive-source"));
         bench.beside(&key("b"));
         bench.beside(&key("reader"));
-        bench.companion(&key("inactive-source"), &key("new"));
+        bench.open_right(&key("inactive-source"), &key("new"));
         assert_eq!(bench.columns[0].active, Some(key("a")));
         assert_eq!(bench.columns[1].active, Some(key("new")));
         assert_eq!(bench.columns[2].active, Some(key("reader")));
@@ -835,209 +608,6 @@ mod transition_tests {
     }
 
     #[test]
-    fn migration_preserves_hidden_inactive_nested_members_and_pending_references() {
-        let mut bench = Workbench::default();
-        bench.focus(&key("inactive"));
-        bench.focus(&key("a"));
-        // reverse group order requires the migration to revisit newly reachable owners.
-        legacy(
-            &mut bench,
-            "hidden",
-            &["nested"],
-            Some("nested"),
-            Auxiliary::Hidden,
-            false,
-        );
-        legacy(
-            &mut bench,
-            "inactive",
-            &["i-hidden", "i-selected"],
-            Some("i-selected"),
-            Auxiliary::Companion,
-            true,
-        );
-        legacy(
-            &mut bench,
-            "a",
-            &["hidden", "visible", "dock"],
-            Some("visible"),
-            Auxiliary::Companion,
-            false,
-        );
-        bench.group(&key("a")).dock = Some(key("dock"));
-        bench.pending_closes.push(key("pending"));
-        bench.validate();
-        assert_eq!(bench.columns.len(), 2);
-        assert_eq!(bench.columns[0].active, Some(key("a")));
-        assert_eq!(bench.columns[1].active, Some(key("visible")));
-        for id in ["hidden", "nested", "i-hidden", "i-selected"] {
-            assert!(bench.columns[0].tabs.contains(&key(id)));
-        }
-        assert!(!bench.columns.iter().any(|c| c.tabs.contains(&key("dock"))));
-        assert!(bench.references().contains(&key("pending")));
-        assert!(bench.references().contains(&key("dock")));
-        assert!(bench.groups.iter().all(|g| g.independent
-            && g.mode == Auxiliary::Hidden
-            && !g.swapped
-            && g.companion.is_none()));
-        let once = bench.clone();
-        bench.validate();
-        assert_eq!(bench, once);
-        // closing a converted member must not resurrect it from old membership.
-        bench.remove(&key("hidden"));
-        bench.validate();
-        assert!(!bench.references().contains(&key("hidden")));
-        assert_unique(&bench);
-    }
-
-    #[test]
-    fn migration_swaps_visible_order_and_preserves_focused_selected_dock() {
-        for swapped in [false, true] {
-            let mut bench = Workbench::default();
-            bench.focus(&key("a"));
-            legacy(
-                &mut bench,
-                "a",
-                &["dock", "hidden"],
-                Some("dock"),
-                Auxiliary::Companion,
-                swapped,
-            );
-            bench.group(&key("a")).dock = Some(key("dock"));
-            bench.focused = Some(key("dock"));
-            bench.validate();
-            assert_eq!(
-                bench.columns[usize::from(!swapped)].active,
-                Some(key("dock"))
-            );
-            assert_eq!(bench.focused, Some(key("dock")));
-            assert_eq!(bench.owner_of(&key("dock")), None);
-            assert_unique(&bench);
-        }
-    }
-
-    #[test]
-    fn migration_existing_independent_placement_wins_over_legacy_layout() {
-        let mut bench = Workbench::default();
-        bench.focus(&key("a"));
-        bench.beside(&key("target"));
-        bench.ensure(&key("other"));
-        bench.focus(&key("other"));
-        legacy(
-            &mut bench,
-            "a",
-            &["target", "hidden"],
-            Some("target"),
-            Auxiliary::Companion,
-            true,
-        );
-        let destination = bench.columns[1].clone();
-        bench.validate();
-        assert_eq!(bench.columns.len(), 2);
-        assert_eq!(bench.columns[1], destination);
-        assert_eq!(bench.focused, Some(key("other")));
-        assert!(bench.columns[0].tabs.contains(&key("hidden")));
-        assert_unique(&bench);
-    }
-
-    #[test]
-    fn migration_ignores_invalid_keys_self_members_and_duplicate_mounts() {
-        let mut bench = Workbench::default();
-        bench.focus(&key("a"));
-        legacy(
-            &mut bench,
-            "a",
-            &["a", "b", "b", ""],
-            Some("b"),
-            Auxiliary::Companion,
-            false,
-        );
-        bench.columns[0].id = 0;
-        bench.columns[0]
-            .tabs
-            .push((String::new(), "invalid".into()));
-        bench.columns[0].active = Some(key("absent"));
-        bench.columns[0].width = f32::INFINITY;
-        bench.group(&key("a")).companion_width = f32::NAN;
-        bench.validate();
-        assert_eq!(bench.references(), vec![key("a"), key("b")]);
-        assert!(
-            bench
-                .columns
-                .iter()
-                .all(|c| c.id > 0 && c.width.is_finite())
-        );
-        assert_unique(&bench);
-        let once = bench.clone();
-        bench.validate();
-        assert_eq!(bench, once);
-    }
-
-    #[test]
-    fn migration_selected_dock_is_a_tab_even_when_owner_or_companion_is_hidden() {
-        for owner_active in [false, true] {
-            for mode in [Auxiliary::Hidden, Auxiliary::Companion] {
-                let mut bench = Workbench::default();
-                bench.focus(&key("a"));
-                if !owner_active {
-                    bench.focus(&key("other"));
-                }
-                legacy(&mut bench, "a", &["dock"], Some("dock"), mode, false);
-                bench.group(&key("a")).dock = Some(key("dock"));
-                bench.validate();
-                assert!(bench.columns.iter().any(|c| c.tabs.contains(&key("dock"))));
-                assert_eq!(
-                    bench.columns.len(),
-                    if owner_active && mode == Auxiliary::Companion {
-                        2
-                    } else {
-                        1
-                    }
-                );
-                assert_eq!(
-                    bench.focused,
-                    Some(key(if owner_active { "a" } else { "other" }))
-                );
-                let mut restored: Workbench =
-                    serde_json::from_value(serde_json::to_value(&bench).unwrap()).unwrap();
-                restored.validate();
-                assert_eq!(restored, bench);
-            }
-        }
-    }
-
-    #[test]
-    fn migration_preserves_members_owned_by_transitive_dock_without_mounting_dock() {
-        let mut bench = Workbench::default();
-        bench.focus(&key("a"));
-        legacy(
-            &mut bench,
-            "preview",
-            &["hidden"],
-            None,
-            Auxiliary::Hidden,
-            false,
-        );
-        legacy(
-            &mut bench,
-            "a",
-            &["preview"],
-            None,
-            Auxiliary::Hidden,
-            false,
-        );
-        bench.group(&key("a")).dock = Some(key("preview"));
-        bench.group(&key("preview")).dock = Some(key("nested-preview"));
-        bench.validate();
-        assert_eq!(bench.columns[0].tabs, vec![key("a"), key("hidden")]);
-        assert!(bench.references().contains(&key("nested-preview")));
-        bench.ensure(&key("preview"));
-        bench.ensure(&key("nested-preview"));
-        assert_eq!(bench.columns.len(), 1);
-        assert_eq!(bench.columns[0].tabs, vec![key("a"), key("hidden")]);
-    }
-
-    #[test]
     fn closing_or_merging_panes_preserves_independent_tabs() {
         let mut bench = Workbench::default();
         bench.focus(&key("a"));
@@ -1059,17 +629,16 @@ mod transition_tests {
     }
 
     #[test]
-    fn migration_of_pending_owner_without_columns_is_safe_and_keeps_transitive_refs() {
+    fn pending_owner_without_columns_keeps_transitive_dock_references() {
         let mut bench = Workbench::default();
         bench.pending_closes.push(key("a"));
-        legacy(&mut bench, "a", &["hidden"], None, Auxiliary::Hidden, false);
         bench.group(&key("a")).dock = Some(key("preview"));
         bench.group(&key("preview")).dock = Some(key("nested"));
         bench.validate();
-        assert!(bench.references().contains(&key("a")));
-        assert!(bench.references().contains(&key("hidden")));
-        assert!(bench.references().contains(&key("preview")));
-        assert!(bench.references().contains(&key("nested")));
+        assert_eq!(
+            bench.references(),
+            vec![key("a"), key("preview"), key("nested")]
+        );
         assert_unique(&bench);
     }
 }

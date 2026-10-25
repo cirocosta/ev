@@ -44,12 +44,11 @@ impl Root {
                     let Some(key) = root.column_reveal.borrow_mut().take() else {
                         return;
                     };
-                    let owner = root.workbench.owner_of(&key).unwrap_or(key);
                     if let Some(index) = root
                         .workbench
                         .columns
                         .iter()
-                        .position(|c| c.tabs.contains(&owner))
+                        .position(|c| c.tabs.contains(&key))
                     {
                         root.workbench_scroll.scroll_to_item(index);
                         let entity = cx.entity();
@@ -118,13 +117,7 @@ impl Root {
             return div().into_any_element();
         };
         let column_id = column.id;
-        let focused = self.selected.as_ref() == Some(&key)
-            || self
-                .selected
-                .as_ref()
-                .and_then(|k| self.workbench.owner_of(k))
-                .as_ref()
-                == Some(&key);
+        let focused = self.selected.as_ref() == Some(&key);
         let mut pane = div()
             .id(("peer-column", column.id))
             .debug_selector(move || format!("peer-column-{column_id}"))
@@ -300,22 +293,18 @@ impl Root {
     }
 
     pub(super) fn resize_focused(&mut self, delta: f32, cx: &mut Context<Self>) {
-        if let Some(owner) = self.focused_owner()
+        if let Some(key) = &self.selected
             && let Some(column) = self
                 .workbench
                 .columns
                 .iter_mut()
-                .find(|c| c.tabs.contains(&owner))
+                .find(|c| c.tabs.contains(key))
         {
             column.width = (column.width + delta).clamp(400., 1600.);
             cx.notify();
         }
     }
 
-    fn focused_owner(&self) -> Option<Key> {
-        let key = self.selected.clone()?;
-        Some(self.workbench.owner_of(&key).unwrap_or(key))
-    }
     pub(super) fn collapse_auxiliary(&mut self, cx: &mut Context<Self>) {
         self.workbench.close_column();
         self.reveal_focused_column();
@@ -752,7 +741,6 @@ mod tests {
                 let other = if focused == 0 { 7 } else { 5 };
                 assert_eq!(root.workbench.columns[1 - focused].active, Some(key(other)));
                 assert_eq!(root.selected.as_ref(), Some(&key(6)));
-                assert_eq!(root.workbench.owner_of(&key(6)), None);
                 assert_eq!(root.retained[&key(5)].read(cx).box_text(cx), "parent draft");
             });
             assert!(cx.debug_bounds("auxiliary-controls").is_none());
@@ -915,7 +903,7 @@ mod tests {
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root.ensure_tab(key(6), &root.client_for("mac").unwrap(), cx);
-            root.workbench.companion(&key(5), &key(6));
+            root.workbench.open_right(&key(5), &key(6));
             root
         });
         cx.simulate_resize(gpui::size(px(700.), px(900.)));
@@ -964,7 +952,7 @@ mod tests {
             root.workbench.remove(&key(6));
             root.select_tab(&key(7), cx);
             root.workbench.beside(&key(7));
-            root.workbench.companion(&key(5), &key(6));
+            root.workbench.open_right(&key(5), &key(6));
             root.workbench
                 .columns
                 .iter_mut()
@@ -1042,7 +1030,7 @@ mod tests {
             root.workbench.beside(&key(7));
             root.select_tab(&key(5), cx);
             root.ensure_tab(key(6), &root.client_for("mac").unwrap(), cx);
-            root.workbench.companion(&key(5), &key(6));
+            root.workbench.open_right(&key(5), &key(6));
             root.select_tab(&key(6), cx);
             root
         });

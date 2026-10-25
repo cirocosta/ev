@@ -280,7 +280,7 @@ impl Root {
                         root.ensure_tab(target.clone(), &client, cx);
                         if referenced {
                             if !created.dock {
-                                root.workbench.companion(&owner, &target);
+                                root.workbench.open_right(&owner, &target);
                             }
                             root.bind_context_docks(cx);
                         }
@@ -302,7 +302,7 @@ impl Root {
                         .find(|group| group.owner == owner)
                         .and_then(|group| group.dock.clone());
                     if let Some(target) = target {
-                        root.workbench.companion(&owner, &target);
+                        root.workbench.open_right(&owner, &target);
                         root.select_tab(&target, cx);
                         root.focus_composer(cx);
                         root.reveal_focused_column();
@@ -608,7 +608,7 @@ mod tests {
 
     #[gpui::test]
     fn context_dock_creation_hide_and_fork_route_independently(cx: &mut TestAppContext) {
-        use super::super::{Seen, fixture, workbench::Auxiliary};
+        use super::super::{Seen, fixture};
         let key = |id| (String::from("mac"), format!("{id:032x}"));
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
@@ -633,7 +633,6 @@ mod tests {
             assert_eq!(root.workbench.focused, Some(key(5)));
             assert_eq!(root.workbench.columns.len(), 1);
             assert_eq!(root.workbench.group(&key(5)).dock, Some(key(6)));
-            assert_eq!(root.workbench.group(&key(5)).mode, Auxiliary::Hidden);
             assert!(!root.workbench.visible(&key(6)));
             assert!(
                 !root
@@ -670,9 +669,7 @@ mod tests {
         });
         cx.run_until_parked();
         root.update(cx, |root, _| {
-            assert_eq!(root.workbench.group(&key(5)).mode, Auxiliary::Hidden);
             assert!(root.workbench.columns[1].tabs.contains(&key(7)));
-            assert_eq!(root.workbench.owner_of(&key(7)), None);
             assert_eq!(root.selected, Some(key(5)));
             root.workbench.dock(&key(5), &key(6));
         });
@@ -680,7 +677,6 @@ mod tests {
         cx.run_until_parked();
         root.update(cx, |root, cx| {
             assert_eq!(root.selected, Some(key(6)));
-            assert_eq!(root.workbench.owner_of(&key(6)), None);
             assert_eq!(
                 root.composer_focus,
                 Some(root.retained[&key(6)].entity_id())

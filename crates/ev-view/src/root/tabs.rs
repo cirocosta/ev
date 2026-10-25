@@ -428,24 +428,21 @@ impl Root {
         let Some(index) = self.tabs.iter().position(|tab| tab == key) else {
             return;
         };
-        let neighbour = self.workbench.owner_of(key).or_else(|| {
-            let column = self
-                .workbench
-                .columns
-                .iter()
-                .find(|column| column.tabs.contains(key))?;
-            let position = column.tabs.iter().position(|tab| tab == key)?;
-            column
-                .tabs
-                .get(position + 1)
-                .or_else(|| position.checked_sub(1).and_then(|i| column.tabs.get(i)))
-                .cloned()
-        });
-        let closes_selection = self.selected.as_ref().is_some_and(|selected| {
-            selected == key || self.workbench.owner_of(selected).as_ref() == Some(key)
-        });
+        let neighbour = self
+            .workbench
+            .columns
+            .iter()
+            .find(|column| column.tabs.contains(key))
+            .and_then(|column| {
+                let position = column.tabs.iter().position(|tab| tab == key)?;
+                column
+                    .tabs
+                    .get(position + 1)
+                    .or_else(|| position.checked_sub(1).and_then(|i| column.tabs.get(i)))
+                    .cloned()
+            });
+        let closes_selection = self.selected.as_ref() == Some(key);
         self.tabs.remove(index);
-        self.workbench.detach(key);
         self.workbench.remove(key);
         self.tab_used.retain(|used| used != key);
         if closes_selection {
