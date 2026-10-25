@@ -57,8 +57,8 @@ use crate::worker::{SOCKET, Worker, workspace_arg};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// How long one kubectl command may run; filling a large workspace is the
-/// slowest.
+/// How long one kubectl command may run; filling a workspace may take
+/// longer while its bytes keep moving.
 const COMMAND_LIMIT: Duration = Duration::from_secs(3600);
 const UNPACKED: &str = "/ev/unpacked";
 /// How long a pod may take to start, image pull included.
@@ -110,12 +110,19 @@ impl Kubectl {
             pod,
             args,
             input.as_mut().map(|bytes| bytes as &mut dyn Read),
+            COMMAND_LIMIT,
         )
     }
 
     /// Run kubectl with `input` streamed to it from another thread, so a
-    /// large archive never sits in memory.
-    fn run_with(&self, pod: &Pod, args: &[&str], input: Option<&mut dyn Read>) -> Result<Vec<u8>> {
+    /// large archive never sits in memory, for at most `limit`.
+    fn run_with(
+        &self,
+        pod: &Pod,
+        args: &[&str],
+        input: Option<&mut dyn Read>,
+        limit: Duration,
+    ) -> Result<Vec<u8>> {
         let mut command = self.command(pod);
         if args.first() != Some(&"exec") {
             // a cluster that stopped answering fails the call instead of
@@ -123,12 +130,6 @@ impl Kubectl {
             command.arg("--request-timeout=60s");
         }
         command.args(args);
-        // filling a workspace may take long while its bytes keep moving.
-        let limit = if input.is_some() {
-            STREAM
-        } else {
-            COMMAND_LIMIT
-        };
         crate::exec::run(command, input, &Bounds::within(limit))
     }
 
@@ -190,7 +191,7 @@ impl Kubectl {
             progress("Placing the ev worker in the pod");
             let mut file = std::fs::File::open(&binary.path)?;
             let script = "cat > /ev/ev.tmp && chmod 755 /ev/ev.tmp && mv /ev/ev.tmp /ev/ev";
-            self.exec_with(pod, &["sh", "-c", script], Some(&mut file))?;
+            self.exec_with(pod, &["sh", "-c", script], Some(&mut file), COMMAND_LIMIT)?;
         }
         Ok(uid)
     }
@@ -212,10 +213,12 @@ impl Kubectl {
     /// Fill the workspace from a tar stream, once.
     pub fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> Result<()> {
         let workspace = workspace_arg(&pod.workspace)?;
+        // filling a workspace may take long while its bytes keep moving.
         self.exec_with(
             pod,
             &["/ev/ev", "worker", "unpack", workspace, UNPACKED],
             Some(archive),
+            STREAM,
         )
         .map(drop)
     }
@@ -473,6 +476,7 @@ impl Kubectl {
             pod,
             command,
             input.as_mut().map(|bytes| bytes as &mut dyn Read),
+            COMMAND_LIMIT,
         )
     }
 
@@ -481,6 +485,7 @@ impl Kubectl {
         pod: &Pod,
         command: &[&str],
         input: Option<&mut dyn Read>,
+        limit: Duration,
     ) -> Result<Vec<u8>> {
         let mut args = vec!["exec"];
         if input.is_some() {
@@ -488,7 +493,7 @@ impl Kubectl {
         }
         args.extend([pod.name.as_str(), "--container", "work", "--"]);
         args.extend(command);
-        self.run_with(pod, &args, input)
+        self.run_with(pod, &args, input, limit)
     }
 }
 
