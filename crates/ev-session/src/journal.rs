@@ -108,6 +108,10 @@ impl Journal {
     pub fn snapshot(path: &Path) -> Result<Vec<Value>> {
         read_records(&open_bounded(path)?).map(|(records, _, _)| records)
     }
+    /// Pass each record of a journal to `each` without retaining them.
+    pub fn fold(path: &Path, each: impl FnMut(Value) -> Result<()>) -> Result<()> {
+        scan(&open_bounded(path)?, each).map(|_| ())
+    }
     /// Whether the journal's bytes contain `needle`, without decoding records.
     /// A cheap superset test before a full snapshot: ev writes strings with
     /// `serde_json`, which escapes no printable ASCII but `"` and `\`.
@@ -277,8 +281,18 @@ fn private_options(options: &mut OpenOptions) {
 }
 
 fn read_records(file: &File) -> Result<(Vec<Value>, Vec<u64>, u64)> {
-    let mut reader = BufReader::new(file);
     let mut records = Vec::new();
+    let (ends, size) = scan(file, |event| {
+        records.push(event);
+        Ok(())
+    })?;
+    Ok((records, ends, size))
+}
+
+/// Decode each complete record in order. A torn final record ends the scan;
+/// damage before the end is an error.
+fn scan(file: &File, mut each: impl FnMut(Value) -> Result<()>) -> Result<(Vec<u64>, u64)> {
+    let mut reader = BufReader::new(file);
     let mut ends = Vec::new();
     let mut size = 0;
     let mut line = Vec::new();
@@ -289,7 +303,7 @@ fn read_records(file: &File) -> Result<(Vec<Value>, Vec<u64>, u64)> {
         }
         match serde_json::from_slice(&line) {
             Ok(event) => {
-                records.push(event);
+                each(event)?;
                 size += line.len() as u64;
                 ends.push(size);
             }
@@ -299,12 +313,12 @@ fn read_records(file: &File) -> Result<(Vec<Value>, Vec<u64>, u64)> {
                 }
                 return Err(SessionError::invalid(format!(
                     "line {}: {error}",
-                    records.len() + 1
+                    ends.len() + 1
                 )));
             }
         }
     }
-    Ok((records, ends, size))
+    Ok((ends, size))
 }
 
 #[cfg(test)]

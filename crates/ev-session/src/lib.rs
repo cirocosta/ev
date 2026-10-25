@@ -374,11 +374,11 @@ impl Manager {
             return Ok(summary.clone());
         }
         let mut state = AuthoritativeState::default();
-        for event in Journal::snapshot(&self.path(id))? {
+        Journal::fold(&self.path(id), |event| {
             state
                 .apply(&event)
-                .map_err(|e| SessionError::invalid(e.to_string()))?;
-        }
+                .map_err(|e| SessionError::invalid(e.to_string()))
+        })?;
         if text(&state.session, "id") != id
             || state.session["companion"].is_object()
             || state.delete.is_some()
@@ -410,8 +410,8 @@ impl Manager {
             .collect();
         ids.sort();
         let mut list = Vec::new();
-        for id in ids {
-            match self.describe(&id) {
+        for described in self.describe_all(&ids) {
+            match described {
                 Ok(summary) => list.push(summary),
                 Err(e) if e.code == ErrorCode::NotFound || e.code == ErrorCode::Closed => {}
                 Err(e) => return Err(e),
@@ -419,6 +419,37 @@ impl Manager {
         }
         list.sort_by(|a, b| text(b, "updated").cmp(text(a, "updated")));
         Ok(list)
+    }
+    /// Describe sessions in `ids` order on a few threads: a summary that is
+    /// not cached decodes and folds the whole journal.
+    fn describe_all(&self, ids: &[String]) -> Vec<Result<Value>> {
+        let workers = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(4)
+            .min(ids.len());
+        if workers <= 1 {
+            return ids.iter().map(|id| self.describe(id)).collect();
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let mut described: Vec<_> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut described = Vec::new();
+                        while let Some(id) = ids.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            described.push((id, self.describe(id)));
+                        }
+                        described
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().expect("describe worker"))
+                .collect()
+        });
+        described.sort_by_key(|(id, _)| *id);
+        described.into_iter().map(|(_, result)| result).collect()
     }
     pub fn loaded_infos(&self) -> Vec<Value> {
         let loaded: Vec<_> = lock(&self.sessions).values().cloned().collect();
