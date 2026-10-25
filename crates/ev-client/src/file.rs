@@ -14,6 +14,24 @@ pub struct WorkspaceFiles {
     pub truncated: bool,
 }
 
+// read-only response metadata must never reach older servers' strict save routes.
+#[derive(serde::Serialize)]
+struct SaveFile<'a> {
+    path: &'a str,
+    content: &'a str,
+    version: &'a str,
+}
+
+impl<'a> From<&'a FileContent> for SaveFile<'a> {
+    fn from(file: &'a FileContent) -> Self {
+        Self {
+            path: &file.path,
+            content: &file.content,
+            version: &file.version,
+        }
+    }
+}
+
 impl Client {
     /// Bounded encoded raster bytes from the session's workspace, without control.
     pub fn image(&self, session: &str, path: &str) -> Result<Vec<u8>, Error> {
@@ -53,8 +71,11 @@ impl Client {
     /// have their own routes, so a server that predates them refuses
     /// instead of reading the workspace.
     pub fn skill_file(&self, session: &str, skill: &str, path: &str) -> Result<FileContent, Error> {
-        self.get_json(&skill_route(session, "file", skill, path))
-            .map_err(skill_refusal)
+        self.get_json_with_timeout(
+            &skill_route(session, "file", skill, path),
+            crate::HEAD_TIMEOUT,
+        )
+        .map_err(skill_refusal)
     }
 
     pub fn save_skill_file(
@@ -68,7 +89,8 @@ impl Client {
             escape(session),
             escape(skill)
         );
-        self.send(&route, file).map_err(skill_refusal)
+        self.send(&route, &SaveFile::from(file))
+            .map_err(skill_refusal)
     }
 
     pub fn skill_files(
@@ -131,11 +153,14 @@ impl Client {
     }
 
     pub fn file(&self, session: &str, path: &str) -> Result<FileContent, Error> {
-        self.get_json(&file_path(session, path))
+        self.get_json_with_timeout(&file_path(session, path), crate::HEAD_TIMEOUT)
     }
 
     pub fn save_file(&self, session: &str, file: &FileContent) -> Result<FileContent, Error> {
-        self.send(&format!("/v1/sessions/{}/file", escape(session)), file)
+        self.send(
+            &format!("/v1/sessions/{}/file", escape(session)),
+            &SaveFile::from(file),
+        )
     }
 }
 
@@ -188,6 +213,44 @@ mod tests {
         assert_eq!(decoded.git_head.as_deref(), Some("HEAD"));
         file.git_head = Some(String::new());
         assert_eq!(serde_json::to_value(&file).unwrap()["git_head"], "");
+    }
+
+    #[test]
+    fn saves_omit_read_only_head_for_workspace_and_skill_round_trips() {
+        for head in ["HEAD contents\n", ""] {
+            let file = FileContent {
+                path: "note.txt".into(),
+                content: "before\n".into(),
+                version: "v1".into(),
+                git_head: Some(head.into()),
+            };
+            let reply = serde_json::to_string(&file).unwrap();
+            let (client, task) = crate::general_tests::server(vec![reply; 4]);
+            for skill in [false, true] {
+                let mut draft = if skill {
+                    client.skill_file("s", "/skills/SKILL.md", "note.txt")
+                } else {
+                    client.file("s", "note.txt")
+                }
+                .unwrap();
+                assert_eq!(draft.git_head.as_deref(), Some(head));
+                draft.content = "after\n".into();
+                if skill {
+                    client.save_skill_file("s", "/skills/SKILL.md", &draft)
+                } else {
+                    client.save_file("s", &draft)
+                }
+                .unwrap();
+            }
+            let requests = task.join().unwrap();
+            for index in [1, 3] {
+                assert!(requests[index].0.starts_with("POST "));
+                assert_eq!(
+                    requests[index].1,
+                    serde_json::json!({"path":"note.txt", "content":"after\n", "version":"v1"})
+                );
+            }
+        }
     }
 
     #[test]

@@ -1163,6 +1163,23 @@ impl Client {
         decode(path, &answer(response, path)?)
     }
 
+    pub(crate) fn get_json_with_timeout<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        timeout: Duration,
+    ) -> Result<T, Error> {
+        let response = http::request_with_deadline(
+            &self.endpoint,
+            "GET",
+            path,
+            &self.id,
+            None,
+            (timeout, timeout),
+            Some(timeout),
+        )?;
+        decode(path, &answer(response, path)?)
+    }
+
     /// Posts `body` as JSON and drops the answer.
     pub(crate) fn post(&self, path: &str, body: &impl Serialize) -> Result<(), Error> {
         self.post_bytes(path, &encode(body)?).map(drop)
