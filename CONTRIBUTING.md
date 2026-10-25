@@ -96,13 +96,24 @@ make view-check view-test
 
 `make check` runs formatting, crate-boundary checks, and strict clippy across all
 targets and features. `make test` covers the entire workspace. `test-short` skips
-the viewer; it does not replace the full gate. Focused iteration uses Cargo:
+all four viewer packages (`ev-view`, `ev-view-document`, `ev-view-editor`, and
+`ev-view-ui`); it does not replace the full gate. `view-check` and `view-test`
+select all four packages. Focused iteration uses Cargo:
 
 ```sh
 cargo test -p ev-session
 cargo test -p ev-client
 cargo test -p ev-voice
+cargo test -p ev-view-ui --lib -- --nocapture
+cargo test -p ev-view-editor --lib -- --nocapture
+cargo test -p ev-view-document --lib -- --nocapture
 ```
+
+`cargo test -p ev-view` does not run dependency unit tests. Run `make view-test`
+for the complete viewer gate. Follow the one-way viewer dependencies in the
+[architecture](docs/architecture.md#viewer-dependency-direction): application to
+document/editor/UI, document to editor/UI, and editor to UI. Keep session and
+card policy in the application, not reusable components.
 
 Test what can break: durable state, recovery, authorization, concurrency,
 cancellation, resource cleanup, and client/server integration. Prefer deterministic
@@ -125,12 +136,14 @@ cross-compilation do not prove live behavior on another OS.
 
 Keep UI rendering responsive and idle clients idle. Do not perform blocking I/O
 or repeatedly scan full histories in rendering paths. Route viewer animations
-through `perf::animate`. Caches are derived data, never an independent authority.
+through `ev_view_ui::perf::animate`. Caches are derived data, never an independent authority.
 
 Compare the same workload before and after on the same machine and build profile.
 Measure relevant latency, allocation, and resource use. Do not infer a speedup
 from fewer lines, a new crate, or one noisy run. Keep evidence for complexity
-introduced to optimize a hot path.
+introduced to optimize a hot path. The viewer crate split is not a measured
+speedup claim; `dist` fat LTO still optimizes across crates and can make final
+distribution builds expensive.
 
 ```sh
 make view-perf

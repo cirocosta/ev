@@ -16,7 +16,10 @@ make view-test
 
 `make check` checks formatting, crate dependencies, and strict clippy across
 all workspace targets and features. `test-short` runs the installer fixtures
-and workspace tests except the viewer. `view-test` runs the viewer suite.
+and workspace tests excluding all four viewer packages: `ev-view`,
+`ev-view-document`, `ev-view-editor`, and `ev-view-ui`. `view-test` runs tests
+for all four; `make view-check` runs their strict all-target, all-feature clippy
+gate (plus workspace formatting).
 `make test` combines the installer fixtures and all workspace tests.
 
 For a focused change:
@@ -61,8 +64,22 @@ For headless viewer tests, use private `EV_HOME`, `EV_STATE`, and `CODEX_HOME`,
 set `TZ=UTC`, and run serially:
 
 ```sh
-TZ=UTC cargo test -p ev-view -- --test-threads=1
+TZ=UTC cargo test -p ev-view -p ev-view-document -p ev-view-editor -p ev-view-ui -- --test-threads=1
 ```
+
+For focused viewer iteration, select the package that owns the behavior:
+
+```sh
+cargo test -p ev-view-ui --lib -- --nocapture
+cargo test -p ev-view-editor --lib -- --nocapture
+cargo test -p ev-view-document --lib -- --nocapture
+cargo test -p ev-view -- --nocapture
+```
+
+`cargo test -p ev-view` builds its dependencies but does not run their unit tests.
+Use `make view-test` for the complete four-package viewer gate, and keep the
+private-state and serial-execution setup above when needed. Headless server
+checks must exclude all four packages, not just the application.
 
 ## Preserve ownership
 
@@ -106,11 +123,13 @@ work, allocations, and available CPU counters. Read the emitted verification
 status; headless tests do not measure real font shaping or desktop frame timing.
 `make view` and `make install` build the viewer with the `release` profile.
 `make macos-app` uses the separate `dist` profile with fat LTO and one codegen
-unit for both binaries. It renders frames 3-10% faster and makes the server
-retire about 4% fewer instructions, but takes minutes to build. Set
+unit for both binaries. Cross-crate LTO can still make distribution builds
+expensive; splitting viewer crates does not establish a measured build-time or
+runtime speedup. Measure the relevant profile rather than extrapolating from
+focused package checks. Set
 `VIEW_PROFILE=dist` or `CLI_PROFILE=dist` to install those builds.
 
-Use `perf::animate` for viewer animations so instrumentation can account for them.
+Use `ev_view_ui::perf::animate` for viewer animations so instrumentation can account for them.
 Keep blocking I/O and repeated full-history scans out of rendering. Allocation
 sampling changes timing; use sampled runs to locate allocations, not to claim
 latency improvements. See the [benchmark implementation](../crates/ev-view/src/bench.rs)

@@ -11,7 +11,7 @@ preserve when changing either side.
 
 ## Workspace boundaries
 
-The workspace has 17 crates. Root default builds select the CLI and headless visual
+The workspace has 20 crates. Root default builds select the CLI and headless visual
 validator; the desktop viewer has its own build target. Shared dependency versions,
 Rust edition, and lint policy live in the root `Cargo.toml`.
 
@@ -30,7 +30,10 @@ Rust edition, and lint policy live in the root `Cargo.toml`.
 | `ev-browser` | Lazy Chrome startup, session profiles, and CDP control. |
 | `ev-computer` | Session-owned desktop references and macOS desktop helpers. |
 | `ev-voice` | Dictation, realtime transport, audio codecs, attachment ownership, and native audio helpers. |
-| `ev-view` | GPUI desktop presentation and interaction. |
+| `ev-view` | Desktop application assembly, root view, sessions, cards, and application interactions. |
+| `ev-view-document` | Markdown, diagrams, SVG, images, and file previews. |
+| `ev-view-editor` | File editor, including syntax highlighting and colors. |
+| `ev-view-ui` | Theme, icons, borders, reusable controls, prompt editor, selection, performance instrumentation, and shared benchmark primitives. |
 | `ev-mermaid` | Diagram parsing, layout, and rendering. |
 | `ev-visuals` | Shared static SVG validation and rendering. |
 | `ev-validate` | Headless validation of chat visuals. |
@@ -45,6 +48,30 @@ Those calls share transport and wire behavior with user clients. Provider-neutra
 messages live in `ev-protocol`; credentials and adapter details stay with the
 executing provider. A new reusable component should have an ownership or dependency
 boundary that justifies its crate, rather than splitting presentation by file size.
+
+## Viewer dependency direction
+
+The four viewer packages form a one-way dependency graph. Application state stays
+in `ev-view`; reusable components do not depend on the application:
+
+```mermaid
+flowchart TD
+  App[ev-view] --> Document[ev-view-document]
+  App --> Editor[ev-view-editor]
+  App --> UI[ev-view-ui]
+  Document --> Editor
+  Document --> UI
+  Editor --> UI
+```
+
+The prompt editor belongs to `ev-view-ui`; the file editor and its syntax colors
+belong to `ev-view-editor`. Document rendering composes these lower-level pieces
+without owning session or card policy. Application benchmark cases stay with the
+application; shared measurement primitives live in `ev-view-ui`.
+
+These boundaries enable focused builds and tests; they are not a measured speedup
+claim. The `dist` profile uses fat LTO and one codegen unit, so cross-crate
+optimization can still make a final distribution build expensive.
 
 ## A session is its journal
 
