@@ -20,11 +20,15 @@ const COMPRESS_ABOVE: u64 = 1400;
 pub(crate) struct ReplayStream;
 
 pub(crate) async fn middleware(request: Request, next: Next) -> Response {
+    // repeated fields form one list.
     let accepted = request
         .headers()
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(accepts_gzip);
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect::<Vec<_>>()
+        .join(",");
+    let accepted = accepts_gzip(&accepted);
     let mut response = next.run(request).await;
     response
         .headers_mut()
@@ -107,11 +111,10 @@ impl HttpBody for PrependBody {
 }
 
 fn accepts_gzip(value: &str) -> bool {
-    value
-        .split(',')
-        .find_map(|part| {
+    let quality = |coding: &str| {
+        value.split(',').find_map(|part| {
             let mut parameters = part.split(';');
-            if !parameters.next()?.trim().eq_ignore_ascii_case("gzip") {
+            if !parameters.next()?.trim().eq_ignore_ascii_case(coding) {
                 return None;
             }
             let quality = parameters.find_map(|parameter| {
@@ -125,7 +128,9 @@ fn accepts_gzip(value: &str) -> bool {
             });
             Some(quality.unwrap_or(true))
         })
-        .unwrap_or(false)
+    };
+    // an explicit gzip entry wins over a wildcard, whatever their order.
+    quality("gzip").or_else(|| quality("*")).unwrap_or(false)
 }
 
 struct GzipBody {
@@ -291,6 +296,13 @@ mod tests {
     use http_body_util::BodyExt;
     use std::{convert::Infallible, io::Read, time::Duration};
     use tower::ServiceExt;
+    #[test]
+    fn explicit_gzip_wins_over_a_wildcard() {
+        assert!(accepts_gzip("*;q=0, gzip"));
+        assert!(!accepts_gzip("gzip;q=0, *"));
+        assert!(accepts_gzip("br,gzip"));
+    }
+
     #[tokio::test]
     async fn compression_negotiates_large_json_and_preserves_small_or_refused_responses() {
         let text = "large answer ".repeat(1000);
@@ -310,6 +322,10 @@ mod tests {
             ("gzip;q=0", false),
             ("gzip;q=bad", false),
             ("br", false),
+            ("*", true),
+            ("br, *;q=0.1", true),
+            ("*, gzip;q=0", false),
+            ("*;q=0", false),
         ] {
             let response = router
                 .clone()
