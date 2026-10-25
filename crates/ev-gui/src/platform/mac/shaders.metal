@@ -46,6 +46,9 @@ GradientColor prepare_fill_color(uint tag, uint color_space, Hsla solid, Hsla co
 
 struct QuadVertexOutput {
   uint quad_id [[flat]];
+  // a solid quad without borders or rounding: every pixel inside is its
+  // background, so fragments need not read the quad.
+  uint flat_solid [[flat]];
   float4 position [[position]];
   float4 border_color [[flat]];
   float4 background_solid [[flat]];
@@ -56,6 +59,7 @@ struct QuadVertexOutput {
 
 struct QuadFragmentInput {
   uint quad_id [[flat]];
+  uint flat_solid [[flat]];
   float4 position [[position]];
   float4 border_color [[flat]];
   float4 background_solid [[flat]];
@@ -87,8 +91,15 @@ vertex QuadVertexOutput quad_vertex(uint unit_vertex_id [[vertex_id]],
     quad.background.colors[1].color
   );
 
+  uint flat_solid = quad.background.tag == 0 &&
+    quad.border_widths.top == 0.0 && quad.border_widths.left == 0.0 &&
+    quad.border_widths.right == 0.0 && quad.border_widths.bottom == 0.0 &&
+    quad.corner_radii.top_left == 0.0 && quad.corner_radii.top_right == 0.0 &&
+    quad.corner_radii.bottom_left == 0.0 && quad.corner_radii.bottom_right == 0.0;
+
   return QuadVertexOutput{
       quad_id,
+      flat_solid,
       device_position,
       border_color,
       gradient.solid,
@@ -100,6 +111,9 @@ vertex QuadVertexOutput quad_vertex(uint unit_vertex_id [[vertex_id]],
 fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
                               constant Quad *quads
                               [[buffer(QuadInputIndex_Quads)]]) {
+  if (input.flat_solid != 0) {
+    return input.background_solid;
+  }
   Quad quad = quads[input.quad_id];
   float4 background_color = fill_color(quad.background, input.position.xy, quad.bounds,
     input.background_solid, input.background_color0, input.background_color1);
