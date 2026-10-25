@@ -214,7 +214,7 @@ fn line(volume: &VolumeInfo) -> String {
     } else if let (Some(repository), Some(commit)) =
         (labels.get("repository"), labels.get("commit"))
     {
-        format!("{repository}@{}", &commit[..commit.len().min(12)])
+        format!("{repository}@{}", &commit[..commit.floor_char_boundary(12)])
     } else {
         String::new()
     };
@@ -224,10 +224,33 @@ fn line(volume: &VolumeInfo) -> String {
             .to_owned(),
         None => describe,
     };
+    // labels and fields come from the server; a tab or newline in one
+    // would shift columns or forge a row.
+    let single = crate::selection::single_line;
     format!(
-        "{}\t{}\t{}\t{describe}",
-        volume.handle,
+        "{}\t{}\t{}\t{}",
+        single(&volume.handle),
         crate::time::volume(&volume.created),
-        volume.copy_mode
+        single(&volume.copy_mode),
+        single(&describe)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listing_lines_survive_odd_labels() {
+        let volume: VolumeInfo = serde_json::from_value(serde_json::json!({
+            "handle": "h", "path": "/p", "copy_mode": "copy",
+            "created": "2026-01-01T00:00:00Z",
+            "labels": {"repository": "r\tforged\nrow", "commit": "abcdefghijkéz"}
+        }))
+        .unwrap();
+        let line = line(&volume);
+        assert_eq!(line.matches('\t').count(), 3, "{line}");
+        assert!(!line.contains('\n'), "{line}");
+        assert!(line.ends_with("r forged row@abcdefghijk"), "{line}");
+    }
 }

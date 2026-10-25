@@ -1045,18 +1045,36 @@ fn run_ask(client: &Client, session: &str, prompt: &str) -> Result<()> {
 }
 
 fn stdin_prompt() -> Result<String> {
-    let mut prompt = String::new();
-    std::io::stdin()
-        .take((2 << 20) + 1)
-        .read_to_string(&mut prompt)?;
+    prompt_from(std::io::stdin())
+}
+
+/// The limit comes before decoding: a cut inside a character would
+/// otherwise report invalid UTF-8 instead of the size.
+fn prompt_from(input: impl Read) -> Result<String> {
+    let mut prompt = Vec::new();
+    input.take((2 << 20) + 1).read_to_end(&mut prompt)?;
     if prompt.len() > 2 << 20 {
         return Err(Error::Usage("prompt exceeds 2 MiB".into()));
     }
-    Ok(prompt)
+    String::from_utf8(prompt).map_err(|_| Error::Usage("prompt is not valid UTF-8".into()))
 }
 
 fn terminal_available() -> bool {
     std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
         && std::env::var("TERM").is_ok_and(|term| term != "dumb")
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_prompts_report_their_size_even_mid_character() {
+        let large = "é".repeat((1 << 20) + 1);
+        let error = prompt_from(large.as_bytes()).unwrap_err();
+        assert!(error.to_string().contains("exceeds 2 MiB"), "{error}");
+        assert_eq!(prompt_from("ok".as_bytes()).unwrap(), "ok");
+        assert!(prompt_from(&b"\xff"[..]).is_err());
+    }
 }

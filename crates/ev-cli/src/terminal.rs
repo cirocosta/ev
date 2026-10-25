@@ -566,8 +566,8 @@ impl<'a> Ui<'a> {
             self.activity.clone_from(&live.status.activity);
         }
         self.live = true;
-        for line in self.replay.take() {
-            self.print(&line.replace("--live SESSION", &format!("--live {}", self.session.id)))?;
+        for line in self.replay.take(&self.session.id) {
+            self.print(&line)?;
         }
         if let Some(approval) = &self.approval {
             self.print(&format!(
@@ -671,7 +671,7 @@ impl<'a> Ui<'a> {
                 }
             }
             "close" => {
-                for line in self.replay.take() {
+                for line in self.replay.take(&self.session.id) {
                     self.print(&line)?;
                 }
                 self.print("ev: session closed")?;
@@ -1557,7 +1557,7 @@ mod tests {
             }),
         )
         .unwrap();
-        let replay = ui.replay.take();
+        let replay = ui.replay.take("s");
         assert_eq!(replay.len(), 1);
         assert!(replay[0].starts_with("~ [ev peer message"), "{replay:?}");
     }
@@ -1590,7 +1590,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            ui.replay.take(),
+            ui.replay.take("s"),
             vec![
                 "  A short explanation.\n  Next line.",
                 "$ cargo test",

@@ -39,10 +39,14 @@ impl Replay {
             self.omitted += 1;
         }
     }
-    pub fn take(&mut self) -> Vec<String> {
+    /// The kept lines, after a hint naming `session` when some were dropped.
+    pub fn take(&mut self, session: &str) -> Vec<String> {
         let mut lines = Vec::new();
         if self.omitted > 0 {
-            lines.push(format!("[{} earlier transcript items not shown; ev view dump --live {} shows the full history]",self.omitted,"SESSION"));
+            lines.push(format!(
+                "[{} earlier transcript items not shown; ev view dump --live {session} shows the full history]",
+                self.omitted
+            ));
         }
         for turn in self.turns.drain(..) {
             lines.extend(turn);
@@ -77,10 +81,16 @@ mod tests {
             replay.turn();
             replay.push(format!("turn {turn}"));
         }
-        let lines = replay.take();
-        assert_eq!(lines.len(), 3);
-        assert_eq!(&lines[1..], ["turn 98", "turn 99"]);
-        assert_eq!(replay.take(), Vec::<String>::new());
+        replay.push("see ev view dump --live SESSION".into());
+        let lines = replay.take("abc");
+        assert_eq!(lines.len(), 4);
+        assert!(lines[0].contains("dump --live abc shows"), "{lines:?}");
+        // transcript text keeps what it says.
+        assert_eq!(
+            &lines[1..],
+            ["turn 98", "turn 99", "see ev view dump --live SESSION"]
+        );
+        assert_eq!(replay.take("abc"), Vec::<String>::new());
     }
     #[test]
     fn transcript_clipping_never_splits_a_utf8_character() {
