@@ -15,6 +15,7 @@ the same server. The server owns execution and keeps session journals.
 | Select models and configure credentials | [Providers](providers.md) |
 | Create and manage project workspaces | [Projects](projects.md) |
 | Start sessions from inputs and keep their outputs | [Volumes](volumes.md) |
+| Run a session's tools in a Kubernetes pod | [Pods](pods.md) |
 | Run sessions on another machine | [Remote machines](remote.md) |
 | Use instructions, skills, MCP, browsers, and desktop tools | [Tools](tools.md) |
 | Compose tool calls in one program | [Code mode](code-mode.md) |

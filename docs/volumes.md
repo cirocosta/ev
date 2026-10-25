@@ -43,12 +43,14 @@ The input sources are:
 | `RESOURCE@COMMIT` | A full 40-character commit in the history of the resource's branch. |
 | `volume:HANDLE` | A copy of another volume. |
 | `volume:HANDLE/PATH` | A copy of one directory of another volume. |
+| `dir:PATH` | A copy of a directory on the server; local callers only. |
 
 Each Git input has its own `.git`, on branch `ev/task/SESSION_ID` at the
 selected commit, with `origin` set to the repository. Commits, branches, and
 the index of one session never affect another session.
 
-`--input` excludes `--cwd` and `--project`. Session flags such as `--provider`,
+To run the session's tools in a Kubernetes pod, add `--pod CONTEXT`; see
+[pods](pods.md). `--input` excludes `--cwd` and `--project`. Session flags such as `--provider`,
 `--model`, and `--permissions` work as usual.
 
 ## How creation works
@@ -154,7 +156,8 @@ it came from. Pulling a handle that is already here returns the local volume,
 so repeating a pull whose answer was lost is safe, and a version volume pulled
 from another machine serves local sessions of that commit without a fetch.
 Pulls reach other machines with the server's own credentials, so the server
-accepts them only from the local socket. See [remote machines](remote.md).
+accepts them only from the local socket. Archives end with a marker that tells a complete
+stream from a cut one; a server too old to write it cannot be pulled from. See [remote machines](remote.md).
 
 A pulled archive may contain only regular files, directories, and symbolic
 links that resolve inside the volume, even through other links. The server
@@ -177,13 +180,15 @@ support.
 | `GET /volumes/{handle}/stream` | The volume as a tar stream. |
 | `POST /volumes/pull` | `{"machine":"NAME","volume":"HANDLE"}`; local socket only. NDJSON progress, then the volume. |
 
-An input object has `name` and either `resource` with an optional full
-`commit`, or `volume` with an optional `path`. The server records each
+A pod request adds `"pod":{"context":"NAME","image":"IMAGE"}`; see
+[pods](pods.md). An input object has `name` and either `resource` with an
+optional full `commit`, `volume` with an optional `path`, or `directory`, an
+absolute path on the server. The server records each
 resource input with its resolved `commit`, `endpoint`, and `branch`; requests
 must leave those two empty. A volume object has `handle`, `copy_mode`
 (`reflink` or `copy` for copied inputs, `none` for files written directly), `labels`, `created`, and `path`. The session
 summary carries `volume`: the session's own `handle` and its resolved
-`inputs`. Refusals because a volume is in use return `409 / conflict`.
+`inputs`, and `pod` for a pod session. Refusals because a volume is in use return `409 / conflict`.
 
 ## Store layout
 
