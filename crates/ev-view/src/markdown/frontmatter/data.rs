@@ -118,7 +118,8 @@ fn emit_string(text: &str, out: &mut Snippet) -> fmt::Result {
         ])
         || text.contains(": ")
         || text.contains(" #")
-        || text.chars().any(char::is_control);
+        || text.chars().any(char::is_control)
+        || reads_as_scalar(text);
     if !quote {
         return out.write_str(text);
     }
@@ -132,6 +133,15 @@ fn emit_string(text: &str, out: &mut Snippet) -> fmt::Result {
         }
     }
     out.write_char('"')
+}
+
+/// Whether plain `text` could read back as a null, boolean, or number in
+/// YAML 1.1 or 1.2; quoting keeps it a string.
+fn reads_as_scalar(text: &str) -> bool {
+    ["~", "null", "true", "false", "yes", "no", "on", "off"]
+        .iter()
+        .any(|word| text.eq_ignore_ascii_case(word))
+        || text.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '+' | '.'))
 }
 
 #[must_use]
@@ -348,6 +358,18 @@ mod tests {
             "é",
         ] {
             assert_eq!(snippet(&Value::String(text.into()), 0, false), text);
+        }
+    }
+
+    #[test]
+    fn snippets_quote_strings_that_read_as_other_scalars() {
+        for text in [
+            "true", "False", "null", "~", "yes", "off", "1", "1.5", "0x1f", "1e3", ".inf", "+1",
+        ] {
+            let value = Value::String(text.into());
+            let shown = snippet(&value, 0, false);
+            assert!(shown.starts_with('"'), "{shown}");
+            assert_eq!(fields(&format!("key: {shown}"))[0].1, value);
         }
     }
 
