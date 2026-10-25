@@ -363,8 +363,8 @@ fn changed(old: &str, new: &str) -> Option<(Range<usize>, Range<usize>)> {
         .take_while(|(a, b)| a == b)
         .map(|(a, _)| a.len_utf8())
         .sum();
-    let shared = prefix + suffix;
-    let longest = old.len().max(new.len());
+    let shared = old[..prefix].chars().count() + old[old.len() - suffix..].chars().count();
+    let longest = old.chars().count().max(new.chars().count());
     if shared == 0 || shared * 4 < longest {
         return None;
     }
@@ -942,6 +942,14 @@ mod tests {
         assert_eq!(changed("let a = 1;", "let a = 22;"), Some((8..9, 8..10)));
         assert_eq!(changed("alpha", "omega"), None);
         assert_eq!(changed("é1", "é2"), Some((2..3, 2..3)));
+    }
+
+    #[test]
+    fn word_similarity_counts_characters() {
+        // two shared characters of five are enough, though only two bytes of eleven.
+        assert_eq!(changed("a日日日c", "a月月月c"), Some((1..10, 1..10)));
+        // two shared characters of nine are not, though six bytes of thirteen.
+        assert_eq!(changed("日日x", "日日yyyyyyy"), None);
     }
 }
 
