@@ -134,7 +134,7 @@ impl Docker {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<String> {
         worker.check()?;
-        self.remove(container, None)?;
+        self.remove(container)?;
         self.pull(container, progress, cancelled)?;
         progress(&format!(
             "Creating container {} on {}",
@@ -400,18 +400,30 @@ impl Docker {
         if status.trim() == "running" {
             return Ok(State::Running);
         }
-        let state = self.inspect(container, id)?;
-        Ok(State::Stopped(reason(&state)))
+        match self.inspect(container, id) {
+            Ok(state) => Ok(State::Stopped(reason(&state))),
+            // removed since it was listed.
+            Err(error) if error.0.contains("No such") => Ok(State::Missing),
+            Err(error) => Err(error),
+        }
     }
 
-    /// Start the stopped container recorded as `id` once, as before its
-    /// workspace is copied back.
+    /// Make the container recorded as `id` run again: start it when it
+    /// stopped, or unpause it.
     pub fn resume(&self, container: &Container, id: &str) -> Result<()> {
-        self.run(container, &["start", id])?;
+        let running = |state: &Value| {
+            state["Running"] == true && state["Restarting"] != true && state["Paused"] != true
+        };
+        let state = self.inspect(container, id)?;
+        if state["Paused"] == true {
+            self.run(container, &["unpause", id])?;
+        } else if !running(&state) {
+            self.run(container, &["start", id])?;
+        }
         let deadline = Instant::now() + QUICK;
         loop {
             let state = self.inspect(container, id)?;
-            if state["Running"] == true && state["Restarting"] != true {
+            if running(&state) {
                 return Ok(());
             }
             if Instant::now() > deadline || state["Status"] == "exited" {
@@ -446,13 +458,10 @@ impl Docker {
             .collect())
     }
 
-    /// Remove the container `id` with its volumes, or with `None` every
-    /// container of this session's volume, as before readiness.
-    pub fn remove(&self, container: &Container, id: Option<&str>) -> Result<()> {
-        let ids = match id {
-            Some(id) => vec![id.to_owned()],
-            None => self.labeled(container)?,
-        };
+    /// Remove every container of this session's volume with its volumes,
+    /// recorded or not, as one a crash left before it was recorded.
+    pub fn remove(&self, container: &Container) -> Result<()> {
+        let ids = self.labeled(container)?;
         if ids.is_empty() {
             return Ok(());
         }

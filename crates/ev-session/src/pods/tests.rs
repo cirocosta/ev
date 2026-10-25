@@ -94,7 +94,8 @@ impl Guests for Fake {
         Ok(uid)
     }
     fn unpacked(&self, guest: &Guest) -> std::result::Result<bool, String> {
-        Ok(self.guest_dir(guest).join("unpacked").exists())
+        // as docker: every start makes a fresh container.
+        Ok(matches!(guest, Guest::Pod(_)) && self.guest_dir(guest).join("unpacked").exists())
     }
     fn unpack(
         &self,
@@ -169,6 +170,16 @@ impl Guests for Fake {
         if self.fail_snapshot.swap(false, Ordering::Relaxed) {
             return Err("the cluster stopped answering".into());
         }
+        // as docker exec, a stopped guest runs nothing.
+        if self
+            .stopped
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| name == guest.name())
+        {
+            return Err("the container is not running".into());
+        }
         let mut archive = Vec::new();
         ev_store::volume::snapshot_dir(
             &self.workspace(guest),
@@ -181,17 +192,9 @@ impl Guests for Fake {
     fn gone(&self, guest: &Guest, _: Duration) -> std::result::Result<bool, String> {
         Ok(!self.uids.lock().unwrap().contains_key(guest.name()))
     }
-    fn delete(&self, guest: &Guest, id: Option<&str>) -> std::result::Result<(), String> {
-        let mut uids = self.uids.lock().unwrap();
-        // kubectl deletes a pod by name; docker removes the recorded
-        // container only, never a newer one.
-        let named = matches!(guest, Guest::Pod(_)) || id.is_none();
-        if !named && id.is_some_and(|id| uids.get(guest.name()).is_none_or(|uid| uid != id)) {
-            return Ok(());
-        }
+    fn delete(&self, guest: &Guest) -> std::result::Result<(), String> {
         // a deleted guest takes its workspace and worker with it.
-        uids.remove(guest.name());
-        drop(uids);
+        self.uids.lock().unwrap().remove(guest.name());
         self.stopped
             .lock()
             .unwrap()
@@ -373,7 +376,7 @@ fn a_lost_pod_starts_again_from_the_last_copy() {
     write("turn.md");
     fixture.manager.checkpoint_guest(&session).unwrap();
     write("late.md");
-    fixture.guests.delete(&guest, None).unwrap();
+    fixture.guests.delete(&guest).unwrap();
     // a deleted pod's exec stream ends; the fake's own thread does not.
     tools.close();
 
@@ -872,7 +875,7 @@ fn a_closed_session_that_restarted_its_pod_can_be_forked() {
     let guest = Fixture::guest(&session);
     let tools = session.toolset();
     let never = AtomicBool::new(false);
-    fixture.guests.delete(&guest, None).unwrap();
+    fixture.guests.delete(&guest).unwrap();
     tools.close();
     let read = tools.execute(&call("read_file", json!({"path":"src/lib.rs"})), &never);
     assert!(read.text.starts_with("note:"), "{}", read.text);
@@ -1072,7 +1075,7 @@ fn a_lost_container_starts_again_from_the_last_copy() {
     );
     assert!(!wrote.failed, "{}", wrote.text);
     fixture.manager.checkpoint_guest(&session).unwrap();
-    fixture.guests.delete(&container, None).unwrap();
+    fixture.guests.delete(&container).unwrap();
     tools.close();
     let read = tools.execute(&call("read_file", json!({"path":"turn.md"})), &never);
     assert!(
@@ -1125,6 +1128,79 @@ fn container_settings_must_name_a_docker_size_and_a_duration() {
         assert!(error.to_string().contains(expected), "{error}");
         assert!(!fixture.manager.path(&id).exists());
     }
+}
+
+#[test]
+fn idle_containers_are_freed_only_once_their_turn_came_home() {
+    let fixture = Fixture::new();
+    let settings = fixture
+        .manager
+        .config
+        .config_directory
+        .join("settings.json");
+    fs::write(
+        &settings,
+        json!({"containers": {"default": {"idle": "1s"}}}).to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+    let session = fixture
+        .create_in(&new_id(), "container", "default")
+        .unwrap();
+    let container = Fixture::guest(&session);
+    let tools = session.toolset();
+    let never = AtomicBool::new(false);
+    let wrote = tools.execute(
+        &call("write_file", json!({"path":"turn.md","content":"kept\n"})),
+        &never,
+    );
+    assert!(!wrote.failed, "{}", wrote.text);
+    // a stopped container runs no checkpoint, so it holds the turn's only
+    // copy and is kept past its idle time.
+    tools.close();
+    fixture
+        .guests
+        .stopped
+        .lock()
+        .unwrap()
+        .push(container.name().into());
+    session.submit("client", crate::tests::input("go")).unwrap();
+    crate::tests::done(&session);
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert!(fixture.guests.uid(&container).is_some());
+    assert!(!cwd(&session).join("turn.md").exists());
+
+    // once a checkpoint brings the turn home, the idle container goes.
+    let read = tools.execute(&call("read_file", json!({"path":"turn.md"})), &never);
+    assert!(read.text.starts_with("note:"), "{}", read.text);
+    session
+        .submit("client", crate::tests::input("again"))
+        .unwrap();
+    crate::tests::wait(|| fixture.guests.uid(&container).is_none());
+    assert!(cwd(&session).join("turn.md").is_file());
+}
+
+#[test]
+fn containers_commit_as_the_server_account() {
+    if std::env::var_os("GIT_CONFIG_GLOBAL").is_some() {
+        return;
+    }
+    let fixture = Fixture::new();
+    let home = fixture.manager.config.user_home.clone();
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join(".gitconfig"),
+        "[user]\n\tname = Ada Lovelace\n\temail = ada@example.invalid\n",
+    )
+    .unwrap();
+    fixture
+        .create_in(&new_id(), "container", "default")
+        .unwrap();
+    let started = fixture.guests.started.lock().unwrap().last().cloned();
+    let Some(Guest::Container(container)) = started else {
+        panic!("no container started: {started:?}");
+    };
+    assert_eq!(container.environment["GIT_CONFIG_VALUE_0"], "Ada Lovelace");
 }
 
 #[test]
@@ -1192,10 +1268,10 @@ fn live_containers_survive_restarts_and_interrupted_closes() {
 
     // a restart empties /ev; the next connection places the worker again.
     let id = new_id();
-    let (session, recorded) = start(&id);
+    let (session, container) = start(&id);
     assert!(run(&session, "cat src/lib.rs").contains("fn main"));
     run(&session, "echo built > out.txt");
-    docker(&["restart", &recorded]);
+    docker(&["restart", &container]);
     session.toolset().close();
     assert!(run(&session, "cat out.txt").contains("built"));
     // a pack cut short has stopped the worker; closing still copies back.
@@ -1206,15 +1282,46 @@ fn live_containers_survive_restarts_and_interrupted_closes() {
     // pack kills everything but PID 1 and itself, this shell included, so
     // its exit status says nothing.
     let _ = std::process::Command::new("docker")
-        .args(["exec", &recorded, "sh", "-c", &pack])
+        .args(["exec", &container, "sh", "-c", &pack])
         .output();
     settled(&id, &session);
 
     // a container stopped by hand is started once to copy it back.
     let id = new_id();
-    let (session, recorded) = start(&id);
+    let (session, container) = start(&id);
     run(&session, "echo built > out.txt");
-    docker(&["stop", &recorded]);
+    docker(&["stop", &container]);
+    settled(&id, &session);
+
+    // a checkpoint copies a running container's work home; a stopped one
+    // starts again on the next call, and a removed one starts anew from
+    // the last copy.
+    let id = new_id();
+    let (session, first) = start(&id);
+    run(&session, "echo built > out.txt");
+    fixture.manager.checkpoint_guest(&session).unwrap();
+    assert_eq!(
+        fs::read_to_string(cwd(&session).join("out.txt")).unwrap(),
+        "built\n"
+    );
+    docker(&["stop", &first]);
+    session.toolset().close();
+    let resumed = run(&session, "cat out.txt");
+    assert!(
+        resumed.starts_with("note: the session's container had stopped"),
+        "{resumed}"
+    );
+    assert_eq!(recorded(&session).unwrap(), first);
+    run(&session, "echo late > late.txt");
+    docker(&["rm", "--force", "--volumes", &first]);
+    session.toolset().close();
+    let restarted = run(&session, "cat out.txt; ls");
+    assert!(
+        restarted.starts_with("note: the session's container was gone"),
+        "{restarted}"
+    );
+    assert!(!restarted.contains("late.txt"), "{restarted}");
+    assert_ne!(recorded(&session).unwrap(), first);
     settled(&id, &session);
 }
 

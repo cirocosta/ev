@@ -144,9 +144,9 @@ pub trait Guests: Send + Sync {
     /// Wait up to `wait` for nothing, running or not, to hold the guest's
     /// name; whether it is free.
     fn gone(&self, guest: &Guest, wait: Duration) -> std::result::Result<bool, String>;
-    /// Remove the guest recorded as `id`, or with `None` whatever holds its
-    /// name.
-    fn delete(&self, guest: &Guest, id: Option<&str>) -> std::result::Result<(), String>;
+    /// Remove whatever holds the guest's name, or for a container every one
+    /// labeled with the session's volume, recorded or not.
+    fn delete(&self, guest: &Guest) -> std::result::Result<(), String>;
 }
 
 /// Pods on the clusters of the server's kubeconfig and containers on its
@@ -241,16 +241,11 @@ impl Guests for Installed {
         }
     }
     fn resume(&self, guest: &Guest, id: &str) -> std::result::Result<(), String> {
-        let Guest::Container(container) = guest else {
-            return Ok(());
-        };
-        if self.docker.state(container, id).map_err(|e| e.0)? != docker::State::Running {
-            self.docker.resume(container, id).map_err(|e| e.0)?;
+        match guest {
+            // a pod that stopped is gone; it starts anew instead.
+            Guest::Pod(_) => Ok(()),
+            Guest::Container(container) => self.docker.resume(container, id).map_err(|e| e.0),
         }
-        self.docker
-            .ensure_worker(container, id, &self.worker)
-            .map(drop)
-            .map_err(|e| e.0)
     }
     fn connect(&self, guest: &Guest, id: &str) -> io::Result<Link> {
         let (child, stdout, stdin) = match guest {
@@ -278,7 +273,11 @@ impl Guests for Installed {
     ) -> std::result::Result<(), String> {
         match guest {
             Guest::Pod(pod) => self.kubectl.pack(pod, consume),
-            Guest::Container(container) => self.docker.pack(container, id, consume),
+            // a container started again has an empty /ev.
+            Guest::Container(container) => self
+                .docker
+                .ensure_worker(container, id, &self.worker)
+                .and_then(|()| self.docker.pack(container, id, consume)),
         }
         .map_err(|e| e.0)
     }
@@ -290,7 +289,11 @@ impl Guests for Installed {
     ) -> std::result::Result<(), String> {
         match guest {
             Guest::Pod(pod) => self.kubectl.snapshot(pod, consume),
-            Guest::Container(container) => self.docker.snapshot(container, id, consume),
+            // docker may have restarted the container, emptying its /ev.
+            Guest::Container(container) => self
+                .docker
+                .ensure_worker(container, id, &self.worker)
+                .and_then(|()| self.docker.snapshot(container, id, consume)),
         }
         .map_err(|e| e.0)
     }
@@ -313,10 +316,10 @@ impl Guests for Installed {
             }
         }
     }
-    fn delete(&self, guest: &Guest, id: Option<&str>) -> std::result::Result<(), String> {
+    fn delete(&self, guest: &Guest) -> std::result::Result<(), String> {
         match guest {
             Guest::Pod(pod) => self.kubectl.delete(pod),
-            Guest::Container(container) => self.docker.remove(container, id),
+            Guest::Container(container) => self.docker.remove(container),
         }
         .map_err(|e| e.0)
     }
@@ -683,11 +686,12 @@ impl Manager {
         Ok(id)
     }
 
-    /// Bring a closed guest session's workspace back into its volume and
-    /// remove the guest. With `discard`, or when the guest never became
-    /// ready, the volume stays as it is. A guest that is gone has nothing
-    /// to bring back, and one that was replaced holds someone else's files;
-    /// the volume keeps its last copy.
+    /// Bring a closed guest session's workspace back into its volume; the
+    /// caller removes the guest once the archive is recorded. With
+    /// `discard`, or when the guest never became ready, the volume stays as
+    /// it is. A guest that is gone has nothing to bring back, and one that
+    /// was replaced holds someone else's files; the volume keeps its last
+    /// copy.
     pub(crate) fn finish_guest(&self, session: &Session, discard: bool) -> Result<()> {
         // a checkpoint still copying must not land after the final copy; a
         // discard copies nothing, and need not wait on a runtime that left.
@@ -710,22 +714,10 @@ impl Manager {
         };
         let guests = self.config.guests.clone();
         let noun = guest.noun();
-        if complete {
-            // the workspace already came back; closing again only removes a
-            // guest an interrupted close left.
-            let _ = guests.delete(&guest, recorded.as_deref());
+        // the workspace already came back; a discard and a partial copy of
+        // the inputs are not the session's work.
+        if complete || discard || !ready {
             return Ok(());
-        }
-        if discard {
-            // the runtime may be gone; discarding must still close.
-            let _ = guests.delete(&guest, recorded.as_deref());
-            return Ok(());
-        }
-        if !ready {
-            // a partial copy of the inputs is not the session's work.
-            return guests
-                .delete(&guest, None)
-                .map_err(SessionError::unavailable);
         }
         let Some(recorded) = recorded else {
             return Err(SessionError::conflict(format!(
@@ -736,12 +728,8 @@ impl Manager {
             .state(&guest, &recorded)
             .map_err(SessionError::unavailable)?
         {
-            GuestState::Missing => return Ok(()),
-            GuestState::Replaced => {
-                // its files are not the session's work.
-                let _ = guests.delete(&guest, None);
-                return Ok(());
-            }
+            // a replaced guest's files are not the session's work.
+            GuestState::Missing | GuestState::Replaced => return Ok(()),
             GuestState::Running | GuestState::Stopped(_) => {}
         }
         let retry = |error: String| {
@@ -776,10 +764,7 @@ impl Manager {
     /// so open sessions do not hold a cluster's or a machine's resources.
     /// The next tool call starts the guest again from the volume.
     pub(crate) fn hibernate_when_idle(&self, session: &std::sync::Arc<Session>) -> Result<()> {
-        let (description, recorded) = {
-            let owner = lock(&session.inner);
-            (owner.state.session.clone(), guest_id(&owner.state))
-        };
+        let description = lock(&session.inner).state.session.clone();
         let Some(guest) = session_guest(&description) else {
             return Ok(());
         };
@@ -824,7 +809,7 @@ impl Manager {
         }
         self.config
             .guests
-            .delete(&guest, recorded.as_deref())
+            .delete(&guest)
             .map_err(SessionError::unavailable)?;
         // the next call reconnects, and so starts the guest again at once.
         tools.disconnect();
@@ -868,11 +853,12 @@ impl Manager {
             return Ok(());
         };
         let guests = self.config.guests.clone();
-        // a replaced guest's files are not the session's work.
+        // a replaced guest's files are not the session's work; a stopped
+        // container is still the session's, and holds its work.
         let ours = || {
             guests
                 .state(&guest, &recorded)
-                .map(|state| state == GuestState::Running)
+                .map(|state| matches!(state, GuestState::Running | GuestState::Stopped(_)))
                 .map_err(SessionError::unavailable)
         };
         if closed {
@@ -949,7 +935,7 @@ impl Manager {
         session.activity("");
         if restarted.is_err() {
             // a half-started guest would read as replaced to every later call.
-            let _ = self.config.guests.delete(guest, None);
+            let _ = self.config.guests.delete(guest);
         }
         restarted
     }
@@ -963,9 +949,7 @@ impl Manager {
     ) -> Result<()> {
         let guests = self.config.guests.clone();
         // whatever holds the name never ran this session's tools.
-        guests
-            .delete(guest, None)
-            .map_err(SessionError::unavailable)?;
+        guests.delete(guest).map_err(SessionError::unavailable)?;
         // short waits keep a close able to stop the restart.
         let deadline = std::time::Instant::now() + Duration::from_mins(2);
         while !guests
@@ -997,12 +981,9 @@ impl Manager {
     /// Remove a session's guest, if its runtime can still be reached; a
     /// closed or deleted session must not depend on it.
     pub(crate) fn delete_guest(&self, session: &Session) {
-        let (guest, recorded) = {
-            let owner = lock(&session.inner);
-            (session_guest(&owner.state.session), guest_id(&owner.state))
-        };
+        let guest = session_guest(&lock(&session.inner).state.session);
         if let Some(guest) = guest {
-            let _ = self.config.guests.delete(&guest, recorded.as_deref());
+            let _ = self.config.guests.delete(&guest);
         }
     }
 
