@@ -70,6 +70,38 @@ after active turns and shells finish. `ev serve --tailscale=false` overrides the
 stored Tailscale setting for that process. See [Remote access](remote.md) for
 network access and authentication.
 
+## Session approvals
+
+Native session tools read `approvals.sessions` from the executing server's
+`settings.json`. All three fields default to `allow`:
+
+```json
+{
+  "approvals": {
+    "sessions": {
+      "list_machine": "allow",
+      "read_outside_tree": "allow",
+      "send_outside_tree": "allow"
+    }
+  }
+}
+```
+
+Use `ask` to require fresh human approval, even in `full-access`, or `deny` to
+block an operation. `list_machine` controls each machine-listing page;
+`read_outside_tree` controls reads and evidence from outside the verified task
+tree; `send_outside_tree` controls outside-tree recipients. Evidence reads and
+recipient sends are checked independently, including retries with frozen
+excerpts. A single required approval covers all applicable `ask` policies.
+Child approvals relay to the parent for a person to decide.
+
+These settings are read once per outside-tree tool call, so changes apply without
+a restart. Missing files, sections, and fields default to `allow`. Invalid JSON,
+null policy objects or values, unknown session policy fields, read errors, or a
+settings file over 1 MiB fail closed. Unrelated settings are accepted. Verified
+in-tree calls do not read this policy. This does not change passive HTTP API
+access or shell/file tool permissions; it is not an OS sandbox.
+
 ## Choose provider and session settings
 
 Provider connections and role defaults live in `providers.json` under `EV_HOME`.

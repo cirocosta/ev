@@ -84,6 +84,20 @@ impl Fixture {
             router,
         }
     }
+    fn policy(&self, value: &Value) {
+        let home = self.root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join("settings.json"),
+            json!({"approvals":{"sessions":value}}).to_string(),
+        )
+        .unwrap();
+    }
+    fn ask_policy(&self) {
+        self.policy(
+            &json!({"list_machine":"ask","read_outside_tree":"ask","send_outside_tree":"ask"}),
+        );
+    }
     fn script(&self, model: &str) -> Script {
         lock(&self.router.0)
             .entry(model.into())
@@ -442,6 +456,7 @@ fn mail_alone_cannot_extend_a_turn_without_bound() {
 #[test]
 fn unrelated_access_needs_required_approval_even_in_full_access() {
     let fixture = Fixture::new();
+    fixture.ask_policy();
     let parent = fixture.session("parent", &new_id(), None);
     let child = fixture.child(&parent, "child", "spawn");
     let unrelated = fixture.session("unrelated", &new_id(), None);
@@ -484,6 +499,7 @@ fn unrelated_access_needs_required_approval_even_in_full_access() {
 #[test]
 fn child_tree_is_verified_from_both_ends_and_forged_children_fail_closed() {
     let fixture = Fixture::new();
+    fixture.ask_policy();
     let parent = fixture.session("root", &new_id(), None);
     let child = fixture.child(&parent, "kid", "first");
     let sibling = fixture.child(&parent, "sibling", "second");
@@ -536,6 +552,7 @@ fn child_tree_is_verified_from_both_ends_and_forged_children_fail_closed() {
 #[test]
 fn send_reports_each_recipient_and_retries_with_frozen_evidence() {
     let fixture = Fixture::new();
+    fixture.ask_policy();
     let parent = fixture.session("lead", &new_id(), None);
     let child = fixture.child(&parent, "worker", "spawn");
     parent.submit("client", input("record a result")).unwrap();
@@ -697,6 +714,7 @@ fn identity_attention_and_context_describe_this_session() {
 #[test]
 fn required_child_approval_relays_to_a_person_in_the_full_access_parent() {
     let fixture = Fixture::new();
+    fixture.ask_policy();
     let parent = fixture.session("relay-parent", &new_id(), None);
     let unrelated = fixture.session("relay-other", &new_id(), None);
     fixture.script("relay-parent").reply(call(
@@ -943,12 +961,37 @@ fn remote_child_verifies_its_parent_and_mails_a_sibling_across_machines() {
             }),
         )
         .unwrap();
+    // restrictive outside policy must not block verification or in-tree routes.
+    fs::create_dir_all(root.join("far/home")).unwrap();
+    fs::write(
+        root.join("far/home/settings.json"),
+        json!({"approvals":{"sessions":{"list_machine":"deny","read_outside_tree":"deny","send_outside_tree":"deny"}}}).to_string(),
+    )
+    .unwrap();
+    let unrelated = near
+        .create(&new_id(), cwd, vec![], settings("unrelated"), None)
+        .unwrap();
     let script = lock(&router.0).entry("c".into()).or_default().clone();
     script.reply(call("tree", "session_list", json!({})));
     script.reply(call(
         "mail",
         "session_send",
         json!({"recipients":[{"session":sibling_id,"machine":"near"}],"key":"k","text":"sibling update"}),
+    ));
+    script.reply(call(
+        "outside-list",
+        "session_list",
+        json!({"scope":"machine","machine":"near"}),
+    ));
+    script.reply(call(
+        "outside-read",
+        "session_read",
+        json!({"session":id_of(&unrelated),"machine":"near"}),
+    ));
+    script.reply(call(
+        "outside-send",
+        "session_send",
+        json!({"recipients":[{"session":id_of(&unrelated),"machine":"near"}],"key":"outside","text":"blocked"}),
     ));
     child.submit("parent", input("coordinate")).unwrap();
     idle_after_turns(&child, 1);
@@ -975,6 +1018,17 @@ fn remote_child_verifies_its_parent_and_mails_a_sibling_across_machines() {
     let received = kinds(&sibling, "mail");
     assert_eq!(received.len(), 1);
     assert_eq!(received[0]["mail"]["from"]["machine"], "far");
+    for (call, field) in [
+        ("outside-list", "list_machine"),
+        ("outside-read", "read_outside_tree"),
+        ("outside-send", "send_outside_tree"),
+    ] {
+        let result = result_of(&child, call);
+        assert_eq!(result["failed"], true, "{result}");
+        assert!(text(&result, "text").contains(field), "{result}");
+    }
+    assert_eq!(kinds(&unrelated, "mail").len(), 0);
+    assert_eq!(kinds(&child, "mail.sent").len(), 1);
     // the same session ID through another route is not the tree member.
     let tree = child.tree(&AtomicBool::new(false));
     assert!(!tree.contains(&ev_protocol::peer::PeerAddress {
@@ -1018,4 +1072,361 @@ fn waiting_on_a_child_yields_when_mail_arrives() {
     assert!(started.elapsed() < Duration::from_secs(5));
     idle_after_turns(&parent, 1);
     assert_eq!(lock(&parent.inner).state.pending_mail().count(), 0);
+}
+
+#[test]
+fn default_machine_listing_needs_no_approval() {
+    let fixture = Fixture::new();
+    let session = fixture.session("default", &new_id(), None);
+    let result = session.session_tool(
+        &ToolCall {
+            id: "list".into(),
+            name: "session_list".into(),
+            arguments: json!({"scope":"machine","limit":1}),
+        },
+        &[],
+        &AtomicBool::new(true),
+    );
+    assert!(!result.failed, "{}", result.text);
+    assert_eq!(kinds(&session, "approval").len(), 0);
+}
+
+fn native(session: &Arc<Session>, name: &str, arguments: Value) -> ev_tools::ToolResult {
+    session.session_tool(
+        &ToolCall {
+            id: "direct".into(),
+            name: name.into(),
+            arguments,
+        },
+        &[],
+        &AtomicBool::new(false),
+    )
+}
+
+fn send_in_turn(
+    fixture: &Fixture,
+    sender: &Arc<Session>,
+    arguments: Value,
+) -> ev_tools::ToolResult {
+    let id = new_id();
+    let turns = kinds(sender, "turn.end").len() + 1;
+    fixture
+        .script("sender")
+        .reply(call(&id, "session_send", arguments));
+    sender.submit("client", input("send")).unwrap();
+    idle_after_turns(sender, turns);
+    let result = result_of(sender, &id);
+    ev_tools::ToolResult {
+        text: text(&result, "text").into(),
+        failed: result["failed"].as_bool().unwrap(),
+        ..ev_tools::ToolResult::default()
+    }
+}
+
+#[test]
+fn default_outside_reads_sends_and_machine_pagination_are_passive() {
+    let fixture = Fixture::new();
+    let sender = fixture.session("sender", &new_id(), None);
+    let other = fixture.session("other", &new_id(), None);
+    other.submit("client", input("public result")).unwrap();
+    idle_after_turns(&other, 1);
+    let before = other.events();
+    let first = native(
+        &sender,
+        "session_list",
+        json!({"scope":"machine","limit":1}),
+    );
+    assert!(!first.failed, "{}", first.text);
+    let page: Value = serde_json::from_str(&first.text).unwrap();
+    assert_eq!(page["has_more"], true);
+    let second = native(
+        &sender,
+        "session_list",
+        json!({"scope":"machine","limit":1,"after":page["next_after"]}),
+    );
+    let next: Value = serde_json::from_str(&second.text).unwrap();
+    assert_eq!(next["has_more"], false);
+    assert_ne!(
+        page["sessions"][0]["session"],
+        next["sessions"][0]["session"]
+    );
+    let read = native(
+        &sender,
+        "session_read",
+        json!({"session":id_of(&other),"limit":1}),
+    );
+    assert!(!read.failed, "{}", read.text);
+    let page: PeerPage = serde_json::from_str(&read.text).unwrap();
+    assert!(page.has_more);
+    let record = &page.records[0];
+    let send = send_in_turn(
+        &fixture,
+        &sender,
+        json!({"recipients":[{"session":id_of(&other)}],"key":"default","text":"result","evidence":[{"session":id_of(&other),"seq":record.seq,"digest":record.digest}]}),
+    );
+    assert!(!send.failed, "{}", send.text);
+    assert_eq!(kinds(&sender, "approval").len(), 0);
+    assert_eq!(other.events().len(), before.len() + 1);
+    assert_eq!(kinds(&other, "turn.start").len(), 1);
+}
+
+#[test]
+fn send_and_evidence_modes_are_independent_and_denials_precede_effects() {
+    for send_mode in ["allow", "ask", "deny"] {
+        for read_mode in ["allow", "ask", "deny"] {
+            for outside_recipient in [false, true] {
+                let fixture = Fixture::new();
+                fixture
+                    .policy(&json!({"send_outside_tree":send_mode,"read_outside_tree":read_mode}));
+                let sender = fixture.session("sender", &new_id(), None);
+                let child = fixture.child(&sender, "child", "spawn");
+                let source = fixture.session("source", &new_id(), None);
+                source.submit("client", input("evidence")).unwrap();
+                idle_after_turns(&source, 1);
+                let record = fixture
+                    .manager
+                    .peer_page(&id_of(&source), 0, 1)
+                    .unwrap()
+                    .records
+                    .remove(0);
+                let recipient = if outside_recipient { &source } else { &child };
+                fixture.script("sender").reply(call("send", "session_send", json!({
+                    "recipients":[{"session":id_of(recipient)}],"key":"matrix","text":"report",
+                    "evidence":[{"session":id_of(&source),"seq":record.seq,"digest":record.digest}]
+                })));
+                sender.submit("client", input("send")).unwrap();
+                let denied = read_mode == "deny" || (outside_recipient && send_mode == "deny");
+                let ask =
+                    !denied && (read_mode == "ask" || (outside_recipient && send_mode == "ask"));
+                if ask {
+                    let approval = decide(&sender, true);
+                    assert_eq!(approval["required"], true);
+                    assert!(text(&approval, "effect").contains(&id_of(&source)));
+                }
+                idle_after_turns(&sender, 1);
+                let result = result_of(&sender, "send");
+                assert_eq!(
+                    result["failed"], denied,
+                    "{send_mode}/{read_mode}/{outside_recipient}: {result}"
+                );
+                assert_eq!(kinds(&sender, "approval").len(), usize::from(ask));
+                assert_eq!(kinds(&sender, "mail.sent").len(), usize::from(!denied));
+                assert_eq!(kinds(recipient, "mail").len(), usize::from(!denied));
+            }
+        }
+    }
+}
+
+#[test]
+fn in_tree_calls_ignore_broken_settings_and_outside_calls_fail_closed() {
+    let fixture = Fixture::new();
+    let sender = fixture.session("sender", &new_id(), None);
+    let child = fixture.child(&sender, "child", "spawn");
+    fixture.policy(
+        &json!({"list_machine":"deny","read_outside_tree":"deny","send_outside_tree":"deny"}),
+    );
+    fs::write(fixture.root.join("home/settings.json"), "{broken").unwrap();
+    for (name, arguments) in [
+        ("session_list", json!({})),
+        ("session_read", json!({"session":id_of(&child)})),
+        (
+            "session_send",
+            json!({"recipients":[{"session":id_of(&child)}],"key":"tree","text":"hello"}),
+        ),
+    ] {
+        let result = if name == "session_send" {
+            send_in_turn(&fixture, &sender, arguments)
+        } else {
+            native(&sender, name, arguments)
+        };
+        assert!(!result.failed, "{}", result.text);
+    }
+    for (name, arguments) in [
+        (
+            "session_list",
+            json!({"scope":"machine","machine":"unreachable"}),
+        ),
+        (
+            "session_read",
+            json!({"session":new_id(),"machine":"unreachable"}),
+        ),
+        (
+            "session_send",
+            json!({"recipients":[{"session":new_id(),"machine":"unreachable"}],"key":"remote","text":"hello"}),
+        ),
+    ] {
+        let result = native(&sender, name, arguments);
+        assert!(
+            result.failed && result.text.contains("cannot load session approvals"),
+            "{}",
+            result.text
+        );
+    }
+    assert_eq!(kinds(&sender, "approval").len(), 0);
+    assert_eq!(kinds(&sender, "mail.sent").len(), 1);
+}
+
+#[test]
+fn frozen_retries_recheck_both_policies_without_new_outbox_or_delivery() {
+    let fixture = Fixture::new();
+    let sender = fixture.session("sender", &new_id(), None);
+    let other = fixture.session("other", &new_id(), None);
+    other.submit("client", input("evidence")).unwrap();
+    idle_after_turns(&other, 1);
+    let record = fixture
+        .manager
+        .peer_page(&id_of(&other), 0, 1)
+        .unwrap()
+        .records
+        .remove(0);
+    let arguments = json!({"recipients":[{"session":id_of(&other)}],"key":"retry","text":"report",
+        "evidence":[{"session":id_of(&other),"seq":record.seq,"digest":record.digest}]});
+    let result = send_in_turn(&fixture, &sender, arguments.clone());
+    assert!(!result.failed, "{}", result.text);
+    for field in ["send_outside_tree", "read_outside_tree"] {
+        fixture.policy(&json!({field:"deny"}));
+        let result = native(&sender, "session_send", arguments.clone());
+        assert!(
+            result.failed && result.text.contains(field),
+            "{}",
+            result.text
+        );
+    }
+    fixture.ask_policy();
+    fixture
+        .script("sender")
+        .reply(call("retry", "session_send", arguments));
+    sender.submit("client", input("retry")).unwrap();
+    let approval = decide(&sender, true);
+    assert_eq!(approval["required"], true);
+    assert!(text(&approval, "effect").contains(&record.text));
+    idle_after_turns(&sender, 2);
+    let retry: Value = serde_json::from_str(text(&result_of(&sender, "retry"), "text")).unwrap();
+    assert_eq!(retry["receipts"][0]["duplicate"], true);
+    assert_eq!(kinds(&sender, "mail.sent").len(), 2);
+    assert_eq!(kinds(&other, "mail").len(), 1);
+}
+
+#[test]
+fn explicit_modes_are_independent_of_session_permissions() {
+    for permissions in ["ask", "full-access"] {
+        for mode in ["allow", "ask", "deny"] {
+            let fixture = Fixture::new();
+            fixture.policy(&json!({"list_machine":mode,"read_outside_tree":mode}));
+            let session = fixture
+                .manager
+                .create(
+                    &new_id(),
+                    fixture.root.to_str().unwrap(),
+                    vec![],
+                    Settings {
+                        provider: "test".into(),
+                        model: "caller".into(),
+                        permissions: permissions.into(),
+                        ..Settings::default()
+                    },
+                    None,
+                )
+                .unwrap();
+            let other = fixture.session("other", &new_id(), None);
+            fixture.script("caller").reply(call(
+                "list",
+                "session_list",
+                json!({"scope":"machine"}),
+            ));
+            fixture.script("caller").reply(call(
+                "read",
+                "session_read",
+                json!({"session":id_of(&other)}),
+            ));
+            session.submit("client", input("inspect")).unwrap();
+            if mode == "ask" {
+                assert_eq!(decide(&session, true)["required"], true);
+                assert_eq!(decide(&session, true)["required"], true);
+            }
+            idle_after_turns(&session, 1);
+            for name in ["list", "read"] {
+                assert_eq!(result_of(&session, name)["failed"], mode == "deny");
+            }
+            assert_eq!(
+                kinds(&session, "approval").len(),
+                if mode == "ask" { 2 } else { 0 }
+            );
+        }
+    }
+}
+
+#[test]
+fn remote_denials_precede_routing_and_evidence_reads_even_when_other_policy_asks() {
+    let fixture = Fixture::new();
+    let session = fixture.session("caller", &new_id(), None);
+    fixture.policy(
+        &json!({"list_machine":"deny","read_outside_tree":"deny","send_outside_tree":"deny"}),
+    );
+    for (name, arguments, field) in [
+        (
+            "session_list",
+            json!({"scope":"machine","machine":"missing"}),
+            "list_machine",
+        ),
+        (
+            "session_read",
+            json!({"machine":"missing","session":new_id()}),
+            "read_outside_tree",
+        ),
+        (
+            "session_send",
+            json!({"recipients":[{"machine":"missing","session":new_id()}],"key":"remote","text":"hello"}),
+            "send_outside_tree",
+        ),
+    ] {
+        let result = native(&session, name, arguments);
+        assert!(
+            result.failed && result.text.contains(field),
+            "{}",
+            result.text
+        );
+    }
+    for (send_mode, read_mode, field) in [
+        ("ask", "deny", "read_outside_tree"),
+        ("deny", "ask", "send_outside_tree"),
+    ] {
+        fixture.policy(&json!({"send_outside_tree":send_mode,"read_outside_tree":read_mode}));
+        let result = native(
+            &session,
+            "session_send",
+            json!({
+                "recipients":[{"machine":"missing","session":new_id()}],"key":"remote","text":"hello",
+                "evidence":[{"machine":"missing","session":new_id(),"seq":1,"digest":"a".repeat(64)}]
+            }),
+        );
+        assert!(
+            result.failed && result.text.contains(field),
+            "{}",
+            result.text
+        );
+    }
+    assert_eq!(kinds(&session, "approval").len(), 0);
+    assert_eq!(kinds(&session, "mail.sent").len(), 0);
+}
+
+#[test]
+fn an_approval_uses_one_snapshot_and_next_call_observes_policy_changes() {
+    let fixture = Fixture::new();
+    fixture.policy(&json!({"read_outside_tree":"ask"}));
+    let session = fixture.session("caller", &new_id(), None);
+    let other = fixture.session("other", &new_id(), None);
+    for id in ["first", "next"] {
+        fixture
+            .script("caller")
+            .reply(call(id, "session_read", json!({"session":id_of(&other)})));
+    }
+    session.submit("client", input("inspect")).unwrap();
+    wait(|| text(&session.info(), "status") == "approval");
+    fixture.policy(&json!({"read_outside_tree":"deny"}));
+    decide(&session, true);
+    idle_after_turns(&session, 1);
+    assert_eq!(result_of(&session, "first")["failed"], false);
+    assert_eq!(result_of(&session, "next")["failed"], true);
+    assert_eq!(kinds(&session, "approval").len(), 1);
 }
