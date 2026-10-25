@@ -66,10 +66,11 @@ reboots. Its files survive in the container's volume; its processes and
 background shells do not. The next tool call places a fresh worker and goes
 on.
 
-A container stopped by hand, paused, or exited still has its files: the
-next tool call or `ev close ID` starts it again. After a tool call starts
-it, the call's result begins with a note that running commands were lost.
-While stopped, it is not safe from `docker container prune`.
+A container stopped by hand or exited still has its files: the next tool
+call or `ev close ID` starts it again. After a tool call starts it, the
+call's result begins with a note that running commands were lost. A paused
+container is unpaused, and its commands go on. While stopped, a container is
+not safe from `docker container prune`.
 
 ev records the container's ID when the session becomes ready. When that
 container is gone, as after a prune, the next tool call removes whatever is

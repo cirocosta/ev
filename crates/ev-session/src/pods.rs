@@ -1039,7 +1039,11 @@ impl Manager {
             }
             .ok_or_else(|| io::Error::other(format!("the session's {noun} is not ready")))?;
             match guests.state(&guest, &recorded).map_err(io::Error::other)? {
-                GuestState::Running => return guests.connect(&guest, &recorded),
+                GuestState::Running => {
+                    // whatever freed it before, this guest runs.
+                    session.guest_freed.store(false, Ordering::Release);
+                    return guests.connect(&guest, &recorded);
+                }
                 GuestState::Stopped(reason) => {
                     // its files are intact; only its processes ended.
                     guests.resume(&guest, &recorded).map_err(|error| {
@@ -1047,9 +1051,13 @@ impl Manager {
                             "the session's {noun} is not running ({reason}) and could not start again ({error}); close the session to keep its volume"
                         ))
                     })?;
-                    *lock(&noticed) = Some(format!(
-                        "note: the session's {noun} had stopped ({reason}), so ev started it again; its files are intact, but running commands were lost.\n"
-                    ));
+                    *lock(&noticed) = Some(if reason.starts_with("paused") {
+                        format!("note: the session's {noun} was paused, so ev unpaused it.\n")
+                    } else {
+                        format!(
+                            "note: the session's {noun} had stopped ({reason}), so ev started it again; its files are intact, but running commands were lost.\n"
+                        )
+                    });
                     return guests.connect(&guest, &recorded);
                 }
                 GuestState::Missing | GuestState::Replaced => {}
