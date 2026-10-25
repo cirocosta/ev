@@ -456,6 +456,10 @@ impl Manager {
         let uid = pods
             .start(pod, progress, cancelled)
             .map_err(SessionError::unavailable)?;
+        // a close or a request given up need not wait for a whole copy.
+        if cancelled() {
+            return Err(SessionError::conflict("starting the pod was cancelled"));
+        }
         if !pods.unpacked(pod).map_err(SessionError::unavailable)? {
             progress("Copying the session's inputs into the pod");
             let volumes = self.volume_store()?;

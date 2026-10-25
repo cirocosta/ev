@@ -1033,3 +1033,19 @@ fn a_pod_being_freed_runs_no_tool_until_it_is_gone() {
     let wrote = calling.join().unwrap();
     assert!(!wrote.failed, "{}", wrote.text);
 }
+
+#[test]
+fn a_cancelled_start_copies_nothing() {
+    let fixture = Fixture::new();
+    let session = fixture.create(&new_id(), "kind-ev").unwrap();
+    let pod = Fixture::pod(&session);
+    let handle = text(&lock(&session.inner).state.session["volume"], "handle").to_owned();
+    fixture.pods.delete(&pod).unwrap();
+    let unpacks = fixture.pods.unpacks.load(Ordering::Relaxed);
+    let error = fixture
+        .manager
+        .start_pod(&pod, &handle, &|_| {}, &|| true)
+        .unwrap_err();
+    assert!(error.to_string().contains("cancelled"), "{error}");
+    assert_eq!(fixture.pods.unpacks.load(Ordering::Relaxed), unpacks);
+}
