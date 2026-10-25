@@ -1,9 +1,9 @@
 # Pod clusters
 
-Each Kubernetes context that runs [pods](pods.md) can have settings: the
-namespace, image, and limits of its pods, where they run, the caches they
-share, when idle pods are freed, and whether network callers may use the
-context.
+Each Kubernetes or Docker context that runs [pods](pods.md) can have
+settings: its provider, the namespace, image, and limits of its pods, where
+they run, the caches they share, when idle pods are freed, and whether
+network callers may use the context.
 
 ## Set defaults
 
@@ -27,6 +27,45 @@ These are the defaults. The namespace is created when it is missing. A
 session records its namespace, image, limits, mounts, variables, and
 placement when it starts. Going over the disk limit evicts the pod; the next
 tool call starts a new one from the last turn's copy.
+
+## Run pods in Docker
+
+`"provider": "docker"` runs a context's pods as containers on the Docker
+context of that name, as `docker context ls` lists them, through the
+`docker` CLI (or `EV_DOCKER`). Kubernetes is the default provider. One name
+under `pods` serves one provider, so a Kubernetes and a Docker context
+cannot share a name there.
+
+```json
+"colima": {
+  "provider": "docker",
+  "cpu": "4",
+  "memory": "8Gi",
+  "mounts": {"/cache": "cargo"},
+  "env": {"CARGO_HOME": "/cache/home"}
+}
+```
+
+```sh
+ev --pod colima
+docker --context colima ps --filter label=ev.managed-by=ev
+```
+
+Containers get the image, CPU, and memory limits, variables, and the same
+hardening as pods: dropped `NET_RAW`, no privilege escalation, and no swap
+beyond the memory limit. The image's entrypoint does not run. Docker cannot
+bound a container's disk, so `disk` only bounds the copy back. `mounts`
+names Docker volumes, which Docker creates when they are missing. Docker
+pods take no `namespace` or `spec`. Variables reach Docker in a private
+file, not on its command line. A container that stops, as when the engine
+restarts, starts again with its files on the session's next tool call; a
+removed one is replaced from the last turn's copy, as a lost pod is.
+
+A container on Docker Desktop or Colima reaches the network through the
+host, including services listening on it and the host's tailnet address,
+which Tailscale admission takes for the server owner's device. Use Docker
+pods for work you would run on the host yourself. `ev pod` opens a shell in
+a container only on the server's own machine.
 
 ## Free idle pods
 

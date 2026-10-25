@@ -1,13 +1,16 @@
 # Pods
 
-A pod session runs its tools in its own Kubernetes pod. The server keeps
+A pod session runs its tools in its own Kubernetes pod, or in a Docker
+container when a context's settings choose Docker. The server keeps
 everything else: the journal, model calls, provider credentials, and
 approvals. The pod gets a copy of the session's [volume](volumes.md) and
 runs shell commands and file tools in it. The server copies the files back
 after each turn and when the session closes.
 
 Plugging in a cluster means having a kubeconfig context on the server. ev
-needs no operator, no service, and no image of its own.
+needs no operator, no service, and no image of its own. To run pods on a
+Docker engine instead, such as Colima or Docker Desktop, see
+[Pod clusters](pod-clusters.md#run-pods-in-docker).
 
 ## Try it with kind
 
@@ -186,4 +189,5 @@ the contexts listed. See [Pod clusters](pod-clusters.md).
   hostile code unless the context sets a sandboxing runtime class (see
   [Pod clusters](pod-clusters.md#place-pods)).
 - Close pod sessions before downgrading the server: an older server reads
-  only the first pod UID and takes a restarted pod for a replaced one.
+  only the first pod UID and takes a restarted pod for a replaced one. It
+  also refuses Docker pod sessions and a `provider` in the `pods` settings.
