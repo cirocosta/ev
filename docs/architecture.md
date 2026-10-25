@@ -25,7 +25,7 @@ Rust edition, and lint policy live in the root `Cargo.toml`.
 | `ev-store` | Managed project resources, durable memory versions, routine definitions, and notifications. |
 | `ev-server` | HTTP routes, listener admission, host assembly, and service shutdown. |
 | `ev-cli` | The `ev` executable, daemon commands, terminal interaction, and viewer launch. |
-| `ev-remote` | Same-owner Tailscale discovery, SSH workers, session pods driven by kubectl or docker, and immutable worker bundles. |
+| `ev-remote` | Same-owner Tailscale discovery, SSH workers, session pods driven by kubectl, docker, or ssh, and immutable worker bundles. |
 | `ev-mcp` | Execution-host MCP configuration, trust, OAuth, and lazy clients. |
 | `ev-browser` | Lazy Chrome startup, session profiles, and CDP control. |
 | `ev-computer` | Session-owned desktop references and macOS desktop helpers. |

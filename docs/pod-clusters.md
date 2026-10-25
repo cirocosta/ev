@@ -1,7 +1,7 @@
 # Pod clusters
 
-Each Kubernetes or Docker context that runs [pods](pods.md) can have
-settings: its provider, the namespace, image, and limits of its pods, where
+Each Kubernetes or Docker context, or SSH host, that runs [pods](pods.md)
+can have settings: its provider, the namespace, image, and limits of its pods, where
 they run, the caches they share, when idle pods are freed, and whether
 network callers may use the context.
 
@@ -66,6 +66,50 @@ host, including services listening on it and the host's tailnet address,
 which Tailscale admission takes for the server owner's device. Use Docker
 pods for work you would run on the host yourself. `ev pod` opens a shell in
 a container only on the server's own machine.
+
+## Run pods on a machine over SSH
+
+`"provider": "ssh"` runs a context's pods on the Linux machine that the
+context's name reaches as an SSH alias or `user@host`, through the server's
+`ssh` (or `EV_SSH`) and its `~/.ssh/config`. ev runs ssh in batch mode,
+never accepts an unknown or changed host key, and forwards nothing; run
+`ssh HOST` once to add the machine's key to `known_hosts`. The machine needs
+`sh`, `setsid`, `nohup`, `tr`, `flock`, and `grep`, but no root and no
+container runtime. The account's login shell must print nothing for
+commands, as ev's streams share their output: print from `~/.bashrc` or
+`~/.zshenv` only in an interactive shell.
+
+```json
+"build-box": {
+  "provider": "ssh",
+  "env": {"CARGO_TARGET_DIR": "/scratch/target"}
+}
+```
+
+Each session gets a private directory, `~/.cache/ev/pods/ev-SESSION`, with
+its workspace in `work/` and ev's worker beside it. To use another disk, link
+`~/.cache/ev/pods` to a directory of the account's own, made for ev; ev
+resolves the link, and the resolved path must be at most 48 bytes of
+letters, digits, `.`, `_`, `-`, and `/`, so the worker's socket path fits.
+The worker runs detached under the account, after the account's login
+profile, and marks its processes with `EV_POD_HOME`. If it dies, as after
+the machine restarts, the next tool call starts it again on the same files
+and first stops what is left of the session's processes. Closing stops
+every process the session started, unless it dropped the mark, and removes
+the directory; what a removal cannot delete stays in a hidden `.trash-`
+directory beside it, which the next close of the session retries.
+
+The account is shared: nothing isolates the session from the account's other
+files and processes, and sessions on one account can read and replace each
+other's files, including their variables and ev's worker. `cpu` and `memory`
+are recorded but not enforced; ev sets no `OMP_NUM_THREADS` there. With
+systemd-logind's `KillUserProcesses=yes`, the machine stops the worker when
+each ssh connection ends; turn the option off or list the account in
+`KillExcludeUsers=`.
+`image`, `namespace`, `spec`, and `mounts` do not apply. Variables reach the
+machine in a private file, not on a command line. Use SSH pods on machines
+and accounts you would let the agent use directly. `ev pod` opens a login
+shell in the workspace with your own `ssh`, only on the server's machine.
 
 ## Free idle pods
 
