@@ -1079,3 +1079,124 @@ fn a_workspace_over_its_limit_says_how_to_close() {
         "{error}"
     );
 }
+
+impl Fixture {
+    /// Pods on the real Docker engine of the `default` context, in
+    /// `image`, with the static worker in `EV_POD_WORKER`.
+    fn docker(image: &str) -> Self {
+        let mut fixture = Self::new();
+        let mut config = (*fixture.manager.config).clone();
+        config.pods = Arc::new(Compute::installed());
+        fixture.manager.shutdown().unwrap();
+        fixture.manager = Manager::open(config).unwrap();
+        let settings = fixture
+            .manager
+            .config
+            .config_directory
+            .join("settings.json");
+        fs::write(
+            &settings,
+            json!({"pods": {"default": {"provider": "docker", "image": image}}}).to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+        fixture
+    }
+}
+
+fn docker(args: &[&str]) -> String {
+    let output = std::process::Command::new("docker")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "docker {args:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Needs Docker, which pulls `debian:bookworm-slim` when it is missing,
+/// and a static worker in `EV_POD_WORKER`.
+#[test]
+#[ignore = "needs Docker and a static worker"]
+fn live_docker_pods_survive_restarts_and_interrupted_closes() {
+    let fixture = Fixture::docker("debian:bookworm-slim");
+    let never = AtomicBool::new(false);
+    let start = |id: &str| {
+        let session = fixture.create(id, "default").unwrap();
+        let container = Fixture::pod(&session).name;
+        (session, container)
+    };
+    let run = |session: &Arc<Session>, command: &str| {
+        let result = session.toolset().execute(
+            &call("shell", json!({"action":"run","command":command})),
+            &never,
+        );
+        assert!(!result.failed, "{command}: {}", result.text);
+        result.text
+    };
+    let uid = |session: &Session| recorded_uid(&lock(&session.inner).journal.records).unwrap();
+    let settled = |id: &str, session: &Session| {
+        fixture.manager.archive(id, "client", false, false).unwrap();
+        assert_eq!(
+            fs::read_to_string(cwd(session).join("out.txt")).unwrap(),
+            "built\n"
+        );
+        let label = format!("label=ev.session={id}");
+        assert_eq!(docker(&["ps", "-aq", "--filter", &label]), "");
+    };
+
+    // a restarted container keeps its files and its worker.
+    let id = new_id();
+    let (session, container) = start(&id);
+    assert!(run(&session, "cat src/lib.rs").contains("fn main"));
+    run(&session, "echo built > out.txt");
+    docker(&["restart", &container]);
+    session.toolset().close();
+    assert!(run(&session, "cat out.txt").contains("built"));
+    // a pack cut short has stopped the worker; closing still copies back.
+    let pack = format!(
+        "/ev/ev worker pack {} /ev/sock | head -c 100 > /dev/null",
+        cwd(&session).display()
+    );
+    // pack kills everything but PID 1 and itself, this shell included, so
+    // its exit status says nothing.
+    let _ = std::process::Command::new("docker")
+        .args(["exec", &container, "sh", "-c", &pack])
+        .output();
+    settled(&id, &session);
+
+    // a container stopped by hand is started once to copy it back.
+    let id = new_id();
+    let (session, container) = start(&id);
+    run(&session, "echo built > out.txt");
+    docker(&["stop", &container]);
+    settled(&id, &session);
+
+    // a checkpoint copies a running container's work home; a stopped one
+    // starts again on the next call with its files, and a removed one
+    // starts anew from the last copy.
+    let id = new_id();
+    let (session, container) = start(&id);
+    let first = uid(&session);
+    run(&session, "echo built > out.txt");
+    fixture.manager.checkpoint_pod(&session).unwrap();
+    assert_eq!(
+        fs::read_to_string(cwd(&session).join("out.txt")).unwrap(),
+        "built\n"
+    );
+    run(&session, "echo late > late.txt");
+    docker(&["stop", &container]);
+    session.toolset().close();
+    let resumed = run(&session, "cat late.txt");
+    assert!(resumed.contains(r#""output":"late\n""#), "{resumed}");
+    assert_eq!(uid(&session), first);
+    docker(&["rm", "--force", "--volumes", &container]);
+    session.toolset().close();
+    let restarted = run(&session, "cat out.txt; ls");
+    assert!(
+        restarted.starts_with("note: the session's pod was gone"),
+        "{restarted}"
+    );
+    assert!(!restarted.contains("late.txt"), "{restarted}");
+    assert_ne!(uid(&session), first);
+    settled(&id, &session);
+}
