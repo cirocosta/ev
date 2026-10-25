@@ -9,9 +9,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const MAX_BYTES: u64 = 64 << 10;
-const ROOTS: [&str; 9] = [
+const ROOTS: [&str; 8] = [
     ".ev/skills",
-    ".gx/skills",
     ".agents/skills",
     ".codex/skills",
     ".claude/skills",

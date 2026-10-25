@@ -84,9 +84,9 @@ Place reusable instructions in a directory with a `SKILL.md` file. ev discovers
 profile skills under `EV_HOME/skills` and project skills under these roots:
 
 ```text
-.ev/skills       .gx/skills       .agents/skills
-.codex/skills    .claude/skills   .opencode/skills
-.claw/skills     .fx/skills       skills
+.ev/skills       .agents/skills   .codex/skills
+.claude/skills   .opencode/skills .claw/skills
+.fx/skills       skills
 ```
 
 Ordinary sessions search the working directory and its ancestors, stopping
