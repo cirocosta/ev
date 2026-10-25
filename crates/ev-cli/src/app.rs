@@ -69,6 +69,7 @@ pub fn run(input: &[String]) -> Result<()> {
         "machines" => app.machines(rest),
         "mcp" => app.mcp(rest),
         "close" => app.close(rest),
+        "pod" => app.pod(rest),
         "resume" => app.interactive(command, rest),
         _ => app.interactive("", input),
     }
@@ -405,6 +406,13 @@ impl App {
             );
         }
         Ok(())
+    }
+
+    /// A shell in a pod session's pod, through the local kubectl.
+    fn pod(&self, input: &[String]) -> Result<()> {
+        let args = crate::pod::arguments(input)?;
+        let (_, session, machine) = self.locate(&args, &args.words[0])?;
+        crate::pod::open(&session, !machine.is_empty())
     }
 
     fn close(&self, input: &[String]) -> Result<()> {
