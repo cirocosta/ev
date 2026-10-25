@@ -1,0 +1,273 @@
+//! Deterministic field-aware matching. Original text stays untouched; only the
+//! visible rows pay for mapping lowercase match offsets back to UTF-8 ranges.
+
+use std::ops::Range;
+
+pub(super) fn fold(text: &str) -> String {
+    if text.is_ascii() {
+        text.to_ascii_lowercase()
+    } else {
+        text.chars().flat_map(char::to_lowercase).collect()
+    }
+}
+
+pub(super) struct Query {
+    pub text: String,
+    tokens: Vec<String>,
+}
+
+impl Query {
+    pub fn new(text: &str) -> Self {
+        let tokens: Vec<_> = text.split_whitespace().map(fold).collect();
+        Self {
+            text: tokens.join(" "),
+            tokens,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Rank {
+    not_exact: bool,
+    pub metadata: usize,
+    worst: u8,
+    total: u32,
+    gaps: usize,
+    boundaries: usize,
+    start: usize,
+}
+
+impl Rank {
+    pub fn reason(self) -> &'static str {
+        if !self.not_exact {
+            "Exact name"
+        } else if self.metadata > 0 {
+            "Includes context match"
+        } else if self.worst == 4 {
+            "Name abbreviation"
+        } else {
+            "Name match"
+        }
+    }
+}
+
+pub(super) fn rank(name: &str, metadata: &str, query: &Query) -> Option<Rank> {
+    let mut rank = Rank {
+        not_exact: name != query.text,
+        ..Rank::default()
+    };
+    for token in &query.tokens {
+        let matched = if let Some(found) = score(name, token) {
+            found
+        } else {
+            rank.metadata += 1;
+            score(metadata, token)?
+        };
+        rank.worst = rank.worst.max(matched.class);
+        rank.total += u32::from(matched.class);
+        rank.gaps += matched.gaps;
+        rank.boundaries += matched.boundaries;
+        rank.start += matched.start;
+    }
+    Some(rank)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Match {
+    class: u8,
+    gaps: usize,
+    boundaries: usize,
+    start: usize,
+    end: usize,
+}
+
+fn boundary(key: &str, at: usize) -> bool {
+    at == 0
+        || key[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_alphanumeric())
+}
+
+fn score(key: &str, query: &str) -> Option<Match> {
+    let contiguous = |class, start| Match {
+        class,
+        gaps: 0,
+        boundaries: 0,
+        start,
+        end: start + query.len(),
+    };
+    if key == query {
+        return Some(contiguous(0, 0));
+    }
+    if key.starts_with(query) {
+        return Some(contiguous(1, 0));
+    }
+    if let Some(first) = key.find(query) {
+        if boundary(key, first) {
+            return Some(contiguous(2, first));
+        }
+        // check later boundaries, including overlapping punctuation matches.
+        if let Some(at) = key[first..]
+            .char_indices()
+            .skip(1)
+            .map(|(at, _)| first + at)
+            .find(|&at| boundary(key, at) && key[at..].starts_with(query))
+        {
+            return Some(contiguous(2, at));
+        }
+        return Some(contiguous(3, first));
+    }
+    // one greedy pass, with no alignment enumeration or per-candidate allocation.
+    let mut chars = key.char_indices().enumerate();
+    let mut start = None;
+    let mut previous = 0;
+    let mut gaps = 0;
+    let mut boundaries = 0;
+    let mut end = 0;
+    for wanted in query.chars() {
+        let (position, (at, c)) = chars.find(|(_, (_, c))| *c == wanted)?;
+        if start.is_some() {
+            gaps += position - previous - 1;
+        } else {
+            start = Some(at);
+        }
+        boundaries += usize::from(!boundary(key, at));
+        previous = position;
+        end = at + c.len_utf8();
+    }
+    Some(Match {
+        class: 4,
+        gaps,
+        boundaries,
+        start: start.unwrap_or(0),
+        end,
+    })
+}
+
+/// Match ranges always address the original string, even for expanding lowercase
+/// characters such as İ. Merge overlapping token ranges for `StyledText`.
+pub(super) fn highlights(text: &str, query: &Query) -> Vec<Range<usize>> {
+    let mut normalized = String::new();
+    let mut mapping = Vec::new();
+    for (at, c) in text.char_indices() {
+        for lower in c.to_lowercase() {
+            let start = normalized.len();
+            normalized.push(lower);
+            mapping.push((start..normalized.len(), at..at + c.len_utf8()));
+        }
+    }
+    let mut ranges = Vec::new();
+    for token in &query.tokens {
+        let Some(found) = score(&normalized, token) else {
+            continue;
+        };
+        let mut wanted = token.chars();
+        let mut next = wanted.next();
+        for (at, c) in normalized[found.start..found.end].char_indices() {
+            let at = at + found.start;
+            if found.class != 4 || next == Some(c) {
+                if let Ok(index) = mapping.binary_search_by_key(&at, |(r, _)| r.start) {
+                    ranges.push(mapping[index].1.clone());
+                }
+                if found.class == 4 {
+                    next = wanted.next();
+                }
+            }
+        }
+    }
+    ranges.sort_by_key(|r| (r.start, r.end));
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        if let Some(last) = merged.last_mut().filter(|last| last.end >= range.start) {
+            last.end = last.end.max(range.end);
+        } else {
+            merged.push(range);
+        }
+    }
+    merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ranked(query: &str, rows: &[(&str, &str)]) -> Vec<usize> {
+        let query = Query::new(query);
+        let mut matches: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (name, detail))| {
+                rank(&fold(name), &fold(detail), &query).map(|r| (r, i))
+            })
+            .collect();
+        matches.sort();
+        matches.into_iter().map(|(_, i)| i).collect()
+    }
+
+    #[test]
+    fn golden_exact_names_and_fields() {
+        assert_eq!(
+            ranked(
+                "main.rs",
+                &[("main.rs.bak", ""), ("main.rs", "src/main.rs")]
+            ),
+            [1, 0]
+        );
+        assert_eq!(
+            ranked("changes", &[("Other", "changes"), ("Toggle Changes", "")]),
+            [1, 0]
+        );
+        assert_eq!(ranked("src/main", &[("main.rs", "src/main.rs")]), [0]);
+    }
+
+    #[test]
+    fn later_word_start_beats_an_earlier_inner_match() {
+        assert_eq!(score("foobar bar", "bar").unwrap().class, 2);
+        assert_eq!(score("a---b", "--").unwrap().class, 2);
+        assert_eq!(score("a---b", "--").unwrap().start, 2);
+        assert_eq!(ranked("bar", &[("foobar bar", ""), ("foobar", "")]), [0, 1]);
+    }
+
+    #[test]
+    fn compact_abbreviations_and_boundaries_break_ties() {
+        assert_eq!(
+            ranked("abc", &[("a.....b.....c", ""), ("a-b-c", "")]),
+            [1, 0]
+        );
+        assert_eq!(ranked("tc", &[("t_xc", ""), ("t_x_c", "")]), [0, 1]);
+        assert_eq!(ranked("tc", &[("t_xxc", ""), ("t_x_c", "")]), [1, 0]);
+    }
+
+    #[test]
+    fn tokens_can_be_reordered_and_match_different_fields() {
+        let rows = [("Fix Palette", "ev on mac"), ("Palette", "linux")];
+        assert_eq!(ranked("mac palette", &rows), [0]);
+        assert_eq!(ranked("palette mac", &rows), [0]);
+        assert_eq!(ranked("palette windows", &rows), Vec::<usize>::new());
+        assert_eq!(ranked("  FIX\tPALETTE ", &rows), [0]);
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn highlights_use_original_utf8_ranges_and_merge_tokens() {
+        assert_eq!(highlights("資料/ÉTAT.rs", &Query::new("état")), [7..12]);
+        assert_eq!(highlights("İtem", &Query::new("i")), [0..2]);
+        assert_eq!(highlights("İtem", &Query::new("\u{307}")), [0..2]);
+        assert_eq!(highlights("foobar bar", &Query::new("bar")), [7..10]);
+        assert_eq!(
+            highlights("Toggle Changes", &Query::new("tc")),
+            [0..1, 7..8]
+        );
+        assert_eq!(highlights("palette", &Query::new("pal palette")), [0..7]);
+        assert_eq!(ranked("ÉTAT", &[("État", "")]), [0]);
+    }
+
+    #[test]
+    fn repeated_characters_and_long_metadata_are_bounded() {
+        let long = "a".repeat(32_768);
+        assert!(score(&long, "aaaab").is_none());
+        assert!(score(&long, "a_a").is_none());
+        assert!(score(&long, "aaaa").is_some());
+    }
+}

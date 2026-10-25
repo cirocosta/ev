@@ -1,28 +1,42 @@
-//! Cmd-K: one box that finds sessions, commands, actions and machines.
-//! Nothing of it exists while it is closed; it reads the listing once
-//! when it opens and filters that copy as the reader types.
+//! Cmd-K and Cmd-P share field-aware search, explicit scopes and a virtual list.
+//! Listings refresh in place; activation is tied to the palette's session context.
+
+mod search;
+#[cfg(test)]
+mod tests;
+mod view;
+#[cfg(all(test, feature = "perf"))]
+mod workload_perf;
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
-    SharedString, Styled, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, Focusable as _, FontWeight, IntoElement,
+    ParentElement, Render, SharedString, Styled, Window, div, prelude::*, px,
 };
 
-use super::Root;
+use super::{Key, Root};
 use crate::editor::{Editor, EditorEvent};
 use crate::theme;
+use search::{Query, Rank};
 
-/// How many matches show; the rest wait for a sharper query.
 const SHOWN: usize = 10;
+const ROW_HEIGHT: f32 = 36.;
 
-/// What a row of the palette does.
 #[derive(Clone)]
 pub(super) enum Target {
-    Session(super::Key),
-    /// A slash command, written into the open session's box.
+    Session(Key),
+    /// Slash commands only prefill the composer; they never run on selection.
     Command(&'static str),
-    /// A file of the open session's workspace, by its relative path.
     File(String),
     Action(std::rc::Rc<dyn gpui::Action>),
+    Machine(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Identity {
+    Session(Key),
+    Command(&'static str),
+    File(String),
+    Action(&'static str),
     Machine(String),
 }
 
@@ -31,37 +45,85 @@ pub(super) struct Item {
     kind: &'static str,
     label: SharedString,
     detail: SharedString,
-    /// What the query matches: the label and detail, lowercased once.
+    context: SharedString,
+    name_key: String,
     key: String,
     target: Target,
+    /// Current and archived sessions stay searchable but are not suggestions.
+    hide_default: bool,
 }
 
 impl Item {
     fn new(kind: &'static str, label: String, detail: String, target: Target) -> Self {
-        // lowered in place when ASCII: a palette opens with an item per session.
-        let mut key = format!("{label} {detail}");
-        if key.is_ascii() {
-            key.make_ascii_lowercase();
-        } else {
-            key = key.to_lowercase();
-        }
         Self {
             kind,
+            name_key: search::fold(&label),
+            key: search::fold(&detail),
             label: label.into(),
+            context: detail.clone().into(),
             detail: detail.into(),
-            key,
             target,
+            hide_default: false,
+        }
+    }
+
+    fn identity(&self) -> Identity {
+        match &self.target {
+            Target::Session(key) => Identity::Session(key.clone()),
+            Target::Command(name) => Identity::Command(name),
+            Target::File(path) => Identity::File(path.clone()),
+            Target::Action(action) => Identity::Action(action.name()),
+            Target::Machine(name) => Identity::Machine(name.clone()),
+        }
+    }
+
+    fn scope(&self) -> Scope {
+        match self.target {
+            Target::Session(_) => Scope::Sessions,
+            Target::Command(_) => Scope::Commands,
+            Target::File(_) => Scope::Files,
+            Target::Action(_) => Scope::Actions,
+            Target::Machine(_) => Scope::Machines,
+        }
+    }
+
+    fn suggestion_priority(&self) -> usize {
+        match &self.target {
+            Target::Action(action) => {
+                let common = [
+                    gpui::Action::name(&super::OpenFilePicker),
+                    gpui::Action::name(&crate::session::ToggleChanges),
+                    gpui::Action::name(&super::NextNeedingYou),
+                    gpui::Action::name(&crate::settings::OpenSettings),
+                ];
+                if action.name() == gpui::Action::name(&crate::Quit) {
+                    return usize::MAX;
+                }
+                common
+                    .iter()
+                    .position(|name| *name == action.name())
+                    .unwrap_or(common.len())
+            }
+            Target::Command(name) => ["/changes", "/files", "/help"]
+                .iter()
+                .position(|common| common == name)
+                .unwrap_or(3),
+            _ => 0,
+        }
+    }
+
+    fn hint(&self) -> &'static str {
+        match self.target {
+            Target::Command(_) => "Enter to write command into message box",
+            Target::Action(_) => "Enter to run action",
+            _ => "Enter to open",
         }
     }
 }
 
-/// Whether the palette shows.
 pub(super) enum State {
     Closed,
-    /// It opens at the next frame, which has the window it needs: over
-    /// everything, or over the open session's files.
     Wanted(Mode),
-    /// The palette and the root's subscription to it, held while it shows.
     Open(Entity<Palette>, #[allow(dead_code)] gpui::Subscription),
 }
 
@@ -71,31 +133,94 @@ impl State {
     }
 }
 
-/// What the palette finds.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     Everything,
     Files,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    All,
+    Sessions,
+    Commands,
+    Actions,
+    Machines,
+    Files,
+}
+
+impl Scope {
+    const ALL: [Self; 6] = [
+        Self::All,
+        Self::Sessions,
+        Self::Commands,
+        Self::Actions,
+        Self::Machines,
+        Self::Files,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Sessions => "Sessions",
+            Self::Commands => "Commands",
+            Self::Actions => "Actions",
+            Self::Machines => "Machines",
+            Self::Files => "Files",
+        }
+    }
+}
+
+/// Only recognized leading prefixes are syntax; paths and unknown prefixes stay text.
+fn scoped_query(text: &str) -> (Option<Scope>, &str) {
+    let text = text.trim_start();
+    if let Some((prefix, query)) = text.split_once(':') {
+        let scope = match prefix.to_ascii_lowercase().as_str() {
+            "session" => Some(Scope::Sessions),
+            "command" => Some(Scope::Commands),
+            "action" => Some(Scope::Actions),
+            "machine" => Some(Scope::Machines),
+            "file" => Some(Scope::Files),
+            _ => None,
+        };
+        if scope.is_some() {
+            return (scope, query.trim_start());
+        }
+    }
+    (None, text)
+}
+
 pub(super) enum PaletteEvent {
     Run(Target),
+    LoadFiles,
     Close,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Files {
+    NotRequested,
+    Loading,
+    Ready,
+    Failed(String),
+    Unavailable,
 }
 
 pub(super) struct Palette {
     items: Vec<Item>,
-    /// Indices of `items` that match the query, best first.
+    /// All ranked indices, not just the visible ten.
     shown: Vec<usize>,
-    /// The query last filtered by, trimmed and lowercased, and every
-    /// item it matched with its score, in item order: a longer query
-    /// matches only among those.
-    last: Option<String>,
-    matched: Vec<(u32, usize)>,
-    selected: usize,
+    selected: Option<usize>,
+    /// A removed target disarms Enter until explicit navigation or editing.
+    disarmed: bool,
+    scope: Scope,
+    effective_scope: Scope,
+    parsed: Query,
+    /// Editor notifications include caret changes, not only query edits.
+    text: String,
     query: Entity<Editor>,
-    /// What shows instead of rows: files still loading, or why they failed.
-    note: Option<SharedString>,
+    context: Option<Key>,
+    files: Files,
+    scroll: gpui::UniformListScrollHandle,
     _subscriptions: [gpui::Subscription; 2],
 }
 
@@ -108,17 +233,19 @@ impl Palette {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let hint = match mode {
-            Mode::Everything => "Sessions, commands, machines",
-            Mode::Files => "Files of this session's workspace",
+        let scope = if mode == Mode::Files {
+            Scope::Files
+        } else {
+            Scope::All
         };
         let query = cx.new(|cx| {
-            let mut editor = Editor::new(hint, cx).single_line();
-            // up and down move the highlight instead of the cursor.
+            let mut editor =
+                Editor::new("Search names and context; action: or file: to narrow", cx)
+                    .single_line();
             editor.set_suggesting(true);
             editor
         });
-        window.focus(&gpui::Focusable::focus_handle(query.read(cx), cx));
+        window.focus(&query.focus_handle(cx));
         let keys = cx.subscribe(&query, |this: &mut Self, _, event, cx| match event {
             EditorEvent::Send | EditorEvent::Queue | EditorEvent::Complete => this.run(cx),
             EditorEvent::Interrupt => cx.emit(PaletteEvent::Close),
@@ -127,56 +254,164 @@ impl Palette {
         });
         let typed = cx.observe(&query, |this: &mut Self, query, cx| {
             let text = query.read(cx).text().to_string();
-            this.filter(&text);
-            cx.notify();
+            if text != this.text {
+                this.filter(&text);
+                this.request_files(cx);
+                cx.notify();
+            }
         });
         let mut palette = Self {
             items,
             shown: Vec::new(),
-            last: None,
-            matched: Vec::new(),
-            selected: 0,
+            selected: None,
+            disarmed: false,
+            scope,
+            effective_scope: scope,
+            parsed: Query::new(""),
+            text: String::new(),
             query,
-            note: (mode == Mode::Files).then(|| "Loading files...".into()),
+            context: None,
+            files: Files::NotRequested,
+            scroll: gpui::UniformListScrollHandle::new(),
             _subscriptions: [keys, typed],
         };
         palette.filter("");
         palette
     }
 
-    /// Takes the files once they arrive, or why they did not.
+    fn request_files(&mut self, cx: &mut Context<Self>) {
+        if self.effective_scope == Scope::Files && self.files == Files::NotRequested {
+            if self.context.is_some() {
+                self.files = Files::Loading;
+                cx.emit(PaletteEvent::LoadFiles);
+            } else {
+                self.files = Files::Unavailable;
+            }
+        }
+    }
+
+    fn selected_identity(&self) -> Option<Identity> {
+        self.selected
+            .and_then(|at| self.shown.get(at))
+            .map(|&i| self.items[i].identity())
+    }
+
+    /// Candidate updates never silently substitute another Enter target.
+    fn replace_items(&mut self, items: Vec<Item>, files: bool, cx: &mut Context<Self>) {
+        let selected = self.selected_identity();
+        self.items
+            .retain(|item| (item.scope() == Scope::Files) != files);
+        self.items.extend(items);
+        let text = self.query.read(cx).text().to_string();
+        self.rank(&text);
+        self.selected = if let Some(identity) = selected {
+            let found = self
+                .shown
+                .iter()
+                .position(|&i| self.items[i].identity() == identity);
+            self.disarmed |= found.is_none();
+            found
+        } else if self.disarmed {
+            None
+        } else {
+            (!self.shown.is_empty()).then_some(0)
+        };
+        self.reveal();
+        cx.notify();
+    }
+
     pub(super) fn set_files(&mut self, files: Result<Vec<Item>, String>, cx: &mut Context<Self>) {
         match files {
             Ok(items) => {
-                self.items = items;
-                // the last matches index the old items.
-                self.last = None;
-                self.note = None;
-                let text = self.query.read(cx).text().to_string();
-                self.filter(&text);
+                self.files = Files::Ready;
+                self.replace_items(items, true, cx);
             }
-            Err(error) => self.note = Some(error.into()),
+            Err(error) => self.files = Files::Failed(error),
         }
         cx.notify();
     }
 
     fn filter(&mut self, query: &str) {
-        let query = query.trim().to_lowercase();
-        let narrower = self
-            .last
-            .as_ref()
-            .is_some_and(|l| query.starts_with(l.as_str()));
-        self.matched = if narrower {
-            narrow(&self.items, self.matched.iter().map(|&(_, i)| i), &query)
+        query.clone_into(&mut self.text);
+        self.rank(query);
+        self.disarmed = false;
+        self.selected = (!self.shown.is_empty()).then_some(0);
+        self.reveal();
+    }
+
+    fn rank(&mut self, text: &str) {
+        let (scope, query) = scoped_query(text);
+        self.effective_scope = scope.unwrap_or(self.scope);
+        self.parsed = Query::new(query);
+        let empty = self.parsed.text.is_empty();
+        let candidates = self.items.iter().enumerate().filter(|(_, item)| {
+            let scope = item.scope();
+            let included = if self.effective_scope == Scope::All {
+                scope != Scope::Files
+            } else {
+                scope == self.effective_scope
+            };
+            included && !(empty && item.hide_default)
+        });
+        if empty {
+            self.shown = candidates.map(|(i, _)| i).collect();
+            if self.effective_scope == Scope::All {
+                self.balance_defaults();
+            }
         } else {
-            narrow(&self.items, 0..self.items.len(), &query)
-        };
-        let mut scored = self.matched.clone();
-        // stable: equal scores keep the order sessions, commands, actions, machines.
-        scored.sort_by_key(|&(s, i)| (s, i));
-        self.shown = scored.into_iter().take(SHOWN).map(|(_, i)| i).collect();
-        self.last = Some(query);
-        self.selected = 0;
+            let mut scored: Vec<_> = candidates
+                .filter_map(|(i, item)| {
+                    search::rank(&item.name_key, &item.key, &self.parsed).map(|rank| (rank, i))
+                })
+                .collect();
+            scored.sort_unstable();
+            self.shown = scored.into_iter().map(|(_, i)| i).collect();
+        }
+    }
+
+    fn balance_defaults(&mut self) {
+        let groups = [
+            Scope::Sessions,
+            Scope::Actions,
+            Scope::Commands,
+            Scope::Machines,
+        ];
+        let buckets: Vec<Vec<_>> = groups
+            .iter()
+            .map(|&scope| {
+                let mut bucket: Vec<_> = self
+                    .shown
+                    .iter()
+                    .copied()
+                    .filter(|&i| self.items[i].scope() == scope)
+                    .collect();
+                bucket.sort_by_key(|&i| self.items[i].suggestion_priority());
+                bucket
+            })
+            .collect();
+        self.shown.clear();
+        let mut offset = 0;
+        loop {
+            let before = self.shown.len();
+            for bucket in &buckets {
+                if let Some(&i) = bucket.get(offset) {
+                    self.shown.push(i);
+                }
+            }
+            if before == self.shown.len() {
+                break;
+            }
+            offset += 1;
+        }
+    }
+
+    fn reveal(&self) {
+        if let Some(selected) = self.selected {
+            self.scroll
+                .scroll_to_item(selected, gpui::ScrollStrategy::Center);
+        } else {
+            self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+        }
     }
 
     fn move_by(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -184,190 +419,101 @@ impl Palette {
             return;
         }
         let n = self.shown.len().cast_signed();
-        self.selected = (self.selected.cast_signed() + delta)
-            .rem_euclid(n)
-            .cast_unsigned();
+        let at = self
+            .selected
+            .map_or(if delta < 0 { 0 } else { -1 }, usize::cast_signed);
+        self.selected = Some((at + delta).rem_euclid(n).cast_unsigned());
+        self.disarmed = false;
+        self.reveal();
         cx.notify();
     }
 
     fn run(&mut self, cx: &mut Context<Self>) {
-        if let Some(&i) = self.shown.get(self.selected) {
-            cx.emit(PaletteEvent::Run(self.items[i].target.clone()));
+        if let Some(i) = self.selected.and_then(|at| self.shown.get(at)) {
+            cx.emit(PaletteEvent::Run(self.items[*i].target.clone()));
         }
     }
 
-    fn pick(&mut self, at: usize, cx: &mut Context<Self>) {
-        self.selected = at;
-        self.run(cx);
+    fn choose_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.query.read(cx).text().to_string();
+        let (_, query) = scoped_query(&text);
+        self.scope = scope;
+        self.query
+            .update(cx, |editor, cx| editor.set_text(query, cx));
+        self.filter(query);
+        self.request_files(cx);
+        window.focus(&self.query.focus_handle(cx));
+        cx.notify();
     }
-}
 
-#[cfg(feature = "perf")]
-impl Root {
-    /// Types `key` into the open palette's query, as a key press does;
-    /// an empty key clears it.
-    pub(super) fn type_palette(&self, key: &str, window: &mut Window, cx: &mut App) {
-        use gpui::EntityInputHandler as _;
-        if let State::Open(palette, _) = &self.palette {
-            let query = palette.read(cx).query.clone();
-            query.update(cx, |editor, cx| {
-                if key.is_empty() {
-                    editor.set_text("", cx);
-                } else {
-                    editor.replace_text_in_range(None, key, window, cx);
-                }
-            });
+    fn note(&self) -> &str {
+        if self.disarmed {
+            return "Selected result is no longer available. Use arrows to select another.";
         }
-    }
-}
-
-/// The items among `within` that match `query`, with their scores. Any
-/// match holds the query's letters in order, so whatever matches a query
-/// also matched every query it extends.
-fn narrow(items: &[Item], within: impl Iterator<Item = usize>, query: &str) -> Vec<(u32, usize)> {
-    within
-        .filter_map(|i| score(&items[i].key, query).map(|s| (s, i)))
-        .collect()
-}
-
-/// How well `key` matches `query`, lower is better: a prefix, then a word
-/// start, then anywhere, then the letters in order. `None`: no match.
-fn score(key: &str, query: &str) -> Option<u32> {
-    if query.is_empty() {
-        return Some(0);
-    }
-    if key.starts_with(query) {
-        return Some(0);
-    }
-    if let Some(at) = key.find(query) {
-        let word = key[..at].ends_with([' ', '/', '-', '_', '.']);
-        return Some(if word { 1 } else { 2 });
-    }
-    let mut rest = key.chars();
-    query
-        .chars()
-        .all(|q| q == ' ' || rest.any(|k| k == q))
-        .then_some(3)
-}
-
-impl Render for Palette {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.shown.iter().enumerate().map(|(row, &i)| {
-            let item = &self.items[i];
-            let selected = row == self.selected;
-            div()
-                .id(("palette-row", row))
-                .h(px(32.))
-                .px_3()
-                .flex()
-                .items_center()
-                .gap_3()
-                .rounded_md()
-                .when(selected, |r| r.bg(theme::selected()))
-                .hover(|r| r.bg(theme::hover()))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick(row, cx)))
-                .child(
-                    div()
-                        .w(px(64.))
-                        .flex_none()
-                        .text_xs()
-                        .text_color(theme::faint())
-                        .child(item.kind),
-                )
-                .child(div().min_w_0().truncate().child(item.label.clone()))
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(px(220.))
-                        .truncate()
-                        .text_xs()
-                        .text_color(theme::muted())
-                        .child(item.detail.clone()),
-                )
-        });
-        let empty = self.shown.is_empty().then(|| {
-            div()
-                .h(px(32.))
-                .px_3()
-                .flex()
-                .items_center()
-                .text_color(theme::muted())
-                .child(self.note.clone().unwrap_or_else(|| "No matches".into()))
-        });
-        let panel = div()
-            .id("palette")
-            .debug_selector(|| "palette".into())
-            .occlude()
-            .w(px(560.))
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .rounded(px(12.))
-            .bg(theme::raised())
-            .border_1()
-            .border_color(theme::border())
-            .shadow_lg()
-            .text_sm()
-            .text_color(theme::text())
-            .child(
-                div()
-                    .px_4()
-                    .py_3()
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .font_weight(FontWeight::NORMAL)
-                    .child(crate::routines::input(&self.query, 28.)),
-            )
-            .child(
-                div()
-                    .p_1p5()
-                    .flex()
-                    .flex_col()
-                    .children(rows)
-                    .children(empty),
-            );
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_start()
-            .justify_center()
-            .pt(px(88.))
-            .px_4()
-            .occlude()
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|_, _, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    cx.emit(PaletteEvent::Close);
-                }),
-            )
-            .child(panel.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            }))
+        if self.effective_scope == Scope::Files {
+            match &self.files {
+                Files::Loading | Files::NotRequested => return "Loading workspace files...",
+                Files::Failed(error) => return error,
+                Files::Unavailable => return "Open a session to search its workspace files.",
+                Files::Ready => {}
+            }
+        }
+        "No matches. Try a shorter query or another scope."
     }
 }
 
 impl Root {
-    /// The palette's rows: sessions newest first, then commands, actions
-    /// with their keys, and machines.
+    fn palette_context(&self) -> Option<Key> {
+        self.session.as_ref().and(self.selected.clone())
+    }
+
     pub(super) fn palette_items(&self, cx: &App) -> Vec<Item> {
         let mut items = Vec::new();
         if let Ok(machines) = &self.machines {
-            for (machine, s) in super::listing::entries(machines) {
+            let entries = super::listing::entries(machines);
+            let projects = super::listing::Keys::new(&entries);
+            let recent: std::collections::HashMap<_, _> = self
+                .tab_used
+                .iter()
+                .rev()
+                .enumerate()
+                .map(|(i, key)| (key, i))
+                .collect();
+            let mut sessions = Vec::new();
+            for (position, (machine, s)) in entries.into_iter().enumerate() {
                 let title = s.display_title();
                 let title = if title.trim().is_empty() {
                     crate::session::short(&s.id).to_string()
                 } else {
                     title.to_string()
                 };
-                let dir = s.cwd.rsplit('/').next().unwrap_or_default();
-                let detail = format!("{dir} on {machine} {}", crate::session::short(&s.id));
+                let project = super::listing::project_name(&projects.of(s));
+                let detail = format!("{project} · {machine}");
                 let key = (machine.to_string(), s.id.clone());
-                items.push(Item::new("Session", title, detail, Target::Session(key)));
+                let mut item = Item::new("Session", title, detail, Target::Session(key.clone()));
+                let worker = s.parent.is_some();
+                item.context = format!(
+                    "{project} · {machine} · {}{}\n{}\n{}",
+                    s.status,
+                    if worker { " · worker" } else { "" },
+                    s.cwd,
+                    s.id
+                )
+                .into();
+                item.key = search::fold(&item.context);
+                item.hide_default =
+                    self.selected.as_ref() == Some(&key) || super::listing::archived(s);
+                sessions.push((
+                    (
+                        recent.get(&key).copied().unwrap_or(usize::MAX),
+                        worker,
+                        position,
+                    ),
+                    item,
+                ));
             }
+            sessions.sort_by_key(|(order, _)| *order);
+            items.extend(sessions.into_iter().map(|(_, item)| item));
         }
         if self.session.is_some() {
             for (name, detail) in crate::commands::catalog() {
@@ -405,12 +551,10 @@ impl Root {
         items
     }
 
-    /// Opens the palette at the next frame, which has the window it needs.
     pub(super) fn toggle_palette(&mut self, cx: &mut Context<Self>) {
         self.toggle_mode(Mode::Everything, cx);
     }
 
-    /// Cmd-P: the open session's files.
     pub(super) fn toggle_file_picker(&mut self, cx: &mut Context<Self>) {
         if self.session.is_some() || self.palette.is_open() {
             self.toggle_mode(Mode::Files, cx);
@@ -418,6 +562,24 @@ impl Root {
     }
 
     fn toggle_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if let State::Open(palette, _) = &self.palette {
+            let wanted = if mode == Mode::Files {
+                Scope::Files
+            } else {
+                Scope::All
+            };
+            if palette.read(cx).effective_scope != wanted {
+                let palette = palette.clone();
+                palette.update(cx, |palette, cx| {
+                    palette.scope = wanted;
+                    palette.query.update(cx, |query, cx| query.set_text("", cx));
+                    palette.filter("");
+                    palette.request_files(cx);
+                    cx.notify();
+                });
+                return;
+            }
+        }
         if self.palette.is_open() {
             self.palette = State::Closed;
             self.focus_composer(cx);
@@ -427,8 +589,11 @@ impl Root {
         }
     }
 
-    /// Asks the open session's server for its files, off the main thread,
-    /// and hands them to the palette.
+    fn active_palette(&self, palette: &Entity<Palette>, cx: &App) -> bool {
+        matches!(&self.palette, State::Open(active, _) if active == palette)
+            && palette.read(cx).context == self.palette_context()
+    }
+
     fn load_files(&self, palette: &Entity<Palette>, cx: &mut Context<Self>) {
         let Some((client, session)) = self
             .session
@@ -439,7 +604,7 @@ impl Root {
             return;
         };
         let palette = palette.downgrade();
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |root, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { client.all_files(&session) })
@@ -447,34 +612,62 @@ impl Root {
             let items = result
                 .map_err(|e| e.to_string())
                 .map(|listed| listed.files.into_iter().map(file_item).collect());
-            let _ = palette.update(cx, |palette, cx| palette.set_files(items, cx));
+            let _ = root.update(cx, |root, cx| {
+                if let Some(palette) = palette
+                    .upgrade()
+                    .filter(|palette| root.active_palette(palette, cx))
+                {
+                    palette.update(cx, |palette, cx| palette.set_files(items, cx));
+                }
+            });
         })
         .detach();
     }
 
+    /// Called only at listing changes, never by rendering or an animation tick.
+    pub(super) fn refresh_palette(&self, cx: &mut Context<Self>) {
+        if let State::Open(palette, _) = &self.palette {
+            let items = self.palette_items(cx);
+            palette.update(cx, |palette, cx| palette.replace_items(items, false, cx));
+        }
+    }
+
     pub(super) fn open_wanted_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let State::Open(palette, _) = &self.palette
+            && palette.read(cx).context != self.palette_context()
+        {
+            self.palette = State::Closed;
+            self.focus_composer(cx);
+        }
         let State::Wanted(mode) = self.palette else {
             return;
         };
-        let items = match mode {
-            Mode::Everything => self.palette_items(cx),
-            Mode::Files => Vec::new(),
-        };
-        let palette = cx.new(|cx| Palette::new(items, mode, window, cx));
-        if mode == Mode::Files {
-            self.load_files(&palette, cx);
-        }
+        let items = self.palette_items(cx);
+        let context = self.palette_context();
+        let palette = cx.new(|cx| {
+            let mut palette = Palette::new(items, mode, window, cx);
+            palette.context = context;
+            palette
+        });
         let events = cx.subscribe_in(&palette, window, Self::palette_event);
-        self.palette = State::Open(palette, events);
+        self.palette = State::Open(palette.clone(), events);
+        palette.update(cx, Palette::request_files);
     }
 
     fn palette_event(
         &mut self,
-        _: &Entity<Palette>,
+        palette: &Entity<Palette>,
         event: &PaletteEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.active_palette(palette, cx) {
+            return;
+        }
+        if matches!(event, PaletteEvent::LoadFiles) {
+            self.load_files(palette, cx);
+            return;
+        }
         self.palette = State::Closed;
         match event {
             PaletteEvent::Close => self.focus_composer(cx),
@@ -486,8 +679,7 @@ impl Root {
             }
             PaletteEvent::Run(Target::Command(name)) => {
                 if let Some(session) = &self.session {
-                    let text = format!("{name} ");
-                    session.update(cx, |view, cx| view.prefill(&text, cx));
+                    session.update(cx, |view, cx| view.prefill(&format!("{name} "), cx));
                 }
                 self.focus_composer(cx);
             }
@@ -501,188 +693,51 @@ impl Root {
                 self.focus_composer(cx);
                 window.dispatch_action(action.boxed_clone(), cx);
             }
+            PaletteEvent::LoadFiles => unreachable!(),
         }
         cx.notify();
     }
 
-    /// The open palette, over everything else.
     pub(super) fn palette_overlay(&self) -> Option<AnyElement> {
         let State::Open(palette, _) = &self.palette else {
             return None;
         };
-        let palette = palette.clone();
         Some(
-            gpui::deferred(div().absolute().inset_0().child(palette))
+            gpui::deferred(div().absolute().inset_0().child(palette.clone()))
                 .with_priority(5)
                 .into_any_element(),
         )
     }
 }
 
-/// A file's row: its name, then the directory it is in.
 fn file_item(path: String) -> Item {
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
-    let (name, dir) = (name.to_string(), dir.to_string());
-    let mut item = Item::new("File", name, dir, Target::File(String::new()));
-    // the whole path matches, so `src/main` finds src/main.rs.
-    item.key = path.to_lowercase();
-    item.target = Target::File(path);
-    item
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Item, Target, file_item, narrow, score};
-
-    #[test]
-    fn a_longer_query_matches_what_it_would_match_among_all() {
-        let items: Vec<Item> = [
-            "fix sidebar order ev-pr-review on mac",
-            "Session 1999 with a title long enough",
-            "Toggle Changes cmd-shift-c",
-            "xps machine page",
-            "session 19 elsewhere",
-        ]
-        .iter()
-        .map(|t| {
-            Item::new(
-                "Session",
-                (*t).into(),
-                String::new(),
-                Target::Machine(String::new()),
-            )
-        })
-        .collect();
-        for typed in ["session 1999 trunc", "fso", "s c", "x pa", "zz"] {
-            let mut matched = narrow(&items, 0..items.len(), "");
-            for end in 1..=typed.len() {
-                let query = typed[..end].trim();
-                matched = narrow(&items, matched.iter().map(|&(_, i)| i), query);
-                assert_eq!(matched, narrow(&items, 0..items.len(), query), "{query:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn files_show_their_name_and_match_their_path() {
-        let item = file_item("view/crates/ev-view/src/main.rs".into());
-        assert_eq!(item.label.as_ref(), "main.rs");
-        assert_eq!(item.detail.as_ref(), "view/crates/ev-view/src");
-        assert_eq!(score(&item.key, "src/main"), Some(1));
-        assert!(matches!(item.target, Target::File(ref p) if p.ends_with("main.rs")));
-        let top = file_item("Makefile".into());
-        assert_eq!((top.label.as_ref(), top.detail.as_ref()), ("Makefile", ""));
-    }
-
-    #[test]
-    fn prefixes_beat_words_beat_inner_text_beat_letters() {
-        let key = "fix sidebar order ev-pr-review on mac";
-        assert_eq!(score(key, "fix"), Some(0));
-        assert_eq!(score(key, "side"), Some(1));
-        assert_eq!(score(key, "debar"), Some(2));
-        assert_eq!(score(key, "fso"), Some(3));
-        assert_eq!(score(key, "zzz"), None);
-        assert_eq!(score(key, ""), Some(0));
+    Item {
+        kind: "File",
+        label: name.to_string().into(),
+        detail: dir.to_string().into(),
+        context: path.clone().into(),
+        name_key: search::fold(name),
+        key: search::fold(&path),
+        target: Target::File(path),
+        hide_default: false,
     }
 }
 
-#[cfg(all(test, feature = "perf"))]
-mod workload_perf {
-    use super::*;
-    use crate::bench::{Timer, headless};
-    use std::hint::black_box;
-
-    #[gpui::test]
-    #[ignore = "manual headless performance comparison"]
-    fn bench_workload_palette(cx: &mut gpui::TestAppContext) {
-        for count in [8, 512, 8192] {
-            let items = (0..count)
-                .map(|i| {
-                    let labels = [
-                        "needle beginning",
-                        "prefix needle",
-                        "prefixneedle",
-                        "n_e_e_d_l_e",
-                    ];
-                    Item::new(
-                        "Session",
-                        format!("{} {i}", labels[i % 4]),
-                        String::new(),
-                        Target::Machine(String::new()),
-                    )
-                })
-                .collect();
-            let (palette, view_cx) =
-                cx.add_window_view(|window, cx| Palette::new(items, Mode::Everything, window, cx));
-            palette.update(view_cx, |palette, _| {
-                for query in ["", "needle", "absent"] {
-                    headless::measure(&format!("viewer.palette.{count}.{query}"), count, || {
-                        let timer = Timer::start();
-                        palette.filter(black_box(query));
-                        black_box(&palette.shown);
-                        (timer.stop(), 1)
-                    });
+#[cfg(feature = "perf")]
+impl Root {
+    /// Types into the palette through the editor, as a key press does.
+    pub(super) fn type_palette(&self, key: &str, window: &mut Window, cx: &mut App) {
+        use gpui::EntityInputHandler as _;
+        if let State::Open(palette, _) = &self.palette {
+            let query = palette.read(cx).query.clone();
+            query.update(cx, |editor, cx| {
+                if key.is_empty() {
+                    editor.set_text("", cx);
+                } else {
+                    editor.replace_text_in_range(None, key, window, cx);
                 }
             });
         }
-    }
-}
-
-#[cfg(test)]
-mod regression_tests {
-    use super::*;
-
-    #[gpui::test]
-    fn selected_matches_preserve_ties_and_query_narrowing(cx: &mut gpui::TestAppContext) {
-        let items = (0..64)
-            .map(|i| {
-                let labels = [
-                    "needle beginning",
-                    "prefix needle",
-                    "prefixneedle",
-                    "n_e_e_d_l_e",
-                    "界 needle",
-                ];
-                Item::new(
-                    "Session",
-                    format!("{} {i}", labels[i % labels.len()]),
-                    String::new(),
-                    Target::Machine(String::new()),
-                )
-            })
-            .collect();
-        let (palette, view_cx) =
-            cx.add_window_view(|window, cx| Palette::new(items, Mode::Everything, window, cx));
-        palette.update(view_cx, |palette, _| {
-            for query in [
-                "",
-                "n",
-                "ne",
-                "need",
-                "needle",
-                "   NEEDLE  ",
-                "needle x",
-                "absent",
-                "界",
-                "",
-            ] {
-                palette.selected = 3;
-                palette.filter(query);
-                let query = query.trim().to_lowercase();
-                let mut expected = narrow(&palette.items, 0..palette.items.len(), &query);
-                assert_eq!(palette.matched, expected, "item order for {query:?}");
-                expected.sort_unstable();
-                expected.truncate(SHOWN);
-                assert_eq!(
-                    palette.shown,
-                    expected
-                        .into_iter()
-                        .map(|(_, index)| index)
-                        .collect::<Vec<_>>(),
-                    "rank order for {query:?}"
-                );
-                assert_eq!(palette.selected, 0);
-            }
-        });
     }
 }

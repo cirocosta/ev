@@ -329,6 +329,7 @@ impl Root {
         self.open_requested(cx);
         self.rebind_workbench(cx);
         self.reconcile_aside_closes(cx);
+        self.refresh_palette(cx);
         cx.notify();
     }
 
