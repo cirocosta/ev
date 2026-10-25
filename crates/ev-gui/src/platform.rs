@@ -304,6 +304,9 @@ pub(crate) struct RequestFrameOptions {
     pub(crate) require_presentation: bool,
     /// Force refresh of all rendering states when true
     pub(crate) force_render: bool,
+    /// Whether the window's display refreshes at one fixed rate, which no
+    /// pause in presenting can lower.
+    pub(crate) steady_refresh: bool,
 }
 
 pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {

@@ -2178,6 +2178,21 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
     }
 }
 
+/// Whether `screen` refreshes at one fixed rate: a variable-rate display,
+/// as ProMotion, has a longer longest interval than its shortest.
+unsafe fn steady_refresh(screen: id) -> bool {
+    if screen == nil {
+        return false;
+    }
+    let (shortest, longest): (f64, f64) = unsafe {
+        (
+            msg_send![screen, minimumRefreshInterval],
+            msg_send![screen, maximumRefreshInterval],
+        )
+    };
+    shortest > 0. && longest - shortest < 1e-6
+}
+
 unsafe extern "C" fn step(view: *mut c_void) {
     let view = view as id;
     let window_state = unsafe { get_window_state(&*view) };
@@ -2186,8 +2201,12 @@ unsafe extern "C" fn step(view: *mut c_void) {
     if let Some(mut callback) = lock.request_frame_callback.take() {
         let display_link = lock.display_link.clone();
         let paused = lock.display_link_paused.clone();
+        let steady_refresh = unsafe { steady_refresh(lock.native_window.screen()) };
         drop(lock);
-        let more = callback(Default::default());
+        let more = callback(RequestFrameOptions {
+            steady_refresh,
+            ..Default::default()
+        });
         window_state.lock().request_frame_callback = Some(callback);
         // an idle window stops its clock until the requester starts it.
         if !more && let Some(display_link) = display_link.borrow_mut().as_mut() {

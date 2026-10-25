@@ -1060,11 +1060,14 @@ impl Window {
                 }
 
                 // Keep presenting the current scene for 1 extra second since the
-                // last input to prevent the display from underclocking the refresh rate.
+                // last input to prevent the display from underclocking the refresh rate;
+                // a display of one fixed rate cannot, and would only show the frame again.
+                let after_input = active.get()
+                    && !request_frame_options.steady_refresh
+                    && last_input_timestamp.get().elapsed() < Duration::from_secs(1);
                 let present = request_frame_options.require_presentation
                     || needs_present.get()
-                    || (active.get()
-                        && last_input_timestamp.get().elapsed() < Duration::from_secs(1));
+                    || after_input;
 
                 if invalidator.is_dirty() || request_frame_options.force_render {
                     measure("frame duration", || {
@@ -1094,8 +1097,7 @@ impl Window {
                 invalidator.is_dirty()
                     || !next_frame_callbacks.borrow().is_empty()
                     || needs_present.get()
-                    || (active.get()
-                        && last_input_timestamp.get().elapsed() < Duration::from_secs(1))
+                    || after_input
             }
         }));
         invalidator.set_wake(platform_window.frame_requester());
