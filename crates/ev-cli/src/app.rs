@@ -334,10 +334,15 @@ impl App {
                 {
                     continue;
                 }
+                // a pod session runs on its machine's cluster context.
+                let machine = session.pod.as_ref().map_or_else(
+                    || server.machine.clone(),
+                    |pod| format!("{}/{}", server.machine, pod.context),
+                );
                 println!(
                     "{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     session.id,
-                    single_line(&server.machine),
+                    single_line(&machine),
                     session
                         .parent
                         .as_ref()
