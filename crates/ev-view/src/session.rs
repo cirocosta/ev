@@ -253,6 +253,9 @@ pub struct SessionView {
     /// The stream has replayed the log and now sends events as they
     /// happen; a turn that starts from then on opens.
     replayed: bool,
+    /// While a first replay folds away from the drawing thread, the
+    /// batches that arrived after it, in order.
+    prefolding: Option<Vec<Vec<crate::feed::Followed>>>,
     /// The facts the session met and its own, shown in the inspector,
     /// with the subscriptions to its requests.
     memory: Option<(Entity<memory::MemoryPanel>, [Subscription; 2])>,
@@ -484,6 +487,7 @@ impl SessionView {
             _question: Self::question_events(&asking.editor, cx),
             asking,
             replayed: false,
+            prefolding: None,
             memory: None,
             label: None,
             refreshing_label: false,
@@ -765,6 +769,8 @@ mod listing;
 mod local;
 mod naming;
 mod pane;
+#[cfg(test)]
+mod prefold_tests;
 pub(crate) mod prompts;
 mod search;
 mod search_drawing;

@@ -126,7 +126,91 @@ impl SessionView {
         })
     }
 
+    /// Applies a batch of the feed. A long first replay folds away from
+    /// the drawing thread; batches that arrive meanwhile wait their turn.
     pub(super) fn apply(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
+        if let Some(waiting) = &mut self.prefolding {
+            waiting.push(batch);
+            return;
+        }
+        if !self.unfolded() {
+            self.apply_with(batch, Fold::Here, cx);
+            return;
+        }
+        let (replay, rest) = replay_prefix(batch);
+        if replay.len() < PREFOLD_FROM {
+            let mut batch = replay;
+            batch.extend(rest);
+            self.apply_with(batch, Fold::Here, cx);
+            return;
+        }
+        self.prefolding = Some(if rest.is_empty() {
+            Vec::new()
+        } else {
+            vec![rest]
+        });
+        let folding = cx
+            .background_executor()
+            .spawn(async move { prefold(replay) });
+        cx.spawn(async move |this, cx| {
+            let prefolded = folding.await;
+            let _ = this.update(cx, |view, cx| view.finish_prefold(prefolded, cx));
+        })
+        .detach();
+    }
+
+    /// Applies a batch as [`SessionView::apply`] does, but folds a long
+    /// first replay here, so the view holds all of it on return.
+    #[cfg(any(test, feature = "perf"))]
+    pub(crate) fn apply_sync(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
+        let (replay, rest) = replay_prefix(batch);
+        if self.prefolding.is_none() && self.unfolded() && replay.len() >= PREFOLD_FROM {
+            self.apply_prefolded(prefold(replay), cx);
+            self.apply(rest, cx);
+        } else {
+            let mut batch = replay;
+            batch.extend(rest);
+            self.apply(batch, cx);
+        }
+    }
+
+    /// Whether nothing has reached the transcript yet, so a folded
+    /// replay can take its place.
+    fn unfolded(&self) -> bool {
+        !self.replayed && self.transcript.state.last_seq == 0 && self.transcript.entries.is_empty()
+    }
+
+    fn finish_prefold(&mut self, prefolded: Prefolded, cx: &mut Context<Self>) {
+        let waiting = self.prefolding.take().unwrap_or_default();
+        self.apply_prefolded(prefolded, cx);
+        for batch in waiting {
+            self.apply(batch, cx);
+        }
+    }
+
+    /// Applies a replay folded away from the drawing thread; the view
+    /// ends as applying its batch here would leave it.
+    pub(super) fn apply_prefolded(&mut self, prefolded: Prefolded, cx: &mut Context<Self>) {
+        let Prefolded {
+            batch,
+            transcript,
+            folded,
+        } = prefolded;
+        if !self.unfolded() {
+            // something reached the transcript meanwhile; fold it here.
+            self.apply_with(batch, Fold::Here, cx);
+            return;
+        }
+        self.transcript = transcript;
+        self.apply_with(batch, Fold::Done(folded.into_iter()), cx);
+    }
+
+    pub(super) fn apply_with(
+        &mut self,
+        batch: Vec<Followed>,
+        mut fold: Fold,
+        cx: &mut Context<Self>,
+    ) {
         let _trace = crate::perf::span(c"apply");
         let mut reset = false;
         let was_replayed = self.replayed;
@@ -188,13 +272,14 @@ impl SessionView {
                     streamed |= self.forget();
                     reset = true;
                 }
-                Followed::Signal(Signal::Unreadable(seq, why)) => {
+                // a folded replay's transcript noted it already.
+                Followed::Signal(Signal::Unreadable(seq, why)) if matches!(fold, Fold::Here) => {
                     self.transcript.unreadable(seq, why);
                 }
                 // the feed keeps keep-alives to itself.
-                Followed::Signal(Signal::KeepAlive) => {}
+                Followed::Signal(Signal::KeepAlive | Signal::Unreadable(..)) => {}
                 Followed::Signal(Signal::Event(e)) => {
-                    let entry = self.event_entry(e, &mut spent);
+                    let entry = self.event_entry(e, &mut spent, &mut fold);
                     if entry != usize::MAX {
                         terminal_entries.insert(entry);
                     }
@@ -341,23 +426,27 @@ impl SessionView {
         }
     }
 
-    /// An observation can invalidate its original command in an earlier turn.
-    fn event_entry(&mut self, e: Box<ev_protocol::Event>, spent: &mut Spent) -> usize {
-        let revision = self.transcript.shells.revision();
-        spent.0.extend(self.event(e));
-        if self.transcript.shells.revision() == revision {
-            usize::MAX
-        } else {
-            self.transcript
-                .shells
-                .last_changed_entry()
-                .unwrap_or(usize::MAX)
-        }
+    /// Applies one event; returns the earlier entry whose shell run it
+    /// changed, as an observation can invalidate its original command in
+    /// an earlier turn, or `usize::MAX`.
+    fn event_entry(
+        &mut self,
+        e: Box<ev_protocol::Event>,
+        spent: &mut Spent,
+        fold: &mut Fold,
+    ) -> usize {
+        let (left, entry) = self.event(e, fold);
+        spent.0.extend(left);
+        entry
     }
 
-    /// Applies one event or live frame of the stream.
-    /// Applies one event; returns what the transcript left of it.
-    fn event(&mut self, e: Box<ev_protocol::Event>) -> Option<Box<ev_protocol::Event>> {
+    /// Applies one event or live frame of the stream; returns what the
+    /// transcript left of it and the entry its shell change touched.
+    fn event(
+        &mut self,
+        e: Box<ev_protocol::Event>,
+        fold: &mut Fold,
+    ) -> (Option<Box<ev_protocol::Event>>, usize) {
         match e.kind.as_str() {
             TYPE_STATUS => {
                 let status = e.status.unwrap_or_default();
@@ -365,7 +454,7 @@ impl SessionView {
                     .then_some(status.compaction)
                     .flatten();
                 self.activity = status.activity;
-                None
+                (None, usize::MAX)
             }
             TYPE_LIVE => {
                 let live = e.live.unwrap_or_default();
@@ -379,12 +468,12 @@ impl SessionView {
                     // open history once; later frames respect the reader's folds.
                     self.folds.open.extend(self.turn_entries());
                 }
-                None
+                (None, usize::MAX)
             }
             TYPE_CONTROL => {
                 self.steering
                     .set_controller(e.control.map(|c| c.client).unwrap_or_default());
-                None
+                (None, usize::MAX)
             }
             _ => {
                 if e.kind == TYPE_INPUT
@@ -406,16 +495,26 @@ impl SessionView {
                     self.activity.clear();
                     self.compaction = None;
                 }
-                let observation = e.kind == ev_protocol::TYPE_OBSERVATION;
-                let spent = self.transcript.fold_owned(e);
-                if observation
-                    && let Some(label) = &self.transcript.state.label
+                let (spent, folded) = match fold {
+                    Fold::Here => {
+                        let revision = self.transcript.shells.revision();
+                        let observation = e.kind == ev_protocol::TYPE_OBSERVATION;
+                        let spent = self.transcript.fold_owned(e);
+                        (
+                            spent,
+                            Folded::after(&self.transcript, revision, observation),
+                        )
+                    }
+                    // the transcript holds this event already; all of it is spent.
+                    Fold::Done(folded) => (e, folded.next().unwrap_or_default()),
+                };
+                if let Some(label) = folded.label
                     && self
                         .label
                         .as_ref()
                         .is_none_or(|current| current.through <= label.through)
                 {
-                    self.label = Some(label.clone());
+                    self.label = Some(label);
                 }
                 if tool_images {
                     self.want_tool_thumbs();
@@ -424,7 +523,7 @@ impl SessionView {
                     let last = self.transcript.entries.len().saturating_sub(1);
                     self.folds.open.insert(last);
                 }
-                Some(spent)
+                (Some(spent), folded.entry)
             }
         }
     }
@@ -1030,5 +1129,108 @@ impl Drop for Spent {
             let spent = std::mem::take(&mut self.0);
             std::thread::spawn(move || drop(spent));
         }
+    }
+}
+
+/// How many replayed messages a first replay needs to fold away from the
+/// drawing thread; shorter ones fold faster than a hand-off.
+pub(super) const PREFOLD_FROM: usize = 512;
+
+/// Where a batch's events reach the transcript.
+pub(super) enum Fold {
+    /// Here, one event at a time.
+    Here,
+    /// Already, away from the drawing thread: what each folded event
+    /// changed, in batch order.
+    Done(std::vec::IntoIter<Folded>),
+}
+
+/// What folding one event changed that applying it reads back.
+#[derive(Default)]
+pub(super) struct Folded {
+    /// The entry whose shell run the event changed, or `usize::MAX`.
+    entry: usize,
+    /// The session's label after an observation.
+    label: Option<ev_protocol::Label>,
+}
+
+impl Folded {
+    fn after(transcript: &Transcript, revision: u64, observation: bool) -> Self {
+        let entry = if transcript.shells.revision() == revision {
+            usize::MAX
+        } else {
+            transcript.shells.last_changed_entry().unwrap_or(usize::MAX)
+        };
+        let label = if observation {
+            transcript.state.label.clone()
+        } else {
+            None
+        };
+        Self { entry, label }
+    }
+}
+
+/// A first replay folded into a transcript away from the drawing thread,
+/// with its batch intact for what applying it does beyond the transcript.
+pub(super) struct Prefolded {
+    batch: Vec<Followed>,
+    transcript: Transcript,
+    folded: Vec<Folded>,
+}
+
+/// The messages of a first replay through its `live` frame, which a
+/// transcript can fold alone, and the rest of the batch.
+fn replay_prefix(mut batch: Vec<Followed>) -> (Vec<Followed>, Vec<Followed>) {
+    let end = batch
+        .iter()
+        .position(|message| match message {
+            Followed::Signal(Signal::Event(e)) => e.kind == TYPE_LIVE,
+            Followed::Signal(Signal::Connected | Signal::KeepAlive | Signal::Unreadable(..)) => {
+                false
+            }
+            Followed::Signal(Signal::Lost(_) | Signal::Reset) | Followed::Ended(_) => true,
+        })
+        .map_or(batch.len(), |at| {
+            // the live frame belongs to the replay; a loss or reset does not.
+            let live = matches!(&batch[at], Followed::Signal(Signal::Event(_)));
+            at + usize::from(live)
+        });
+    let rest = batch.split_off(end);
+    (batch, rest)
+}
+
+/// Folds a first replay as [`SessionView::apply`] would, event by event,
+/// noting what each folded event changed.
+pub(super) fn prefold(batch: Vec<Followed>) -> Prefolded {
+    let _trace = crate::perf::span(c"prefold");
+    let mut transcript = Transcript::default();
+    let mut folded = Vec::new();
+    for message in &batch {
+        match message {
+            Followed::Signal(Signal::Event(e)) => {
+                if matches!(
+                    e.kind.as_str(),
+                    TYPE_TEXT | TYPE_STATUS | TYPE_LIVE | TYPE_CONTROL
+                ) {
+                    continue;
+                }
+                let revision = transcript.shells.revision();
+                transcript.push(e);
+                folded.push(Folded::after(
+                    &transcript,
+                    revision,
+                    e.kind == ev_protocol::TYPE_OBSERVATION,
+                ));
+            }
+            Followed::Signal(Signal::Unreadable(seq, why)) => {
+                transcript.unreadable(*seq, why.clone());
+            }
+            _ => {}
+        }
+    }
+    Prefolded {
+        batch,
+        transcript,
+        folded,
     }
 }

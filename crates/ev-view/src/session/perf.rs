@@ -35,6 +35,7 @@ pub const CASES: &[Case] = &[
     // the replay then the live mark that ends it, which opens the turns
     // a reader arrives to, and the window's first frame after it.
     Case::new("session.replayed", 150_000, session_replayed),
+    Case::new("session.prefold", 150_000, session_prefold),
     Case::new("session.first_frame", 50_000, session_first_frame),
     // half a frame at 120 Hz, leaving the rest to layout and paint.
     Case::new("model.update.live", 4_000, |_| updates(Mode::Live)),
@@ -239,12 +240,14 @@ fn session_open(cx: &mut App) -> Vec<Sample> {
     let events = long();
     (0..5)
         .map(|_| {
-            let batch = replay(&events);
+            // the replay folds away from the drawing thread; this times
+            // what applying it there costs.
+            let folded = super::following::prefold(replay(&events));
             let mut took = Sample::default();
             let view = cx.new(|cx| {
                 let mut view = fed(cx);
                 let start = Timer::start();
-                view.apply(batch, cx);
+                view.apply_prefolded(folded, cx);
                 took = start.stop();
                 view
             });
@@ -254,16 +257,32 @@ fn session_open(cx: &mut App) -> Vec<Sample> {
         .collect()
 }
 
-fn session_replayed(cx: &mut App) -> Vec<Sample> {
+/// Folds the long session's replay as the background thread does when a
+/// view opens it.
+fn session_prefold(_: &mut App) -> Vec<Sample> {
     let events = long();
     (0..5)
         .map(|_| {
             let batch = replay_live(&events);
+            let start = Timer::start();
+            let folded = black_box(super::following::prefold(batch));
+            let took = start.stop();
+            drop(folded);
+            took
+        })
+        .collect()
+}
+
+fn session_replayed(cx: &mut App) -> Vec<Sample> {
+    let events = long();
+    (0..5)
+        .map(|_| {
+            let folded = super::following::prefold(replay_live(&events));
             let mut took = Sample::default();
             let view = cx.new(|cx| {
                 let mut view = fed(cx);
                 let start = Timer::start();
-                view.apply(batch, cx);
+                view.apply_prefolded(folded, cx);
                 took = start.stop();
                 view
             });
@@ -279,7 +298,7 @@ fn session_first_frame(cx: &mut App) -> Vec<Sample> {
         let batch = replay_live(&events);
         cx.new(|cx| {
             let mut view = fed(cx);
-            view.apply(batch, cx);
+            view.apply_sync(batch, cx);
             view
         })
     })
@@ -327,7 +346,7 @@ pub(crate) fn replayed_view(cx: &mut App, events: &[Event]) -> Entity<SessionVie
     let batch = replay(events);
     cx.new(|cx| {
         let mut view = fed(cx);
-        view.apply(batch, cx);
+        view.apply_sync(batch, cx);
         view
     })
 }
@@ -338,7 +357,7 @@ pub(crate) fn session_view(cx: &mut App, events: &[Event]) -> Entity<SessionView
     let batch = replay(events);
     cx.new(|cx| {
         let mut view = fed(cx);
-        view.apply(batch, cx);
+        view.apply_sync(batch, cx);
         let turns = view.turn_entries();
         view.folds.open.extend(turns);
         view.relayout(true);
@@ -598,7 +617,7 @@ fn delegation_changes(cx: &mut App, view: &Entity<SessionView>) -> Vec<Sample> {
             .unwrap();
             vec![Followed::Signal(Signal::Event(Box::new(e)))]
         };
-        view.apply(change("start", "starting"), cx);
+        view.apply_sync(change("start", "starting"), cx);
         assert_eq!(
             view.transcript.state.delegations.len(),
             1,
@@ -608,7 +627,7 @@ fn delegation_changes(cx: &mut App, view: &Entity<SessionView>) -> Vec<Sample> {
             .map(|i| {
                 let batch = change("update", if i % 2 == 0 { "running" } else { "unreachable" });
                 let start = Timer::start();
-                view.apply(batch, cx);
+                view.apply_sync(batch, cx);
                 start.stop()
             })
             .collect()
@@ -654,7 +673,7 @@ fn session_rename(cx: &mut App) -> Vec<Sample> {
             let start = Timer::start();
             window
                 .update(cx, |view, _, cx| {
-                    view.apply(vec![Followed::Signal(Signal::Event(Box::new(e)))], cx);
+                    view.apply_sync(vec![Followed::Signal(Signal::Event(Box::new(e)))], cx);
                 })
                 .unwrap();
             start.stop() + bench::draw(cx, window)
@@ -766,7 +785,7 @@ fn status_frames(cx: &mut App, folded: bool) -> Vec<Sample> {
     let (events, _, last) = streaming_session(REPEATS);
     let view = cx.new(|cx| {
         let mut view = fed(cx);
-        view.apply(replay_live(&events), cx);
+        view.apply_sync(replay_live(&events), cx);
         assert!(view.replayed);
         assert!(matches!(view.connection, super::Connection::Live));
         assert_eq!(view.folds.open.len(), REPEATS * 3 + 1);
@@ -790,7 +809,7 @@ fn status_frames(cx: &mut App, folded: bool) -> Vec<Sample> {
             let start = Timer::start();
             window
                 .update(cx, |view, _, cx| {
-                    view.apply(vec![Followed::Signal(Signal::Event(Box::new(frame)))], cx);
+                    view.apply_sync(vec![Followed::Signal(Signal::Event(Box::new(frame)))], cx);
                 })
                 .unwrap();
             let applied = start.stop();
@@ -825,7 +844,7 @@ fn session_stream(cx: &mut App) -> Vec<Sample> {
         let start = Timer::start();
         window
             .update(cx, |view, _, cx| {
-                view.apply(vec![Followed::Signal(Signal::Event(Box::new(frame)))], cx);
+                view.apply_sync(vec![Followed::Signal(Signal::Event(Box::new(frame)))], cx);
             })
             .unwrap();
         bench::draw(cx, window);
@@ -851,7 +870,7 @@ fn session_compacting(cx: &mut App) -> Vec<Sample> {
     .unwrap();
     window
         .update(cx, |view, _, cx| {
-            view.apply(vec![Followed::Signal(Signal::Event(Box::new(status)))], cx);
+            view.apply_sync(vec![Followed::Signal(Signal::Event(Box::new(status)))], cx);
         })
         .unwrap();
     bench::draw(cx, window);
@@ -910,7 +929,7 @@ fn settles(cx: &mut App, answer: &str, windows: usize) -> Vec<Vec<Sample>> {
                 }));
                 window
                     .update(cx, |view, _, cx| {
-                        view.apply(vec![Followed::Signal(Signal::Event(Box::new(frame)))], cx);
+                        view.apply_sync(vec![Followed::Signal(Signal::Event(Box::new(frame)))], cx);
                     })
                     .unwrap();
                 bench::draw(cx, window);
@@ -924,7 +943,7 @@ fn settles(cx: &mut App, answer: &str, windows: usize) -> Vec<Vec<Sample>> {
             let start = Timer::start();
             window
                 .update(cx, |view, _, cx| {
-                    view.apply(vec![Followed::Signal(Signal::Event(Box::new(landed)))], cx);
+                    view.apply_sync(vec![Followed::Signal(Signal::Event(Box::new(landed)))], cx);
                 })
                 .unwrap();
             bench::draw(cx, window);
@@ -1151,7 +1170,7 @@ fn timeline_live(cx: &mut App) -> Vec<Sample> {
             let start = Timer::start();
             window
                 .update(cx, |view, _, cx| {
-                    view.apply(
+                    view.apply_sync(
                         vec![Followed::Signal(Signal::Event(Box::new(e.clone())))],
                         cx,
                     );
@@ -2203,7 +2222,7 @@ fn goal_audit(cx: &mut App) -> Vec<Sample> {
             let start = Timer::start();
             window
                 .update(cx, |view, _, cx| {
-                    view.apply(vec![Followed::Signal(Signal::Event(Box::new(e)))], cx);
+                    view.apply_sync(vec![Followed::Signal(Signal::Event(Box::new(e)))], cx);
                 })
                 .unwrap();
             start.stop() + bench::draw(cx, window)
@@ -2315,7 +2334,7 @@ fn terminal_append(cx: &mut App) -> Vec<Sample> {
         ];
         let batch = values.into_iter().map(|v| Followed::Signal(Signal::Event(Box::new(serde_json::from_value(v).unwrap())))).collect();
         let start = Timer::start();
-        window.update(cx, |view, _, cx| view.apply(batch, cx)).unwrap();
+        window.update(cx, |view, _, cx| view.apply_sync(batch, cx)).unwrap();
         start.stop() + bench::draw(cx, window)
     }).collect();
     bench::close(cx, window);
