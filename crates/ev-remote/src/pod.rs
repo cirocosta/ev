@@ -739,7 +739,7 @@ pub fn manifest(pod: &Pod) -> Value {
 /// Start `command`, retrying briefly while its executable is busy: a file
 /// just written, as kubectl replaced by an upgrade, can be held open for
 /// writing by another process's fork for a moment.
-fn spawn(command: &mut Command) -> io::Result<Child> {
+pub fn spawn(command: &mut Command) -> io::Result<Child> {
     let mut attempts = 0;
     loop {
         match command.spawn() {
