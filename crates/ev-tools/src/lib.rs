@@ -724,6 +724,69 @@ mod tests {
     }
 
     #[test]
+    fn searches_find_what_users_ask_for() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let nested = directory.path().join("line\nbreak");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("file.txt"), "needle").unwrap();
+        fs::write(directory.path().join("a.rs"), "needle").unwrap();
+        // recursive globs cross directories with newlines in their names.
+        let found = run(&tools, "glob_files", json!({"pattern":"**/*.txt"}));
+        assert!(found.text.contains("file.txt"), "{}", found.text);
+        // one file searched with an include glob is filtered by its name.
+        let one = run(
+            &tools,
+            "grep_files",
+            json!({"query":"needle","path":"a.rs","include":"*.rs"}),
+        );
+        assert!(one.text.contains("needle"), "{}", one.text);
+        // an exact fit is not reported as cut short.
+        let exact = run(&tools, "glob_files", json!({"pattern":"**/*.*","limit":2}));
+        assert!(!exact.text.contains("limit reached"), "{}", exact.text);
+        let cut = run(&tools, "glob_files", json!({"pattern":"**/*.*","limit":1}));
+        assert!(cut.text.contains("limit reached"), "{}", cut.text);
+        // a symlinked root is searched, not skipped.
+        symlink(
+            directory.path().join("a.rs"),
+            directory.path().join("link.rs"),
+        )
+        .unwrap();
+        let linked = run(
+            &tools,
+            "grep_files",
+            json!({"query":"needle","path":"link.rs"}),
+        );
+        assert!(linked.text.contains("needle"), "{}", linked.text);
+    }
+
+    #[test]
+    fn edit_rejects_overlapping_occurrences() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let path = directory.path().join("f");
+        for (content, old_string) in [("aaa", "aa"), ("ééé", "éé")] {
+            fs::write(&path, content).unwrap();
+            let result = run(
+                &tools,
+                "edit_file",
+                json!({"path":"f","old_string":old_string,"new_string":"x"}),
+            );
+            assert!(result.failed, "ambiguous edit succeeded: {}", result.text);
+            assert!(result.text.contains("occurs 2 times"), "{}", result.text);
+            assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        }
+        fs::write(&path, "abc").unwrap();
+        let unique = run(
+            &tools,
+            "edit_file",
+            json!({"path":"f","old_string":"b","new_string":"x"}),
+        );
+        assert!(!unique.failed, "{}", unique.text);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "axc");
+    }
+
+    #[test]
     fn file_paging_utf8_and_end_ranges() {
         let directory = tempfile::tempdir().unwrap();
         let tools = set(directory.path());

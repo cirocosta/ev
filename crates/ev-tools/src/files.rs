@@ -136,7 +136,8 @@ pub(crate) fn read_window(
             "start_line": start,
             "end_line": facts.end,
             "total_lines": total,
-            "truncated": facts.end < total,
+            // a start past the end has nothing more to page to.
+            "truncated": start <= total && facts.end < total,
         })
     });
     Ok((
@@ -191,7 +192,21 @@ pub(crate) fn edit(directory: &Path, a: EditArgs) -> Result<ToolResult> {
     let path = resolve(directory, a.path);
     let target = fs::canonicalize(&path)?;
     let before = read_text(&target)?;
-    match before.matches(&a.old_string).count() {
+    // overlapping occurrences are ambiguous too; str::matches skips them.
+    // Two linear searches decide; only an error counts them all.
+    let second = |first: usize| {
+        let next = first + before[first..].chars().next().map_or(1, char::len_utf8);
+        before[next..].find(a.old_string.as_str()).is_some()
+    };
+    let occurrences = match before.find(a.old_string.as_str()) {
+        None => 0,
+        Some(first) if !second(first) => 1,
+        Some(_) => before
+            .char_indices()
+            .filter(|(index, _)| before[*index..].starts_with(&a.old_string))
+            .count(),
+    };
+    match occurrences {
         0 => return Err(ToolError("old_string was not found".into())),
         1 => {}
         n => {
