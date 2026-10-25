@@ -43,7 +43,7 @@ The input sources are:
 | `RESOURCE@COMMIT` | A full 40-character commit in the history of the resource's branch. |
 | `volume:HANDLE` | A copy of another volume. |
 | `volume:HANDLE/PATH` | A copy of one directory of another volume. |
-| `dir:PATH` | A copy of a directory on the server; local callers only. |
+| `dir:PATH` | A copy of a directory on the server, without what Git ignores; local callers only. |
 
 Each Git input has its own `.git`, on branch `ev/task/SESSION_ID` at the
 selected commit, with `origin` set to the repository. Commits, branches, and

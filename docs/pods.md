@@ -51,9 +51,10 @@ ev ask --pod kind-ev "Run the test suite and fix the first failure"
 `--pod CONTEXT` names a context from the server's kubeconfig, as
 `kubectl config get-contexts` lists them. Without `--input`, ev copies the
 current directory; `--input NAME=dir:PATH` copies another one. ev refuses to
-copy your whole home directory or its own state, and copies everything else
-in the directory, build output included, which costs time in both
-directions. Links that point outside the directory are dropped in the pod.
+copy your whole home directory or its own state. In a Git checkout, the copy
+keeps `.git` and untracked files but leaves out what Git ignores, such as
+`target/` or `node_modules/`; build them again in the pod. Links that point
+outside the directory are dropped in the pod.
 
 `--image` takes any image with `bash`, `sh`, `uname`, `cat`, `chmod`, and
 `mv`; with `sha256sum`, an unchanged worker is not placed again. The default,

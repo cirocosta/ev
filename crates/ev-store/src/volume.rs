@@ -19,7 +19,7 @@
 use crate::{Error, Result, fs, invalid, random_id, valid_hex};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self as stdfs, File},
     io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -419,18 +419,24 @@ impl Staged {
     }
 
     /// Copy a host directory to `to` in this volume, as for an input taken
-    /// from the caller's checkout.
+    /// from the caller's checkout, leaving out the entries `skip` names
+    /// relative to `source`.
     pub fn copy_dir(
         &mut self,
         source: &Path,
         to: &Path,
+        skip: &BTreeSet<PathBuf>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
         if !stdfs::symlink_metadata(source).is_ok_and(|m| m.is_dir()) {
             return Err(invalid(format!("{} is not a directory", source.display())));
         }
         let destination = self.destination(to)?;
-        self.copier.tree(source, &destination, cancelled)
+        let skipped = |path: &Path| {
+            path.strip_prefix(source)
+                .is_ok_and(|relative| skip.contains(relative))
+        };
+        self.copier.tree(source, &destination, &skipped, cancelled)
     }
 
     /// Copy `from` of a held volume to `to` in this volume. An empty `to`
@@ -446,7 +452,8 @@ impl Staged {
     ) -> Result<()> {
         let source = source.directory(from)?;
         let destination = self.destination(to)?;
-        self.copier.tree(&source, &destination, cancelled)
+        self.copier
+            .tree(&source, &destination, &|_| false, cancelled)
     }
 
     /// Where a copy to `to` goes: the empty root, or a new entry below it.
@@ -637,6 +644,7 @@ impl Copier {
         &mut self,
         source: &Path,
         destination: &Path,
+        skip: &dyn Fn(&Path) -> bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
         let mode = stdfs::symlink_metadata(source)?.mode() & 0o7777;
@@ -647,10 +655,13 @@ impl Copier {
             }
             let entry = entry?;
             let from = entry.path();
+            if skip(&from) {
+                continue;
+            }
             let to = destination.join(entry.file_name());
             let kind = entry.file_type()?;
             if kind.is_dir() {
-                self.tree(&from, &to, cancelled)?;
+                self.tree(&from, &to, skip, cancelled)?;
             } else if kind.is_symlink() {
                 std::os::unix::fs::symlink(stdfs::read_link(&from)?, &to)?;
             } else if kind.is_file() {
