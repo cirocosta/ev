@@ -107,12 +107,17 @@ fn main() {
         ["timeline-demo"] => terminal_demo::open(true),
         ["dump", rest @ ..] => dump_command(rest),
         #[cfg(feature = "perf")]
-        ["composer-preview"] => {
+        [mode @ ("composer-preview" | "question-preview")] => {
+            let questions = *mode == "question-preview";
             Application::new()
                 .with_assets(icons::Assets)
-                .run(|cx: &mut App| {
+                .run(move |cx: &mut App| {
                     setup(cx);
-                    session::preview::open_composers(cx);
+                    if questions {
+                        session::preview::open_questions(cx);
+                    } else {
+                        session::preview::open_composers(cx);
+                    }
                 });
         }
         #[cfg(feature = "perf")]

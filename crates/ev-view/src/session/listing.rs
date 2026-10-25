@@ -124,8 +124,7 @@ impl SessionView {
                 &self.children,
                 row,
                 Some(&self.tool_views),
-            ) ^ self.draft_shape(row)
-                ^ self.comment_shape(row)
+            ) ^ self.comment_shape(row)
                 ^ self.verdict_shape(row)
                 ^ self.voice_shape(row)
                 ^ self.search_row_shape(row)

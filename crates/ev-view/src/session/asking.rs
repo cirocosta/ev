@@ -1,14 +1,88 @@
 //! Answering the question that waits: the draft the reader writes, its
 //! keys, and sending it.
 
-use ev_protocol::{Entry, Item};
 use gpui::{Context, Entity, KeyDownEvent, Subscription};
 
-use super::rows::Row;
 use super::{Key, SessionView};
 use crate::editor::{Editor, EditorEvent};
 use crate::question::{self, Draft};
 impl SessionView {
+    pub(super) fn answering(&self) -> bool {
+        self.asking.active
+            && self.asking.draft.as_ref().is_some_and(|draft| {
+                self.transcript
+                    .state
+                    .question
+                    .as_ref()
+                    .is_some_and(|question| question.id == draft.id)
+            })
+            && !self.transcript.state.closed
+            && !self.transcript.state.aside_closing
+            && self.fork_composer.is_none()
+            && self.dictation.is_none()
+            && self.aside.is_none()
+    }
+
+    pub fn answer_mode(&mut self, active: bool, cx: &mut Context<Self>) {
+        if active
+            && (self.asking.draft.is_none()
+                || self.fork_composer.is_some()
+                || self.dictation.is_some()
+                || self.aside.is_some()
+                || (self.composer_hidden() && !self.answering()))
+        {
+            return;
+        }
+        self.asking.active = active;
+        self.asking.take_focus = false;
+        self.refocus = super::naming::Refocus::Box;
+        cx.notify();
+    }
+
+    pub(super) fn question_composer(
+        &self,
+        view: &Entity<Self>,
+        window: &gpui::Window,
+        cx: &gpui::App,
+    ) -> Option<gpui::AnyElement> {
+        if !self.answering() {
+            return None;
+        }
+        let question = self.transcript.state.question.as_ref()?;
+        let form = self.question_form(Key::top(0, 0), question)?;
+        let height = f32::from(
+            self.surface_height
+                .get()
+                .unwrap_or(window.viewport_size().height),
+        );
+        Some(question::composer(
+            question,
+            &form,
+            view,
+            !self.editor.read(cx).text().is_empty() || !self.attaching.pending.is_empty(),
+            height,
+            window,
+            cx,
+        ))
+    }
+
+    pub(super) fn resume_question(&self, view: &Entity<Self>) -> Option<gpui::AnyElement> {
+        use gpui::{IntoElement, ParentElement, Styled, prelude::*};
+        self.question_form(Key::top(0, 0), self.transcript.state.question.as_ref()?)?;
+        let view = view.clone();
+        Some(
+            crate::cards::clickable("resume-question")
+                .mb_2()
+                .text_sm()
+                .text_color(crate::theme::link())
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |view, cx| view.answer_mode(true, cx));
+                })
+                .child("Question waiting · Resume answering")
+                .into_any_element(),
+        )
+    }
+
     /// Enter in the answer field goes on, and Esc leaves it for the
     /// options; what it holds belongs to the question on screen.
     pub(super) fn question_events(
@@ -17,8 +91,10 @@ impl SessionView {
     ) -> [Subscription; 2] {
         [
             cx.subscribe(editor, |view, _, e: &EditorEvent, cx| match e {
-                EditorEvent::Send | EditorEvent::Queue => view.question_step(1, cx),
-                EditorEvent::Complete
+                _ if !view.answering() => {}
+                EditorEvent::Send => view.question_step(1, cx),
+                EditorEvent::Queue
+                | EditorEvent::Complete
                 | EditorEvent::Move(_)
                 | EditorEvent::Pasted
                 | EditorEvent::EditDraft => {}
@@ -35,7 +111,7 @@ impl SessionView {
                     && *slot != text
                 {
                     *slot = text;
-                    view.relayout(false);
+                    view.panes.redraw_box(cx);
                 }
             }),
         ]
@@ -51,7 +127,27 @@ impl SessionView {
             (None, None) => return,
             (None, Some(_)) => None,
         };
-        self.asking.take_focus = draft.is_some() && self.presentation.focused;
+        let was_active = self.asking.active;
+        self.asking.active = false;
+        self.asking.active = draft.is_some()
+            && !self.has_local_work(cx)
+            && !self.composer_hidden()
+            && self.dictation.is_none()
+            && self.draft_count() == 0
+            && self.submitting.is_none()
+            && crate::composer::Mode::of(
+                self.editor.read(cx).text(),
+                self.transcript
+                    .state
+                    .planning
+                    .as_ref()
+                    .is_some_and(|plan| plan.enabled),
+                self.goal_status().is_some_and(crate::goal::Stand::active),
+            ) == crate::composer::Mode::Compose;
+        self.asking.take_focus = false;
+        if was_active || self.asking.active {
+            self.refocus = super::naming::Refocus::Box;
+        }
         self.asking.draft = draft;
         self.asking
             .editor
@@ -60,6 +156,9 @@ impl SessionView {
 
     /// Picks an option of the question on screen.
     pub fn pick_option(&mut self, option: usize, cx: &mut Context<Self>) {
+        if !self.answering() {
+            return;
+        }
         let Some(question) = &self.transcript.state.question else {
             return;
         };
@@ -95,6 +194,9 @@ impl SessionView {
 
     /// Moves `delta` questions on; past the last one, sends the answer.
     pub fn question_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if !self.answering() {
+            return;
+        }
         let Some(question) = &self.transcript.state.question else {
             return;
         };
@@ -102,6 +204,11 @@ impl SessionView {
         let Some(draft) = self.asking.draft.as_mut().filter(|d| !d.sending) else {
             return;
         };
+        self.asking
+            .editor
+            .read(cx)
+            .text()
+            .clone_into(&mut draft.texts[draft.step]);
         let Some(next) = draft.step.checked_add_signed(delta) else {
             return;
         };
@@ -114,7 +221,7 @@ impl SessionView {
         self.asking
             .editor
             .update(cx, |editor, cx| editor.set_text(&text, cx));
-        self.asking.take_focus = true;
+        self.refocus = super::naming::Refocus::Box;
         self.relayout(false);
         cx.notify();
     }
@@ -132,11 +239,20 @@ impl SessionView {
             reason: String::new(),
         };
         self.notice = None;
+        let question_id = draft.id.clone();
         let claim = self.takes().is_some();
         self.run(
             claim,
             move |client, session| client.answer(session, &answer),
-            |view, result, _| {
+            move |view, result, _| {
+                if view
+                    .asking
+                    .draft
+                    .as_ref()
+                    .is_none_or(|draft| draft.id != question_id)
+                {
+                    return;
+                }
                 if let Err(err) = result {
                     if let Some(draft) = view.asking.draft.as_mut() {
                         draft.sending = false;
@@ -167,25 +283,362 @@ impl SessionView {
             editor: &self.asking.editor,
             focus: &self.asking.focus,
             takes: self.takes(),
+            notice: self.notice.as_deref(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext as _, TestAppContext};
+    use serde_json::json;
+
+    fn question() -> ev_protocol::Question {
+        serde_json::from_value(json!({"id":"q1","call_id":"c1","questions":[
+            {"question":"Where should saved text go?","options":[{"title":"Matching session"},{"title":"Scratch draft"}]},
+            {"question":"What details should be shown?","multiple":true,"options":[{"title":"Preview"},{"title":"Session"}]}
+        ]})).unwrap()
+    }
+
+    fn session(cx: &mut TestAppContext, text: &str) -> Entity<SessionView> {
+        cx.new(|cx| {
+            let (_, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.editor
+                .update(cx, |editor, cx| editor.set_text(text, cx));
+            view.transcript.state.question = Some(question());
+            view.sync_question(cx);
+            view
         })
     }
 
-    /// What the reader did in the form of a waiting question that changes
-    /// its height; zero for other rows.
-    pub(super) fn draft_shape(&self, row: Row) -> u64 {
-        let (Row::Item(entry, item), Some(draft)) = (row, &self.asking.draft) else {
-            return 0;
-        };
-        match self.transcript.entries.get(entry) {
-            Some(Entry::Turn(turn)) => match turn.items.get(item) {
-                Some(Item::Question {
-                    question,
-                    answer: None,
-                    ..
-                }) if question.id == draft.id => draft.shape() << 2,
-                _ => 0,
-            },
-            _ => 0,
+    #[gpui::test]
+    fn question_mode_preserves_both_drafts_and_does_not_reactivate(cx: &mut TestAppContext) {
+        let view = session(cx, "ordinary message");
+        view.update(cx, |view, cx| {
+            assert!(
+                !view.answering(),
+                "a question must not replace a message being written"
+            );
+            view.answer_mode(true, cx);
+            assert!(view.answering());
+            view.pick_option(0, cx);
+            view.asking
+                .editor
+                .update(cx, |editor, cx| editor.set_text("answer detail", cx));
+            view.answer_mode(false, cx);
+            assert!(!view.asking.take_focus);
+            view.sync_question(cx);
+            assert!(!view.answering(), "repeated sync respects Message mode");
+            assert_eq!(view.editor.read(cx).text(), "ordinary message");
+            assert_eq!(view.asking.editor.read(cx).text(), "answer detail");
+            view.answer_mode(true, cx);
+            assert_eq!(view.asking.draft.as_ref().unwrap().picks[0], [0]);
+            assert_eq!(view.asking.editor.read(cx).text(), "answer detail");
+            assert_eq!(view.editor.read(cx).text(), "ordinary message");
+        });
+    }
+
+    #[gpui::test]
+    fn question_steps_keep_text_and_choices_until_final_submission(cx: &mut TestAppContext) {
+        let view = session(cx, "");
+        view.update(cx, |view, cx| {
+            assert!(view.answering());
+            view.pick_option(1, cx);
+            view.asking
+                .editor
+                .update(cx, |editor, cx| editor.set_text("first answer", cx));
+            view.question_step(1, cx);
+            assert!(!view.asking.draft.as_ref().unwrap().sending);
+            assert_eq!(view.asking.draft.as_ref().unwrap().step, 1);
+            assert_eq!(view.asking.editor.read(cx).text(), "");
+            view.pick_option(0, cx);
+            view.pick_option(1, cx);
+            view.asking
+                .editor
+                .update(cx, |editor, cx| editor.set_text("second answer", cx));
+            view.question_step(-1, cx);
+            assert_eq!(view.asking.editor.read(cx).text(), "first answer");
+            view.question_step(1, cx);
+            assert_eq!(view.asking.editor.read(cx).text(), "second answer");
+            let replies = view.asking.draft.as_ref().unwrap().replies();
+            assert_eq!(replies[0].options, [1]);
+            assert_eq!(replies[1].options, [0, 1]);
+            assert_eq!(replies[0].text, "first answer");
+            assert_eq!(replies[1].text, "second answer");
+            view.question_step(1, cx);
+            assert!(view.asking.draft.as_ref().unwrap().sending);
+            assert!(view.sending.is_empty(), "answers are not ordinary messages");
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(
+                !view.asking.draft.as_ref().unwrap().sending,
+                "failed send is retryable"
+            );
+            assert!(view.notice.is_some());
+            assert_eq!(
+                view.asking.draft.as_ref().unwrap().texts[1],
+                "second answer"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn removed_replaced_and_closed_questions_cannot_submit_old_answers(cx: &mut TestAppContext) {
+        let view = session(cx, "");
+        view.update(cx, |view, cx| {
+            view.transcript.state.closed = true;
+            assert!(!view.answering());
+            view.question_step(1, cx);
+            assert_eq!(view.asking.draft.as_ref().unwrap().step, 0);
+            assert!(view.question_form(Key::top(0, 0), &question()).is_none());
+            view.transcript.state.closed = false;
+            view.transcript.state.question = None;
+            view.sync_question(cx);
+            assert!(!view.answering());
+            assert!(view.asking.draft.is_none());
+            let mut replacement = question();
+            replacement.id = "q2".into();
+            view.transcript.state.question = Some(replacement);
+            view.sync_question(cx);
+            assert_eq!(view.asking.draft.as_ref().unwrap().id, "q2");
+            assert!(view.question_form(Key::top(0, 0), &question()).is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn question_does_not_interrupt_plan_or_attachment_work(cx: &mut TestAppContext) {
+        let view = session(cx, "");
+        view.update(cx, |view, cx| {
+            view.transcript.state.question = None;
+            view.sync_question(cx);
+            view.transcript.state.planning = Some(ev_protocol::PlanningState {
+                enabled: true,
+                path: "plan.md".into(),
+            });
+            view.transcript.state.question = Some(question());
+            view.sync_question(cx);
+            assert!(!view.answering());
+            view.transcript.state.question = None;
+            view.sync_question(cx);
+            view.transcript.state.planning = None;
+            view.attaching.restore(&[ev_protocol::Attachment {
+                name: "layout.png".into(),
+                ..Default::default()
+            }]);
+            view.transcript.state.question = Some(question());
+            view.sync_question(cx);
+            assert!(!view.answering());
+        });
+    }
+
+    struct Host(Entity<SessionView>);
+
+    impl gpui::Render for Host {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement, Styled};
+            gpui::div().size_full().child(self.0.clone())
         }
+    }
+
+    #[gpui::test]
+    fn question_composer_fits_short_windows_and_routes_keyboard_to_visible_editor(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{Focusable as _, px, size};
+        cx.update(|cx| {
+            crate::shortcuts::init(cx);
+            let mut panes = crate::layout::Panes::of(cx);
+            panes.inspector_open = false;
+            cx.set_global(panes);
+        });
+        let view = session(cx, "message to preserve");
+        view.update(cx, |view, cx| {
+            view.replayed = true;
+            view.answer_mode(true, cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
+        for width in [360., 800.] {
+            cx.simulate_resize(size(px(width), px(600.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear());
+            let shell = cx.debug_bounds("question-composer").unwrap();
+            let context = cx.debug_bounds("question-context").unwrap();
+            let actions = cx.debug_bounds("question-actions").unwrap();
+            assert!(shell.top() >= px(0.), "{shell:?}");
+            assert!(actions.bottom() < px(600.), "{actions:?}");
+            assert!(context.bottom() <= actions.top());
+            for selector in ["question-option-0", "question-option-1"] {
+                let row = cx.debug_bounds(selector).unwrap();
+                assert!(row.size.width > px(200.), "{row:?}");
+                assert!(row.right() <= shell.right());
+                assert!(row.size.height < px(90.), "{row:?}");
+            }
+        }
+        cx.update(|window, cx| view.read_with(cx, |view, cx| view.focus_box(window, cx)));
+        cx.simulate_keystrokes("a b left");
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.asking.editor.read(cx).text(), "ab");
+            assert_eq!(
+                view.asking.draft.as_ref().unwrap().picks[0],
+                [] as [usize; 0]
+            );
+            assert_eq!(view.asking.draft.as_ref().unwrap().step, 0);
+            assert_eq!(view.editor.read(cx).text(), "message to preserve");
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_keystrokes("b");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.asking.draft.as_ref().unwrap().picks[0], [1]);
+        });
+        view.update(cx, |view, cx| view.answer_mode(false, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            view.read_with(cx, |view, cx| {
+                assert!(view.editor.read(cx).focus_handle(cx).is_focused(window));
+            });
+        });
+        view.read_with(cx, |view, _| assert!(!view.answering()));
+        assert!(cx.debug_bounds("composer-field").is_some());
+    }
+
+    #[gpui::test]
+    fn question_editor_respects_rebound_and_unbound_composer_keys(cx: &mut TestAppContext) {
+        use gpui::KeyBinding;
+        let view = session(cx, "");
+        let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            cx.clear_key_bindings();
+            cx.bind_keys(crate::editor::bindings());
+            cx.bind_keys([
+                KeyBinding::new(
+                    "ctrl-enter",
+                    crate::editor::Send,
+                    Some("Editor && Composer"),
+                ),
+                KeyBinding::new("ctrl-j", crate::editor::Newline, Some("Editor && Composer")),
+                KeyBinding::new(
+                    "ctrl-k",
+                    crate::editor::Interrupt,
+                    Some("Editor && Composer"),
+                ),
+            ]);
+            view.read_with(cx, |view, cx| view.focus_box(window, cx));
+        });
+        cx.simulate_keystrokes("a enter shift-enter");
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.asking.draft.as_ref().unwrap().step, 0);
+        });
+        view.update(cx, |view, cx| {
+            view.asking
+                .editor
+                .update(cx, |editor, cx| editor.set_text("a", cx));
+        });
+        cx.simulate_keystrokes("ctrl-j b");
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.asking.editor.read(cx).text(), "a\nb");
+        });
+        cx.simulate_keystrokes("ctrl-enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.asking.draft.as_ref().unwrap().step, 1);
+        });
+        // unbinding submit must remove keyboard submission on the final step too.
+        cx.update(|window, cx| {
+            cx.clear_key_bindings();
+            cx.bind_keys(crate::editor::bindings());
+            cx.bind_keys([KeyBinding::new(
+                "ctrl-k",
+                crate::editor::Interrupt,
+                Some("Editor && Composer"),
+            )]);
+            view.read_with(cx, |view, cx| view.focus_box(window, cx));
+        });
+        cx.simulate_keystrokes("enter ctrl-enter cmd-enter escape");
+        view.read_with(cx, |view, _| {
+            assert!(!view.asking.draft.as_ref().unwrap().sending);
+            assert!(view.notice.is_none());
+        });
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            view.read_with(cx, |view, _| assert!(view.asking.focus.is_focused(window)));
+        });
+    }
+
+    #[gpui::test]
+    fn failed_answer_for_replaced_question_does_not_touch_new_draft(cx: &mut TestAppContext) {
+        let view = session(cx, "");
+        view.update(cx, |view, cx| {
+            view.question_step(1, cx);
+            view.question_step(1, cx);
+            assert!(view.asking.draft.as_ref().unwrap().sending);
+            let mut replacement = question();
+            replacement.id = "q2".into();
+            view.transcript.state.question = Some(replacement);
+            view.sync_question(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let draft = view.asking.draft.as_ref().unwrap();
+            assert_eq!(draft.id, "q2");
+            assert!(!draft.sending);
+            assert!(view.notice.is_none());
+            assert!(draft.texts.iter().all(String::is_empty));
+        });
+    }
+
+    #[gpui::test]
+    fn long_question_and_multiline_answer_keep_actions_visible(cx: &mut TestAppContext) {
+        use gpui::{px, size};
+        cx.update(|cx| {
+            let mut panes = crate::layout::Panes::of(cx);
+            panes.inspector_open = false;
+            cx.set_global(panes);
+        });
+        let view = session(cx, "");
+        view.update(cx, |view, cx| {
+            view.replayed = true;
+            let query = &mut view.transcript.state.question.as_mut().unwrap().questions[0];
+            query.question = "A long question that must wrap without hiding the input or submit action. ".repeat(5);
+            for option in &mut query.options {
+                option.title = "A long option title with enough words to wrap across lines".into();
+                option.description = "Supporting detail that should scroll with the question, not push the answer off screen. ".repeat(5);
+            }
+            view.asking.editor.update(cx, |editor, cx| editor.set_text(&"answer line\n".repeat(30), cx));
+            view.notice = Some("Could not send the answer. Try again.".into());
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
+        cx.simulate_resize(size(px(420.), px(480.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let shell = cx.debug_bounds("question-composer").unwrap();
+        let context = cx.debug_bounds("question-context").unwrap();
+        let actions = cx.debug_bounds("question-actions").unwrap();
+        assert!(shell.top() >= px(0.), "{shell:?}");
+        assert!(context.size.height <= px(154.), "{context:?}");
+        assert!(actions.bottom() < px(480.), "{actions:?}");
+        assert!(actions.top() > context.bottom());
     }
 }

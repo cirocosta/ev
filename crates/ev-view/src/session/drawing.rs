@@ -347,7 +347,11 @@ impl SessionView {
                         self.folds.calls.contains(&key),
                         view,
                     ),
-                    None => question::waiting(question, self.question_form(key, question), view),
+                    None => question::waiting(
+                        question,
+                        self.question_form(key, question).is_some(),
+                        view,
+                    ),
                 };
                 if top {
                     return self.anchored(ix, whole, card, view);
