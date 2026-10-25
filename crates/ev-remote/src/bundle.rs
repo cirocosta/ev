@@ -52,8 +52,49 @@ fn regular(path: &Path) -> Result<File, Error> {
     Ok(file)
 }
 
+/// The SHA-256 of the regular file at `path`, remembered for the process by
+/// the file's identity, size and times: a worker is tens of megabytes, which
+/// takes a fifth of a second to hash on a CPU without SHA instructions, at
+/// every pod start. A file written since, or replaced, is hashed again.
 pub fn hash(path: &Path) -> Result<String, Error> {
-    let mut file = regular(path)?;
+    use std::collections::HashMap;
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::{Mutex, OnceLock};
+    /// Digests by path, with the stamp each was taken at.
+    type Hashes = HashMap<PathBuf, ([i64; 8], String)>;
+    static HASHES: OnceLock<Mutex<Hashes>> = OnceLock::new();
+    let file = regular(path)?;
+    let meta = file.metadata()?;
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "identities only compare for equality"
+    )]
+    let stamp = [
+        meta.dev() as i64,
+        meta.ino() as i64,
+        meta.len() as i64,
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+        i64::from(meta.mode()),
+    ];
+    let hashes = HASHES.get_or_init(Mutex::default);
+    if let Some((_, digest)) = hashes
+        .lock()
+        .ok()
+        .and_then(|hashes| hashes.get(path).filter(|(seen, _)| *seen == stamp).cloned())
+    {
+        return Ok(digest);
+    }
+    let digest = hash_file(file)?;
+    if let Ok(mut hashes) = hashes.lock() {
+        hashes.insert(path.to_owned(), (stamp, digest.clone()));
+    }
+    Ok(digest)
+}
+
+fn hash_file(mut file: File) -> Result<String, Error> {
     let mut digest = Sha256::new();
     let mut buf = vec![0_u8; 64 * 1024];
     loop {
@@ -217,6 +258,26 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn hashes_are_remembered_until_the_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ev");
+        fs::write(&path, b"first worker").unwrap();
+        let first = hash(&path).unwrap();
+        assert_eq!(hash(&path).unwrap(), first);
+        // same length, written again: the times move, so it is hashed anew.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&path, b"other worker").unwrap();
+        let second = hash(&path).unwrap();
+        assert_ne!(second, first);
+        assert_eq!(second, format!("{:x}", Sha256::digest(b"other worker")));
+        // a replacement under the same name is another file.
+        let staged = dir.path().join("ev.tmp");
+        fs::write(&staged, b"first worker").unwrap();
+        fs::rename(&staged, &path).unwrap();
+        assert_eq!(hash(&path).unwrap(), first);
+    }
 
     #[test]
     fn verifies_exact_manifest_and_worker_bytes() {
