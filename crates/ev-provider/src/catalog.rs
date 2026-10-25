@@ -80,9 +80,6 @@ pub fn builtin(adapter: &str) -> Vec<Model> {
         _ => vec![],
     }
 }
-pub fn overrides(home: &Path, id: &str) -> Vec<Model> {
-    overrides_for(home, id, id)
-}
 pub fn overrides_for(home: &Path, id: &str, adapter: &str) -> Vec<Model> {
     let path = home.join(if id == "codex" && adapter == "codex" {
         "models.json".into()

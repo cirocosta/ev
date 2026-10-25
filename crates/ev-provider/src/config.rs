@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::Mutex,
 };
 
 pub use ev_protocol::providers::{Assignment, Config, Connection, Defaults};
@@ -29,8 +29,6 @@ pub struct Store {
     home: PathBuf,
     codex_home: PathBuf,
     environment: BTreeMap<String, String>,
-    // legacy settings matter only while providers.json is absent.
-    seed: OnceLock<Config>,
 }
 /// Settings parsed from a providers.json, with the stamp of the file they
 /// came from; a changed file misses and is read again.
@@ -68,13 +66,7 @@ impl Store {
             home,
             codex_home,
             environment,
-            seed: OnceLock::new(),
         }
-    }
-    #[must_use]
-    pub fn with_seed(mut self, seed: Config) -> Self {
-        self.seed = OnceLock::from(seed);
-        self
     }
     pub fn config(&self) -> Result<(Config, String), Error> {
         let path = self.home.join("providers.json");
@@ -91,9 +83,9 @@ impl Store {
                 remember(&path, stamp, &config, &revision);
                 Ok((config, revision))
             }
-            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Self::parse(
-                &serde_json::to_vec(self.seed.get_or_init(|| legacy_seed(&self.home)))?,
-            ),
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                Self::parse(&serde_json::to_vec(&seed())?)
+            }
             Err(e) => Err(e),
         }
     }
@@ -482,7 +474,7 @@ pub fn adapters() -> Value {
 }
 fn default_models(adapter: &str) -> Vec<String> {
     match adapter {
-        "codex" => vec!["gpt-6.1-sol".into()],
+        "codex" => vec!["gpt-6.1-sol".into(), "gpt-6-luna".into()],
         "claude" => crate::catalog::builtin("claude")
             .into_iter()
             .map(|m| m.id)
@@ -505,11 +497,18 @@ fn seed() -> Config {
         ("openrouter", "OpenRouter", "openrouter"),
         ("typesafe", "Typesafe", "typesafe"),
     ] {
+        // the preferred models lead; the rest of the built-in catalog follows.
+        let mut models = default_models(adapter);
+        for model in crate::catalog::builtin(adapter) {
+            if !models.contains(&model.id) {
+                models.push(model.id);
+            }
+        }
         config.connections.push(Connection {
             id: id.into(),
             name: name.into(),
             adapter: adapter.into(),
-            models: default_models(adapter),
+            models,
             base_url: String::new(),
         });
     }
@@ -546,69 +545,6 @@ fn seed() -> Config {
         enabled: true,
         ..Assignment::default()
     };
-    config
-}
-fn legacy_seed(home: &std::path::Path) -> Config {
-    let mut config = seed();
-    let legacy: Value = std::fs::read(home.join("settings.json"))
-        .ok()
-        .filter(|b| b.len() <= 1 << 20)
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(Value::Null);
-    let text = |key: &str| {
-        legacy[key]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    };
-    if let Some(provider) = text("provider") {
-        config.defaults.work.connection = provider;
-    }
-    if let Some(model) = text("model") {
-        config.defaults.work.model = model;
-    } else if let Some(c) = config
-        .connections
-        .iter()
-        .find(|c| c.id == config.defaults.work.connection)
-    {
-        config.defaults.work.model = c.models.first().cloned().unwrap_or_default();
-    }
-    if let Some(effort) = text("effort") {
-        config.defaults.work.effort = effort;
-    }
-    let routines = &legacy["routines"];
-    if let Some(provider) = routines["provider"].as_str().filter(|s| !s.is_empty()) {
-        config.defaults.background.connection = provider.into();
-    }
-    if let Some(model) = routines["model"].as_str().filter(|s| !s.is_empty()) {
-        config.defaults.background.model = model.into();
-    }
-    config.defaults.background.enabled = routines["off"].as_bool() != Some(true);
-    if let Some(budget) = routines["budget"].as_i64().filter(|n| *n > 0) {
-        config.defaults.background.budget = budget;
-    }
-    config.defaults.decisions.enabled =
-        routines["jev"]["on"].as_bool() == Some(true) && config.defaults.background.enabled;
-    if let Some(budget) = routines["jev"]["budget"].as_i64().filter(|n| *n > 0) {
-        config.defaults.decisions.budget = budget;
-    }
-    for connection in &mut config.connections {
-        let mut models = connection.models.clone();
-        let extra = if connection.adapter == "codex" {
-            crate::catalog::overrides(home, &connection.id)
-        } else {
-            crate::catalog::catalog(home, &connection.id, &connection.adapter)
-        };
-        for model in extra {
-            if !model.id.is_empty() && !models.contains(&model.id) {
-                models.push(model.id);
-            }
-        }
-        if connection.adapter == "codex" && !models.contains(&config.defaults.background.model) {
-            models.push(config.defaults.background.model.clone());
-        }
-        connection.models = models;
-    }
     config
 }
 pub fn safe_url(raw: &str) -> bool {
@@ -830,34 +766,19 @@ mod tests {
         });
     }
     #[test]
-    fn legacy_settings_seed_preserves_roles_and_model_overrides() {
+    fn absent_settings_use_built_in_defaults_and_ignore_settings_json() {
         let temp = Scratch::new();
-        fs::write(temp.0.join("settings.json"),br#"{"provider":"openrouter","model":"custom-chat","effort":"medium","routines":{"provider":"ai-model-router","model":"background-model","budget":42,"jev":{"on":true,"budget":12}}}"#).unwrap();
         fs::write(
-            temp.0.join("models.json"),
-            br#"[{"id":"custom-codex","context_tokens":100000}]"#,
+            temp.0.join("settings.json"),
+            br#"{"provider":"openrouter"}"#,
         )
         .unwrap();
         let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
         let (config, _) = store.config().unwrap();
-        assert_eq!(config.defaults.work.connection, "openrouter");
-        assert_eq!(config.defaults.work.model, "custom-chat");
-        assert_eq!(config.defaults.work.effort, "medium");
-        assert_eq!(config.defaults.background.budget, 42);
-        assert!(config.defaults.decisions.enabled);
-        assert_eq!(config.defaults.decisions.budget, 12);
-        assert!(config.defaults.dictation.enabled);
-        assert!(config.defaults.realtime.enabled);
-        assert_eq!(config.defaults.realtime.voice, "maple");
-        assert!(
-            config
-                .connections
-                .iter()
-                .find(|c| c.id == "codex")
-                .unwrap()
-                .models
-                .contains(&"custom-codex".into())
-        );
+        assert_eq!(config.defaults.work.connection, "codex");
+        assert_eq!(config.defaults.background.model, "gpt-6-luna");
+        let codex = config.connections.iter().find(|c| c.id == "codex").unwrap();
+        assert_eq!(codex.models, ["gpt-6.1-sol", "gpt-6-luna"]);
         assert!(!temp.0.join("providers.json").exists());
     }
     #[test]

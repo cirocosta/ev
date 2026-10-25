@@ -105,7 +105,9 @@ passive HTTP API access or shell/file tool permissions; it is not an OS sandbox.
 ## Choose provider and session settings
 
 Provider connections and role defaults live in `providers.json` under `EV_HOME`.
-Credentials use separate private files. Configure them through the viewer's
+Without that file, the backend uses built-in connections and defaults; it does not
+read provider, model, or routine fields from `settings.json`. Credentials use
+separate private files. Configure them through the viewer's
 settings interface or the [Providers](providers.md) guide.
 
 The backend resolves its provider, model, and effort defaults when creating a
