@@ -1,0 +1,214 @@
+//! `ev pod`: a shell in a pod session's pod, to look at what the agent does.
+use std::ffi::OsStr;
+use std::process::Command;
+
+use ev_client::SessionInfo;
+
+use crate::{Error, Result, args::Args};
+
+pub fn arguments(input: &[String]) -> Result<Args> {
+    let args = Args::plain(input, &["remote"], &[])?;
+    if args.words.len() != 1 || args.words[0].is_empty() {
+        return Err(Error::Usage("pod requires one session ID".into()));
+    }
+    Ok(args)
+}
+
+pub fn open(session: &SessionInfo, remote: bool) -> Result<()> {
+    let kubectl = std::env::var_os("EV_KUBECTL").unwrap_or_else(|| "kubectl".into());
+    shell(session, remote, &kubectl)
+}
+
+fn shell(session: &SessionInfo, remote: bool, kubectl: &OsStr) -> Result<()> {
+    if session.status == "closed" {
+        return Err(Error::Message(format!("session {} is closed", session.id)));
+    }
+    let pod = session
+        .pod
+        .as_ref()
+        .ok_or_else(|| Error::Message(format!("session {} has no pod", session.id)))?;
+    if remote {
+        let contexts = Command::new(kubectl)
+            .args(["config", "get-contexts", "-o", "name"])
+            .output_retrying()?;
+        if !contexts.status.success()
+            || !String::from_utf8_lossy(&contexts.stdout)
+                .lines()
+                .any(|context| context == pod.context)
+        {
+            return Err(Error::Message(format!(
+                "pod context {:?} belongs to the remote server; local kubeconfig must contain that context (kubectl config get-contexts -o name)",
+                pod.context
+            )));
+        }
+    }
+    // an idle session's pod is deleted until its next tool call.
+    let found = Command::new(kubectl)
+        .args(["--context", &pod.context, "--namespace", &pod.namespace])
+        .args([
+            "get",
+            "pod",
+            &pod.name,
+            "--ignore-not-found",
+            "--output",
+            "name",
+        ])
+        .output_retrying()?;
+    if found.status.success() && found.stdout.iter().all(u8::is_ascii_whitespace) {
+        return Err(Error::Message(format!(
+            "session {} has no pod now; its next tool call starts one",
+            session.id
+        )));
+    }
+    let status = Command::new(kubectl)
+        .args([
+            "--context",
+            &pod.context,
+            "--namespace",
+            &pod.namespace,
+            "exec",
+            "-it",
+            &pod.name,
+            "--container",
+            "work",
+            "--",
+            "sh",
+            "-c",
+            // a failed exec ends sh, so pick the shell before exec.
+            "cd \"$1\" && if command -v bash >/dev/null; then exec bash -l; else exec sh; fi",
+            "sh",
+            &session.cwd,
+        ])
+        .status_retrying()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::Child(status.code().unwrap_or(1)))
+    }
+}
+
+/// Spawning retried briefly while the executable is busy: kubectl being
+/// replaced, or a script just written, can be open for writing in another
+/// process's fork for a moment.
+trait Retrying {
+    fn output_retrying(&mut self) -> std::io::Result<std::process::Output>;
+    fn status_retrying(&mut self) -> std::io::Result<std::process::ExitStatus>;
+}
+
+impl Retrying for Command {
+    fn output_retrying(&mut self) -> std::io::Result<std::process::Output> {
+        retry(|| self.output())
+    }
+    fn status_retrying(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        retry(|| self.status())
+    }
+}
+
+fn retry<T>(mut spawn: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..20 {
+        match spawn() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            spawned => return spawned,
+        }
+    }
+    spawn()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn session() -> SessionInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": "test", "cwd": "/work/a b; $HOME", "status": "idle",
+            "updated": "2026-01-01T00:00:00Z",
+            "pod": {"context": "cluster", "namespace": "agents", "name": "ev-test"}
+        }))
+        .unwrap()
+    }
+
+    fn script(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kubectl");
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn accepts_only_one_id_and_remote() {
+        for input in [
+            vec![],
+            vec!["a", "b"],
+            vec!["--remote"],
+            vec!["--cwd", "/tmp", "a"],
+        ] {
+            assert!(arguments(&input.into_iter().map(str::to_owned).collect::<Vec<_>>()).is_err());
+        }
+        for input in [vec!["--remote", "box", "abc"], vec!["abc", "--remote=box"]] {
+            let args =
+                arguments(&input.into_iter().map(str::to_owned).collect::<Vec<_>>()).unwrap();
+            assert_eq!(args.words, ["abc"]);
+            assert_eq!(args.get("remote"), "box");
+        }
+    }
+
+    #[test]
+    fn refuses_closed_and_non_pod_sessions_before_kubectl() {
+        let (_dir, kubectl) = script("exit 9");
+        let mut closed = session();
+        closed.status = "closed".into();
+        assert!(
+            shell(&closed, false, kubectl.as_os_str())
+                .unwrap_err()
+                .to_string()
+                .contains("closed")
+        );
+        let mut plain = session();
+        plain.pod = None;
+        assert!(
+            shell(&plain, false, kubectl.as_os_str())
+                .unwrap_err()
+                .to_string()
+                .contains("no pod")
+        );
+    }
+
+    #[test]
+    fn remote_sessions_need_the_context_and_the_shell_keeps_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("args");
+        let (_scripts, kubectl) = script(&format!(
+            "case \"$*\" in\n*get-contexts*) echo other ;;\n*' get pod '*) echo pod/ev-test ;;\n*) printf '%s\\n' \"$@\" > '{}'; exit 37 ;;\nesac",
+            log.display()
+        ));
+        let refused = shell(&session(), true, kubectl.as_os_str()).unwrap_err();
+        assert!(
+            refused.to_string().contains("local kubeconfig"),
+            "{refused}"
+        );
+        assert!(!log.exists());
+        assert!(matches!(
+            shell(&session(), false, kubectl.as_os_str()),
+            Err(Error::Child(37))
+        ));
+        let arguments = fs::read_to_string(&log).unwrap();
+        assert!(arguments.ends_with("sh\n/work/a b; $HOME\n"), "{arguments}");
+        assert!(
+            arguments.contains("exec\n-it\nev-test\n--container\nwork\n"),
+            "{arguments}"
+        );
+    }
+
+    #[test]
+    fn an_idle_session_without_a_pod_says_so() {
+        // `get` finds nothing; an exec would fail loudly.
+        let (_dir, kubectl) = script("case \"$*\" in *exec*) exit 9 ;; esac");
+        let error = shell(&session(), false, kubectl.as_os_str()).unwrap_err();
+        assert!(error.to_string().contains("has no pod now"), "{error}");
+    }
+}
