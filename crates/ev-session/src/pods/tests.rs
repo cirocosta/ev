@@ -274,7 +274,7 @@ fn a_lost_pod_is_reported_and_never_replaced_silently() {
         "{}",
         result.text
     );
-    // closing keeps the inputs, the last copy the server has.
+    // closing keeps the last copy the server has.
     fixture
         .manager
         .archive(&id, "client", false, false)

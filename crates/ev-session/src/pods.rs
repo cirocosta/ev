@@ -515,7 +515,7 @@ impl Manager {
         let remote = ev_tools::worker::Remote::new(move || {
             let lost = |why: &str| {
                 io::Error::other(format!(
-                    "the session's pod {why}; its changes since the session started are lost, and closing keeps the inputs"
+                    "the session's pod {why}; the session's volume keeps its files as of the last turn, and closing keeps that copy"
                 ))
             };
             let recorded = session
