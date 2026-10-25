@@ -58,7 +58,7 @@ lto = "fat"
 codegen-units = 1
 
 # gpui with ev's patches: a commit of the `ev` branch of the private fork
-# https://github.com/cirocosta/gpui, whose `main` is gpui as published.
+# https://github.com/cirocosta/gpui-upstream, whose `main` is gpui as published.
 # `git log main..ev` there lists every ev patch, one commit each.
 [patch.crates-io]
-gpui = { git = "https://github.com/cirocosta/gpui", rev = "64421fc11f8b2860315b71a4beb6b17b92722458" }
+gpui = { git = "https://github.com/cirocosta/gpui-upstream", rev = "64421fc11f8b2860315b71a4beb6b17b92722458" }
