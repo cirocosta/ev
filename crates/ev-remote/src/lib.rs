@@ -5,10 +5,12 @@
 
 pub mod bundle;
 pub mod discovery;
+mod exec;
 mod http;
 pub mod pod;
 pub mod ssh;
 pub mod tailnet;
+pub mod worker;
 
 use std::fmt;
 

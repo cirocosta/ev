@@ -50,28 +50,14 @@ impl Default for Limits {
     }
 }
 
-#[derive(Debug)]
-pub struct Error(pub String);
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl From<io::Error> for Error {
-    fn from(error: io::Error) -> Self {
-        Self(error.to_string())
-    }
-}
+pub use crate::Error;
+pub use crate::exec::spawn;
+use crate::exec::{Touching, Watchdog, failure, wait_for};
+pub use crate::worker::Worker;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
 const SOCKET: &str = "/ev/sock";
-/// The most a kubectl command may print for ev to read.
-const OUTPUT_LIMIT: u64 = 1 << 20;
 /// How long one kubectl command may run; filling a large workspace is the
 /// slowest.
 const COMMAND_LIMIT: Duration = Duration::from_secs(3600);
@@ -138,91 +124,7 @@ impl Kubectl {
             command.arg("--request-timeout=60s");
         }
         command.args(args);
-        if input.is_some() {
-            command.stdin(Stdio::piped());
-        }
-        let mut child = spawn(&mut command).map_err(|error| {
-            Error(format!(
-                "cannot run {}: {error}; install kubectl on the server",
-                self.program.display()
-            ))
-        })?;
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| Error("no output pipe".into()))?;
-        let mut stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| Error("no error pipe".into()))?;
-        let watchdog = Watchdog::start(child.id());
-        let activity = watchdog.activity.clone();
-        let (output, errors, written, status) = std::thread::scope(|scope| {
-            let output = scope.spawn(move || {
-                // nothing kubectl prints for us is large; a pod cannot fill
-                // the server's memory through it.
-                let mut bytes = Vec::new();
-                let mut reader = Touching {
-                    inner: &mut stdout,
-                    activity: activity.clone(),
-                };
-                (&mut reader)
-                    .take(OUTPUT_LIMIT + 1)
-                    .read_to_end(&mut bytes)?;
-                if bytes.len() as u64 > OUTPUT_LIMIT {
-                    // drain the rest so kubectl can exit, then refuse what
-                    // would otherwise be a silently cut answer.
-                    io::copy(&mut reader, &mut io::sink())?;
-                    return Err(io::Error::other(format!(
-                        "kubectl printed more than {} KiB",
-                        OUTPUT_LIMIT >> 10
-                    )));
-                }
-                Ok(bytes)
-            });
-            let errors = scope.spawn(move || {
-                let mut bytes = Vec::new();
-                let _ = (&mut stderr).take(64 << 10).read_to_end(&mut bytes);
-                bytes
-            });
-            let written = match (input, child.stdin.take()) {
-                (Some(input), Some(mut stdin)) => io::copy(
-                    &mut Touching {
-                        inner: input,
-                        activity: watchdog.activity.clone(),
-                    },
-                    &mut stdin,
-                )
-                .map(drop),
-                _ => Ok(()),
-            };
-            // a command that stops making progress must not hold the server.
-            let deadline = Instant::now() + COMMAND_LIMIT;
-            let status = loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => break Ok(status),
-                    Ok(None) if Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                    Ok(None) => {
-                        let _ = child.kill();
-                        break child.wait();
-                    }
-                    Err(error) => break Err(error),
-                }
-            };
-            (output.join(), errors.join(), written, status)
-        });
-        drop(watchdog);
-        let status = status?;
-        let errors = errors.unwrap_or_default();
-        if !status.success() {
-            return Err(Error(failure(&errors)));
-        }
-        written?;
-        output
-            .map_err(|_| Error("kubectl output reader failed".into()))?
-            .map_err(Error::from)
+        crate::exec::run(command, input, COMMAND_LIMIT, true)
     }
 
     /// Create the pod if it is missing, wait for it to run, and place the
@@ -387,7 +289,7 @@ impl Kubectl {
             let _ = (&mut stderr).take(64 << 10).read_to_end(&mut bytes);
             bytes
         });
-        let watchdog = Watchdog::start(child.id());
+        let watchdog = Watchdog::start(child.id(), true);
         let consumed = consume(&mut Touching {
             inner: &mut stdout,
             activity: watchdog.activity.clone(),
@@ -616,68 +518,6 @@ impl Kubectl {
     }
 }
 
-/// The static `ev` placed in pods, per Linux architecture.
-#[derive(Debug, Clone, Default)]
-pub struct Worker {
-    /// An explicit worker for every architecture, as for development.
-    pub path: Option<PathBuf>,
-    /// The installed worker bundle.
-    pub bundle: String,
-}
-
-pub struct Binary {
-    pub path: PathBuf,
-    pub sha256: String,
-}
-
-impl Worker {
-    /// `EV_POD_WORKER` names a static Linux `ev` to use instead of the
-    /// installed worker bundle.
-    pub fn installed() -> Self {
-        Self {
-            path: std::env::var_os("EV_POD_WORKER").map(PathBuf::from),
-            bundle: option_env!("EV_WORKER_BUNDLE_ID").unwrap_or("").into(),
-        }
-    }
-
-    /// Whether a worker is installed at all, before a pod is created.
-    pub fn check(&self) -> Result<()> {
-        if self.path.is_some() {
-            return Ok(());
-        }
-        ["amd64", "arm64"]
-            .iter()
-            .find_map(|arch| crate::bundle::open(&self.bundle, "linux", arch).ok())
-            .map(drop)
-            .ok_or_else(|| {
-                Error(
-                    "pods need the static workers: run make install INSTALL_WORKERS=1, or set EV_POD_WORKER for the server"
-                        .into(),
-                )
-            })
-    }
-
-    fn binary(&self, machine: &str) -> Result<Binary> {
-        if let Some(path) = &self.path {
-            return Ok(Binary {
-                sha256: crate::bundle::hash(path).map_err(|e| Error(e.to_string()))?,
-                path: path.clone(),
-            });
-        }
-        let arch = match machine {
-            "x86_64" | "amd64" => "amd64",
-            "aarch64" | "arm64" => "arm64",
-            other => return Err(Error(format!("pods on {other} nodes are unsupported"))),
-        };
-        let artifact =
-            crate::bundle::open(&self.bundle, "linux", arch).map_err(|e| Error(e.to_string()))?;
-        Ok(Binary {
-            path: artifact.path,
-            sha256: artifact.sha256,
-        })
-    }
-}
-
 /// The pod a session runs in: hardened defaults, no service account, and two
 /// empty directories.
 pub fn manifest(pod: &Pod) -> Value {
@@ -747,130 +587,9 @@ pub fn manifest(pod: &Pod) -> Value {
     manifest
 }
 
-/// Start `command`, retrying briefly while its executable is busy: a file
-/// just written, as kubectl replaced by an upgrade, can be held open for
-/// writing by another process's fork for a moment.
-pub fn spawn(command: &mut Command) -> io::Result<Child> {
-    let mut attempts = 0;
-    loop {
-        match command.spawn() {
-            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && attempts < 20 => {
-                attempts += 1;
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            spawned => return spawned,
-        }
-    }
-}
-
-/// How long a kubectl stream may make no progress before it is killed, as
-/// when a node stops answering without closing the connection.
-const IDLE: Duration = Duration::from_mins(5);
-
-/// Kills a process that makes no progress for [`IDLE`]; dropping it stops
-/// watching.
-struct Watchdog {
-    activity: std::sync::Arc<Activity>,
-    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-/// When a watched stream last moved, in milliseconds since it started.
-struct Activity {
-    start: Instant,
-    last: std::sync::atomic::AtomicU64,
-}
-
-impl Activity {
-    fn touch(&self) {
-        let now = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.last.store(now, std::sync::atomic::Ordering::Relaxed);
-    }
-    fn idle(&self) -> Duration {
-        let last = self.last.load(std::sync::atomic::Ordering::Relaxed);
-        self.start
-            .elapsed()
-            .saturating_sub(Duration::from_millis(last))
-    }
-}
-
-impl Watchdog {
-    fn start(pid: u32) -> Self {
-        use std::sync::atomic::Ordering;
-        let activity = std::sync::Arc::new(Activity {
-            start: Instant::now(),
-            last: std::sync::atomic::AtomicU64::new(0),
-        });
-        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        {
-            let (activity, done) = (activity.clone(), done.clone());
-            std::thread::spawn(move || {
-                while !done.load(Ordering::Acquire) {
-                    if activity.idle() > IDLE {
-                        if let Ok(pid) = i32::try_from(pid) {
-                            let _ = nix::sys::signal::kill(
-                                nix::unistd::Pid::from_raw(pid),
-                                nix::sys::signal::Signal::SIGKILL,
-                            );
-                        }
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-            });
-        }
-        Self { activity, done }
-    }
-}
-
-impl Drop for Watchdog {
-    fn drop(&mut self) {
-        self.done.store(true, std::sync::atomic::Ordering::Release);
-    }
-}
-
-/// Records progress on every read.
-struct Touching<R> {
-    inner: R,
-    activity: std::sync::Arc<Activity>,
-}
-
-impl<R: Read> Read for Touching<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let count = self.inner.read(buffer)?;
-        self.activity.touch();
-        Ok(count)
-    }
-}
-
-/// Wait for `child`, killing it after `limit`.
-fn wait_for(child: &mut Child, limit: Duration) -> io::Result<std::process::ExitStatus> {
-    let deadline = Instant::now() + limit;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            return child.wait();
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 fn path(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| Error("the workspace path is not UTF-8".into()))
-}
-
-/// The useful line of kubectl's error output.
-fn failure(stderr: &[u8]) -> String {
-    let text = String::from_utf8_lossy(stderr);
-    let line = text
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("kubectl failed");
-    line.trim().chars().take(500).collect()
 }
 
 #[cfg(test)]
@@ -926,14 +645,6 @@ mod tests {
         );
         assert_eq!(container["command"][3], "/state/volumes/live/h/data");
         assert_eq!(value["metadata"]["labels"]["ev.session"], "abc");
-    }
-
-    #[test]
-    fn failures_keep_the_last_message() {
-        assert_eq!(
-            failure(b"warning\nError from server (Forbidden): pods is forbidden\n\n"),
-            "Error from server (Forbidden): pods is forbidden"
-        );
     }
 
     #[test]
