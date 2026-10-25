@@ -3,8 +3,10 @@ use nix::fcntl::{OFlag, open};
 use nix::sys::stat::Mode;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,7 +92,7 @@ impl Scanner<'_> {
                 }
                 Ok(_) => {
                     self.bytes += line.len() as u64;
-                    self.line(&path, &String::from_utf8_lossy(&line), depth);
+                    self.line(&path, &line, depth);
                     if self.bytes >= 2 << 20 {
                         break;
                     }
@@ -99,22 +101,30 @@ impl Scanner<'_> {
         }
     }
 
-    fn line(&mut self, path: &Path, line: &str, depth: u32) {
-        let line = line.trim();
-        let end = line.find([' ', '=', '\t']).unwrap_or(line.len());
+    // lines stay bytes, so an Include path keeps names that are not UTF-8.
+    fn line(&mut self, path: &Path, line: &[u8], depth: u32) {
+        let line = line.trim_ascii();
+        let end = line
+            .iter()
+            .position(|b| matches!(b, b' ' | b'=' | b'\t'))
+            .unwrap_or(line.len());
         let key = &line[..end];
-        if !key.eq_ignore_ascii_case("host") && !key.eq_ignore_ascii_case("include") {
+        if !key.eq_ignore_ascii_case(b"host") && !key.eq_ignore_ascii_case(b"include") {
             return;
         }
-        let rest = line[end..].trim().trim_start_matches('=').trim();
+        let rest = line[end..].trim_ascii();
+        let rest = rest[rest.iter().take_while(|b| **b == b'=').count()..].trim_ascii();
         let Some(arguments) = fields(rest) else {
             self.output
                 .warnings
                 .push(format!("Unsupported SSH config syntax: {}", path.display()));
             return;
         };
-        if key.eq_ignore_ascii_case("host") {
+        if key.eq_ignore_ascii_case(b"host") {
             for host in arguments {
+                let Ok(host) = String::from_utf8(host.to_vec()) else {
+                    continue;
+                };
                 if self.output.aliases.len() < 512
                     && literal_alias(&host)
                     && self.hosts.insert(host.clone())
@@ -127,30 +137,34 @@ impl Scanner<'_> {
             }
         } else {
             for pattern in arguments {
-                self.include(path, &pattern, depth);
+                self.include(path, pattern, depth);
             }
         }
     }
 
-    fn include(&mut self, source: &Path, pattern: &str, depth: u32) {
+    fn include(&mut self, source: &Path, pattern: &[u8], depth: u32) {
         if self.files.len() >= 64 || depth >= 8 {
             return;
         }
-        if pattern.contains(['$', '%', '`', '\\']) {
+        if pattern
+            .iter()
+            .any(|b| matches!(b, b'$' | b'%' | b'`' | b'\\'))
+        {
             self.output.warnings.push(format!(
                 "Unsupported SSH Include expansion: {}",
                 source.display()
             ));
             return;
         }
-        let pattern = if let Some(relative) = pattern.strip_prefix("~/") {
-            self.home.join(relative)
-        } else if Path::new(pattern).is_absolute() {
-            PathBuf::from(pattern)
+        let path = Path::new(OsStr::from_bytes(pattern));
+        let pattern = if let Some(relative) = pattern.strip_prefix(b"~/") {
+            self.home.join(OsStr::from_bytes(relative))
+        } else if path.is_absolute() {
+            path.to_path_buf()
         } else if source.starts_with("/etc/ssh") {
-            Path::new("/etc/ssh").join(pattern)
+            Path::new("/etc/ssh").join(path)
         } else {
-            self.home.join(".ssh").join(pattern)
+            self.home.join(".ssh").join(path)
         };
         for path in bounded_glob(&pattern) {
             self.file(&path, depth + 1);
@@ -207,30 +221,35 @@ fn bounded_glob(pattern: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn fields(mut line: &str) -> Option<Vec<String>> {
+fn fields(mut line: &[u8]) -> Option<Vec<&[u8]>> {
     let mut output = Vec::new();
-    while !line.is_empty() {
-        if line.starts_with('#') {
+    while let Some(&first) = line.first() {
+        if first == b'#' {
             break;
         }
-        let (token, rest) = if line.starts_with(['\'', '"']) {
-            let quote = line.chars().next()?;
-            let end = line[1..].find(quote)? + 1;
+        let (token, rest) = if matches!(first, b'\'' | b'"') {
+            let end = line[1..].iter().position(|b| *b == first)? + 1;
             let rest = &line[end + 1..];
-            if !rest.is_empty() && !rest.starts_with([' ', '\t', '#']) {
+            if rest
+                .first()
+                .is_some_and(|b| !matches!(b, b' ' | b'\t' | b'#'))
+            {
                 return None;
             }
             (&line[1..end], rest)
         } else {
-            let end = line.find([' ', '\t', '#']).unwrap_or(line.len());
+            let end = line
+                .iter()
+                .position(|b| matches!(b, b' ' | b'\t' | b'#'))
+                .unwrap_or(line.len());
             let token = &line[..end];
-            if token.contains(['\\', '"', '\'']) {
+            if token.iter().any(|b| matches!(b, b'\\' | b'"' | b'\'')) {
                 return None;
             }
             (token, &line[end..])
         };
-        output.push(token.to_owned());
-        line = rest.trim();
+        output.push(token);
+        line = rest.trim_ascii();
     }
     Some(output)
 }
@@ -283,9 +302,23 @@ mod tests {
     }
 
     #[test]
+    fn includes_keep_non_utf8_paths() {
+        let home = tempfile::tempdir().unwrap();
+        let ssh = home.path().join(".ssh");
+        fs::create_dir(&ssh).unwrap();
+        let name = OsStr::from_bytes(b"caf\xe9.conf");
+        fs::write(ssh.join(name), "Host latin\n").unwrap();
+        let config = ssh.join("config");
+        fs::write(&config, b"Include caf\xe9.conf\n").unwrap();
+        let output = scan_aliases(&[config], home.path());
+        let hosts: Vec<_> = output.aliases.iter().map(|a| a.host.as_str()).collect();
+        assert_eq!(hosts, ["latin"]);
+    }
+
+    #[test]
     fn tokenizer_never_evaluates_shell_expansion() {
-        assert!(fields("\"unfinished").is_none());
-        assert!(fields("host\\escaped").is_none());
-        assert_eq!(fields("'a b' # comment").unwrap(), vec!["a b"]);
+        assert!(fields(b"\"unfinished").is_none());
+        assert!(fields(b"host\\escaped").is_none());
+        assert_eq!(fields(b"'a b' # comment").unwrap(), vec![b"a b"]);
     }
 }
