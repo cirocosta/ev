@@ -453,7 +453,6 @@ impl Manager {
                 Err(e) => return Err(e),
             }
         }
-        self.associate_legacy_projects(&mut list)?;
         list.sort_by(|a, b| text(b, "updated").cmp(text(a, "updated")));
         Ok(list)
     }

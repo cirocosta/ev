@@ -34,21 +34,15 @@ new entry, or the exact previous entry for an edit. Delete with
 `ev-client` exposes `WorkProject`, `work_projects`, `put_work_project`, and
 `remove_work_project` separately from the Git resource API.
 
-General session requests (`POST /v1/sessions` with `general:true`) and volume
-session requests accept optional `project_id`. It must exist at first admission;
-retain it with the session ID across retries. The journal header records it,
-session summaries expose it, and forks inherit it. Retries of accepted sessions
-still work after catalog deletion. Omission preserves historical request hashes.
+General session requests (`POST /v1/sessions` with `general:true`), volume
+session requests, and Git project session requests (`POST /v1/project-sessions`)
+accept optional `project_id`. It must exist at first admission; retain it with
+the session ID across retries. The journal header records it, session summaries
+expose it, and forks inherit it. Retries of accepted sessions still work after
+catalog deletion. Omission preserves historical request hashes. A session without
+`project_id` is ungrouped; the server does not infer a project from its repository.
 
-The catalog persists under `$EV_STATE/project-catalog/`. On first access, existing
-legacy Git aliases are imported once without rewriting settings or historical
-journals. Each alias retains its name; its stable identity includes the alias and
-normalized repository, so equal aliases on unrelated repositories do not collide.
-Several aliases for one repository remain separate entries; the first in lexical
-order permanently supplies historical sessions' effective association. Later Git
-resources do not create organizational projects, and Git definition changes do
-not retarget that mapping. Explicit session association wins. Deleted entries are
-not resurrected by legacy import.
+The catalog persists in `$EV_STATE/project-catalog/catalog.json`.
 
 ## Configure a Git resource
 

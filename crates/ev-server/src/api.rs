@@ -259,6 +259,7 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
                 "repository",
                 "endpoint_hash",
                 "base",
+                "project_id",
                 "settings",
                 "env",
             ],

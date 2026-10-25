@@ -62,54 +62,9 @@ impl Manager {
     }
 
     pub fn work_projects(&self) -> Result<ev_store::work_project::Catalog> {
-        let legacy = Catalog::open(self.config.config_directory.join("settings.json"))
-            .map_err(store_error)?;
-        ev_store::work_project::Catalog::open(
+        Ok(ev_store::work_project::Catalog::open(
             self.state_directory()?.join("project-catalog/catalog.json"),
-            &legacy,
-        )
-        .map_err(store_error)
-    }
-
-    /// Apply one derived catalog snapshot; never rewrite historical journals.
-    pub fn associate_legacy_projects(&self, infos: &mut [Value]) -> Result<()> {
-        if !infos.iter().any(|info| {
-            info["project_id"].as_str().is_none() && Self::legacy_repository(info).is_some()
-        }) {
-            return Ok(());
-        }
-        let projects = self
-            .work_projects()?
-            .legacy_projects()
-            .map_err(store_error)?;
-        for info in infos {
-            if info["project_id"].as_str().is_some() {
-                continue;
-            }
-            if let Some(id) = Self::legacy_repository(info).and_then(|repo| projects.get(repo)) {
-                info["project_id"] = json!(id);
-            }
-        }
-        Ok(())
-    }
-
-    fn legacy_repository(info: &Value) -> Option<&str> {
-        ["repository", "repo"]
-            .iter()
-            .find_map(|key| info[*key].as_str().filter(|s| !s.is_empty()))
-            .or_else(|| info["workspace"]["repository"].as_str())
-            .or_else(|| info["discovery"]["repository"].as_str())
-    }
-
-    fn effective_project_id(&self, info: &Value) -> Result<Option<String>> {
-        if let Some(id) = info["project_id"].as_str() {
-            return Ok(Some(id.into()));
-        }
-        Self::legacy_repository(info).map_or(Ok(None), |repo| {
-            self.work_projects()?
-                .legacy_project(repo)
-                .map_err(store_error)
-        })
+        ))
     }
 
     pub fn create_general_in_project(
@@ -200,10 +155,7 @@ impl Manager {
         self.verify_lifecycle_binding(&source_state.session, source_state.workspace.as_ref())?;
         // a fork writes to the source's volume; no copy of it may be running.
         let _hold = self.hold_volume(header)?;
-        let mut events = fork_events(&source_events, target, seq)?;
-        if let Some(id) = self.effective_project_id(header)? {
-            events[0]["session"]["project_id"] = json!(id);
-        }
+        let events = fork_events(&source_events, target, seq)?;
         validate_history(&events)?;
         self.publish_branch(source, target, &events)?;
         self.load_locked(target)
@@ -749,6 +701,9 @@ impl Manager {
                 }
                 session
             } else {
+                if let Some(id) = &request.project_id {
+                    self.work_projects()?.get(id).map_err(store_error)?;
+                }
                 let catalog = Catalog::open(self.config.config_directory.join("settings.json"))
                     .map_err(store_error)?;
                 let definition = catalog.get(&request.alias).map_err(store_error)?;
@@ -769,7 +724,11 @@ impl Manager {
                     )
                     .map_err(store_error)?;
                 let settings = self.project_settings(&request.settings)?;
-                self.create_raw_locked(json!({"id":request.id,"cwd":intent.path,"settings":settings,"workspace":intent}),environment)?
+                let mut description = json!({"id":request.id,"cwd":intent.path,"settings":settings,"workspace":intent});
+                if let Some(id) = &request.project_id {
+                    description["project_id"] = json!(id);
+                }
+                self.create_raw_locked(description, environment)?
             }
         };
         {
@@ -1190,6 +1149,10 @@ struct ProjectRequest {
     base: Option<String>,
     endpoint_hash: String,
     repository: String,
+    /// The organizational project the session belongs to; none leaves it
+    /// ungrouped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_id: Option<String>,
     #[serde(default)]
     settings: RequestSettings,
 }
@@ -1750,55 +1713,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_repository_project_mapping_does_not_rewrite_history() {
-        let fixture = Fixture::new();
-        let legacy = fixture
-            .manager
-            .config
-            .config_directory
-            .join("settings.json");
-        fs::write(&legacy,
-            br#"{"projects":{"old-name":{"repository":"https://example.com/app.git","base_branch":"main"}}}"#).unwrap();
-        // the catalog refuses settings others can read, whatever the umask.
-        fs::set_permissions(&legacy, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
-        let session = fixture.manager.create_raw_locked(json!({"id":new_id(),"cwd":fixture.root,"settings":settings(),"repository":"example.com/app"}), Vec::new()).unwrap();
-        let original = session.events();
-        let project = fixture
-            .manager
-            .work_projects()
-            .unwrap()
-            .list()
-            .unwrap()
-            .pop()
-            .unwrap();
-        assert_eq!(project.name, "old-name");
-        assert_eq!(fixture.manager.list().unwrap()[0]["project_id"], project.id);
-        let boundary = transcript(&session);
-        let fork = fixture
-            .manager
-            .fork(text(&session.info(), "id"), &new_id(), boundary)
-            .unwrap();
-        assert_eq!(fork.info()["project_id"], project.id);
-        assert_eq!(session.events()[0], original[0]);
-        assert!(original[0]["session"].get("project_id").is_none());
-        let explicit = new_id();
-        let mut summaries = vec![json!({"repo":"example.com/app"}); 512];
-        summaries.push(json!({"repo":"example.com/app","project_id":explicit}));
-        summaries.push(json!({"repo":"example.com/unknown"}));
-        fixture
-            .manager
-            .associate_legacy_projects(&mut summaries)
-            .unwrap();
-        assert!(
-            summaries[..512]
-                .iter()
-                .all(|info| info["project_id"] == project.id)
-        );
-        assert_eq!(summaries[512]["project_id"], explicit);
-        assert!(summaries[513].get("project_id").is_none());
-    }
-
-    #[test]
     fn ordinary_fork_inherits_executable_context_and_archives_independently() {
         let fixture = Fixture::new();
         let source = fixture.session();
@@ -2297,6 +2211,45 @@ mod tests {
         fixture.manager.archive(&id, "owner", false, true).unwrap();
         assert!(!cwd.exists());
         assert_eq!(session.info()["archive"]["complete"], true);
+    }
+
+    #[test]
+    fn project_session_records_its_organizational_project() {
+        let fixture = Fixture::new();
+        let mut request = project_request(&fixture);
+        request["project_id"] = json!(new_id());
+        assert!(
+            fixture
+                .manager
+                .create_project(request.clone(), Vec::new())
+                .is_err(),
+            "an unknown project is refused"
+        );
+        let project = ev_protocol::WorkProject {
+            id: new_id(),
+            name: "work".into(),
+            description: None,
+        };
+        fixture
+            .manager
+            .work_projects()
+            .unwrap()
+            .put(project.clone(), None)
+            .unwrap();
+        request["id"] = json!(new_id());
+        request["project_id"] = json!(project.id);
+        let session = fixture
+            .manager
+            .create_project(request.clone(), Vec::new())
+            .unwrap();
+        assert_eq!(session.events()[0]["session"]["project_id"], project.id);
+        assert_eq!(fixture.manager.list().unwrap()[0]["project_id"], project.id);
+        let mut other = request;
+        other["project_id"] = json!(new_id());
+        assert!(
+            fixture.manager.create_project(other, Vec::new()).is_err(),
+            "a retry names the same project"
+        );
     }
 
     #[test]

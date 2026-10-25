@@ -12,7 +12,6 @@ pub(crate) fn sessions(app: &App) -> Result<Vec<Value>, ServerError> {
     let now = chrono::Utc::now().fixed_offset();
     let mut infos = app.sessions.list()?;
     app.repositories.decorate(&mut infos);
-    app.sessions.associate_legacy_projects(&mut infos)?;
     infos
         .into_iter()
         .map(|mut info| {
