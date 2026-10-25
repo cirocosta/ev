@@ -97,6 +97,20 @@ impl Pods for Fake {
         }
         Ok(())
     }
+    fn snapshot(
+        &self,
+        pod: &Pod,
+        consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
+    ) -> std::result::Result<(), String> {
+        let mut archive = Vec::new();
+        ev_store::volume::snapshot_dir(
+            &self.workspace(pod),
+            &std::collections::BTreeSet::new(),
+            &mut archive,
+        )
+        .map_err(|e| e.to_string())?;
+        consume(&mut archive.as_slice())
+    }
     fn delete(&self, pod: &Pod) -> std::result::Result<(), String> {
         self.uids.lock().unwrap().remove(&pod.name);
         Ok(())
@@ -581,4 +595,77 @@ fn context_settings_mount_claims_and_set_variables() {
         refused.to_string().contains("pods.kind-test.mounts"),
         "{refused}"
     );
+}
+
+#[test]
+fn checkpoints_bring_the_pods_work_home_between_turns() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, "kind-ev").unwrap();
+    let pod = Fixture::pod(&session);
+    let never = AtomicBool::new(false);
+    let write = |content: &str| {
+        let wrote = session.toolset().execute(
+            &call("write_file", json!({"path":"notes.md","content":content})),
+            &never,
+        );
+        assert!(!wrote.failed, "{}", wrote.text);
+    };
+    write("turn one\n");
+    assert!(!cwd(&session).join("notes.md").exists());
+    fixture.manager.checkpoint_pod(&session).unwrap();
+    assert_eq!(
+        fs::read_to_string(cwd(&session).join("notes.md")).unwrap(),
+        "turn one\n"
+    );
+    write("turn two\n");
+    // a replaced pod's files never reach the volume.
+    fixture
+        .pods
+        .uids
+        .lock()
+        .unwrap()
+        .insert(pod.name.clone(), "another".into());
+    fixture.manager.checkpoint_pod(&session).unwrap();
+    assert_eq!(
+        fs::read_to_string(cwd(&session).join("notes.md")).unwrap(),
+        "turn one\n"
+    );
+}
+
+#[test]
+fn every_turn_end_checkpoints_the_pod() {
+    let fixture = Fixture::new();
+    let session = fixture.create(&new_id(), "kind-ev").unwrap();
+    let never = AtomicBool::new(false);
+    let wrote = session.toolset().execute(
+        &call(
+            "write_file",
+            json!({"path":"made.md","content":"in the pod\n"}),
+        ),
+        &never,
+    );
+    assert!(!wrote.failed, "{}", wrote.text);
+    // the fixture has no provider, so the turn fails; it still ends.
+    session.submit("client", crate::tests::input("go")).unwrap();
+    crate::tests::done(&session);
+    crate::tests::wait(|| cwd(&session).join("made.md").is_file());
+}
+
+#[test]
+fn a_discarding_close_does_not_wait_for_a_checkpoint() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    fixture.create(&id, "kind-ev").unwrap();
+    let session = fixture.manager.get(&id).unwrap();
+    // a checkpoint stuck on a cluster that stopped answering.
+    let copying = lock(&session.checkpoint);
+    let manager = fixture.manager.clone();
+    let closing = {
+        let id = id.clone();
+        std::thread::spawn(move || manager.archive(&id, "client", false, true))
+    };
+    crate::tests::wait(|| closing.is_finished());
+    drop(copying);
+    closing.join().unwrap().unwrap();
 }

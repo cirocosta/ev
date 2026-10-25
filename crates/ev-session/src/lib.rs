@@ -550,6 +550,10 @@ pub struct Session {
     blob_lock: Mutex<()>,
     memory_edits: Mutex<()>,
     lifecycle: Mutex<()>,
+    /// Held while a pod session's workspace is copied into its volume.
+    checkpoint: Mutex<()>,
+    /// A turn ended since the copy in progress began.
+    checkpoint_again: AtomicBool,
     manager: Mutex<Option<ManagerLink>>,
     observer_cancel: Arc<AtomicBool>,
     /// A child's verified task tree for one turn.
@@ -616,6 +620,8 @@ impl Session {
             config,
             tools: OnceLock::new(),
             blob_lock: Mutex::new(()),
+            checkpoint: Mutex::new(()),
+            checkpoint_again: AtomicBool::new(false),
             memory_edits: Mutex::new(()),
             lifecycle: Mutex::new(()),
             manager: Mutex::new(None),
