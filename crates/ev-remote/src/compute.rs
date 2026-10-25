@@ -316,20 +316,18 @@ impl<'a, E: Exec> Instance<'a, E> {
         Ok(String::from_utf8_lossy(&out).trim() == "yes")
     }
 
-    /// Fill the workspace from a tar stream, once.
+    /// Fill the workspace from a tar stream, once. It may take long while
+    /// its bytes keep moving.
     pub fn unpack(&self, archive: &mut dyn Read) -> Result<()> {
         let (worker, marker) = (self.worker(), self.marker());
-        self.run(
-            &[
-                &worker,
-                "worker",
-                "unpack",
-                workspace(self.workspace)?,
-                &marker,
-            ],
-            Some(archive),
-        )
-        .map(drop)
+        let argv = [
+            worker.as_str(),
+            "worker",
+            "unpack",
+            workspace(self.workspace)?,
+            &marker,
+        ];
+        process::run_within(self.exec.exec(&argv, true), Some(archive), process::STREAM).map(drop)
     }
 
     /// A connection to the instance's worker: a command relaying its socket.

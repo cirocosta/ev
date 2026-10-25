@@ -13,6 +13,9 @@ const COMMAND_LIMIT: Duration = Duration::from_secs(3600);
 /// How long a stream may make no progress before it is killed, as when a
 /// node stops answering without closing the connection.
 const IDLE: Duration = Duration::from_mins(5);
+/// How long filling or reading a workspace may take while its bytes keep
+/// moving: 64 GiB at about a megabyte a second.
+pub(crate) const STREAM: Duration = Duration::from_hours(24);
 
 /// Run `command`, such as `kubectl get` or a command in an instance, and
 /// return what it printed. `input` is streamed to it while other threads
@@ -51,7 +54,8 @@ pub(crate) fn run_within(
         .stderr
         .take()
         .ok_or_else(|| Error("no error pipe".into()))?;
-    let watchdog = Watchdog::start(child.id());
+    // the limit holds while input is still being written, too.
+    let watchdog = Watchdog::start(child.id(), limit);
     let activity = watchdog.activity.clone();
     let (output, errors, written, status) = std::thread::scope(|scope| {
         let output = scope.spawn(|| {
@@ -107,10 +111,12 @@ pub(crate) fn run_within(
                 Err(error) => break Err(error),
             }
         };
+        // the child is reaped; its pid may be reused.
+        watchdog.stop();
         (output.join(), errors.join(), written, status)
     });
-    drop(watchdog);
-    let Some(status) = status? else {
+    let status = status?.filter(|_| !watchdog.fired());
+    let Some(status) = status else {
         return Err(Error(format!(
             "{name} did not finish in {}s",
             limit.as_secs()
@@ -151,7 +157,7 @@ pub(crate) fn stream(
         let _ = (&mut stderr).take(64 << 10).read_to_end(&mut bytes);
         bytes
     });
-    let watchdog = Watchdog::start(child.id());
+    let watchdog = Watchdog::start(child.id(), STREAM);
     let consumed = consume(&mut Touching {
         inner: &mut stdout,
         activity: watchdog.activity.clone(),
@@ -197,11 +203,13 @@ fn name(command: &Command) -> String {
         .into_owned()
 }
 
-/// Kills a process that makes no progress for [`IDLE`]; dropping it stops
-/// watching.
+/// Kills a process that makes no progress for [`IDLE`] or runs past its
+/// limit; stopping or dropping it stops watching.
 struct Watchdog {
     activity: std::sync::Arc<Activity>,
     done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// It killed the process for running past its limit.
+    fired: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// When a watched stream last moved, in milliseconds since it started.
@@ -224,18 +232,21 @@ impl Activity {
 }
 
 impl Watchdog {
-    fn start(pid: u32) -> Self {
+    fn start(pid: u32, limit: Duration) -> Self {
         use std::sync::atomic::Ordering;
         let activity = std::sync::Arc::new(Activity {
             start: Instant::now(),
             last: std::sync::atomic::AtomicU64::new(0),
         });
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         {
-            let (activity, done) = (activity.clone(), done.clone());
+            let (activity, done, fired) = (activity.clone(), done.clone(), fired.clone());
             std::thread::spawn(move || {
                 while !done.load(Ordering::Acquire) {
-                    if activity.idle() > IDLE {
+                    let late = activity.start.elapsed() > limit;
+                    if late || activity.idle() > IDLE {
+                        fired.store(late, Ordering::Release);
                         if let Ok(pid) = i32::try_from(pid) {
                             let _ = nix::sys::signal::kill(
                                 nix::unistd::Pid::from_raw(pid),
@@ -248,13 +259,25 @@ impl Watchdog {
                 }
             });
         }
-        Self { activity, done }
+        Self {
+            activity,
+            done,
+            fired,
+        }
+    }
+
+    fn stop(&self) {
+        self.done.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn fired(&self) -> bool {
+        self.fired.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
 impl Drop for Watchdog {
     fn drop(&mut self) {
-        self.done.store(true, std::sync::atomic::Ordering::Release);
+        self.stop();
     }
 }
 
@@ -313,6 +336,22 @@ mod tests {
         let error = run_within(command, None, Duration::from_millis(200)).unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(error.0, "sh did not finish in 0s");
+    }
+
+    #[test]
+    fn a_command_still_reading_its_input_stops_at_its_limit() {
+        // tail reads its input to the end, which an endless input never has.
+        let mut command = Command::new("tail");
+        command.args(["-c", "1"]);
+        let started = Instant::now();
+        let error = run_within(
+            command,
+            Some(&mut io::repeat(b'x')),
+            Duration::from_millis(300),
+        )
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(error.0, "tail did not finish in 0s");
     }
 
     #[test]
