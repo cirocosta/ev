@@ -21,10 +21,21 @@ fn narrow_terminal_keeps_controls_inside_its_surface(cx: &mut gpui::TestAppConte
             Rc::new(|_| {}),
         )
     });
-    view.update(cx, |view, cx| view.act(Action::Menu, cx));
+    view.update(cx, |view, cx| {
+        view.tail.observed = true;
+        view.tail.running = Some(true);
+        view.act(Action::Menu, cx);
+    });
     cx.simulate_resize(gpui::size(px(320.), px(800.)));
     cx.update(|window, cx| window.draw(cx).clear());
     let bounds = cx.debug_bounds("process-terminal").unwrap();
+    let title = cx.debug_bounds("terminal-title").unwrap();
+    let status = cx.debug_bounds("terminal-status").unwrap();
+    assert_eq!(
+        title.left(),
+        bounds.left() + px(crate::cards::DISCLOSURE_WIDTH + crate::cards::MARK_WIDTH)
+    );
+    assert!(title.right() <= status.left());
     for control in [
         "collapse-terminal",
         "copy-terminal",
@@ -306,4 +317,34 @@ fn appended_completion_remains_explicitly_hidden_until_expansion() {
         hidden + "distinctive failure\n".len()
     );
     assert!(tail.text.ends_with("distinctive failure\n"));
+}
+
+#[gpui::test]
+fn long_terminal_command_leaves_fixed_activity_columns(cx: &mut gpui::TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| {
+        Terminal::new(
+            "git status --short; ".repeat(80),
+            Rc::new(|_| {}),
+            Rc::new(|_| {}),
+        )
+    });
+    cx.simulate_resize(gpui::size(px(640.), px(800.)));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let surface = cx.debug_bounds("process-terminal").unwrap();
+    let disclosure = cx.debug_bounds("collapse-terminal").unwrap();
+    let icon = cx.debug_bounds("terminal-icon").unwrap();
+    let menu = cx.debug_bounds("terminal-menu").unwrap();
+    assert_eq!(disclosure.size.width, px(crate::cards::DISCLOSURE_WIDTH));
+    assert_eq!(
+        icon.left(),
+        surface.left() + px(crate::cards::DISCLOSURE_WIDTH)
+    );
+    let title = cx.debug_bounds("terminal-title").unwrap();
+    let status = cx.debug_bounds("terminal-status").unwrap();
+    assert_eq!(icon.size.width, px(crate::cards::MARK_WIDTH));
+    assert_eq!(title.left(), icon.right());
+    assert!(title.right() <= status.left());
+    assert!(status.right() <= menu.left());
+    assert_eq!(menu.right(), surface.right());
+    assert_eq!(surface.size.height, px(24.));
 }
