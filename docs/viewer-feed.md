@@ -41,3 +41,19 @@ events. No fixture command or delegated task executes. **Activity**, **Results**
 **Agent**, and **Image** navigate the sample states; **Replay** resets the event
 stream. Recorded durations, session identities, and image content are illustrative
 fixture data, not performance measurements or live customer data.
+
+## Native captures
+
+These are macOS window captures of the production renderers, not UI mockups.
+Light captures use a 1120 by 900 point window; dark captures use a 680 by 900
+point window. PNG resolution is twice the logical window size on this display.
+
+| State | Capture |
+| --- | --- |
+| Compact activity and reading-column Latest | [Light](images/feed-activity/overview-light.png) |
+| Expanded commands with individual timings | [Light](images/feed-activity/expanded-commands-light.png), [narrow dark](images/feed-activity/commands-narrow-dark.png) |
+| Session identity and session list | [Light](images/feed-activity/session-results-light.png) |
+| Delegated reply before expansion | [Light](images/feed-activity/agent-collapsed-light.png) |
+| Delegated reply after expansion | [Light](images/feed-activity/agent-expanded-light.png) |
+| Image preview with direct annotation entry | [Light](images/feed-activity/image-preview-light.png), [narrow dark](images/feed-activity/image-preview-narrow-dark.png) |
+| Inline annotation toolbar | [Light](images/feed-activity/annotation-light.png), [narrow dark](images/feed-activity/annotation-narrow-dark.png) |
