@@ -1256,6 +1256,9 @@ fn summarize(
     }
     let status = if state.closed {
         "closed"
+    } else if state.workspace.as_ref().is_some_and(|w| w["ready"] != true) {
+        // preparing, or failed to prepare: provisioning.error says which.
+        "provisioning"
     } else if state.approval.is_some() {
         "approval"
     } else if state.question.is_some() {
