@@ -77,14 +77,7 @@ impl Paths {
     }
 
     fn replaceable(client: &Client) -> Result<bool> {
-        Ok(client.list()?.iter().all(|session| {
-            session.turn.is_empty()
-                && session.shells == 0
-                && !matches!(
-                    session.status.as_str(),
-                    "running" | "approval" | "question" | "provisioning"
-                )
-        }))
+        Ok(!client.list()?.iter().any(busy))
     }
 
     pub fn restart(&self, client: &Client, force: bool) -> Result<()> {
@@ -235,6 +228,16 @@ impl Drop for DetachedChild {
     }
 }
 
+/// Whether `session` has work a server replacement would cut short. A
+/// session still provisioning is not: its status cannot tell a preparation
+/// in progress from one a crash left behind, which would block for good,
+/// and rerunning its request resumes it.
+fn busy(session: &ev_client::SessionInfo) -> bool {
+    !session.turn.is_empty()
+        || session.shells > 0
+        || matches!(session.status.as_str(), "running" | "approval" | "question")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,5 +349,22 @@ mod tests {
             fixture.join().unwrap();
             stop.join().unwrap();
         }
+    }
+
+    #[test]
+    fn preparation_does_not_hold_the_server() {
+        let session = |status: &str, error: bool| -> ev_client::SessionInfo {
+            let mut value = serde_json::json!({"id":"a","cwd":"/w","status":status,
+                "updated":"2026-01-01T00:00:00Z","provisioning":{"ready":false}});
+            if error {
+                value["provisioning"]["error"] =
+                    serde_json::json!({"phase":"composing","message":"no pod"});
+            }
+            serde_json::from_value(value).unwrap()
+        };
+        assert!(!busy(&session("provisioning", false)));
+        assert!(!busy(&session("provisioning", true)));
+        assert!(busy(&session("running", true)));
+        assert!(!busy(&session("idle", false)));
     }
 }
