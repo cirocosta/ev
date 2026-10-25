@@ -195,6 +195,7 @@ impl SessionView {
             batch,
             transcript,
             folded,
+            summary_memo,
         } = prefolded;
         if !self.unfolded() {
             // something reached the transcript meanwhile; fold it here.
@@ -202,6 +203,7 @@ impl SessionView {
             return;
         }
         self.transcript = transcript;
+        self.summary_memo = summary_memo;
         self.apply_with(batch, Fold::Done(folded.into_iter()), cx);
     }
 
@@ -1216,6 +1218,9 @@ pub(super) struct Prefolded {
     batch: Vec<Followed>,
     transcript: Transcript,
     folded: Vec<Folded>,
+    /// The summary of the finished turns, which the view would otherwise
+    /// add up on its own thread.
+    summary_memo: summary::Memo,
 }
 
 /// The messages of a first replay through its `live` frame, which a
@@ -1268,9 +1273,16 @@ pub(super) fn prefold(batch: Vec<Followed>) -> Prefolded {
             _ => {}
         }
     }
+    let mut summary_memo = summary::Memo::default();
+    summary::summarize_with(
+        &transcript,
+        chrono::Utc::now().fixed_offset(),
+        &mut summary_memo,
+    );
     Prefolded {
         batch,
         transcript,
         folded,
+        summary_memo,
     }
 }
