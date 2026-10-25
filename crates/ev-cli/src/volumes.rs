@@ -11,13 +11,55 @@ const USAGE: &str = "volumes accepts no arguments, show HANDLE, remove HANDLE, e
 
 /// Creates a session whose volume is composed from `--input`s. Rerunning the
 /// same command with `--id` resumes it instead of creating another.
-pub fn create(client: &Client, args: &Args) -> Result<SessionInfo> {
-    let inputs = args
+pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> {
+    let cwd = std::env::current_dir()?;
+    let mut inputs = args
         .all("input")
         .iter()
-        .map(|spec| VolumeInput::parse(spec).map_err(Error::Usage))
+        .map(|spec| {
+            let mut input = VolumeInput::parse(spec).map_err(Error::Usage)?;
+            if !input.directory.is_empty() {
+                // a relative directory is relative to where ev runs.
+                input.directory = cwd.join(&input.directory).to_string_lossy().into_owned();
+            }
+            Ok(input)
+        })
         .collect::<Result<Vec<_>>>()?;
+    if !local && inputs.iter().any(|input| !input.directory.is_empty()) {
+        // a remote server would read its own directory of that name.
+        for spec in args.all("input") {
+            if let Some((_, path)) = spec.split_once("=dir:")
+                && !std::path::Path::new(path).is_absolute()
+            {
+                return Err(Error::Usage(format!(
+                    "--input {spec} names a directory on the server; give an absolute path"
+                )));
+            }
+        }
+    }
+    if args.has("pod") && inputs.is_empty() {
+        if !local {
+            return Err(Error::Usage(
+                "a remote --pod session needs --input; this directory is not on that server".into(),
+            ));
+        }
+        eprintln!(
+            "ev: copying {} into the pod; use --input to choose other inputs",
+            cwd.display()
+        );
+        inputs.push(VolumeInput {
+            name: ".".into(),
+            directory: cwd.canonicalize()?.to_string_lossy().into_owned(),
+            ..VolumeInput::default()
+        });
+    }
     let mut request = client.volume_session_request(inputs)?;
+    if args.has("pod") {
+        request.pod = Some(ev_client::PodRequest {
+            context: args.get("pod").to_owned(),
+            image: args.get("image").to_owned(),
+        });
+    }
     if args.has("id") {
         if !valid_id(args.get("id")) {
             return Err(Error::Usage("--id takes a full session ID".into()));
@@ -32,6 +74,12 @@ pub fn create(client: &Client, args: &Args) -> Result<SessionInfo> {
     let session = client.create_volume_session(&request, report)?;
     if let Some(volume) = &session.volume {
         eprintln!("ev: volume {} at {}", volume.handle, session.cwd);
+    }
+    if let Some(pod) = &session.pod {
+        eprintln!(
+            "ev: tools run in pod {}/{} on {} ({})",
+            pod.namespace, pod.name, pod.context, pod.image
+        );
     }
     Ok(session)
 }

@@ -2235,6 +2235,8 @@ dependencies = [
  "ev-protocol",
  "ev-provider",
  "ev-server",
+ "ev-store",
+ "ev-tools",
  "ev-voice",
  "rustix 1.1.5",
  "serde",
