@@ -87,11 +87,15 @@ The server places a static `ev` worker in the pod through `kubectl exec` and
 talks to it over the same channel. Restarting the server, or losing the
 connection, does not stop the worker or its shells; the next tool call
 reconnects. The server trusts what the pod reports only about files in the
-workspace.
+workspace. When started as PID 1, `ev worker serve` keeps a dedicated
+reaper as PID 1 and starts the tool worker as its child. Detached commands
+orphaned by their parents are adopted and reaped by PID 1; shell exit
+statuses remain owned by the tool worker.
 
 ## Close and outputs
 
-Closing stops the session, ends every process in the pod but the worker,
+Closing stops the session, ends every process in the pod but PID 1 and the
+packing process (including the tool worker after it stops its shells),
 copies the workspace back into the session's volume, and deletes the pod.
 Only then is the archive complete; closing again changes nothing. If the
 copy fails, the volume is unchanged, the pod is kept, and `ev close` again
@@ -164,4 +168,3 @@ under `pods`, and cannot use `dir:` inputs; an empty entry, such as
   seccomp profile. It can still reach the network, including cloud metadata
   endpoints. Use pods on clusters you trust; they are not a sandbox for
   hostile code.
-- Zombie processes of detached commands are not reaped while the pod runs.
