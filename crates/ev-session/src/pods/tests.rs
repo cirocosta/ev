@@ -685,3 +685,16 @@ fn a_discarding_close_does_not_wait_for_a_checkpoint() {
     drop(copying);
     closing.join().unwrap().unwrap();
 }
+
+#[test]
+fn a_session_whose_pod_never_started_reports_provisioning() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    fixture.pods.fail_starts.store(1, Ordering::Relaxed);
+    assert!(fixture.create(&id, "kind-ev").is_err());
+    let info = fixture.manager.get(&id).unwrap().info();
+    assert_eq!(info["status"], "provisioning", "{info}");
+    assert!(info["provisioning"]["error"].is_object(), "{info}");
+    fixture.create(&id, "kind-ev").unwrap();
+    assert_eq!(fixture.manager.get(&id).unwrap().info()["status"], "idle");
+}
