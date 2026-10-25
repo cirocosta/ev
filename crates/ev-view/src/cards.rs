@@ -2483,6 +2483,7 @@ mod tests {
                     arguments: json!({"command": format!("exit {code}")}),
                 },
                 result: Some(ToolResult {
+                    seq: 0,
                     time,
                     text: json!({"id": "sh1", "exit_code": code}).to_string(),
                     failed: false,

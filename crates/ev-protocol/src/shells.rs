@@ -322,6 +322,7 @@ mod tests {
 
     fn result(text: &str, facts: Option<ShellFacts>, skipped: bool) -> ToolResult {
         ToolResult {
+            seq: 0,
             attachments: None,
             time: crate::Time::default(),
             text: text.into(),

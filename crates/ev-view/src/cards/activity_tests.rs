@@ -24,6 +24,7 @@ fn call(name: &str, command: &str) -> ToolCallItem {
             arguments: json!({"command": command}),
         },
         result: Some(ToolResult {
+            seq: 0,
             time,
             text: json!({"id":"sh1","exit_code":1,"output":"failed"}).to_string(),
             failed: false,

@@ -419,6 +419,7 @@ fn dispatch(
                 "project-management",
                 "project-catalog",
                 "provider-settings",
+                "provider-metrics",
                 ev_client::PEERS_CAPABILITY,
             ];
             if app
@@ -432,8 +433,20 @@ fn dispatch(
                 "api":7,"build":app.config.build,"name":app.targets.local_name(),"defaults":defaults,
                 "capabilities":capabilities,
                 "service_providers":snapshot.get("providers"),"service_defaults":snapshot.get("effective"),
-                "host":app.host.report(&app.config.cwd,&app.sessions.loaded_infos()),
+                "host":app.host.report(&app.config.cwd,&app.config.state_dir,&app.sessions.loaded_infos()),
             })))
+        }
+        ("GET", ["v1", "provider-metrics"]) => {
+            let window = match query.get("window").map(String::as_str).unwrap_or("15m") {
+                "15m" => 900,
+                "1h" => 3600,
+                _ => {
+                    return Err(ServerError::invalid(
+                        "provider metrics window must be 15m or 1h",
+                    ));
+                }
+            };
+            Ok(json_response(json!(ev_provider::metrics::snapshot(window))))
         }
         ("GET", ["v1", "models"]) => Ok(json_response(app.providers.catalog()?)),
         ("GET", ["v1", "sessions"]) => {
@@ -1825,6 +1838,151 @@ mod tests {
         let report: ev_client::MachineReport =
             serde_json::from_value(value(response).await).unwrap();
         assert_eq!(report.sessions.unwrap().len(), 0);
+    }
+    async fn record_native_provider_metrics(app: &App) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let provider_id = format!("api-metrics-{}", address.port());
+        let model = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(
+                |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+                    assert_eq!(headers["authorization"], "Bearer metrics-secret-do-not-echo");
+                    assert_eq!(body["model"], "metrics-model");
+                    assert!(body.to_string().contains("metrics-request-do-not-echo"));
+                    (
+                        [("content-type", "text/event-stream")],
+                        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"local reply\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                    )
+                },
+            ),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, model).await.unwrap() });
+        let (mut config, revision) = app.providers.config().unwrap();
+        config.connections.push(ev_provider::config::Connection {
+            id: provider_id.clone(),
+            name: "API metrics fixture".into(),
+            adapter: "chat".into(),
+            base_url: format!("http://{address}/v1"),
+            models: vec!["metrics-model".into()],
+        });
+        let saved = app.providers.save(&revision, config).unwrap();
+        app.providers
+            .set_auth(
+                saved["revision"].as_str().unwrap(),
+                &provider_id,
+                "key",
+                "metrics-secret-do-not-echo",
+            )
+            .unwrap();
+        let factory = ev_provider::Factory {
+            home: app.config.config_dir.clone(),
+            codex_home: app.config.config_dir.join("isolated-codex"),
+            version: "test".into(),
+            environment: Default::default(),
+        };
+        let id = provider_id.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let request = ev_provider::Request {
+                instructions: "metrics-request-do-not-echo".into(),
+                single_attempt: true,
+                ..Default::default()
+            };
+            let provider = factory.provider(&id, "metrics-model", "high").unwrap();
+            let reply = provider
+                .complete(
+                    &request,
+                    &std::sync::atomic::AtomicBool::new(false),
+                    &mut |_| {},
+                )
+                .unwrap();
+            assert_eq!(reply.message.text, "local reply");
+            let cancelled = factory.provider(&id, "metrics-model", "low").unwrap();
+            assert!(matches!(
+                cancelled.complete(
+                    &request,
+                    &std::sync::atomic::AtomicBool::new(true),
+                    &mut |_| {}
+                ),
+                Err(ev_provider::Error::Cancelled)
+            ));
+        })
+        .await;
+        server.abort();
+        let _ = server.await;
+        result.unwrap();
+        provider_id
+    }
+
+    #[tokio::test]
+    async fn provider_metrics_route_validates_windows_and_decodes_shared_schema() {
+        let (_root, app) = fixture(true);
+        let provider_id = record_native_provider_metrics(&app).await;
+        let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;
+        assert!(
+            info["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "provider-metrics")
+        );
+        for (window, seconds) in [("15m", 900), ("1h", 3600)] {
+            let response = request(
+                app.clone(),
+                "GET",
+                &format!("/v1/provider-metrics?window={window}"),
+                "",
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let snapshot = value(response).await;
+            let encoded = snapshot.to_string();
+            assert!(!encoded.contains("metrics-secret-do-not-echo"));
+            assert!(!encoded.contains("metrics-request-do-not-echo"));
+            assert!(!encoded.contains("local reply"));
+            let metrics: ev_client::ProviderMetrics = serde_json::from_value(snapshot).unwrap();
+            assert_eq!(metrics.window_seconds, seconds);
+            assert_eq!(metrics.coverage, "native-provider-calls");
+            let rows: Vec<_> = metrics
+                .rows
+                .iter()
+                .filter(|row| row.provider == provider_id)
+                .collect();
+            assert_eq!(rows.len(), 2);
+            for (effort, cancelled) in [("high", 0), ("low", 1)] {
+                let row = rows.iter().find(|row| row.effort == effort).unwrap();
+                assert_eq!(row.model, "metrics-model");
+                assert_eq!(row.calls, 1);
+                assert_eq!(row.errors, 0);
+                assert_eq!(row.cancelled, cancelled);
+                assert_eq!(row.in_flight, 0);
+                assert_eq!(row.retries, 0);
+                assert_eq!(row.p50_ms.is_some(), cancelled == 0);
+                assert_eq!(row.p95_ms, None, "one sample cannot establish p95");
+                assert_eq!(row.p99_ms, None, "one sample cannot establish p99");
+                assert_eq!(
+                    row.buckets.iter().map(|bucket| bucket.calls).sum::<u64>(),
+                    1
+                );
+                assert_eq!(
+                    row.buckets.iter().map(|bucket| bucket.errors).sum::<u64>(),
+                    0
+                );
+                assert_eq!(
+                    row.buckets
+                        .iter()
+                        .map(|bucket| bucket.cancelled)
+                        .sum::<u64>(),
+                    cancelled
+                );
+            }
+        }
+        assert_eq!(
+            request(app, "GET", "/v1/provider-metrics?window=invalid", "")
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
     }
     #[tokio::test]
     async fn explicitly_disabled_memory_refuses_snapshot_and_watch() {

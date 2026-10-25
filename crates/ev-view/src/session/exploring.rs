@@ -7,7 +7,9 @@ use super::{Key, SessionView};
 use crate::{
     cards,
     icons::{self, Icon},
-    inspector, theme,
+    inspector,
+    summary::ReadActivity,
+    theme,
 };
 use ev_protocol::{DirectoryListing, DirectoryStatus};
 use gpui::{
@@ -17,6 +19,8 @@ use gpui::{
 
 #[cfg(feature = "perf")]
 pub(crate) mod perf;
+#[cfg(feature = "perf")]
+pub(crate) mod preview;
 
 const CACHE_LIMIT: usize = 128;
 const LOAD_LIMIT: usize = 8;
@@ -146,6 +150,71 @@ impl gpui::Render for Hint {
             .text_xs()
             .text_color(theme::text())
             .child(self.0.clone())
+    }
+}
+
+struct FileHint {
+    path: String,
+    status: Option<GitStatus>,
+    directory: bool,
+    read: Option<ReadActivity>,
+}
+
+impl gpui::Render for FileHint {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| "explorer-file-tooltip".into())
+            .max_w(px(440.))
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::raised())
+            .text_xs()
+            .text_color(theme::text())
+            .child(self.path.clone())
+            .children(self.read.map(|read| {
+                div()
+                    .mt_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .child(
+                        div()
+                            .text_color(theme::file_read(read.count))
+                            .child(read_count(read.count)),
+                    )
+                    .child(
+                        div()
+                            .mt_1()
+                            .text_color(theme::muted())
+                            .child(read_location(read)),
+                    )
+            }))
+            .children(self.status.map(|status| {
+                div()
+                    .mt_1()
+                    .text_color(theme::muted())
+                    .child(format!("Git: {}", status.label(self.directory)))
+            }))
+    }
+}
+
+fn read_count(count: usize) -> String {
+    if count == 1 {
+        "Read once this session".into()
+    } else {
+        format!("Read {count} times this session")
+    }
+}
+
+fn read_location(read: ReadActivity) -> String {
+    let turn = format!("Last read in turn {}", read.turn);
+    match read.lines {
+        Some((start, end)) if start == end => format!("{turn} · line {start}"),
+        Some((start, end)) => format!("{turn} · lines {start}–{end}"),
+        None => turn,
     }
 }
 
@@ -461,9 +530,10 @@ impl SessionView {
         self.request_directory(String::new(), cx);
     }
 
-    /// Reloads the tree in place when the working tree may have changed (a
-    /// turn ended, a file was saved), only while Files is on screen.
+    /// Refreshes the open editor's Git baseline, and reloads the tree only
+    /// while Files is on screen, after a turn ends or a file is saved.
     pub(super) fn refresh_visible_explorer(&mut self, cx: &mut Context<Self>) {
+        self.refresh_file_git_head(cx);
         if self.exploring.files && crate::layout::Panes::inspector_width(cx) > 0. {
             self.refresh_explorer(cx);
         }
@@ -808,6 +878,13 @@ impl SessionView {
             .into_any_element()
     }
 
+    fn explorer_read(&self, row: &Row) -> Option<ReadActivity> {
+        if self.exploring.origin.is_some() || row.directory || row.feedback {
+            return None;
+        }
+        self.summary.reads.get(&row.path).copied()
+    }
+
     pub(super) fn explorer_body(&self, view: &Entity<Self>) -> AnyElement {
         let rows = self.exploring.shown_rows();
         let selected = self
@@ -817,14 +894,16 @@ impl SessionView {
         let keyboard = self.exploring.selected.clone();
         let list_view = view.clone();
         let keys = view.clone();
-        let list = uniform_list("workspace-tree", rows.len(), move |range, _, _| {
+        let list = uniform_list("workspace-tree", rows.len(), move |range, _, cx| {
+            let session = list_view.read(cx);
             range
                 .map(|index| {
                     let row = rows[index].clone();
+                    let read = session.explorer_read(&row);
                     let open = row.open;
                     let selected = row.is_selected(selected.as_deref());
                     let keyboard = row.is_selected(keyboard.as_deref());
-                    explorer_row(row, index, open, selected, keyboard, &list_view)
+                    explorer_row(row, index, open, selected, keyboard, read, &list_view)
                 })
                 .collect::<Vec<_>>()
         })
@@ -853,12 +932,20 @@ impl SessionView {
     }
 }
 
+fn filename_color(status: Option<GitStatus>, read: Option<ReadActivity>) -> gpui::Rgba {
+    match read {
+        Some(read) => theme::file_read(read.count),
+        None => status.map_or_else(theme::muted, GitStatus::color),
+    }
+}
+
 fn explorer_row(
     row: Row,
     index: usize,
     open: bool,
     selected: bool,
     keyboard: bool,
+    read: Option<ReadActivity>,
     view: &Entity<SessionView>,
 ) -> impl IntoElement + use<> {
     let click = row.clone();
@@ -868,16 +955,18 @@ fn explorer_row(
         row.path
     };
     let (status, directory) = (row.git_status, row.directory);
-    let color = status.map_or_else(theme::muted, GitStatus::color);
+    let color = filename_color(status, read);
     let view = view.clone();
     cards::row_button(gpui::ElementId::Name(format!("tree-{index}").into()), 26.)
         .debug_selector(move || format!("explorer-row-{index}"))
         .tooltip(move |_, cx| {
-            let text = match status {
-                Some(status) => format!("{hint}\nGit: {}", status.label(directory)),
-                None => hint.clone(),
-            };
-            cx.new(|_| Hint(text)).into()
+            cx.new(|_| FileHint {
+                path: hint.clone(),
+                status,
+                directory,
+                read,
+            })
+            .into()
         })
         .mx_0()
         .w_full()
@@ -931,7 +1020,7 @@ fn explorer_row(
                 .flex_none()
                 .ml_2()
                 .text_xs()
-                .text_color(color)
+                .text_color(status.color())
                 .child(status.badge())
         }))
 }
@@ -941,6 +1030,91 @@ mod tests {
     use super::*;
     use ev_protocol::FileEntry;
     use gpui::{TestAppContext, VisualTestContext};
+
+    fn activity(count: usize) -> ReadActivity {
+        ReadActivity {
+            count,
+            turn: 4,
+            lines: Some((80, 142)),
+            seq: 0,
+            completed: chrono::Utc::now().fixed_offset(),
+        }
+    }
+
+    #[test]
+    fn read_buckets_preserve_git_colors_and_details() {
+        assert_eq!(filename_color(None, None), theme::muted());
+        assert_eq!(
+            filename_color(Some(GitStatus::Modified), None),
+            theme::accent()
+        );
+        for count in [1, 2, 3, 4, 5, 8, 100] {
+            assert_eq!(
+                filename_color(Some(GitStatus::Modified), Some(activity(count))),
+                theme::file_read(count)
+            );
+        }
+        assert_ne!(theme::file_read(1), theme::file_read(2));
+        assert_eq!(theme::file_read(2), theme::file_read(4));
+        assert_ne!(theme::file_read(4), theme::file_read(5));
+        assert_eq!(theme::file_read(5), theme::file_read(100));
+        assert_eq!(GitStatus::Modified.color(), theme::accent());
+        assert_eq!(read_count(1), "Read once this session");
+        assert_eq!(read_count(8), "Read 8 times this session");
+        assert_eq!(
+            read_location(activity(8)),
+            "Last read in turn 4 · lines 80–142"
+        );
+        let mut read = activity(1);
+        read.lines = Some((80, 80));
+        assert_eq!(read_location(read), "Last read in turn 4 · line 80");
+        read.lines = None;
+        assert_eq!(read_location(read), "Last read in turn 4");
+    }
+
+    #[gpui::test]
+    fn read_tooltip_floats_without_moving_tree_rows(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        view.update(cx, |v, cx| {
+            v.exploring.files = true;
+            v.exploring.cache.insert(
+                String::new(),
+                Ok(listing(&[("read.md", false), ("unread.md", false)])),
+            );
+            v.exploring.selected = Some("read.md".into());
+            v.summary.reads.insert("read.md".into(), activity(8));
+            let row = v.exploring.rows()[0].clone();
+            assert_eq!(v.explorer_read(&row).unwrap().count, 8);
+            let mut directory = row.clone();
+            directory.directory = true;
+            assert!(v.explorer_read(&directory).is_none());
+            directory.directory = false;
+            directory.feedback = true;
+            assert!(v.explorer_read(&directory).is_none());
+            v.exploring.origin = Some(super::super::files::Target::for_explorer_test(v));
+            assert!(
+                v.explorer_read(&row).is_none(),
+                "other explorer roots cannot inherit reads"
+            );
+            v.exploring.origin = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = [
+            cx.debug_bounds("explorer-row-0").unwrap(),
+            cx.debug_bounds("explorer-row-1").unwrap(),
+        ];
+        cx.simulate_mouse_move(before[0].center(), None, gpui::Modifiers::default());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("explorer-file-tooltip").is_some(),
+            "existing GPUI tooltip should open"
+        );
+        assert_eq!(cx.debug_bounds("explorer-row-0").unwrap(), before[0]);
+        assert_eq!(cx.debug_bounds("explorer-row-1").unwrap(), before[1]);
+    }
 
     fn listing(entries: &[(&str, bool)]) -> DirectoryListing {
         DirectoryListing {

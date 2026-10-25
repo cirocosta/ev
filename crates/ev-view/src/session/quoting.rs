@@ -311,6 +311,7 @@ mod tests {
     fn completed_tool() -> ev_protocol::ToolCallItem {
         let mut tool = mcp_tool();
         tool.result = Some(ev_protocol::ToolResult {
+            seq: 0,
             time: tool.time,
             text: original_result(),
             failed: false,

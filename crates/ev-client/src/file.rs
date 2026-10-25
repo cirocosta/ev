@@ -175,6 +175,21 @@ fn file_path(session: &str, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_content_keeps_old_wire_compatibility_and_optional_head() {
+        let old = serde_json::json!({"path":"a", "content":"disk", "version":"v1"});
+        let mut file: FileContent = serde_json::from_value(old.clone()).unwrap();
+        assert!(file.git_head.is_none());
+        assert_eq!(serde_json::to_value(&file).unwrap(), old);
+        file.git_head = Some("HEAD".into());
+        let decoded: FileContent =
+            serde_json::from_value(serde_json::to_value(&file).unwrap()).unwrap();
+        assert_eq!(decoded.git_head.as_deref(), Some("HEAD"));
+        file.git_head = Some(String::new());
+        assert_eq!(serde_json::to_value(&file).unwrap()["git_head"], "");
+    }
+
     #[test]
     fn image_deadline_interrupts_trickling_chunk_framing() {
         use std::io::{BufRead, Write};
@@ -338,6 +353,7 @@ mod tests {
             }
         });
         let file = FileContent {
+            git_head: None,
             path: "SKILL.md".into(),
             content: String::new(),
             version: String::new(),

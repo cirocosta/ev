@@ -2,6 +2,10 @@
 //! which tools it used, which files it touched, and its linked sessions.
 
 use std::cell::OnceCell;
+use std::collections::HashMap;
+
+mod reads;
+pub use reads::ReadActivity;
 
 use ev_protocol::{Item, Time, Transcript};
 
@@ -24,6 +28,8 @@ pub struct Summary {
     pub tools: Vec<(String, usize)>,
     /// Files in the order first touched, with what happened to them.
     pub files: Vec<(String, Touch)>,
+    /// Successful reads, keyed by lexical workspace-relative path.
+    pub reads: HashMap<String, ReadActivity>,
     /// Subagent sessions: machine (empty for this one), id, status.
     pub children: Vec<(String, String, String)>,
 }
@@ -88,12 +94,26 @@ pub fn summarize_with(t: &Transcript, now: Time, memo: &mut Memo) -> Summary {
         if memo.before_subagents.is_none() && has_subagent(turn) {
             memo.before_subagents = Some((memo.turns, memo.summary.clone()));
         }
-        add(&mut memo.summary, turn, now, &mut busy);
+        add(
+            &mut memo.summary,
+            turn,
+            memo.turns + 1,
+            &t.state.session.cwd,
+            now,
+            &mut busy,
+        );
         memo.turns += 1;
     }
     let mut summary = memo.summary.clone();
-    for turn in turns {
-        add(&mut summary, turn, now, &mut busy);
+    for (index, turn) in turns.enumerate() {
+        add(
+            &mut summary,
+            turn,
+            memo.turns + index + 1,
+            &t.state.session.cwd,
+            now,
+            &mut busy,
+        );
     }
     summary
         .tools
@@ -177,7 +197,14 @@ fn segments(stretches: &[(Activity, i64)], n: usize) -> Vec<(Activity, f32)> {
     out
 }
 
-fn add(summary: &mut Summary, turn: &ev_protocol::Turn, now: Time, busy: &mut Vec<(Time, Time)>) {
+fn add(
+    summary: &mut Summary,
+    turn: &ev_protocol::Turn,
+    number: usize,
+    cwd: &str,
+    now: Time,
+    busy: &mut Vec<(Time, Time)>,
+) {
     let end = turn.end.as_ref().map_or(now, |(time, _)| *time);
     busy.clear();
     for item in &turn.items {
@@ -186,6 +213,7 @@ fn add(summary: &mut Summary, turn: &ev_protocol::Turn, now: Time, busy: &mut Ve
         busy.push((tool.time, finished.min(end)));
         count(&mut summary.tools, &tool.call.name);
         touch(&mut summary.files, &tool.call);
+        reads::add(&mut summary.reads, tool, number, cwd);
         if let Some(child) = &tool.child {
             let status = crate::tools::status(&tool.call, tool.result.as_ref()).label();
             summary

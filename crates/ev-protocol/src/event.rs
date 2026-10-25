@@ -1575,6 +1575,9 @@ pub struct FileContent {
     pub path: String,
     pub content: String,
     pub version: String,
+    /// Git HEAD text from the file's executing host; absent when unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_head: Option<String>,
 }
 
 /// The immutable managed-workspace target recorded before provisioning.

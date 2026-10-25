@@ -24,6 +24,7 @@ fn save_server(
     cx: &mut gpui::TestAppContext,
 ) -> std::thread::JoinHandle<String> {
     let (client, worker) = server(&FileContent {
+        git_head: None,
         path: "a.rs".into(),
         content: "draft".into(),
         version: "v2".into(),

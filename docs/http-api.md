@@ -21,6 +21,21 @@ The current API version is `7`. Check both the version and the capability needed
 by an optional feature; the `/v1` path alone does not establish compatibility.
 Capabilities can depend on provider configuration.
 
+The optional `host.disk` reports `{path, total, available}` for the filesystem
+containing the server's state directory (`EV_STATE`), not every mounted disk.
+`path` identifies the state directory; capacities are bytes, and `available`
+excludes space reserved from the server account. Samples share the host health
+cache (up to 500 ms old). Failed or inconsistent disk samples omit `disk` rather
+than reporting zero capacity. Older servers also omit it.
+
+`service_providers` lists configured provider IDs, adapters, models, capabilities,
+`auth_configured`, `auth_source`, and a nonsecret `problem` when applicable.
+Readiness uses local configuration and credential metadata only: discovery does
+not refresh tokens, contact providers, or make paid calls, and returns no keys or
+tokens. It does not prove credentials are valid or a service is reachable. Claude's
+external CLI login is not probed: `auth_source: "cli"` with `auth_configured: false`
+means externally managed/unknown, not a verified missing login.
+
 Send a stable, distinct `X-Ev-Client` value for each client. Session routes,
 session listing, and session creation require this header. It identifies who
 controls a session; it is separate from transport authentication. Send JSON
@@ -39,6 +54,48 @@ such as server shutdown, credential changes, and voice attachment control requir
 the executing machine's private socket. Read [remote machines](remote.md) for
 Tailscale and SSH trust boundaries. Paths and tools refer to the executing server's
 filesystem and account.
+
+## Workspace file baselines
+
+Workspace and skill GET file responses optionally include `git_head`, the exact
+UTF-8 HEAD blob. An empty string means untracked or unborn; omission means
+unavailable, non-repository, binary, over 1 MiB, or unsupported tree entry. Save
+requests ignore `git_head`. The editor refreshes baselines on load, save, and live
+turn completion while preserving an unsaved draft.
+
+## Provider metrics
+
+`GET /v1/provider-metrics?window=15m|1h` (default `15m`) is advertised by
+`provider-metrics`. It uses the same transport authentication as `/v1/info`.
+Older servers return 404; clients should show unsupported, not zero activity.
+The blocking Rust client exposes `Client::provider_metrics(window)` and shared
+`ev_protocol::provider_metrics` types. Fetch outside UI rendering.
+
+The snapshot includes `started_at`, `window_seconds`, `bucket_seconds: 60`,
+`coverage: "native-provider-calls"`, `dropped_series_calls`, and `rows` grouped
+by `provider`, `model`, and `effort`. Each row reports `calls`, `errors`,
+`cancelled`, `in_flight`, successful-response `retries`, `p50_ms`, `p95_ms`,
+`p99_ms`, and minute `buckets` (`start`, counts, and nullable `p50_ms`).
+Calls are logical native complete/compact operations, including retry waits,
+not physical HTTP attempts. Constructors and unsupported compaction are excluded.
+Claude Code's external runtime is not instrumented; no native latency is inferred.
+
+Calls include successful, failed, and cancelled completions; cancellation is not
+an error. Durations measure successful logical calls only. Percentiles are
+approximate fixed histogram upper bounds (10 ms through two hours, with an overflow
+bucket), not exact samples. Overflow estimates are null, not finite latencies.
+p95 needs 20 successes and p99 needs 100; absent samples are null, including
+empty-minute latency gaps. Snapshot and buckets include
+`observed_seconds`: divide counts by this actual exposure for rates, not the
+requested window. Zero exposure means unobserved, not zero activity. This handles
+startup and partial minutes. Windows contain the current partial minute and
+preceding 14 or 59 minutes; elapsed time uses a monotonic clock anchored at startup.
+
+Telemetry resets on server restart and never reads journals. It retains at most
+128 series and 60 minute buckets per series; new series beyond the cap are
+counted in `dropped_series_calls` until capacity expires. Labels are bounded to
+96 ASCII identifier characters; invalid labels become `other`. No requests,
+prompts, session IDs, error messages, credentials, or endpoint URLs are retained.
 
 ## Use the Rust client
 

@@ -202,6 +202,20 @@ Cmd-P to find a workspace file.
 Cmd-E or `/files` opens the workspace file browser. Cmd-P opens the file picker.
 Choose a file to inspect it without leaving the session.
 
+Filenames turn blue after successful session `read_file` calls, including reads
+inside code mode. Three fixed shades distinguish one, two to four, and five or
+more reads. Hover a file for its path, read count, and latest turn and returned
+line range when recorded. The tooltip floats above the tree without moving rows;
+Git badges keep their own colors. Listings, searches, failed reads, and files
+opened manually in the viewer do not count. Reads belong to the selected session,
+not its child sessions or a separately browsed skill.
+
+The editor colors line numbers relative to Git HEAD, including unsaved edits:
+green for additions, amber for replacements, and a red gutter mark beside the
+nearest surviving line for deletions. Reads never color editor lines. The Git
+baseline refreshes on load, save, and live turn completion without replacing an
+unsaved draft. Non-Git files or unavailable baselines have no change markers.
+
 Markdown files open in Preview with serif headings, larger sans-serif prose, and
 a centered reading column. Tables and diagrams have a wider measure; nested tables
 stay within their list or quote, with horizontal scrolling when needed. Code
@@ -274,6 +288,23 @@ Open a machine from the sidebar or command palette to inspect its sessions and
 host report. The report includes the server build and available host metrics.
 Disconnected machines can retain last-known information; check connection status
 before treating that information as current.
+
+The disk row describes the filesystem containing the server data directory, not
+the viewer computer or every mount. It shows used, total, and available capacity;
+hover for the server path. Unavailable measurements read **not reported**.
+**Configured providers** lists server-reported adapters, models, authentication
+configuration, and configuration problems. This is not a live access check:
+credentials and connectivity are not verified, and external CLI authentication
+state is unknown. Failed polls retain last-known provider information.
+
+**Provider calls** shows server-local RED metrics by provider, model, and requested
+effort, with 15-minute or one-hour minute-bucket windows. Switch the shared-scale
+trend between call rate, error ratio, and median duration; hover a bucket for its
+values. Rates use actual observed exposure. Durations are approximate histogram
+estimates for successful logical calls, including retries and compaction; p95
+needs 20 successes and p99 needs 100. Cancellations are separate from errors.
+Metrics are bounded in memory and reset on server restart. External Claude Code
+runtime calls are not instrumented. Missing observations remain gaps, not zeros.
 
 The machine's **Running commands** section groups activity by owning session.
 Command details can include the PID, elapsed time, memory, CPU time, and live

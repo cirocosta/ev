@@ -246,6 +246,8 @@ const PLAN_TOOL: &str = "plan";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolResult {
+    /// Persisted completion event order; zero for synthetic results.
+    pub seq: u64,
     /// Image metadata is allocated only for results that carry images.
     /// A boxed Vec keeps absent metadata to one pointer, unlike a boxed slice.
     #[allow(clippy::box_collection)]
@@ -919,7 +921,7 @@ impl Transcript {
             attachments: r.attachments.clone(),
             ..Message::default()
         };
-        let Some(item) = attach_result(turn, time, message) else {
+        let Some(item) = attach_result(turn, seq, time, message) else {
             return;
         };
         if let Item::Tool(tool) = &turn.items[item]
@@ -979,7 +981,7 @@ impl Transcript {
                 attachments: m.attachments,
             }),
             ROLE_TOOL => {
-                source_item = attach_result(turn, time, m);
+                source_item = attach_result(turn, seq, time, m);
                 if let Some(item) = source_item
                     && let Item::Tool(tool) = &turn.items[item]
                     && let Some(result) = &tool.result
@@ -1208,6 +1210,7 @@ fn overlay_spawn(
         Some(result) if shows(result, d) => result.time = time,
         result => {
             *result = Some(ToolResult {
+                seq: 0,
                 time,
                 text: d.call_text(),
                 failed: d.status == crate::TURN_FAILED,
@@ -1238,8 +1241,9 @@ fn open_turn(entries: &mut [Entry]) -> Option<&mut Turn> {
     }
 }
 
-fn attach_result(turn: &mut Turn, time: Time, m: Message) -> Option<usize> {
+fn attach_result(turn: &mut Turn, seq: u64, time: Time, m: Message) -> Option<usize> {
     let result = ToolResult {
+        seq,
         time,
         text: m.text,
         failed: m.failed,
@@ -1345,6 +1349,7 @@ mod tests {
             machine: d.machine.clone(),
         });
         tool.result = Some(ToolResult {
+            seq: 0,
             time,
             text: d.call_text(),
             failed: d.status == crate::TURN_FAILED,
@@ -1360,6 +1365,83 @@ mod tests {
         let mut e = json!({"seq": seq, "time": format!("2026-10-18T10:{:02}:{:02}Z", seq / 60, seq % 60), "type": kind});
         e[kind.replace('.', "_")] = payload;
         serde_json::from_value(e).unwrap()
+    }
+
+    #[test]
+    fn parallel_results_retain_completion_sequence_with_equal_timestamps() {
+        for nested in [false, true] {
+            let mut transcript = Transcript::default();
+            let time = Time::default();
+            let mut values = vec![
+                ("session", json!({"id":"session"})),
+                ("turn.start", json!({"id":"turn"})),
+            ];
+            if nested {
+                values.push(("message", json!({"role":"assistant","tool_calls":[{"id":"outer","name":"codemode","arguments":{}}]})));
+                for id in ["a", "b"] {
+                    values.push(("codemode.call", json!({"parent":"outer","call":{"id":id,"name":"read_file","arguments":{"path":"file"}}})));
+                }
+            } else {
+                values.push((
+                    "message",
+                    json!({"role":"assistant","tool_calls":[
+                        {"id":"a","name":"read_file","arguments":{"path":"file"}},
+                        {"id":"b","name":"read_file","arguments":{"path":"file"}}
+                    ]}),
+                ));
+            }
+            for (id, start) in [("b", 2), ("a", 8)] {
+                let facts = json!({"read":{"path":"file","start":start,"end":start+1}});
+                values.push(if nested {
+                    (
+                        "codemode.result",
+                        json!({"parent":"outer","call":id,"facts":facts}),
+                    )
+                } else {
+                    (
+                        "message",
+                        json!({"role":"tool","tool_call_id":id,"facts":facts}),
+                    )
+                });
+            }
+            let total = values.len() as u64;
+            for (index, (kind, payload)) in values.into_iter().enumerate() {
+                let mut e = event(index + 1, kind, payload);
+                e.time = time;
+                transcript.push(&e);
+            }
+            let Entry::Turn(turn) = transcript.entries.last().unwrap() else {
+                panic!("expected turn");
+            };
+            let results: Vec<_> = turn
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Tool(tool) if tool.call.name == "read_file" => {
+                        Some((tool.call.id.as_str(), tool.result.as_ref().unwrap()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(results.len(), 2);
+            assert_eq!(results[0].0, "a");
+            assert_eq!(results[0].1.seq, total);
+            assert_eq!(results[1].0, "b");
+            assert_eq!(results[1].1.seq, total - 1);
+            assert_eq!(results[0].1.time, results[1].1.time);
+            assert_eq!(
+                results[0]
+                    .1
+                    .facts
+                    .as_ref()
+                    .unwrap()
+                    .read
+                    .as_ref()
+                    .unwrap()
+                    .start,
+                8
+            );
+        }
     }
 
     #[test]

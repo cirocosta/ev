@@ -24,6 +24,9 @@ use crate::root::{machine_projects, project_name};
 use crate::session::OpenSession;
 use crate::theme;
 
+mod provider_metrics;
+use provider_metrics::ProviderMetrics;
+
 /// How far back the sparklines reach.
 const WINDOW: Duration = Duration::from_secs(120);
 /// How many samples a sparkline shows: one per 2px of its width.
@@ -73,6 +76,8 @@ impl History {
 pub struct MachineView {
     pub machine: String,
     host: Option<Host>,
+    providers: Option<Vec<ev_client::provider_settings::ProviderInfo>>,
+    providers_stale: bool,
     build: String,
     build_disconnected: bool,
     client: ev_client::Client,
@@ -97,6 +102,7 @@ pub struct MachineView {
     /// The machine's facts.
     memory: Entity<MemoryPanel>,
     _memory_events: Subscription,
+    provider_metrics: Entity<ProviderMetrics>,
     poll: Task<()>,
 }
 
@@ -131,6 +137,8 @@ impl MachineView {
             refresh_task: None,
             machine: server.machine.clone(),
             host: server.host.clone(),
+            providers: None,
+            providers_stale: false,
             build: server.build.clone(),
             build_disconnected: false,
             error: None,
@@ -141,6 +149,7 @@ impl MachineView {
             session_page: 0,
             activity: None,
             report: None,
+            provider_metrics: cx.new(|cx| ProviderMetrics::new(server.client.clone(), cx)),
             poll: task,
         }
     }
@@ -172,6 +181,8 @@ impl MachineView {
             refresh_task: None,
             machine: "fixture-machine".into(),
             host: None,
+            providers: None,
+            providers_stale: false,
             build: String::new(),
             build_disconnected: false,
             error: None,
@@ -184,8 +195,57 @@ impl MachineView {
             report: None,
             memory,
             _memory_events: memory_events,
+            provider_metrics: cx.new(|_| {
+                ProviderMetrics::detached(ev_client::Client::new(
+                    ev_client::Endpoint::Socket("/nonexistent".into()),
+                    "fixture",
+                ))
+            }),
             poll: Task::ready(()),
         }
+    }
+
+    /// Synthetic configuration and host capacity for screenshot fixtures only.
+    #[cfg(feature = "perf")]
+    pub(crate) fn health_fixture(cx: &mut Context<Self>) -> Self {
+        let mut view = Self::commands_fixture(cx);
+        view.provider_metrics
+            .update(cx, |metrics, _| metrics.synthetic());
+        view.machine = "development".into();
+        view.build = "synthetic fixture".into();
+        view.host = Some(Host {
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            cpus: 8,
+            load1: 1.7,
+            mem_total: 24 << 30,
+            mem_available: 14 << 30,
+            disk: Some(ev_client::Disk {
+                path: "/fixture/ev/data".into(),
+                total: 512 << 30,
+                available: 180 << 30,
+            }),
+            ..Host::default()
+        });
+        view.providers = Some(vec![
+            ev_client::provider_settings::ProviderInfo {
+                id: "primary".into(),
+                name: "OpenAI".into(),
+                adapter: "openai".into(),
+                models: vec!["gpt-5.4".into()],
+                auth_configured: true,
+                auth_source: "key".into(),
+                ..Default::default()
+            },
+            ev_client::provider_settings::ProviderInfo {
+                id: "claude".into(),
+                name: "Claude Code".into(),
+                adapter: "claude".into(),
+                auth_source: "cli".into(),
+                ..Default::default()
+            },
+        ]);
+        view
     }
 
     fn apply(&mut self, update: Health, cx: &mut Context<Self>) {
@@ -199,6 +259,10 @@ impl MachineView {
         }
         if update.activity.is_some() {
             self.activity = update.activity;
+        }
+        self.providers_stale = update.providers.is_err();
+        if let Ok(providers) = update.providers {
+            self.providers = Some(providers);
         }
         self.refreshing = false;
         self.build_disconnected = update.build.is_err();
@@ -261,6 +325,9 @@ impl MachineView {
                 self.build = server.build;
                 self.build_disconnected = false;
                 self.client = server.client;
+                self.provider_metrics.update(cx, |metrics, cx| {
+                    metrics.set_client(self.client.clone(), cx)
+                });
                 self.memory
                     .update(cx, |panel, cx| panel.set_client(self.client.clone(), cx));
             }
@@ -412,6 +479,16 @@ impl MachineView {
             ),
             None => metric("not reported".into(), None, &[]),
         });
+        let disk = row("disk").child(match host.disk.as_ref() {
+            Some(disk) => {
+                let path = disk.path.clone();
+                metric(disk_label(disk), disk_share(disk), &[])
+                    .id("machine-disk")
+                    .tooltip(move |_, cx| cx.new(|_| DiskTip(path.clone())).into())
+                    .into_any_element()
+            }
+            None => metric("not reported".into(), None, &[]).into_any_element(),
+        });
         let sessions = row("sessions").child(
             div()
                 .flex_1()
@@ -424,7 +501,72 @@ impl MachineView {
             .gap_4()
             .child(load)
             .child(memory)
+            .child(disk)
             .child(sessions)
+    }
+
+    fn providers_section(&self) -> Div {
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(projects::heading(
+                "Configured providers",
+                if self.providers_stale {
+                    "last-known · disconnected".into()
+                } else {
+                    String::new()
+                },
+            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child("Configuration only · credentials and connectivity are not verified"),
+            );
+        let Some(providers) = self.providers.as_ref().filter(|p| !p.is_empty()) else {
+            return section.child(projects::note(
+                "No configured provider information reported",
+            ));
+        };
+        for provider in providers {
+            let name = if provider.name.is_empty() {
+                &provider.id
+            } else {
+                &provider.name
+            };
+            section = section.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .text_sm()
+                    .child(div().child(format!("{name} · {} · {}", provider.id, provider.adapter)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .child(provider_status(provider)),
+                    )
+                    .when(!provider.models.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::faint())
+                                .child(format!("Models: {}", provider.models.join(", "))),
+                        )
+                    })
+                    .when(!provider.problem.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::danger())
+                                .child(provider.problem.clone()),
+                        )
+                    }),
+            );
+        }
+        section
     }
 
     fn sessions(&self, cx: &mut Context<Self>) -> Div {
@@ -653,6 +795,8 @@ impl Render for MachineView {
                     .child("Asking the machine"),
             ),
         };
+        body = body.child(self.providers_section());
+        body = body.child(self.provider_metrics.clone());
         if let Some(a) = &self.activity {
             body = body.child(activity::section(&self.machine, a, cx));
         }
@@ -689,6 +833,54 @@ impl Render for MachineView {
                     .items_center()
                     .child(body),
             )
+    }
+}
+
+struct DiskTip(String);
+
+impl Render for DiskTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(theme::ground())
+            .text_xs()
+            .child(format!("Server data filesystem · {}", self.0))
+    }
+}
+
+#[allow(clippy::cast_precision_loss)] // a share needs no byte precision
+fn disk_share(disk: &ev_client::Disk) -> Option<f64> {
+    (disk.total > 0 && disk.available <= disk.total)
+        .then(|| (disk.total - disk.available) as f64 / disk.total as f64)
+}
+
+fn disk_label(disk: &ev_client::Disk) -> String {
+    if disk_share(disk).is_none() {
+        return "capacity not reported".into();
+    }
+    format!(
+        "{} of {} GiB · {} GiB available",
+        gigabytes(disk.total - disk.available),
+        gigabytes(disk.total),
+        gigabytes(disk.available)
+    )
+}
+
+fn provider_status(provider: &ev_client::provider_settings::ProviderInfo) -> String {
+    if provider.adapter == "claude" || provider.auth_source == "cli" {
+        return "External CLI authentication · state unknown".into();
+    }
+    let status = if provider.auth_configured {
+        "Authentication configured"
+    } else {
+        "Authentication not configured"
+    };
+    if provider.auth_source.is_empty() {
+        status.into()
+    } else {
+        format!("{status} · {}", provider.auth_source)
     }
 }
 
@@ -841,6 +1033,81 @@ fn session_page(sessions: &[SessionInfo], page: usize) -> Vec<&SessionInfo> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn disk_capacity_handles_full_missing_and_invalid_samples() {
+        let mut disk = ev_client::Disk {
+            path: "/state".into(),
+            total: 10 << 30,
+            available: 4 << 30,
+        };
+        assert_eq!(disk_label(&disk), "6.0 of 10.0 GiB · 4.0 GiB available");
+        assert_eq!(disk_share(&disk), Some(0.6));
+        disk.available = 0;
+        assert_eq!(disk_share(&disk), Some(1.));
+        disk.available = disk.total + 1;
+        assert_eq!(disk_share(&disk), None);
+        assert_eq!(disk_label(&disk), "capacity not reported");
+        disk.total = 0;
+        disk.available = 0;
+        assert_eq!(disk_share(&disk), None);
+    }
+
+    #[test]
+    fn provider_auth_configuration_is_not_live_readiness() {
+        let mut provider = ev_client::provider_settings::ProviderInfo::default();
+        assert_eq!(provider_status(&provider), "Authentication not configured");
+        provider.auth_configured = true;
+        provider.auth_source = "key".into();
+        assert_eq!(
+            provider_status(&provider),
+            "Authentication configured · key"
+        );
+        provider.adapter = "claude".into();
+        assert_eq!(
+            provider_status(&provider),
+            "External CLI authentication · state unknown"
+        );
+        provider.adapter = "other".into();
+        provider.auth_source = "cli".into();
+        provider.auth_configured = false;
+        assert_eq!(
+            provider_status(&provider),
+            "External CLI authentication · state unknown"
+        );
+    }
+
+    #[gpui::test]
+    fn providers_survive_failed_health_but_clear_on_empty_success(cx: &mut gpui::TestAppContext) {
+        let view = cx.new(MachineView::commands_fixture);
+        view.update(cx, |view, cx| {
+            view.providers = Some(vec![ev_client::provider_settings::ProviderInfo::default()]);
+            view.apply(
+                Health {
+                    providers: Err("offline".into()),
+                    build: Err("offline".into()),
+                    host: Err("offline".into()),
+                    report: Ok(None),
+                    activity: None,
+                },
+                cx,
+            );
+            assert_eq!(view.providers.as_ref().unwrap().len(), 1);
+            assert!(view.providers_stale);
+            view.apply(
+                Health {
+                    providers: Ok(Vec::new()),
+                    build: Ok(String::new()),
+                    host: Ok(Host::default()),
+                    report: Ok(None),
+                    activity: None,
+                },
+                cx,
+            );
+            assert!(view.providers.as_ref().unwrap().is_empty());
+            assert!(!view.providers_stale);
+        });
+    }
+
     #[gpui::test]
     fn build_refreshes_without_host_and_failure_marks_last_known(cx: &mut gpui::TestAppContext) {
         let view = cx.new(MachineView::commands_fixture);
@@ -848,6 +1115,7 @@ mod tests {
             assert_eq!(view.build_label(), "Server build unknown");
             view.apply(
                 Health {
+                    providers: Ok(Vec::new()),
                     build: Ok("v-new".into()),
                     host: Err("no host metadata".into()),
                     report: Ok(None),
@@ -858,6 +1126,7 @@ mod tests {
             assert_eq!(view.build_label(), "Server build v-new");
             view.apply(
                 Health {
+                    providers: Ok(Vec::new()),
                     build: Err("offline".into()),
                     host: Err("offline".into()),
                     report: Err("offline".into()),
@@ -871,6 +1140,7 @@ mod tests {
             );
             view.apply(
                 Health {
+                    providers: Ok(Vec::new()),
                     build: Ok(String::new()),
                     host: Ok(Host::default()),
                     report: Ok(None),
@@ -888,6 +1158,7 @@ mod tests {
         view.update(cx, |view, cx| {
             view.apply(
                 Health {
+                    providers: Ok(Vec::new()),
                     build: Ok(String::new()),
                     host: Ok(Host::default()),
                     report: Ok(Some(
@@ -902,6 +1173,7 @@ mod tests {
             );
             view.apply(
                 Health {
+                    providers: Ok(Vec::new()),
                     build: Ok(String::new()),
                     host: Err("offline".into()),
                     report: Err("offline".into()),
@@ -1020,6 +1292,7 @@ mod tests {
             view.poll = Task::ready(());
             view.apply(
                 Health {
+                    providers: Ok(Vec::new()),
                     build: Ok(String::new()),
                     host: Ok(Host::default()),
                     report: Err("could not refresh processes; try again".into()),

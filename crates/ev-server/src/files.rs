@@ -14,7 +14,77 @@ const MAX_PATHS: usize = 50_000;
 const MAX_IMAGE: u64 = 8 << 20;
 
 pub(crate) fn read(root: &str, path: &str) -> Result<Value, ServerError> {
-    Ok(ev_session::read_file(root, path)?)
+    // validate and open the current file before consulting repository metadata.
+    let mut file = ev_session::read_file(root, path)?;
+    if let Some(head) = git_head(root, path) {
+        file["git_head"] = json!(head);
+    }
+    Ok(file)
+}
+
+fn git_head(root: &str, path: &str) -> Option<String> {
+    const MAX_TEXT: usize = 1 << 20;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let run = |args: &[&str]| {
+        git_with_timeout(
+            root,
+            args,
+            deadline.saturating_duration_since(std::time::Instant::now()),
+        )
+    };
+    if run(&["rev-parse", "--is-inside-work-tree"]).ok()? != b"true\n" {
+        return None;
+    }
+    // resolve once: a concurrent commit cannot mix a tree from one HEAD with
+    // content from another. Object reads run no filters, textconv, or helpers.
+    let head = match run(&["rev-parse", "--verify", "HEAD^{commit}"]) {
+        Ok(head) => head,
+        Err(_) => {
+            // an unborn branch has no tree; failed/timeout discovery is not an
+            // empty baseline unless the symbolic branch is demonstrably absent.
+            let branch = run(&["symbolic-ref", "-q", "HEAD"]).ok()?;
+            let branch = std::str::from_utf8(&branch).ok()?.trim();
+            let refs = run(&["for-each-ref", "--format=%(objectname)", "--", branch]).ok()?;
+            return refs.is_empty().then(String::new);
+        }
+    };
+    let head = std::str::from_utf8(&head).ok()?.trim();
+    let prefix = run(&["rev-parse", "--show-prefix"]).ok()?;
+    let prefix = std::str::from_utf8(&prefix).ok()?.strip_suffix('\n')?;
+    let path = format!("{prefix}{path}");
+    let tree = run(&[
+        "--literal-pathspecs",
+        "ls-tree",
+        "-z",
+        "--full-tree",
+        head,
+        "--",
+        &path,
+    ])
+    .ok()?;
+    if tree.is_empty() {
+        return Some(String::new());
+    }
+    let entry = tree.strip_suffix(&[0])?;
+    let (metadata, name) = entry.split_at(entry.iter().position(|&b| b == b'\t')?);
+    if name.get(1..)? != path.as_bytes() {
+        return None;
+    }
+    let fields: Vec<_> = std::str::from_utf8(metadata).ok()?.split(' ').collect();
+    if fields.len() != 3 || !matches!(fields[0], "100644" | "100755") || fields[1] != "blob" {
+        return None;
+    }
+    let oid = fields[2];
+    let length = run(&["cat-file", "-s", oid]).ok()?;
+    let length: usize = std::str::from_utf8(&length).ok()?.trim().parse().ok()?;
+    if length > MAX_TEXT {
+        return None;
+    }
+    let bytes = run(&["cat-file", "blob", oid]).ok()?;
+    if bytes.len() > MAX_TEXT || bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
 }
 
 pub(crate) fn list(root: &str, path: &str, deferred: bool) -> Result<Value, ServerError> {
@@ -312,7 +382,10 @@ pub(crate) fn git_with_timeout(
         for (key, _) in std::env::vars().filter(|(key, _)| key.starts_with("GIT_")) {
             command.env_remove(key);
         }
-        command.env("GIT_OPTIONAL_LOCKS", "0");
+        command
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            // metadata reads must not invoke a promisor remote's transport.
+            .env("GIT_NO_LAZY_FETCH", "1");
         let mut child = command.spawn()?;
         let stdout = child
             .stdout
@@ -355,6 +428,70 @@ pub(crate) fn repository(root: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_load_uses_head_not_index_or_worktree_and_handles_nested_magic_paths() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let repo = tempfile::tempdir().unwrap();
+        sh(
+            repo.path(),
+            "git init -q && mkdir nested && printf 'HEAD text\\n' > 'nested/:note' && git add . && git -c user.name=t -c user.email=t@t commit -qm init && printf 'staged text\\n' > 'nested/:note' && git add . && printf 'disk text\\n' > 'nested/:note' && printf new > nested/untracked",
+        );
+        let nested = repo.path().join("nested");
+        let root = nested.to_str().unwrap();
+        let file = read(root, ":note").unwrap();
+        assert_eq!(file["content"], "disk text\n");
+        assert_eq!(file["git_head"], "HEAD text\n");
+        assert_eq!(read(root, "untracked").unwrap()["git_head"], "");
+        assert!(read(root, "../nested/:note").is_err());
+        assert!(read(root, ".git/config").is_err());
+    }
+
+    #[test]
+    fn file_load_on_an_unborn_branch_has_an_empty_baseline() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let repo = tempfile::tempdir().unwrap();
+        sh(repo.path(), "git init -q && printf new > note");
+        assert_eq!(
+            read(repo.path().to_str().unwrap(), "note").unwrap()["git_head"],
+            ""
+        );
+    }
+
+    #[test]
+    fn file_load_without_repository_still_succeeds_without_baseline() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("note"), "plain").unwrap();
+        let file = read(dir.path().to_str().unwrap(), "note").unwrap();
+        assert_eq!(file["content"], "plain");
+        assert!(file.get("git_head").is_none());
+    }
+
+    #[test]
+    fn head_reads_reject_binary_large_and_symlink_objects_without_running_helpers() {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path().to_str().unwrap();
+        std::fs::write(repo.path().join("large"), vec![b'x'; (1 << 20) + 1]).unwrap();
+        std::fs::write(repo.path().join("binary"), b"a\0b").unwrap();
+        sh(
+            repo.path(),
+            "git init -q && printf original > regular && ln -s regular link && git add . && git -c user.name=t -c user.email=t@t commit -qm init && git config core.fsmonitor 'touch helper-ran' && git config diff.bad.textconv 'touch helper-ran' && printf '* diff=bad\\n' > .gitattributes && rm link && printf safe > link && printf safe > large && printf safe > binary",
+        );
+        assert_eq!(read(root, "regular").unwrap()["git_head"], "original");
+        for path in ["large", "binary", "link"] {
+            assert!(
+                read(root, path).unwrap().get("git_head").is_none(),
+                "{path}"
+            );
+        }
+        assert!(!repo.path().join("helper-ran").exists());
+    }
+
     /// Git runs as from the server's blocking threads.
     fn runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_multi_thread()

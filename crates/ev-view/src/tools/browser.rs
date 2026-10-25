@@ -234,6 +234,7 @@ mod tests {
 
     fn result(text: &str, failed: bool) -> ToolResult {
         ToolResult {
+            seq: 0,
             time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
             text: text.into(),
             failed,
