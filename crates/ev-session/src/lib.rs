@@ -136,6 +136,8 @@ pub struct Manager {
     /// background tick at startup, then reads them instead of decoding the
     /// same journals again.
     listing: Arc<Mutex<()>>,
+    /// The last `ev compute` listing, and the checks it runs.
+    compute: Arc<pods::Listing>,
 }
 impl Manager {
     pub fn open(mut config: Config) -> Result<Self> {
@@ -156,6 +158,7 @@ impl Manager {
             stopped: Arc::new(AtomicBool::new(false)),
             peeks: Arc::new(Mutex::new(peeks)),
             listing: Arc::default(),
+            compute: Arc::default(),
         };
         manager.recover_lifecycle()?;
         // finish volume creations and removals a crash interrupted; later

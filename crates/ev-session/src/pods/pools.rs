@@ -72,33 +72,42 @@ impl Pool {
         check_labels(self)
     }
 
+    /// The pool's provider, as its `provider` label names it, once its
+    /// settings pass the checks placing a pod makes; the error names the
+    /// setting to fix.
+    pub(crate) fn valid_provider(&self) -> std::result::Result<&'static str, String> {
+        let provider = super::provider(&self.settings, &|field: &str| self.at(field))
+            .map_err(|error| error.message)?;
+        self.check().map_err(|error| error.message)?;
+        // kubernetes records no provider, as pods did before providers.
+        Ok(match provider.as_str() {
+            ev_remote::compute::DOCKER => ev_remote::compute::DOCKER,
+            ev_remote::compute::SSH => ev_remote::compute::SSH,
+            _ => KUBERNETES,
+        })
+    }
+
+    /// The pool's labels with ev's own: `provider`, `pool`, and `os`, as
+    /// pods run ev's Linux worker; a declared `os` can only agree.
+    pub(crate) fn labels_with(&self, provider: &str) -> BTreeMap<String, String> {
+        let mut labels = self.labels.clone();
+        labels.insert("provider".into(), provider.into());
+        labels.insert("pool".into(), self.name.clone());
+        labels.insert("os".into(), "linux".into());
+        labels
+    }
+
     /// Whether the pool matches the selector `on`: valid settings, and
     /// ev's labels and the pool's own with every value asked for. The
     /// error says why not.
     fn matches(&self, on: &BTreeMap<String, String>) -> std::result::Result<(), String> {
-        // the checks placing the pod makes; an unknown provider is a
-        // setting to fix.
-        let provider = super::provider(&self.settings, &|field: &str| self.at(field))
-            .map_err(|error| error.message)?;
-        self.check().map_err(|error| error.message)?;
+        let provider = self.valid_provider()?;
         if self.explicit {
             return Err(format!("explicit: name it with --on {}", self.name));
         }
-        // kubernetes records no provider, as pods did before providers.
-        let provider = if provider.is_empty() {
-            KUBERNETES
-        } else {
-            provider.as_str()
-        };
+        let labels = self.labels_with(provider);
         for (key, wanted) in on {
-            let have = match key.as_str() {
-                "provider" => Some(provider),
-                "pool" => Some(self.name.as_str()),
-                // pods run ev's Linux worker; a declared os can only agree.
-                "os" => Some("linux"),
-                _ => self.labels.get(key).map(String::as_str),
-            };
-            match have {
+            match labels.get(key) {
                 None => return Err(format!("{key} is not set")),
                 Some(have) if have != wanted => {
                     return Err(format!("{key} is {have}, not {wanted}"));
@@ -234,7 +243,7 @@ fn check_selector(on: &BTreeMap<String, String>) -> Result<()> {
 }
 
 /// The name of every pool the server's settings list, sorted by name.
-fn names(settings: &Value) -> Result<BTreeSet<String>> {
+pub(crate) fn names(settings: &Value) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
     for key in [COMPUTE, PODS] {
         match settings.get(key) {

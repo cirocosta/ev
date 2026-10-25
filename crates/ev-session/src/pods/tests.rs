@@ -2204,3 +2204,60 @@ fn a_retry_resumes_the_session_its_labels_chose_without_choosing_again() {
         "{error}"
     );
 }
+
+#[test]
+fn the_compute_listing_counts_the_managers_open_sessions() {
+    let fixture = Fixture::new();
+    fixture.settings_json(&json!({"compute": {
+        "gpu": {"context": "kind-test"},
+        "far": {"context": "unreachable"},
+        // what placement refuses before it reaches a cluster.
+        "late": {"context": "kind-test", "idle": "soon"},
+        "small": {"context": "kind-test", "cpu": "a lot"},
+        "image": {"context": "kind-test", "image": "--privileged"},
+        "hidden": {"context": "kind-test", "mounts": {"/ev": "cache"}},
+    }}));
+    let id = new_id();
+    fixture.create(&id, "gpu").unwrap();
+    let listed = fixture.manager.compute_pools(true).unwrap();
+    let pool = |name: &str| listed.iter().find(|pool| pool.name == name).unwrap();
+    assert_eq!(
+        (pool("gpu").status.as_str(), pool("gpu").sessions),
+        ("ok", 1)
+    );
+    assert_eq!(pool("far").status, "cannot reach context unreachable");
+    assert_eq!(
+        pool("late").status,
+        "settings compute.late.idle must be a duration such as 90s, 30m, or 2h"
+    );
+    assert_eq!(
+        pool("small").status,
+        "settings compute.small.cpu must be a Kubernetes quantity such as 2 or 4Gi"
+    );
+    assert_eq!(
+        pool("image").status,
+        "the pod image must be one image reference"
+    );
+    assert!(
+        pool("hidden")
+            .status
+            .starts_with("settings compute.hidden.mounts maps"),
+        "{}",
+        pool("hidden").status
+    );
+    // a closed session uses nothing.
+    fixture
+        .manager
+        .archive(&id, "client", false, false)
+        .unwrap();
+    assert_eq!(fixture.manager.compute_pools(false).unwrap(), listed);
+    let listed = fixture.manager.compute_pools(true).unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .find(|pool| pool.name == "gpu")
+            .unwrap()
+            .sessions,
+        0
+    );
+}

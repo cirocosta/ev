@@ -492,6 +492,18 @@ fn dispatch(
             )?;
             Ok(json_response(json!(machines)))
         }
+        ("GET", ["v1", "compute"]) => {
+            require_client(client)?;
+            // checks reach the owner's clusters and machines, and the
+            // listing names them: the server's own machine only.
+            require_trusted(app)?;
+            let pools = app.sessions.compute_pools(
+                query
+                    .get("refresh")
+                    .is_some_and(|value| value == "true" || value == "1"),
+            )?;
+            Ok(json_response(json!({ "pools": pools })))
+        }
         ("GET", ["v1", "machine"]) => {
             require_client(client)?;
             Ok(json_response(app.machine.report(app)?))
@@ -1339,6 +1351,41 @@ mod tests {
     async fn value(response: Response) -> Value {
         serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap()
     }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_the_servers_own_machine_lists_its_pools() {
+        // a pool whose settings fail runs no check, so nothing reaches a
+        // real cluster.
+        let settings =
+            json!({"compute": {"old": {"provider": "podman", "context": "kind-ev"}}}).to_string();
+        let (root, local) = fixture(true);
+        std::fs::create_dir_all(root.path().join("home")).unwrap();
+        std::fs::write(root.path().join("home/settings.json"), &settings).unwrap();
+        let response = request(local.clone(), "GET", "/v1/compute?refresh=1", "").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let listed = value(response).await;
+        assert_eq!(listed["pools"][0]["name"], "old");
+        assert_eq!(listed["pools"][0]["context"], "kind-ev");
+        assert_eq!(
+            listed["pools"][0]["status"],
+            "settings compute.old.provider must be kubernetes, docker, or ssh"
+        );
+        local.sessions.shutdown().unwrap();
+
+        let (_root, remote) = fixture(false);
+        let listing = Request::builder()
+            .uri("/v1/compute")
+            .header("X-Ev-Client", "test")
+            .header("Authorization", "Bearer secret")
+            .body(Body::empty())
+            .unwrap();
+        let response = crate::router(remote.clone())
+            .oneshot(listing)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        remote.sessions.shutdown().unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn network_callers_may_name_or_choose_only_listed_pools() {
         let (root, app) = fixture(false);

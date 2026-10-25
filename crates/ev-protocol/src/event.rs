@@ -1683,6 +1683,30 @@ impl SessionPod {
     }
 }
 
+/// One pool of `GET /v1/compute`: where the server can run pods, as its
+/// settings list it, and whether it can now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ComputePool {
+    pub name: String,
+    /// The settings section that lists it: `compute` or `pods`.
+    pub section: String,
+    /// `kubernetes`, `docker`, or `ssh`; empty when its settings are invalid.
+    pub provider: String,
+    pub context: String,
+    /// Its labels and ev's: `provider`, `pool`, and `os`.
+    pub labels: BTreeMap<String, String>,
+    /// Whether only a request naming it may use it.
+    pub explicit: bool,
+    /// How long its pods may sit idle, such as `30m`; empty for no limit.
+    pub idle: String,
+    /// `ok`, or why a new pod cannot start there now: its settings, a
+    /// missing worker, or an unreachable context.
+    pub status: String,
+    /// How many open sessions run their pods there.
+    pub sessions: usize,
+}
+
 /// The pod spec fields a context's settings may set: where and how the pod
 /// runs, never what ev runs in it or how it is hardened.
 pub const POD_SPEC_FIELDS: &[&str] = &[

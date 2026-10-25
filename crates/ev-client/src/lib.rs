@@ -25,7 +25,7 @@ pub use peers::PEERS_CAPABILITY;
 mod projects;
 mod volumes;
 pub use ev_protocol::machine::Disk;
-pub use ev_protocol::{VolumeInfo, VolumeInput};
+pub use ev_protocol::{ComputePool, VolumeInfo, VolumeInput};
 pub use volumes::{PodRequest, VolumeSessionCreate};
 pub mod provider_metrics;
 pub mod provider_settings;

@@ -4,7 +4,7 @@ use std::io::BufRead;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use ev_protocol::{VolumeInfo, VolumeInput};
+use ev_protocol::{ComputePool, VolumeInfo, VolumeInput};
 use serde::{Deserialize, Serialize};
 
 use crate::projects::read_stream;
@@ -28,6 +28,8 @@ pub use ev_protocol::PodRequest;
 
 const VOLUME_SESSIONS: &str = "/v1/volume-sessions";
 const PULL: &str = "/v1/volumes/pull";
+/// How long a pool listing may take: well past the server's deadline.
+const LISTING: Duration = Duration::from_mins(1);
 /// How long pulling inputs and composing a volume may take; a pod's first
 /// image pull counts too. The server allows the same.
 const ATTEMPT: Duration = Duration::from_mins(20);
@@ -151,6 +153,29 @@ impl Client {
             "this server cannot choose a pool by labels; upgrade it, or name a pool with --on NAME"
                 .into(),
         ))
+    }
+
+    /// The pools the server can run pods in, sorted by name, with whether
+    /// each can start one now; `refresh` checks again rather than take a
+    /// listing a few seconds old. Only the server's own machine may ask.
+    pub fn compute(&self, refresh: bool) -> Result<Vec<ComputePool>, Error> {
+        #[derive(Deserialize)]
+        struct Listed {
+            pools: Vec<ComputePool>,
+        }
+        if !self.info()?.capabilities.iter().any(|c| c == "compute") {
+            return Err(Error::Invalid(
+                "this server cannot list pools; upgrade it".into(),
+            ));
+        }
+        let path = if refresh {
+            "/v1/compute?refresh=true"
+        } else {
+            "/v1/compute"
+        };
+        // the server answers within its listing's deadline, 12 seconds.
+        let listed: Listed = self.get_json_with_timeout(path, LISTING)?;
+        Ok(listed.pools)
     }
 
     /// The request for a session with `inputs` and the server's defaults.
@@ -299,5 +324,27 @@ mod tests {
             requests[1].1["pod"],
             serde_json::json!({"context":"","on":{"gpu":"l4"}})
         );
+    }
+
+    #[test]
+    fn pools_are_listed_only_by_a_server_that_can_list_them() {
+        let (client, task) = crate::general_tests::server(vec![
+            r#"{"api":7,"capabilities":["volumes","pods"]}"#.into(),
+        ]);
+        let error = client.compute(false).unwrap_err().to_string();
+        assert!(
+            error.contains("this server cannot list pools; upgrade it"),
+            "{error}"
+        );
+        assert_eq!(task.join().unwrap().len(), 1);
+
+        let (client, task) = crate::general_tests::server(vec![
+            r#"{"api":7,"capabilities":["compute"]}"#.into(),
+            r#"{"pools":[{"name":"gpu","status":"ok","sessions":2}]}"#.into(),
+        ]);
+        let pools = client.compute(true).unwrap();
+        assert_eq!((pools[0].name.as_str(), pools[0].sessions), ("gpu", 2));
+        let requests = task.join().unwrap();
+        assert!(requests[1].0.starts_with("GET /v1/compute?refresh=true "));
     }
 }

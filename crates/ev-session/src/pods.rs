@@ -298,6 +298,22 @@ impl Manager {
         }
     }
 
+    /// Every pool in the server's settings, sorted by name: its settings,
+    /// whether a new pod could start there now, and its open sessions. A
+    /// listing serves callers for a few seconds unless `refresh` asks for
+    /// another.
+    pub fn compute_pools(&self, refresh: bool) -> Result<Vec<ev_protocol::ComputePool>> {
+        self.compute.pools(
+            refresh,
+            &self.config.pods,
+            || Ok((self.server_settings()?, self.list()?)),
+            |pool| {
+                self.prepare_pod(listing::CHECK_ID, "", pool)
+                    .map(|(_, target)| target)
+            },
+        )
+    }
+
     /// The pool whose settings apply to a running session's pod: the one
     /// it recorded or, for a pod recorded before pools, the pool of its
     /// context's name, if that pool still runs pods on the context.
@@ -332,6 +348,27 @@ impl Manager {
         request: &ev_protocol::PodRequest,
         pool: &Pool,
     ) -> Result<ev_protocol::SessionPod> {
+        let (mut pod, target) = self.prepare_pod(id, &request.image, pool)?;
+        self.config
+            .pods
+            .check(&target)
+            .map_err(SessionError::unavailable)?;
+        if pod.provider == SSH {
+            pod.workspace = self.own_workspace(&target)?;
+        }
+        Ok(pod)
+    }
+
+    /// The pod session `id` would record in `pool`, with `image` or the
+    /// pool's, and the pod its provider checks, once the pool's settings
+    /// pass every check that needs no cluster. The `ev compute` listing
+    /// checks the same pod, so its `ok` means placement would go ahead.
+    pub(crate) fn prepare_pod(
+        &self,
+        id: &str,
+        image: &str,
+        pool: &Pool,
+    ) -> Result<(ev_protocol::SessionPod, Pod)> {
         let at = |field: &str| pool.at(field);
         let settings = pool.settings.clone();
         let provider = provider(&settings, &at)?;
@@ -347,7 +384,7 @@ impl Manager {
             )));
         }
         let limits = Limits::default();
-        let mut pod = ev_protocol::SessionPod {
+        let pod = ev_protocol::SessionPod {
             provider: provider.clone(),
             pool: if pool.recorded() {
                 pool.name.clone()
@@ -361,10 +398,10 @@ impl Manager {
                 String::new()
             },
             name: format!("ev-{id}"),
-            image: if request.image.is_empty() {
+            image: if image.is_empty() {
                 settings.image.unwrap_or_else(|| IMAGE.into())
             } else {
-                request.image.clone()
+                image.into()
             },
             cpu: settings.cpu.unwrap_or(limits.cpu),
             memory: settings.memory.unwrap_or(limits.memory),
@@ -409,14 +446,7 @@ impl Manager {
                 disk: pod.disk.clone(),
             },
         };
-        self.config
-            .pods
-            .check(&target)
-            .map_err(SessionError::unavailable)?;
-        if pod.provider == SSH {
-            pod.workspace = self.own_workspace(&target)?;
-        }
-        Ok(pod)
+        Ok((pod, target))
     }
 
     /// The workspace an SSH pod keeps in the directory its provider gives
@@ -1190,7 +1220,9 @@ pub(crate) fn refuse_open_fork(
     Ok(())
 }
 
+mod listing;
 mod pools;
+pub(crate) use listing::Listing;
 pub(crate) use pools::Pool;
 
 #[cfg(test)]

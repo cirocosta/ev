@@ -67,6 +67,7 @@ pub fn run(input: &[String]) -> Result<()> {
         "projects" => app.projects(rest),
         "volumes" => app.volumes(rest),
         "machines" => app.machines(rest),
+        "compute" => app.compute(rest),
         "mcp" => app.mcp(rest),
         "close" => app.close(rest),
         "pod" => app.pod(rest),

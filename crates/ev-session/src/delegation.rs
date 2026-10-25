@@ -21,6 +21,7 @@ pub(crate) struct ManagerLink {
     stopped: Weak<AtomicBool>,
     peeks: Weak<Mutex<crate::summaries::Peeks>>,
     listing: Weak<Mutex<()>>,
+    compute: Weak<crate::pods::Listing>,
 }
 impl ManagerLink {
     fn upgrade(&self) -> Option<Manager> {
@@ -31,6 +32,7 @@ impl ManagerLink {
             stopped: self.stopped.upgrade()?,
             peeks: self.peeks.upgrade()?,
             listing: self.listing.upgrade()?,
+            compute: self.compute.upgrade()?,
         })
     }
 }
@@ -43,6 +45,7 @@ impl Manager {
             stopped: Arc::downgrade(&self.stopped),
             peeks: Arc::downgrade(&self.peeks),
             listing: Arc::downgrade(&self.listing),
+            compute: Arc::downgrade(&self.compute),
         }
     }
 }
