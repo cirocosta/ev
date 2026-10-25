@@ -90,6 +90,10 @@ markdown.scroll -10.8%, session.stream -6.3%, window.resize_answers
   swapping: fresh frames -2% to -4%, but stress.windows_idle +4.3% and
   stress.windows_stream +2.4%; swapping ~100-byte sprites costs more
   than the merging sort on frames assembled from sorted chunks.
+- Sorting (key, index) pairs, then permuting primitives in place: 2% to
+  46% more instructions (stress.windows_idle +46%, windows_stream +31%),
+  as a frame is mostly sorted chunks that the merging sort joins in
+  about one pass, while the pairs are sorted from scratch.
 - Each div's style computed once and kept in the frame arena: every
   case 1% to 3% slower; cloning the 624-byte Style costs more than the
   refinements it saved.
