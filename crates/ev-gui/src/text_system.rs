@@ -28,6 +28,7 @@ use std::{
     cmp,
     fmt::{Debug, Display, Formatter},
     hash::{Hash, Hasher},
+    mem,
     ops::{Deref, DerefMut, Range},
     sync::Arc,
 };
@@ -56,7 +57,6 @@ pub struct TextSystem {
     font_metrics: RwLock<FxHashMap<FontId, FontMetrics>>,
     raster_bounds: RwLock<FxHashMap<RenderGlyphParams, Bounds<DevicePixels>>>,
     wrapper_pool: Mutex<FxHashMap<FontIdWithSize, Vec<LineWrapper>>>,
-    font_runs_pool: Mutex<Vec<Vec<FontRun>>>,
     fallback_font_stack: SmallVec<[Font; 2]>,
     line_layout_cache: LineLayoutCache,
 }
@@ -70,7 +70,6 @@ impl TextSystem {
             raster_bounds: RwLock::default(),
             font_ids_by_font: RwLock::default(),
             wrapper_pool: Mutex::default(),
-            font_runs_pool: Mutex::default(),
             fallback_font_stack: smallvec![
                 // TODO: Remove this when Linux have implemented setting fallbacks.
                 font(".ZedMono"),
@@ -340,33 +339,63 @@ impl TextSystem {
 /// The GPUI text layout subsystem.
 #[derive(Deref)]
 pub struct WindowTextSystem {
-    // layouts live in the app-wide cache; this window records the ones it
-    // used, so a reused prepaint keeps them.
-    layout_uses: Mutex<LayoutUses>,
+    scratch: Mutex<WindowScratch>,
     #[deref]
     text_system: Arc<TextSystem>,
+}
+
+/// What one window's text lookups reuse, behind a single lock.
+#[derive(Default)]
+struct WindowScratch {
+    // layouts live in the app-wide cache; this window records the ones it
+    // used, so a reused prepaint keeps them.
+    uses: LayoutUses,
+    font_runs: Vec<FontRun>,
+    // the fonts this window resolved last, most recent first. a window
+    // draws with a few fonts, and comparing one costs less than hashing
+    // it to look it up.
+    fonts: SmallVec<[(Font, FontId); RECENT_FONTS]>,
+}
+
+const RECENT_FONTS: usize = 4;
+
+impl WindowScratch {
+    fn font_id(&mut self, text_system: &TextSystem, font: &Font) -> FontId {
+        if let Some(ix) = self.fonts.iter().position(|(recent, _)| recent == font) {
+            let font_id = self.fonts[ix].1;
+            self.fonts[..=ix].rotate_right(1);
+            return font_id;
+        }
+        let font_id = text_system.resolve_font(font);
+        if self.fonts.len() == RECENT_FONTS {
+            self.fonts.pop();
+        }
+        self.fonts.insert(0, (font.clone(), font_id));
+        font_id
+    }
 }
 
 impl WindowTextSystem {
     pub(crate) fn new(text_system: Arc<TextSystem>) -> Self {
         Self {
-            layout_uses: Mutex::default(),
+            scratch: Mutex::default(),
             text_system,
         }
     }
 
     pub(crate) fn layout_index(&self) -> LineLayoutIndex {
-        self.layout_uses.lock().index()
+        self.scratch.lock().uses.index()
     }
 
     pub(crate) fn reuse_layouts(&self, index: Range<LineLayoutIndex>) {
-        self.layout_uses
+        self.scratch
             .lock()
+            .uses
             .reuse(index, &self.text_system.line_layout_cache)
     }
 
     pub(crate) fn truncate_layouts(&self, index: LineLayoutIndex) {
-        self.layout_uses.lock().truncate(index)
+        self.scratch.lock().uses.truncate(index)
     }
 
     /// Shape the given line, at the given font_size, for painting to the screen.
@@ -430,9 +459,8 @@ impl WindowTextSystem {
         // walk the runs by reference: only the font and colors are read.
         let mut runs = runs.iter().filter(|run| run.len > 0).peekable();
         let mut run_left = runs.peek().map_or(0, |run| run.len);
-        let mut last_font = None::<(&Font, FontId)>;
-        let mut font_runs = self.font_runs_pool.lock().pop().unwrap_or_default();
-        let uses = &mut *self.layout_uses.lock();
+        let scratch = &mut *self.scratch.lock();
+        let mut font_runs = mem::take(&mut scratch.font_runs);
 
         let mut lines = SmallVec::new();
         let mut line_start = 0;
@@ -471,16 +499,7 @@ impl WindowTextSystem {
                     true
                 };
 
-                // runs next to each other mostly share a font; comparing
-                // it is cheaper than hashing it to resolve it again.
-                let font_id = match last_font {
-                    Some((font, font_id)) if *font == run.font => font_id,
-                    _ => {
-                        let font_id = self.resolve_font(&run.font);
-                        last_font = Some((&run.font, font_id));
-                        font_id
-                    }
-                };
+                let font_id = scratch.font_id(&self.text_system, &run.font);
                 if let Some(font_run) = font_runs.last_mut()
                     && font_id == font_run.font_id
                     && !decoration_changed
@@ -514,7 +533,7 @@ impl WindowTextSystem {
                 &font_runs,
                 wrap_width,
                 Some(max_wrap_lines - wrapped_lines),
-                uses,
+                &mut scratch.uses,
             );
             wrapped_lines += layout.wrap_boundaries.len();
 
@@ -535,13 +554,13 @@ impl WindowTextSystem {
             }
         }
 
-        self.font_runs_pool.lock().push(font_runs);
+        scratch.font_runs = font_runs;
 
         Ok(lines)
     }
 
     pub(crate) fn finish_frame(&self) {
-        self.layout_uses.lock().finish_frame();
+        self.scratch.lock().uses.finish_frame();
         self.text_system.line_layout_cache.finish_frame()
     }
 
@@ -568,7 +587,8 @@ impl WindowTextSystem {
     ) -> Arc<LineLayout> {
         let mut last_run = None::<&TextRun>;
         let mut last_font: Option<FontId> = None;
-        let mut font_runs = self.font_runs_pool.lock().pop().unwrap_or_default();
+        let scratch = &mut *self.scratch.lock();
+        let mut font_runs = mem::take(&mut scratch.font_runs);
         font_runs.clear();
 
         for run in runs.iter() {
@@ -591,7 +611,7 @@ impl WindowTextSystem {
             {
                 font_run.len += run.len;
             } else {
-                let font_id = self.resolve_font(&run.font);
+                let font_id = scratch.font_id(&self.text_system, &run.font);
                 last_font = Some(font_id);
                 font_runs.push(FontRun {
                     len: run.len,
@@ -605,10 +625,9 @@ impl WindowTextSystem {
             font_size,
             &font_runs,
             force_width,
-            &mut self.layout_uses.lock(),
+            &mut scratch.uses,
         );
-
-        self.font_runs_pool.lock().push(font_runs);
+        scratch.font_runs = font_runs;
 
         layout
     }
