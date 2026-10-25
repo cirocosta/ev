@@ -503,13 +503,22 @@ impl SessionView {
                 .into_any_element();
             return cards::assistant(ix, &self.streamed.text, markdown, false, None);
         }
+        let growing = kept.get(part..=part).is_none();
         let blocks = kept.get(part..=part).unwrap_or(tail);
         // the message's diagrams share one scale and a source switch, keyed
         // by the item the message will land as.
-        let diagrams = stream_key(&self.transcript)
+        let mut diagrams = stream_key(&self.transcript)
             .map(|key| self.diagrams(key, view))
             .unwrap_or_default()
             .grouped(&[kept, tail]);
+        // the paragraph that grows fades in its new words.
+        if growing && let Some(markdown::Block::Paragraph(inline)) = blocks.last() {
+            diagrams.reveal = self.stream_reveal.borrow_mut().update(
+                (kept.len(), tail.len()),
+                inline.text.len(),
+                gpui::animation_clock(),
+            );
+        }
         let search = stream_key(&self.transcript)
             .and_then(|key| self.stream_search_decoration(key, part, kept, tail));
         let markdown = stream_part(
@@ -1034,6 +1043,64 @@ fn nest(body: AnyElement, top: f32) -> AnyElement {
 
 /// A part of the streaming text with a selection of its own, kept apart
 /// from the other parts' even when list rows move.
+/// What the streamed answer's growing paragraph showed of itself, and when
+/// its parts appeared.
+#[derive(Default)]
+pub(super) struct TailReveal {
+    at: Tail,
+    len: usize,
+    reveal: Rc<gpui::Reveal>,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+enum Tail {
+    /// Not drawn yet: an answer streaming as the view opens shows whole.
+    #[default]
+    Unseen,
+    /// The next answer streams in while the view shows it: its first
+    /// paragraph fades in.
+    Fresh,
+    /// The paragraph after this many final blocks, the last of this many
+    /// that may change.
+    Block(usize, usize),
+}
+
+impl TailReveal {
+    pub(super) fn fresh(&mut self) {
+        *self = TailReveal {
+            at: Tail::Fresh,
+            ..TailReveal::default()
+        };
+    }
+
+    /// Notes the growing paragraph `at` as `len` bytes drawn `now`, and
+    /// returns what its glyphs fade in by while any still do.
+    fn update(&mut self, at: (usize, usize), len: usize, now: u32) -> Option<Rc<gpui::Reveal>> {
+        let block = Tail::Block(at.0, at.1);
+        match self.at {
+            Tail::Unseen => self.len = len,
+            current if current == block => {
+                if len < self.len {
+                    // parsed again shorter: what remains shows whole.
+                    self.reveal = Rc::default();
+                } else {
+                    Rc::make_mut(&mut self.reveal).grew(self.len, len, now);
+                }
+                self.len = len;
+            }
+            // a new paragraph, or the answer's first: it fades in whole.
+            _ => {
+                let mut reveal = gpui::Reveal::default();
+                reveal.grew(0, len, now);
+                self.reveal = Rc::new(reveal);
+                self.len = len;
+            }
+        }
+        self.at = block;
+        self.reveal.fading(now).then(|| self.reveal.clone())
+    }
+}
+
 fn stream_part(
     key: Option<Key>,
     part: usize,
@@ -1894,3 +1961,30 @@ mod skill_row_tests {
 #[cfg(test)]
 #[path = "readability_tests.rs"]
 mod readability_tests;
+
+#[cfg(test)]
+mod tail_reveal_tests {
+    use super::{Tail, TailReveal};
+
+    /// An answer streaming as the view opens shows whole; one that starts
+    /// while it shows fades in, then each growth from where it was, and a
+    /// new paragraph whole.
+    #[test]
+    fn the_growing_paragraph_fades_in_what_it_gains() {
+        let mut tail = TailReveal::default();
+        assert_eq!(tail.update((0, 1), 40, 1000), None);
+        let reveal = tail.update((0, 1), 55, 1010).unwrap();
+        assert_eq!(reveal.0, vec![(40, 1010)]);
+        // a new paragraph after the first fades in whole.
+        let reveal = tail.update((1, 1), 12, 1030).unwrap();
+        assert_eq!(reveal.0, vec![(0, 1030)]);
+        // parsed again shorter, what remains shows whole.
+        assert_eq!(tail.update((1, 1), 8, 1040), None);
+        tail.fresh();
+        assert_eq!(tail.at, Tail::Fresh);
+        let reveal = tail.update((0, 1), 5, 2000).unwrap();
+        assert_eq!(reveal.0, vec![(0, 2000)]);
+        // once every part has faded, nothing is passed on.
+        assert_eq!(tail.update((0, 1), 5, 2000 + gpui::FADE_MS), None);
+    }
+}

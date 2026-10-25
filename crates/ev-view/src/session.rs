@@ -168,6 +168,9 @@ pub struct SessionView {
     /// The text the model streams, and its Markdown, parsed as it grows.
     streamed: Streamed,
     stream_markdown: Growing,
+    /// When the parts of the streamed answer's growing paragraph appeared,
+    /// which its glyphs fade in by.
+    stream_reveal: RefCell<drawing::TailReveal>,
     summary: summary::Summary,
     /// The finished turns summarized, kept across events.
     summary_memo: summary::Memo,
@@ -471,6 +474,7 @@ impl SessionView {
             refs: RefCell::new(HashMap::new()),
             streamed: Streamed::default(),
             stream_markdown: Growing::default(),
+            stream_reveal: RefCell::default(),
             summary: summary::Summary::default(),
             summary_memo: summary::Memo::default(),
             tool_views: ToolCache::default(),

@@ -305,6 +305,8 @@ impl SessionView {
         }
         if self.streamed.text.is_empty() {
             self.stream_markdown = Growing::default();
+            // the next answer streams in while this view shows it.
+            self.stream_reveal.borrow_mut().fresh();
         }
         // any ordinary session may be previewed; text-only frames must update its dock.
         cx.emit(super::context_dock::Updated);
