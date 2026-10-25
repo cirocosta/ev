@@ -95,6 +95,9 @@ struct WindowInvalidatorInner {
     pub dirty: bool,
     pub draw_phase: DrawPhase,
     pub dirty_views: FxHashSet<EntityId>,
+    /// Starts the platform's frame clock again when the window becomes
+    /// dirty after it stopped for being idle.
+    pub wake: Option<Rc<dyn Fn()>>,
 }
 
 #[derive(Clone)]
@@ -109,6 +112,7 @@ impl WindowInvalidator {
                 dirty: true,
                 draw_phase: DrawPhase::None,
                 dirty_views: FxHashSet::default(),
+                wake: None,
             })),
         }
     }
@@ -119,6 +123,8 @@ impl WindowInvalidator {
         if inner.draw_phase == DrawPhase::None {
             inner.dirty = true;
             cx.push_effect(Effect::Notify { emitter: entity });
+            drop(inner);
+            self.wake();
             true
         } else {
             false
@@ -130,7 +136,22 @@ impl WindowInvalidator {
     }
 
     pub fn set_dirty(&self, dirty: bool) {
-        self.inner.borrow_mut().dirty = dirty
+        self.inner.borrow_mut().dirty = dirty;
+        if dirty {
+            self.wake();
+        }
+    }
+
+    pub fn set_wake(&self, wake: Option<Rc<dyn Fn()>>) {
+        self.inner.borrow_mut().wake = wake;
+    }
+
+    /// Asks the platform for frames again, if it stopped for being idle.
+    pub fn wake(&self) {
+        let wake = self.inner.borrow().wake.clone();
+        if let Some(wake) = wake {
+            wake();
+        }
     }
 
     pub fn set_phase(&self, phase: DrawPhase) {
@@ -1023,11 +1044,11 @@ impl Window {
             let next_frame_callbacks = next_frame_callbacks.clone();
             let last_input_timestamp = last_input_timestamp.clone();
             move |request_frame_options| {
-                let next_frame_callbacks = next_frame_callbacks.take();
-                if !next_frame_callbacks.is_empty() {
+                let due = next_frame_callbacks.take();
+                if !due.is_empty() {
                     handle
                         .update(&mut cx, |_, window, cx| {
-                            for callback in next_frame_callbacks {
+                            for callback in due {
                                 callback(window, cx);
                             }
                         })
@@ -1036,7 +1057,7 @@ impl Window {
 
                 // Keep presenting the current scene for 1 extra second since the
                 // last input to prevent the display from underclocking the refresh rate.
-                let needs_present = request_frame_options.require_presentation
+                let present = request_frame_options.require_presentation
                     || needs_present.get()
                     || (active.get()
                         && last_input_timestamp.get().elapsed() < Duration::from_secs(1));
@@ -1052,7 +1073,7 @@ impl Window {
                             })
                             .log_err();
                     })
-                } else if needs_present {
+                } else if present {
                     handle
                         .update(&mut cx, |_, window, _| window.present())
                         .log_err();
@@ -1063,8 +1084,17 @@ impl Window {
                         window.complete_frame();
                     })
                     .log_err();
+
+                // a frame is wanted while something is due: a change, a
+                // callback for the next frame, or the presents after input.
+                invalidator.is_dirty()
+                    || !next_frame_callbacks.borrow().is_empty()
+                    || needs_present.get()
+                    || (active.get()
+                        && last_input_timestamp.get().elapsed() < Duration::from_secs(1))
             }
         }));
+        invalidator.set_wake(platform_window.frame_requester());
         platform_window.on_resize(Box::new({
             let mut cx = cx.to_async();
             move |_, _| {
@@ -1654,6 +1684,7 @@ impl Window {
     /// Schedule the given closure to be run directly after the current frame is rendered.
     pub fn on_next_frame(&self, callback: impl FnOnce(&mut Window, &mut App) + 'static) {
         RefCell::borrow_mut(&self.next_frame_callbacks).push(Box::new(callback));
+        self.invalidator.wake();
     }
 
     /// Schedule a frame to be drawn on the next animation frame.
@@ -3598,6 +3629,8 @@ impl Window {
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
         self.last_input_timestamp.set(Instant::now());
+        // input keeps the window presenting for a moment, which needs frames.
+        self.invalidator.wake();
         // Handlers may set this to false by calling `stop_propagation`.
         cx.propagate_event = true;
         // Handlers may set this to true by calling `prevent_default`.

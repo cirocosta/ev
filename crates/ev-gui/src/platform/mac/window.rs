@@ -40,7 +40,7 @@ use parking_lot::Mutex;
 use raw_window_handle as rwh;
 use smallvec::SmallVec;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ffi::{CStr, c_void},
     mem,
     ops::Range,
@@ -391,9 +391,11 @@ struct MacWindowState {
     native_window: id,
     native_view: NonNull<Object>,
     blurred_view: Option<id>,
-    display_link: Option<DisplayLink>,
+    // shared with the frame requester, which restarts a paused link.
+    display_link: Rc<RefCell<Option<DisplayLink>>>,
+    display_link_paused: Rc<Cell<bool>>,
     renderer: renderer::Renderer,
-    request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+    request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions) -> bool>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> crate::DispatchEventResult>>,
     activate_callback: Option<Box<dyn FnMut(bool)>>,
     resize_callback: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
@@ -489,12 +491,13 @@ impl MacWindowState {
             DisplayLink::new(display_id, self.native_view.as_ptr() as *mut c_void, step).log_err()
         {
             display_link.start().log_err();
-            self.display_link = Some(display_link);
+            *self.display_link.borrow_mut() = Some(display_link);
+            self.display_link_paused.set(false);
         }
     }
 
     fn stop_display_link(&mut self) {
-        self.display_link = None;
+        *self.display_link.borrow_mut() = None;
     }
 
     fn is_maximized(&self) -> bool {
@@ -688,7 +691,8 @@ impl MacWindow {
                 native_window,
                 native_view: NonNull::new_unchecked(native_view),
                 blurred_view: None,
-                display_link: None,
+                display_link: Default::default(),
+                display_link_paused: Default::default(),
                 renderer: renderer::new_renderer(
                     renderer_context,
                     native_window as *mut _,
@@ -934,7 +938,7 @@ impl Drop for MacWindow {
         let mut this = self.0.lock();
         this.renderer.destroy();
         let window = this.native_window;
-        this.display_link.take();
+        this.display_link.borrow_mut().take();
         unsafe {
             this.native_window.setDelegate_(nil);
         }
@@ -1376,8 +1380,22 @@ impl PlatformWindow for MacWindow {
         }
     }
 
-    fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
+    fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions) -> bool>) {
         self.0.as_ref().lock().request_frame_callback = Some(callback);
+    }
+
+    fn frame_requester(&self) -> Option<Rc<dyn Fn()>> {
+        let lock = self.0.as_ref().lock();
+        let display_link = lock.display_link.clone();
+        let paused = lock.display_link_paused.clone();
+        // runs on the main thread, as the display link's frames do.
+        Some(Rc::new(move || {
+            if paused.replace(false)
+                && let Some(display_link) = display_link.borrow_mut().as_mut()
+            {
+                display_link.start().log_err();
+            }
+        }))
     }
 
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> crate::DispatchEventResult>) {
@@ -2021,7 +2039,7 @@ extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) 
                 lock.renderer.set_presents_with_transaction(true);
                 lock.stop_display_link();
                 drop(lock);
-                callback(Default::default());
+                let _ = callback(Default::default());
 
                 let mut lock = window_state.lock();
                 lock.request_frame_callback = Some(callback);
@@ -2147,7 +2165,7 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
         lock.renderer.set_presents_with_transaction(true);
         lock.stop_display_link();
         drop(lock);
-        callback(Default::default());
+        let _ = callback(Default::default());
 
         let mut lock = window_state.lock();
         lock.request_frame_callback = Some(callback);
@@ -2162,9 +2180,16 @@ unsafe extern "C" fn step(view: *mut c_void) {
     let mut lock = window_state.lock();
 
     if let Some(mut callback) = lock.request_frame_callback.take() {
+        let display_link = lock.display_link.clone();
+        let paused = lock.display_link_paused.clone();
         drop(lock);
-        callback(Default::default());
+        let more = callback(Default::default());
         window_state.lock().request_frame_callback = Some(callback);
+        // an idle window stops its clock until the requester starts it.
+        if !more && let Some(display_link) = display_link.borrow_mut().as_mut() {
+            display_link.stop().log_err();
+            paused.set(true);
+        }
     }
 }
 

@@ -14,6 +14,7 @@ use util::ResultExt;
 pub struct DisplayLink {
     display_link: Option<sys::DisplayLink>,
     frame_requests: dispatch_source_t,
+    running: bool,
 }
 
 impl DisplayLink {
@@ -61,11 +62,18 @@ impl DisplayLink {
             Ok(Self {
                 display_link: Some(display_link),
                 frame_requests,
+                running: false,
             })
         }
     }
 
+    // dispatch sources count suspends and abort on an extra resume, so
+    // start and stop only change a link that is the other way.
     pub fn start(&mut self) -> Result<()> {
+        if self.running {
+            return Ok(());
+        }
+        self.running = true;
         unsafe {
             dispatch_resume(crate::dispatch_sys::dispatch_object_t {
                 _ds: self.frame_requests,
@@ -76,6 +84,10 @@ impl DisplayLink {
     }
 
     pub fn stop(&mut self) -> Result<()> {
+        if !self.running {
+            return Ok(());
+        }
+        self.running = false;
         unsafe {
             dispatch_suspend(crate::dispatch_sys::dispatch_object_t {
                 _ds: self.frame_requests,

@@ -336,7 +336,15 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn zoom(&self);
     fn toggle_fullscreen(&self);
     fn is_fullscreen(&self) -> bool;
-    fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>);
+    /// The callback draws a frame when one is due and returns whether it
+    /// wants another; a platform may stop its frame clock until
+    /// [`PlatformWindow::frame_requester`]'s callback asks again.
+    fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions) -> bool>);
+    /// What to call when the window needs frames again after the frame
+    /// callback said it wanted none.
+    fn frame_requester(&self) -> Option<Rc<dyn Fn()>> {
+        None
+    }
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>);
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>);
     fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>);
