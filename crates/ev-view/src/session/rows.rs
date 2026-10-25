@@ -19,7 +19,7 @@ use crate::subagent::Child;
 use crate::tools;
 /// A row inside one turn: an item, a run of calls, or a call inside an
 /// open run.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Hash)]
 pub(super) enum Step {
     Item(usize, usize),
     Run(usize, usize),
@@ -31,7 +31,7 @@ pub(super) enum Step {
 }
 
 /// One row of the transcript list.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Hash)]
 pub(super) enum Row {
     Setup(usize),
     SetupDetails(usize),
@@ -66,7 +66,7 @@ pub(super) enum Row {
 }
 
 /// A file of a test run, or a case of it when `case` is set.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Hash)]
 pub(super) struct TestRow {
     pub(super) entry: usize,
     pub(super) item: usize,
@@ -84,7 +84,7 @@ impl TestRow {
 
 /// A line of the diff a call shows, or the row that shows the lines a
 /// long diff hides; `edge` says where it sits in the diff's box.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Hash)]
 pub(super) struct DiffRow {
     pub(super) entry: usize,
     pub(super) item: usize,
@@ -94,7 +94,7 @@ pub(super) struct DiffRow {
     pub(super) nested: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Hash)]
 pub(super) enum DiffLine {
     Line(usize),
     /// "Show all", and how many lines it shows.

@@ -35,8 +35,20 @@ impl SessionView {
             self.keep_tail();
         }
         let rows_view = view.clone();
+        let keys_view = view.clone();
         list(self.list.clone(), move |ix, _window, cx| {
             rows_view.update(cx, |session, cx| session.render_row(ix, &rows_view, cx))
+        })
+        // a row's key: which row it is, its shape, and the pane's revision.
+        // the rows also read the session, so a change it notifies draws
+        // every row anew; streamed text changes only the streaming rows.
+        .row_keys(move |ix, cx| {
+            use std::hash::{Hash, Hasher};
+            let session = keys_view.read(cx);
+            let (row, shape) = session.rows.get(ix).copied()?;
+            let mut hasher = rustc_hash::FxHasher::default();
+            (row, shape, session.panes.rows_revision()).hash(&mut hasher);
+            Some(hasher.finish())
         })
         .flex_1()
         .pb(px(super::TRANSCRIPT_BOTTOM_PADDING))

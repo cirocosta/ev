@@ -383,7 +383,7 @@ const MARKER: f32 = 16.;
 pub const SHOWN: usize = 10;
 
 /// Where a row sits in its diff's box.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct Edge {
     pub first: bool,
     pub last: bool,

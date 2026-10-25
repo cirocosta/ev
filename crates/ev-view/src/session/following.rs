@@ -389,7 +389,7 @@ impl SessionView {
             if streamed {
                 self.restream();
                 self.keep_tail();
-                self.panes.redraw_transcript(cx);
+                self.panes.redraw_streaming_rows(cx);
             }
             return;
         }

@@ -115,6 +115,10 @@ pub(super) struct Panes {
     inspector: Entity<Pane>,
     composer: Entity<Pane>,
     size: Rc<BoxSize>,
+    /// Bumped by every transcript redraw but streamed text's, and part of
+    /// each transcript row's key: a redraw for any other change draws
+    /// every row anew, so no row the change touched is reused stale.
+    rows_revision: std::cell::Cell<u64>,
     _notify: Subscription,
 }
 
@@ -314,6 +318,7 @@ impl Panes {
             inspector,
             composer,
             size,
+            rows_revision: std::cell::Cell::new(0),
             _notify: notify,
         }
     }
@@ -375,7 +380,19 @@ impl Panes {
     /// Draws the transcript again, and neither the bar nor the
     /// inspector, for a change only the transcript shows.
     pub(super) fn redraw_transcript(&self, cx: &mut App) {
+        self.rows_revision.set(self.rows_revision.get() + 1);
         self.transcript.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Draws the transcript again for streamed text, which changes only
+    /// the streaming rows, whose keys change with it: the rest are reused.
+    pub(super) fn redraw_streaming_rows(&self, cx: &mut App) {
+        self.transcript.update(cx, |_, cx| cx.notify());
+    }
+
+    /// What the keys of the transcript's rows mix in; see `rows_revision`.
+    pub(super) fn rows_revision(&self) -> u64 {
+        self.rows_revision.get()
     }
 
     /// Draws the bar and the inspector again, and not the transcript,
