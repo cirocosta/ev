@@ -62,6 +62,9 @@ source_hash=${source_hash%% *}
 source_root="/io/$source_hash"
 build=$(git describe --always --dirty)
 cp scripts/workers/build.sh "$source_stage/build-workers.sh"
+# the container has no Git credentials; fetch private Git dependencies, such
+# as the gpui fork, into its Cargo home here with the host's.
+CARGO_HOME="$cache/cargo" cargo fetch --locked --manifest-path "$source_stage/source/Cargo.toml" >&2
 image=ev-workers-cross:d8313491ec57
 # the Dockerfile pins the base index digest; the thin layer adds CMake for Opus.
 docker build --pull=false --file scripts/workers/Dockerfile --tag "$image" scripts/workers >&2
