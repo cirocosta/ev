@@ -71,6 +71,8 @@ export PATH="$work/commands:$PATH"
 export BINDIR="$work/installed binaries"
 export CARGO_TARGET_DIR="$work/build target"
 unset INSTALL_WORKERS WORKER_ARTIFACTS INSTALL_VIEW INSTALL_VALIDATE INSTALL_TEST_DOCKER_READY INSTALL_TEST_FAIL_VIEW_COPY
+# the viewer installs by default on macOS only; these cases ask for it.
+export INSTALL_VIEW=view-install
 run_make() { (cd "$fixture" && make -s "$@") > "$work/stdout" 2> "$work/stderr"; }
 fail() { echo "FAIL $*" >&2; cat "$work/stdout" "$work/stderr" >&2; exit 1; }
 reset() { rm -rf "$BINDIR" "$CARGO_TARGET_DIR" "$work/cargo.log" "$work/docker.log" "$work/producer.log"; }
@@ -132,6 +134,15 @@ echo 'PASS failed viewer staging preserves installed executables and removes the
 reset
 run_make install INSTALL_VIEW= || fail 'headless make install'
 [ -x "$BINDIR/ev" ] && [ ! -e "$BINDIR/ev-view" ] && [ ! -e "$BINDIR/ev-validate" ] || fail 'headless artifact set'
+
+reset
+(unset INSTALL_VIEW; run_make install) || fail 'default make install'
+if [ "$(uname -s)" = Darwin ]; then
+    [ -x "$BINDIR/ev-view" ] || fail 'default install on macOS left out the viewer'
+else
+    [ ! -e "$BINDIR/ev-view" ] || fail 'default install outside macOS installed the viewer'
+fi
+echo 'PASS default make install installs the viewer on macOS only'
 [ ! -e "$work/docker.log" ] || fail 'headless install accessed Docker'
 echo 'PASS headless opt-out installs only ev'
 
