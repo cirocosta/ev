@@ -387,8 +387,10 @@ impl MetalRenderer {
         }
     }
 
-    pub fn update_transparency(&self, _transparent: bool) {
-        // todo(mac)?
+    /// An opaque window's layer is marked opaque, which lets the system
+    /// show it without compositing it over what lies behind.
+    pub fn update_transparency(&self, transparent: bool) {
+        self.layer.set_opaque(!transparent);
     }
 
     pub fn destroy(&self) {
