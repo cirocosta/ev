@@ -46,10 +46,8 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
     }
     let mut image = args.get("image").to_owned();
     if args.has("pod") && inputs.is_empty() {
-        eprintln!(
-            "ev: copying {} into the pod; use --input to choose other inputs",
-            cwd.display()
-        );
+        // the server names the directory as it copies it.
+        eprintln!("ev: copying this directory into the pod; --input chooses other inputs");
         let directory = cwd.canonicalize()?;
         if image.is_empty()
             && let Some((file, named)) = crate::devcontainer::image(&directory)
