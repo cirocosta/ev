@@ -27,7 +27,11 @@ impl Mode {
     pub fn of(text: &str, planning: bool, goal: bool) -> Self {
         match text.split_whitespace().next() {
             Some("/goal") if text.starts_with("/goal") => Self::Goal,
-            Some("/plan") if text.starts_with("/plan") => Self::Plan,
+            Some("/plan")
+                if !text.contains('\n') && (text == "/plan" || text.starts_with("/plan ")) =>
+            {
+                Self::Plan
+            }
             _ if planning => Self::Plan,
             _ if goal => Self::Goal,
             _ => Self::Compose,
@@ -929,6 +933,47 @@ mod tests {
         }
         for text in ["/plan", "/plan on", "/plan off"] {
             assert_eq!(Mode::of(text, false, true), Mode::Plan);
+        }
+    }
+
+    #[test]
+    fn mode_previews_follow_command_whitespace_rules() {
+        use crate::commands::{self, Command, Pick};
+        let choices = commands::Choices {
+            models: &[],
+            efforts: &[],
+            model: "",
+            effort: "",
+            goal: None,
+            goals: commands::GoalSupport::Available,
+            voice: crate::session::Here::Off,
+        };
+        for (text, expected) in [
+            ("/plan", Mode::Plan),
+            ("/plan on", Mode::Plan),
+            ("/plan \ton", Mode::Plan),
+            ("/plan\nExplain the approach", Mode::Compose),
+            ("/plan on\nExplain the approach", Mode::Compose),
+            ("/plan\ton", Mode::Compose),
+            ("/plan\r\n", Mode::Compose),
+            ("/goal\nShip it", Mode::Goal),
+            ("/goal\tShip it", Mode::Goal),
+        ] {
+            let parsed = commands::suggest(text, &choices)
+                .unwrap_or_default()
+                .iter()
+                .find_map(|suggestion| match &suggestion.pick {
+                    Pick::Run(Command::Plan) | Pick::With(Command::Plan, _) => Some(Mode::Plan),
+                    Pick::Choose(Command::Goal) | Pick::With(Command::Goal, _) => Some(Mode::Goal),
+                    _ => None,
+                })
+                .unwrap_or(Mode::Compose);
+            assert_eq!(parsed, expected, "command classification for {text:?}");
+            assert_eq!(Mode::of(text, false, false), parsed, "mode for {text:?}");
+            if expected == Mode::Compose {
+                assert_eq!(Mode::of(text, false, true), Mode::Goal);
+                assert_eq!(Mode::of(text, true, true), Mode::Plan);
+            }
         }
     }
 
