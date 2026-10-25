@@ -273,26 +273,17 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
                 "volume session request must be at most 64 KiB",
             ));
         }
-        let mut request: Value = decode(&bytes, &["id", "inputs", "settings", "env", "pod"])?;
+        let mut request: Value = decode(
+            &bytes,
+            &["id", "inputs", "settings", "env", "pod", "container"],
+        )?;
         if !app.trusted {
-            // a network caller must not read server directories or reach a
-            // cluster the server's owner did not list for it.
-            if request["inputs"]
-                .as_array()
-                .is_some_and(|inputs| inputs.iter().any(|i| i.get("directory").is_some()))
-            {
-                return Err(ServerError::forbidden(
-                    "directory inputs are only for the server's own machine",
-                ));
-            }
-            if let Some(pod) = request.get("pod")
-                && let context = pod["context"].as_str().unwrap_or("")
-                && (context.is_empty() || app.sessions.pod_settings(context)?.is_none())
-            {
-                return Err(ServerError::forbidden(format!(
-                    "list {context} under pods in the server's settings to run pods there"
-                )));
-            }
+            refuse_unlisted(&request, |section, context| {
+                Ok(match section {
+                    "pods" => app.sessions.pod_settings(context)?.is_some(),
+                    _ => app.sessions.container_settings(context)?.is_some(),
+                })
+            })?;
         }
         let environment = request_environment(&app, &mut request)?;
         return Ok(crate::stream::volumes(app, request, environment));
@@ -369,6 +360,34 @@ fn require_trusted(app: &App) -> Result<(), ServerError> {
     }
 }
 
+/// A network caller must not read server directories or reach a cluster
+/// or Docker daemon the server's owner did not list for it; `listed` says
+/// whether settings list a context under `pods` or `containers`.
+fn refuse_unlisted(
+    request: &Value,
+    listed: impl Fn(&str, &str) -> ev_session::Result<bool>,
+) -> Result<(), ServerError> {
+    if request["inputs"]
+        .as_array()
+        .is_some_and(|inputs| inputs.iter().any(|i| i.get("directory").is_some()))
+    {
+        return Err(ServerError::forbidden(
+            "directory inputs are only for the server's own machine",
+        ));
+    }
+    for (field, section) in [("pod", "pods"), ("container", "containers")] {
+        if let Some(guest) = request.get(field)
+            && let context = guest["context"].as_str().unwrap_or("")
+            && (context.is_empty() || !listed(section, context)?)
+        {
+            return Err(ServerError::forbidden(format!(
+                "list {context} under {section} in the server's settings to run {section} there"
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)] // keep the route table explicit and easy to audit
 fn dispatch(
     app: &App,
@@ -411,6 +430,7 @@ fn dispatch(
                 "volumes",
                 "volume-upload",
                 "pods",
+                "containers",
                 "label-refresh",
                 "projects",
                 "project-management",
@@ -1069,6 +1089,22 @@ struct KeySave {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn network_callers_reach_only_listed_guest_contexts() {
+        let listed = |section: &str, context: &str| Ok(section == "containers" && context == "lab");
+        let refused =
+            |request: serde_json::Value| super::refuse_unlisted(&request, listed).is_err();
+        assert!(!refused(serde_json::json!({"container":{"context":"lab"}})));
+        assert!(refused(
+            serde_json::json!({"container":{"context":"default"}})
+        ));
+        assert!(refused(serde_json::json!({"container":{}})));
+        assert!(refused(serde_json::json!({"pod":{"context":"lab"}})));
+        assert!(refused(
+            serde_json::json!({"container":{"context":"lab"},"inputs":[{"name":".","directory":"/srv"}]})
+        ));
+    }
+
     use super::*;
     use tower::ServiceExt;
 
