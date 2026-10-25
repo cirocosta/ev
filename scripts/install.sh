@@ -29,6 +29,7 @@ fi
 [ "${1-}" != --check ] || exit 0
 bin=${BINDIR:-"$HOME/.cargo/bin"}
 target=${CARGO_TARGET_DIR:-target}
+profile=${CLI_PROFILE:-release}
 mkdir -p "$bin"
 bin=$(CDPATH= cd -- "$bin" && pwd)
 cleanup() {
@@ -50,8 +51,8 @@ if [ -n "$artifacts" ]; then
         "darwin-amd64=$artifacts/darwin-amd64/ev" \
         "darwin-arm64=$artifacts/darwin-arm64/ev")
 fi
-EV_WORKER_BUNDLE_ID="$bundle" cargo build --release -p ev-cli
+EV_WORKER_BUNDLE_ID="$bundle" cargo build --profile "$profile" -p ev-cli
 stage=$(mktemp "$bin/.ev-install.XXXXXX")
-install -m 0755 "$target/release/ev" "$stage"
+install -m 0755 "$target/$profile/ev" "$stage"
 mv -f "$stage" "$bin/ev"
 printf 'installed %s\n' "$bin/ev"

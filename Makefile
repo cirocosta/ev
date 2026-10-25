@@ -6,8 +6,9 @@ CARGO_TARGET_DIR ?= target
 INSTALL_VIEW ?= view-install
 INSTALL_VALIDATE ?=
 # release rebuilds the viewer in about 30s; dist trades minutes per build
-# for slightly faster frames, so packaging opts into it.
+# for slightly faster frames, so packaging opts into it, for ev as well.
 VIEW_PROFILE ?= release
+CLI_PROFILE ?= release
 VIEW_BIN = $(CARGO_TARGET_DIR)/$(if $(filter dev test,$(VIEW_PROFILE)),debug,$(VIEW_PROFILE))/ev-view
 VALIDATE_BIN := $(CARGO_TARGET_DIR)/release/ev-validate
 
@@ -24,7 +25,7 @@ install:
 ifneq ($(strip $(INSTALL_VIEW) $(INSTALL_VALIDATE)),)
 	$(MAKE) $(INSTALL_VIEW) $(INSTALL_VALIDATE)
 endif
-	BINDIR="$(BINDIR)" CARGO_TARGET_DIR="$(CARGO_TARGET_DIR)" WORKER_ARTIFACTS="$(WORKER_ARTIFACTS)" INSTALL_WORKERS="$(INSTALL_WORKERS)" scripts/install.sh
+	BINDIR="$(BINDIR)" CARGO_TARGET_DIR="$(CARGO_TARGET_DIR)" CLI_PROFILE="$(CLI_PROFILE)" WORKER_ARTIFACTS="$(WORKER_ARTIFACTS)" INSTALL_WORKERS="$(INSTALL_WORKERS)" scripts/install.sh
 
 workers:
 	scripts/build-workers.sh
@@ -104,6 +105,8 @@ view-perf-baseline:
 MACOS_VERSION ?= 0.1.0
 MACOS_BUILD ?= 1
 macos-app: VIEW_PROFILE = dist
+# the bundle script installs ev through its own make.
+macos-app: export CLI_PROFILE = dist
 macos-app: view
 	MACOS_VERSION="$(MACOS_VERSION)" MACOS_BUILD="$(MACOS_BUILD)" VIEW_BIN="$(VIEW_BIN)" WORKER_ARTIFACTS="$(WORKER_ARTIFACTS)" packaging/macos/bundle.sh
 
