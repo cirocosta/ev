@@ -16,6 +16,9 @@ pub(crate) async fn read(
     // chunk, an LF that starts the next one belongs to the same line end.
     let mut skip_lf = false;
     let mut start_of_stream = true;
+    // the unfinished line's bytes already searched, so a long line that
+    // arrives in many chunks is scanned once.
+    let mut searched = 0;
     loop {
         let chunk = tokio::select! {
             () = cancelled(cancel) => return Err(Error::Cancelled),
@@ -44,11 +47,12 @@ pub(crate) async fn read(
             }
             skip_lf = false;
         }
-        while let Some(relative) = pending[start..]
+        while let Some(relative) = pending[start.max(searched)..]
             .iter()
             .position(|b| matches!(b, b'\n' | b'\r'))
         {
-            let end = start + relative;
+            let end = start.max(searched) + relative;
+            searched = 0;
             let line = &pending[start..end];
             // a complete line counts too, not only the unfinished rest.
             if line.len() > LIMIT {
@@ -79,6 +83,7 @@ pub(crate) async fn read(
             }
         }
         pending.drain(..start);
+        searched = pending.len();
         if pending.len() > LIMIT {
             return Err(Error::Protocol("provider line exceeds byte limit".into()));
         }
