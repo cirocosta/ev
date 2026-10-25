@@ -14,6 +14,7 @@ use crate::border;
 
 mod browser;
 mod change;
+pub(crate) mod disclosure;
 #[cfg(test)]
 mod feed_tests;
 mod layer;
@@ -21,6 +22,7 @@ mod memory_detail;
 mod output;
 mod path;
 mod run_summary;
+mod sessions;
 use crate::icons::{self, Icon};
 use crate::session::{Key, SessionView};
 use crate::theme;
@@ -739,6 +741,10 @@ pub struct Shown {
 
 /// Display-only facts and their independent original-output disclosure.
 pub enum Listing<'a> {
+    Sessions {
+        result: &'a tools::SessionResult,
+        raw: bool,
+    },
     Machines {
         rows: &'a [tools::Machine],
         raw: bool,
@@ -750,6 +756,26 @@ pub enum Listing<'a> {
     Memory {
         raw: bool,
     },
+}
+
+impl Listing<'_> {
+    fn body(
+        self,
+        key: Key,
+        tool: &ToolCallItem,
+        row: usize,
+        full: bool,
+        view: &Entity<SessionView>,
+    ) -> (Div, bool) {
+        match self {
+            Listing::Machines { rows, raw } => (machine_body(key, rows, raw, view), raw),
+            Listing::Browser { snapshot, raw } => (browser::body(key, snapshot, raw, view), raw),
+            Listing::Sessions { result, raw } => {
+                (sessions::body(key, result, full, raw, view), raw)
+            }
+            Listing::Memory { raw } => (memory_detail::body(tool, key, row, full, raw, view), raw),
+        }
+    }
 }
 
 pub fn tool(
@@ -847,16 +873,7 @@ pub fn tool(
             more.update(cx, |v, cx| v.toggle_full(key, cx));
         };
         card = if let Some(listing) = listing {
-            let (summary, raw) = match listing {
-                Listing::Machines { rows, raw } => (machine_body(key, rows, raw, view), raw),
-                Listing::Browser { snapshot, raw } => {
-                    (browser::body(key, snapshot, raw, view), raw)
-                }
-                Listing::Memory { raw } => (
-                    memory_detail::body(tool, key, row, shown.full, raw, view),
-                    raw,
-                ),
-            };
+            let (summary, raw) = listing.body(key, tool, row, shown.full, view);
             card.child(summary).when(raw, |card| {
                 card.child(expanded_body(body, row, shown.full, show_all))
             })

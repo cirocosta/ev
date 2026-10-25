@@ -386,6 +386,7 @@ pub(super) struct ToolView {
     pub(super) tests: Option<tools::Tests>,
     pub machines: Option<Vec<tools::Machine>>,
     pub browser: Option<tools::BrowserSnapshot>,
+    pub sessions: Option<tools::SessionResult>,
     /// What a presenter read from an MCP call's result.
     pub(super) outcome: Option<tools::present::Outcome>,
 }
@@ -709,6 +710,7 @@ pub(super) fn tool_view_with(
                 tests: tools::tests(&tool.call, result),
                 machines: tools::machines(&tool.call, result),
                 browser: tools::browser_snapshot(&tool.call, result),
+                sessions: tools::session_result(&tool.call, result),
                 outcome: tools::present::outcome(tool),
             })
         })
@@ -1091,6 +1093,12 @@ pub(super) fn stream_rows(
                 .fold(0, |shape, hash| shape ^ hash)
         })
     };
+    if stream_key(t).is_some_and(|key| !folds.full.contains(&key)) {
+        return vec![(
+            Row::Stream(entry, usize::MAX),
+            streamed.text.len() as u64 ^ sources(kept) ^ sources(tail),
+        )];
+    }
     let mut rows = Vec::with_capacity(kept.len() + 1);
     rows.extend(
         (0..kept.len()).map(|part| (Row::Stream(entry, part), sources(&kept[part..=part]))),
@@ -1209,7 +1217,9 @@ fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
             .sources
             .iter()
             .filter(|(k, _)| *k == key)
-            .fold(0, |shape, &(_, hash)| shape ^ hash),
+            .fold(u64::from(folds.full.contains(&key)), |shape, &(_, hash)| {
+                shape ^ hash
+            }),
         _ => 0,
     }
 }
@@ -1626,6 +1636,35 @@ mod tests {
         assert_ne!(shape(&t, &folds, &HashMap::new(), row), folded);
     }
 
+    #[test]
+    fn assistant_full_disclosures_use_independent_parent_and_child_shapes() {
+        let transcript = transcript("plan");
+        let (entry, turn) = transcript
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(e, entry)| match entry {
+                Entry::Turn(turn) => Some((e, turn)),
+                _ => None,
+            })
+            .unwrap();
+        let item = turn
+            .items
+            .iter()
+            .position(|item| matches!(item, Item::Assistant { .. }))
+            .unwrap();
+        let parent = Key::top(entry, item);
+        let child = Key::child((0, 2), entry, item);
+        let mut folds = Folds::default();
+        let parent_shape = item_shape(turn, &folds, parent);
+        let child_shape = item_shape(turn, &folds, child);
+        folds.full.insert(parent);
+        assert_ne!(item_shape(turn, &folds, parent), parent_shape);
+        assert_eq!(item_shape(turn, &folds, child), child_shape);
+        folds.full.insert(child);
+        assert_ne!(item_shape(turn, &folds, child), child_shape);
+    }
+
     fn transcript(name: &str) -> Transcript {
         Transcript::from_events(&events(name))
     }
@@ -1663,6 +1702,7 @@ mod tests {
     #[test]
     fn stream_rows_preserve_shapes_for_nested_diagram_toggles() {
         let (transcript, mut folds, entry) = streaming_transcript();
+        folds.full.insert(stream_key(&transcript).unwrap());
         let text = stream_text(12, true, Some(6));
         let streamed = Streamed { text, gap: false };
         let blocks = markdown::parse(&streamed.text);
@@ -2583,7 +2623,7 @@ mod tests {
     }
 
     #[test]
-    fn streamed_text_shows_a_row_per_final_block() {
+    fn expanded_streamed_text_shows_a_row_per_final_block() {
         let mut events = events("plan");
         events.pop();
         let running = Transcript::from_events(&events);
@@ -2596,7 +2636,16 @@ mod tests {
             gap: false,
         };
         let rows = stream_rows(&running, &folds, &streamed, &mut growing);
-        assert_eq!(rows, [(Row::Stream(e, 0), 9)]);
+        assert_eq!(rows, [(Row::Stream(e, usize::MAX), 9)]);
+        let key = stream_key(&running).unwrap();
+        streamed.text.push_str("\n\nOne.\n\nTwo.\n\nThree");
+        let collapsed = stream_rows(&running, &folds, &streamed, &mut growing);
+        assert_eq!(
+            collapsed.len(),
+            1,
+            "the whole response shares one collapsed viewport"
+        );
+        folds.full.insert(key);
         streamed.text.push_str("\n\nOne.\n\nTwo.\n\nThree");
         let rows = stream_rows(&running, &folds, &streamed, &mut growing);
         let parts: Vec<Row> = rows.iter().map(|(row, _)| *row).collect();
@@ -2625,6 +2674,7 @@ mod tests {
             text: "Look:\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\nMore.\n\nAnd more".into(),
             gap: false,
         };
+        folds.full.insert(stream_key(&running).unwrap());
         let mut growing = Growing::default();
         let before = stream_rows(&running, &folds, &streamed, &mut growing);
         let hash = crate::diagram::hash("flowchart LR\n  A --> B");

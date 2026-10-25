@@ -304,3 +304,53 @@ fn cross_turn_poll_retains_history_shapes_and_reader_offset(cx: &mut TestAppCont
         assert!(view.terminal_surfaces.shapes.borrow().is_empty());
     });
 }
+
+#[test]
+fn consolidated_timing_is_not_an_initial_background_observation_duration() {
+    let mut process = ShellProcess {
+        origin: (0, 0),
+        id: "p".into(),
+        observations: Vec::new(),
+        revision: 0,
+    };
+    let result = ev_protocol::ToolResult {
+        seq: 0,
+        time: "2026-10-20T12:00:00Z".parse().unwrap(),
+        text: String::new(),
+        failed: false,
+        interrupted: false,
+        skipped: false,
+        facts: None,
+        attachments: None,
+        run: Some(ev_protocol::Run {
+            start: "2026-10-20T12:00:00Z".parse().unwrap(),
+            duration_ms: 10,
+        }),
+    };
+    assert_eq!(
+        process_timing(&process, Some(&result)).as_deref(),
+        Some("10ms")
+    );
+    process.observations.push(ev_protocol::ShellObservation {
+        at: (0, 0),
+        seq: 0,
+        output: Some(String::new()),
+        running: Some(true),
+        exit_code: None,
+        truncated: false,
+    });
+    process.observations.push(ev_protocol::ShellObservation {
+        at: (0, 1),
+        seq: 1,
+        output: Some(String::new()),
+        running: Some(false),
+        exit_code: Some(0),
+        truncated: false,
+    });
+    assert_eq!(process_timing(&process, Some(&result)), None);
+    assert_eq!(
+        crate::tools::timing::completed(Some(&result)).as_deref(),
+        Some("10ms"),
+        "exact per-call timing stays available"
+    );
+}

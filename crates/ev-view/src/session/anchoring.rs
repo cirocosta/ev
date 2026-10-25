@@ -216,6 +216,9 @@ impl SessionView {
                 out.into_any_element()
             },
         )
+        .clip_height(
+            (!self.folds.full.contains(&key)).then(|| gpui::px(crate::cards::disclosure::CAP)),
+        )
         .into_any_element()
     }
 

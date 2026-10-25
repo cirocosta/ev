@@ -300,12 +300,15 @@ impl SessionView {
                 let markdown = if top {
                     self.answer_blocks(ix, key, &blocks, &diagrams, view)
                 } else {
-                    let id = cards::hashed("answer-selection", key);
-                    crate::selection::scope_as(id, |selection| {
-                        markdown::render(&blocks, &diagrams.selectable(selection))
-                    })
-                    .into_any_element()
+                    self.child_markdown(key, &blocks, &diagrams)
                 };
+                let markdown = cards::disclosure::markdown(
+                    key,
+                    self.folds.full.contains(&key),
+                    markdown,
+                    view,
+                )
+                .into_any_element();
                 let fork = self.fork_button(ix, key, view);
                 let card = cards::assistant(ix, text, markdown, *interrupted, fork);
                 if key.call.is_none() {
@@ -435,6 +438,20 @@ impl SessionView {
         self.anchored(ix, whole, card, view)
     }
 
+    fn child_markdown(
+        &self,
+        key: Key,
+        blocks: &[Block],
+        diagrams: &markdown::Diagrams,
+    ) -> AnyElement {
+        let id = cards::hashed("answer-selection", key);
+        crate::selection::scope_as(id, |selection| {
+            markdown::render(blocks, &diagrams.selectable(selection))
+        })
+        .clip_height((!self.folds.full.contains(&key)).then(|| px(cards::disclosure::CAP)))
+        .into_any_element()
+    }
+
     /// A line being spoken, after every entry.
     fn voice_line_row(&self, line: usize, previous: Option<Row>) -> AnyElement {
         let Some(line) = self.voice_lines.get(line) else {
@@ -461,6 +478,21 @@ impl SessionView {
     fn stream_card(&self, ix: usize, part: usize, view: &Entity<Self>) -> AnyElement {
         let _trace = crate::perf::span(c"stream");
         let [kept, tail] = self.stream_markdown.parts();
+        if part == usize::MAX {
+            let Some(key) = stream_key(&self.transcript) else {
+                return div().into_any_element();
+            };
+            let diagrams = self.diagrams(key, view).grouped(&[kept, tail]);
+            let markdown =
+                crate::selection::scope_as(cards::hashed("answer-selection", key), |selection| {
+                    markdown::render_parts(&[kept, tail], &diagrams.selectable(selection))
+                })
+                .clip_height(Some(px(cards::disclosure::CAP)))
+                .into_any_element();
+            let markdown =
+                cards::disclosure::markdown(key, false, markdown, view).into_any_element();
+            return cards::assistant(ix, &self.streamed.text, markdown, false, None);
+        }
         let blocks = kept.get(part..=part).unwrap_or(tail);
         // the message's diagrams share one scale and a source switch, keyed
         // by the item the message will land as.
@@ -477,10 +509,20 @@ impl SessionView {
             &diagrams,
             search,
         );
-        if part > 0 {
-            return markdown;
+        let card = if part > 0 {
+            markdown
+        } else {
+            cards::assistant(ix, &self.streamed.text, markdown, false, None)
+        };
+        if part == kept.len().saturating_sub(usize::from(tail.is_empty()))
+            && let Some(key) = stream_key(&self.transcript)
+        {
+            return div()
+                .child(card)
+                .child(cards::disclosure::less(key, view))
+                .into_any_element();
         }
-        cards::assistant(ix, &self.streamed.text, markdown, false, None)
+        card
     }
 
     fn tool_card(
@@ -857,6 +899,12 @@ fn tool_listing<'a>(
                 .map(|snapshot| cards::Listing::Browser { snapshot, raw })
         })
         .or_else(|| {
+            shown
+                .sessions
+                .as_ref()
+                .map(|result| cards::Listing::Sessions { result, raw })
+        })
+        .or_else(|| {
             (tool.call.name == "memory"
                 && matches!(
                     tool.call
@@ -882,7 +930,7 @@ pub(super) fn row_spacing(row: Row, activity: bool, previous_activity: bool) -> 
         return 0.;
     }
     // streaming parts use the same gap as committed Markdown blocks.
-    if matches!(row, Row::Stream(_, part) if part > 0) {
+    if matches!(row, Row::Stream(_, part) if part > 0 && part != usize::MAX) {
         return 10.;
     }
     match (activity, previous_activity) {
@@ -993,7 +1041,81 @@ fn stream_part(
 #[cfg(test)]
 mod selection_identity_tests {
     use super::*;
-    use gpui::{Context, InteractiveElement, MouseButton, Render, TestAppContext};
+    use gpui::{AppContext as _, Context, InteractiveElement, MouseButton, Render, TestAppContext};
+
+    struct AnswerFold {
+        view: Entity<SessionView>,
+        key: Key,
+    }
+    impl Render for AnswerFold {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let full = self.view.read(cx).folds.full.contains(&self.key);
+            let blocks = markdown::parse(&"paragraph\n\n".repeat(40));
+            div().w(px(320.)).child(cards::disclosure::markdown(
+                self.key,
+                full,
+                markdown::render(&blocks, &markdown::Diagrams::default()),
+                &self.view,
+            ))
+        }
+    }
+    #[gpui::test]
+    fn parent_and_child_disclosures_toggle_by_keyboard_and_keep_independent_full_keys(
+        cx: &mut TestAppContext,
+    ) {
+        let view = cx.new(|cx| {
+            let (_, rx) = async_channel::unbounded();
+            SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            )
+        });
+        let parent = Key::top(0, 0);
+        let child = Key::child((0, 1), 0, 0);
+        for key in [parent, child] {
+            let (_, cx) = cx.add_window_view(|_, cx| {
+                cx.observe(&view, |_, _, cx| cx.notify()).detach();
+                AnswerFold {
+                    view: view.clone(),
+                    key,
+                }
+            });
+            cx.simulate_resize(gpui::size(px(640.), px(1800.)));
+            for _ in 0..3 {
+                cx.update(|window, cx| window.draw(cx).clear());
+                cx.run_until_parked();
+            }
+            assert_eq!(
+                cx.debug_bounds("answer-clip").unwrap().size.height,
+                px(cards::disclosure::CAP)
+            );
+            assert!(
+                cx.debug_bounds("answer-body").unwrap().size.height > px(cards::disclosure::CAP),
+                "footer learned for {key:?}"
+            );
+            cx.update(|window, _| {
+                window.blur();
+                window.focus_next();
+            });
+            cx.simulate_keystrokes("enter");
+            cx.update(|window, cx| window.draw(cx).clear());
+            assert!(view.read_with(cx, |v, _| v.folds.full.contains(&key)));
+            assert!(
+                cx.debug_bounds("answer-clip").unwrap().size.height > px(cards::disclosure::CAP)
+            );
+            cx.simulate_keystrokes("space");
+            cx.update(|window, cx| window.draw(cx).clear());
+            assert!(!view.read_with(cx, |v, _| v.folds.full.contains(&key)));
+            assert_eq!(
+                cx.debug_bounds("answer-clip").unwrap().size.height,
+                px(cards::disclosure::CAP)
+            );
+        }
+    }
 
     struct StreamParts;
 

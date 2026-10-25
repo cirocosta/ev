@@ -971,7 +971,11 @@ mod svg_reflow_tests {
         })
         .collect();
         // add_window_view drains tasks; populate afterward to keep the first draw cold.
-        view.update(cx, |view, cx| view.apply(events, cx));
+        view.update(cx, |view, cx| {
+            view.apply(events, cx);
+            view.folds.full.insert(super::super::Key::top(0, 0));
+            view.relayout(false);
+        });
         (view, cx)
     }
 
@@ -1070,6 +1074,9 @@ mod svg_reflow_tests {
             })
             .collect();
             view.apply(events, cx);
+            let entry = *view.turn_entries().last().unwrap();
+            view.folds.full.insert(super::super::Key::top(entry, 0));
+            view.relayout(false);
         });
         draw(cx);
         let before = view.read_with(cx, |view, cx| {
@@ -1077,6 +1084,8 @@ mod svg_reflow_tests {
             assert_eq!(crate::svg::revision(cx), 1);
             view.list.logical_scroll_top()
         });
+        cx.run_until_parked();
+        draw(cx);
         cx.run_until_parked();
         draw(cx);
         let after = view.read_with(cx, |view, cx| {
