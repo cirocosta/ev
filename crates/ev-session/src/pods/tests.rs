@@ -1080,9 +1080,12 @@ fn a_workspace_over_its_limit_says_how_to_close() {
     );
 }
 
+/// The Docker context that live tests run pods on.
+const DOCKER_CONTEXT: &str = "default";
+
 impl Fixture {
-    /// Pods on the real Docker engine of the `default` context, in
-    /// `image`, with the static worker in `EV_POD_WORKER`.
+    /// Pods on the real Docker engine of [`DOCKER_CONTEXT`], in `image`,
+    /// with the static worker in `EV_POD_WORKER`.
     fn docker(image: &str) -> Self {
         let mut fixture = Self::new();
         let mut config = (*fixture.manager.config).clone();
@@ -1096,7 +1099,7 @@ impl Fixture {
             .join("settings.json");
         fs::write(
             &settings,
-            json!({"pods": {"default": {"provider": "docker", "image": image}}}).to_string(),
+            json!({"pods": {DOCKER_CONTEXT: {"provider": "docker", "image": image}}}).to_string(),
         )
         .unwrap();
         fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1104,13 +1107,52 @@ impl Fixture {
     }
 }
 
+/// `docker` on [`DOCKER_CONTEXT`], or the program in `EV_DOCKER`, as the
+/// server runs it.
+fn docker_command(args: &[&str]) -> std::process::Command {
+    let program = std::env::var_os("EV_DOCKER").unwrap_or_else(|| "docker".into());
+    let mut command = std::process::Command::new(program);
+    command.args(["--context", DOCKER_CONTEXT]).args(args);
+    command
+}
+
 fn docker(args: &[&str]) -> String {
-    let output = std::process::Command::new("docker")
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "docker {args:?}");
+    let output = docker_command(args).output().unwrap();
+    assert!(
+        output.status.success(),
+        "docker {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// Removes what a live test left in Docker, even when it fails: the
+/// containers of its sessions, and its images.
+#[derive(Default)]
+struct Leftovers {
+    sessions: Mutex<Vec<String>>,
+    images: Vec<String>,
+}
+
+impl Drop for Leftovers {
+    fn drop(&mut self) {
+        let sessions = self
+            .sessions
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for id in sessions.iter() {
+            let label = format!("label=ev.session={id}");
+            let Ok(found) = docker_command(&["ps", "-aq", "--filter", &label]).output() else {
+                continue;
+            };
+            for container in String::from_utf8_lossy(&found.stdout).split_whitespace() {
+                let _ = docker_command(&["rm", "--force", "--volumes", container]).output();
+            }
+        }
+        for image in &self.images {
+            let _ = docker_command(&["image", "rm", "--force", image]).output();
+        }
+    }
 }
 
 /// Needs Docker, which pulls `debian:bookworm-slim` when it is missing,
@@ -1118,10 +1160,12 @@ fn docker(args: &[&str]) -> String {
 #[test]
 #[ignore = "needs Docker and a static worker"]
 fn live_docker_pods_survive_restarts_and_interrupted_closes() {
+    let leftovers = Leftovers::default();
     let fixture = Fixture::docker("debian:bookworm-slim");
     let never = AtomicBool::new(false);
     let start = |id: &str| {
-        let session = fixture.create(id, "default").unwrap();
+        leftovers.sessions.lock().unwrap().push(id.to_owned());
+        let session = fixture.create(id, DOCKER_CONTEXT).unwrap();
         let container = Fixture::pod(&session).name;
         (session, container)
     };
@@ -1151,18 +1195,25 @@ fn live_docker_pods_survive_restarts_and_interrupted_closes() {
     run(&session, "echo built > out.txt");
     docker(&["restart", &container]);
     session.toolset().close();
-    assert!(run(&session, "cat out.txt").contains("built"));
-    // a pack cut short has stopped the worker; closing still copies back.
+    let restarted = run(&session, "cat out.txt");
+    assert!(restarted.contains("built"), "{restarted}");
+    // a pack that fails partway has stopped the worker for good: it kills
+    // everything but PID 1 and itself, here the shell reading its archive,
+    // so its exit status says nothing, and leaves its marker.
     let pack = format!(
         "/ev/ev worker pack {} /ev/sock | head -c 100 > /dev/null",
         cwd(&session).display()
     );
-    // pack kills everything but PID 1 and itself, this shell included, so
-    // its exit status says nothing.
-    let _ = std::process::Command::new("docker")
-        .args(["exec", &container, "sh", "-c", &pack])
-        .output();
+    let _ = docker_command(&["exec", &container, "sh", "-c", &pack]).output();
+    docker(&["exec", &container, "test", "-e", "/ev/sock.packing"]);
+    // closing still copies back, without waiting for a worker.
+    let closing = std::time::Instant::now();
     settled(&id, &session);
+    let elapsed = closing.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(20),
+        "closing took {elapsed:?}"
+    );
 
     // a container stopped by hand is started once to copy it back.
     let id = new_id();
@@ -1196,20 +1247,25 @@ fn live_docker_pods_survive_restarts_and_interrupted_closes() {
         restarted.starts_with("note: the session's pod was gone"),
         "{restarted}"
     );
+    assert!(restarted.contains("built"), "{restarted}");
     assert!(!restarted.contains("late.txt"), "{restarted}");
     assert_ne!(uid(&session), first);
     settled(&id, &session);
 }
 
-/// Needs Docker with `buildpack-deps:stable`, and a static worker in
-/// `EV_POD_WORKER`.
+/// Needs Docker, which pulls `buildpack-deps:stable` when it is missing,
+/// and a static worker in `EV_POD_WORKER`.
 #[test]
 #[ignore = "needs Docker and a static worker"]
 fn live_docker_pods_let_the_images_own_user_run_git() {
     // the workspace belongs to root, which git distrusts for other users.
-    let image = "ev-live-user:test";
-    let mut build = std::process::Command::new("docker")
-        .args(["build", "--quiet", "--tag", image, "-"])
+    let id = new_id();
+    let image = format!("ev-live-user:{id}");
+    let leftovers = Leftovers {
+        sessions: Mutex::new(vec![id.clone()]),
+        images: vec![image.clone()],
+    };
+    let mut build = docker_command(&["build", "--quiet", "--tag", &image, "-"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .spawn()
@@ -1220,9 +1276,8 @@ fn live_docker_pods_let_the_images_own_user_run_git() {
     )
     .unwrap();
     assert!(build.wait().unwrap().success());
-    let fixture = Fixture::docker(image);
-    let id = new_id();
-    let session = fixture.create(&id, "default").unwrap();
+    let fixture = Fixture::docker(&image);
+    let session = fixture.create(&id, DOCKER_CONTEXT).unwrap();
     let result = session.toolset().execute(
         &call(
             "shell",
@@ -1237,5 +1292,6 @@ fn live_docker_pods_let_the_images_own_user_run_git() {
         .manager
         .archive(&id, "client", false, false)
         .unwrap();
-    docker(&["image", "rm", image]);
+    drop(leftovers);
+    assert_eq!(docker(&["image", "ls", "--quiet", &image]), "");
 }
