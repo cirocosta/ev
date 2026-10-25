@@ -1214,15 +1214,24 @@ fn check_image(image: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether `value` is a size Docker's `--memory` takes, such as `512m`;
-/// zero, which Docker reads as no limit, is not.
+/// Whether `value` is a size Docker's `--memory` takes, such as `512m`, and
+/// at least Docker's minimum of 6 MiB; zero would mean no limit.
 fn docker_memory(value: &str) -> bool {
     let digits = value.trim_end_matches(|c: char| "bkmgBKMG".contains(c));
-    value.len() - digits.len() <= 1
-        && !digits.is_empty()
-        && value.len() <= 32
+    let scale: u64 = match value[digits.len()..].to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" => 1 << 10,
+        "m" => 1 << 20,
+        "g" => 1 << 30,
+        _ => return false,
+    };
+    value.len() <= 32
         && digits.bytes().all(|c| c.is_ascii_digit())
-        && digits.bytes().any(|c| c != b'0')
+        && digits
+            .parse::<u64>()
+            .ok()
+            .and_then(|number| number.checked_mul(scale))
+            .is_some_and(|bytes| bytes >= 6 << 20)
 }
 
 /// Bytes of a Kubernetes quantity such as `20Gi` or `500M`.

@@ -1251,10 +1251,10 @@ fn containers_commit_as_the_server_account() {
 
 #[test]
 fn docker_memory_sizes() {
-    for value in ["512m", "8g", "4G", "1024"] {
+    for value in ["512m", "8g", "4G", "6291456"] {
         assert!(docker_memory(value), "should accept {value:?}");
     }
-    for value in ["4Gi", "1.5g", "", "-1g", "g", "0", "0g"] {
+    for value in ["4Gi", "1.5g", "", "-1g", "g", "0", "0g", "1024", "1b", "5m"] {
         assert!(!docker_memory(value), "should reject {value:?}");
     }
 }

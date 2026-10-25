@@ -103,8 +103,8 @@ Optional defaults per context go in the server's `$EV_HOME/settings.json`:
 }
 ```
 
-`memory` takes Docker's sizes, such as `512m` or `8g`; the default is `4g`,
-with no swap beyond it. `idle` removes a session's container once the
+`memory` takes Docker's sizes, such as `512m` or `8g`, of at least 6 MiB;
+the default is `4g`, with no swap beyond it. `idle` removes a session's container once the
 session has had no turn for that long and no command still runs in it, as
 for [pods](pod-clusters.md#free-idle-pods); it is off by default. A session
 records its image and memory when it starts.
