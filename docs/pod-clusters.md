@@ -55,9 +55,10 @@ runs.
 `--on NAME` names a pool, as `--pod NAME` does. `--on KEY=VALUE`, with
 pairs joined by `,`, asks the server to choose: of the pools under
 `compute` and `pods`, sorted by the bytes of their names (so uppercase
-first), it takes the first whose labels have every value asked for. Besides its own labels, each pool has `provider`
-(`kubernetes`, `docker`, or `ssh`), `pool` (its name), and `os` (`linux`);
-`arch` matches only where a pool sets it. A `pods` entry has no other
+first), it takes the first whose labels have every value asked for.
+Besides its own labels, each pool has `provider` (`kubernetes`, `docker`,
+or `ssh`), `pool` (its name), and `os` (`linux`); `arch` matches only
+where a pool sets it. A `pods` entry has no other
 labels. A pool with `"explicit": true` is never chosen; name it instead.
 
 ```sh
@@ -73,6 +74,18 @@ ask for `linux`, and `arch` for `amd64` or `arm64`. The server chooses only
 among listed pools, so network callers can use `--on` too. A retry with
 `--id` resumes the session without choosing again. Servers without the
 `compute` capability cannot choose; ev says so before it sends anything.
+
+## List pools
+
+`ev compute` lists the pools, sorted by name, with each pool's provider,
+context, open sessions, labels, and status, in 100 columns; `--json` gives
+every field whole. The status is `ok` when a new pod could start there
+now, or why not: an invalid entry, a missing worker, or a context the
+server cannot reach. ev checks four pools at a time and answers within 12
+seconds; a pool not checked by then says so. A listing serves for 5
+seconds; `--refresh` checks again.
+Only the server's own machine can list them; a network caller, such as
+one with a remote's URL and token, is refused.
 
 ## Run pods in Docker
 
