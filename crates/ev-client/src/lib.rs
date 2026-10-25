@@ -794,7 +794,7 @@ impl Client {
             &self.id,
             Some(http::Body {
                 content_type: "application/json",
-                bytes: &body,
+                source: http::Source::Bytes(&body),
                 progress: &mut |_| {},
             }),
             (SIDE_TIMEOUT, HEAD_TIMEOUT),
@@ -1063,7 +1063,7 @@ impl Client {
     ) -> Result<ev_protocol::Attachment, Error> {
         let body = http::Body {
             content_type: mime,
-            bytes,
+            source: http::Source::Bytes(bytes),
             progress,
         };
         let path = format!("/v1/sessions/{session}/blobs");

@@ -130,7 +130,7 @@ impl Client {
         let mut progress = |_| {};
         let request_body = bytes.as_ref().map(|bytes| http::Body {
             content_type: "application/json",
-            bytes,
+            source: http::Source::Bytes(bytes),
             progress: &mut progress as &mut dyn FnMut(usize),
         });
         let response = http::request_with_deadline(

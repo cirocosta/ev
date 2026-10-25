@@ -65,7 +65,8 @@ impl Client {
     pub fn upload_volume(
         &self,
         handle: &str,
-        archive: &[u8],
+        archive: &std::fs::File,
+        length: u64,
         progress: &mut dyn FnMut(usize),
     ) -> Result<VolumeInfo, Error> {
         if !self
@@ -81,7 +82,7 @@ impl Client {
         let path = format!("/v1/volumes/{}", escape(handle));
         let body = http::Body {
             content_type: "application/x-tar",
-            bytes: archive,
+            source: http::Source::File(archive, length),
             progress,
         };
         let response = http::request(

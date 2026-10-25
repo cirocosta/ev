@@ -131,15 +131,19 @@ fn send(client: &Client, directory: &std::path::Path, session: &str) -> Result<V
         });
     }
     let ignored = ev_store::volume::git_ignored(directory);
-    let mut archive = Vec::new();
+    // the archive goes through an unlinked file, not memory: a checkout's
+    // history can be gigabytes.
+    let mut archive = scratch_file()?;
     ev_store::volume::export_dir(directory, &ignored, &mut archive)
         .map_err(|error| Error::Message(error.to_string()))?;
-    let megabytes = archive.len().div_ceil(1 << 20);
-    eprintln!("ev: sending {megabytes} MB to the server");
+    let length = std::io::Seek::stream_position(&mut archive)?;
+    std::io::Seek::rewind(&mut archive)?;
+    eprintln!("ev: sending {} MB to the server", length.div_ceil(1 << 20));
+    let total = usize::try_from(length).unwrap_or(usize::MAX).max(1);
     let mut reported = 0;
-    let volume = client.upload_volume(session, &archive, &mut |sent| {
+    let volume = client.upload_volume(session, &archive, length, &mut |sent| {
         // a line per tenth keeps a slow link visible without noise.
-        let tenth = sent * 10 / archive.len().max(1);
+        let tenth = sent * 10 / total;
         if tenth > reported && tenth < 10 {
             reported = tenth;
             eprintln!("ev: sent {}%", tenth * 10);
@@ -150,6 +154,27 @@ fn send(client: &Client, directory: &std::path::Path, session: &str) -> Result<V
         volume: volume.handle,
         ..VolumeInput::default()
     })
+}
+
+/// A private file that is gone from the file system once it is closed.
+fn scratch_file() -> Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let path = std::env::temp_dir().join(format!(
+        ".ev-upload-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    std::fs::remove_file(&path)?;
+    Ok(file)
 }
 
 impl App {

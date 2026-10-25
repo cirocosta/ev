@@ -131,8 +131,24 @@ pub fn get_unless(
 /// them were written.
 pub struct Body<'a> {
     pub content_type: &'a str,
-    pub bytes: &'a [u8],
+    pub source: Source<'a>,
     pub progress: &'a mut dyn FnMut(usize),
+}
+
+/// Where a request body comes from: bytes in memory, or the first `u64`
+/// bytes of a file, as an archive too large to hold in memory.
+pub enum Source<'a> {
+    Bytes(&'a [u8]),
+    File(&'a std::fs::File, u64),
+}
+
+impl Source<'_> {
+    pub fn len(&self) -> u64 {
+        match self {
+            Source::Bytes(bytes) => bytes.len() as u64,
+            Source::File(_, length) => *length,
+        }
+    }
 }
 
 /// The most written between two progress reports.
@@ -149,7 +165,7 @@ pub fn post(
 ) -> io::Result<Response> {
     let body = Body {
         content_type: "application/json",
-        bytes: body,
+        source: Source::Bytes(body),
         progress: &mut |_| {},
     };
     upload(endpoint, path, client, body, timeout)
@@ -401,16 +417,36 @@ impl<'a> Exchange<'a> {
                 conn,
                 "Content-Type: {}\r\nContent-Length: {}\r\n",
                 body.content_type,
-                body.bytes.len()
+                body.source.len()
             )?;
         }
         conn.write_all(b"\r\n")?;
         if let Some(body) = body {
             let mut written = 0;
-            for chunk in body.bytes.chunks(CHUNK) {
-                conn.write_all(chunk)?;
-                written += chunk.len();
-                (body.progress)(written);
+            match body.source {
+                Source::Bytes(bytes) => {
+                    for chunk in bytes.chunks(CHUNK) {
+                        conn.write_all(chunk)?;
+                        written += chunk.len();
+                        (body.progress)(written);
+                    }
+                }
+                Source::File(file, length) => {
+                    let mut file = file.take(length);
+                    let mut chunk = vec![0; CHUNK];
+                    loop {
+                        let read = file.read(&mut chunk)?;
+                        if read == 0 {
+                            break;
+                        }
+                        conn.write_all(&chunk[..read])?;
+                        written += read;
+                        (body.progress)(written);
+                    }
+                    if written as u64 != length {
+                        return Err(io::Error::other("the body's file ended early"));
+                    }
+                }
             }
         }
         conn.flush()
@@ -744,6 +780,32 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
+/// Serves one request and returns its body as the server read it.
+#[cfg(test)]
+pub(crate) fn echo_body_once(listener: std::net::TcpListener) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(socket.try_clone().unwrap());
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        (&socket)
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            .unwrap();
+        body
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -947,6 +1009,27 @@ mod pool_tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = Endpoint::Tcp(listener.local_addr().unwrap().to_string());
         (listener, endpoint)
+    }
+
+    #[test]
+    fn file_bodies_are_sent_whole_without_loading_them() {
+        let mut file = tempfile::tempfile().unwrap();
+        let data: Vec<u8> = (0..=255u8).cycle().take(300_000).collect();
+        file.write_all(&data).unwrap();
+        file.write_all(b"not sent").unwrap();
+        std::io::Seek::rewind(&mut file).unwrap();
+        let (listener, endpoint) = server();
+        let server = super::echo_body_once(listener);
+        let mut sent = 0;
+        let body = Body {
+            content_type: "application/x-tar",
+            source: Source::File(&file, data.len() as u64),
+            progress: &mut |written| sent = written,
+        };
+        let wait = (Duration::from_secs(10), Duration::from_secs(10));
+        request(&endpoint, "PUT", "/", "test", Some(body), wait).unwrap();
+        assert_eq!(server.join().unwrap(), data);
+        assert_eq!(sent, data.len());
     }
 
     #[test]
