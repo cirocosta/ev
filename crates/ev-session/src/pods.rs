@@ -558,29 +558,33 @@ impl Manager {
         let busy = |owner: &crate::Inner| {
             owner.state.closed || owner.state.turn.is_some() || !owner.state.queue().is_empty()
         };
-        let deadline = std::time::Instant::now() + idle;
-        let mut owner = lock(&session.inner);
-        while !busy(&owner) {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            owner = session
-                .changed
-                .wait_timeout(owner, left)
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
-        }
-        if busy(&owner) {
-            return Ok(());
-        }
-        drop(owner);
-        // a running command, such as a dev server, keeps its pod; so does
-        // a worker that cannot be asked without reconnecting.
         let tools = session.toolset();
-        match tools.current_shells() {
-            Some(shells) if !shells.iter().any(|shell| shell.running) => {}
-            _ => return Ok(()),
+        loop {
+            let deadline = std::time::Instant::now() + idle;
+            let mut owner = lock(&session.inner);
+            while !busy(&owner) {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                owner = session
+                    .changed
+                    .wait_timeout(owner, left)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0;
+            }
+            if busy(&owner) {
+                return Ok(());
+            }
+            drop(owner);
+            // a running command, such as a dev server, keeps its pod for
+            // another idle time; a worker that cannot be asked without
+            // reconnecting keeps it until the next turn.
+            match tools.current_shells() {
+                Some(shells) if shells.iter().any(|shell| shell.running) => {}
+                Some(_) => break,
+                None => return Ok(()),
+            }
         }
         let _copying = lock(&session.checkpoint);
         if busy(&lock(&session.inner)) {
