@@ -486,6 +486,10 @@ pub fn create_args(container: &Container) -> Vec<String> {
         &format!("ev.volume={}", container.volume),
         "--restart",
         "unless-stopped",
+        // PID 1 ignores SIGTERM and nothing needs a graceful stop, since the
+        // files are on the volume; stops and restarts take a second.
+        "--stop-timeout",
+        "1",
         "--memory",
         &container.memory,
         "--memory-swap",
@@ -581,6 +585,7 @@ mod tests {
             ("--label", "ev.session=abc"),
             ("--label", "ev.volume=def"),
             ("--restart", "unless-stopped"),
+            ("--stop-timeout", "1"),
             ("--memory-swap", "4g"),
             ("--cap-drop", "NET_RAW"),
             ("--security-opt", "no-new-privileges"),
