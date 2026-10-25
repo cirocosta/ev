@@ -87,6 +87,8 @@ struct StateInner {
     measuring_behavior: ListMeasuringBehavior,
     /// Rows drawn in the last frame that a later frame may reuse, by index.
     retained: FxHashMap<usize, RetainedRow>,
+    /// Where the list was scrolled when it last drew.
+    retained_scroll_top: Option<ListOffset>,
 }
 
 /// A row the last frame drew, and what reusing it needs: where it was,
@@ -98,6 +100,7 @@ struct RetainedRow {
     size: Size<Pixels>,
     prepaint: Range<PrepaintStateIndex>,
     paint: Range<PaintIndex>,
+    chunk: Rc<crate::SceneChunk>,
     accessed: FxHashSet<EntityId>,
     focus: SmallVec<[FocusId; 2]>,
 }
@@ -113,6 +116,7 @@ struct RowFrame {
     focus: SmallVec<[FocusId; 2]>,
     prepaint: Range<PrepaintStateIndex>,
     paint: Range<PaintIndex>,
+    chunk: Option<Rc<crate::SceneChunk>>,
 }
 
 impl RowFrame {
@@ -126,6 +130,7 @@ impl RowFrame {
             focus: SmallVec::new(),
             prepaint: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
             paint: PaintIndex::default()..PaintIndex::default(),
+            chunk: None,
         }
     }
 }
@@ -285,6 +290,7 @@ impl ListState {
             scrollbar_drag_start_height: None,
             measuring_behavior: ListMeasuringBehavior::default(),
             retained: FxHashMap::default(),
+            retained_scroll_top: None,
         })));
         this.splice(0..0, item_count);
         this
@@ -672,7 +678,7 @@ impl StateInner {
         // tooltips, which its view learns of but the list does not.
         let under_mouse = Bounds::new(row.origin, row.size).contains(&window.mouse_position());
         row.key == key
-            && !window.refreshing
+            && !window.refresh_requested
             && !focused
             && !under_mouse
             && !row.accessed.iter().any(|entity| {
@@ -893,8 +899,15 @@ impl StateInner {
         cx: &mut App,
     ) -> Result<LayoutItemsResponse, ListOffset> {
         // a retry after an autoscroll request draws every row anew: the
-        // first try took the last frame's state of the rows it reused.
-        let row_key = row_key.filter(|_| autoscroll);
+        // first try took the last frame's state of the rows it reused. while
+        // the list scrolls, its rows move every frame, and recording them
+        // for reuse would be wasted.
+        let scroll_top = self.logical_scroll_top();
+        let still = self
+            .retained_scroll_top
+            .replace(scroll_top)
+            .is_none_or(|last| last == scroll_top);
+        let row_key = row_key.filter(|_| autoscroll && still);
         window.transact(|window| {
             match self.measuring_behavior {
                 ListMeasuringBehavior::Measure(has_measured) if !has_measured => {
@@ -1093,7 +1106,7 @@ impl std::fmt::Debug for ListItem {
 
 /// An offset into the list's items, in terms of the item index and the number
 /// of pixels off the top left of the item.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ListOffset {
     /// The index of an item in the list
     pub item_ix: usize,
@@ -1271,15 +1284,19 @@ impl Element for List {
                 let start = window.paint_index();
                 match (item.row.as_mut(), item.element.as_mut()) {
                     (Some(row), _) if row.reused => {
-                        window.reuse_paint(state.retained[&item.index].paint.clone());
+                        let retained = &state.retained[&item.index];
+                        window
+                            .reuse_paint_with_chunk(retained.paint.clone(), retained.chunk.clone());
                         row.paint = start..window.paint_index();
+                        row.chunk = Some(retained.chunk.clone());
                     }
                     (Some(row), Some(element)) => {
                         window.begin_row_recording();
                         // a chunk of its own, so reusing it later is one insert.
-                        window.paint_chunk(|window| element.paint(window, cx));
+                        let ((), chunk) = window.paint_chunk(|window| element.paint(window, cx));
                         row.volatile |= window.end_row_recording();
                         row.paint = start..window.paint_index();
+                        row.chunk = chunk;
                     }
                     (None, Some(element)) => element.paint(window, cx),
                     (_, None) => {}
@@ -1292,9 +1309,10 @@ impl Element for List {
         retained.clear();
         for item in &mut prepaint.layout.item_layouts {
             let Some(row) = item.row.take() else { continue };
-            if row.volatile {
+            // a row painted into an open layer has no chunk of its own.
+            let Some(chunk) = row.chunk.filter(|_| !row.volatile) else {
                 continue;
-            }
+            };
             retained.insert(
                 item.index,
                 RetainedRow {
@@ -1304,6 +1322,7 @@ impl Element for List {
                     size: item.size,
                     prepaint: row.prepaint,
                     paint: row.paint,
+                    chunk,
                     accessed: row.accessed,
                     focus: row.focus,
                 },
@@ -1429,8 +1448,8 @@ mod test {
     mod retention {
         use crate::{
             self as gpui, AppContext as _, Context, Element as _, Entity, IntoElement,
-            ListAlignment, ListState, Render, Styled, TestAppContext, VisualTestContext, Window,
-            div, list, point, px,
+            ListAlignment, ListState, ParentElement as _, Render, Styled, TestAppContext,
+            VisualTestContext, Window, div, list, point, px,
         };
         use std::{cell::RefCell, rc::Rc};
 
@@ -1536,11 +1555,72 @@ mod test {
             assert_eq!(draw(cx, &rendered), [2]);
         }
 
+        /// A list of colored rows inside a cached view, as a transcript
+        /// sits in its pane.
+        struct Pane {
+            state: ListState,
+            rendered: Rc<RefCell<Vec<usize>>>,
+        }
+
+        impl Render for Pane {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let rendered = self.rendered.clone();
+                list(self.state.clone(), move |ix, _, _| {
+                    rendered.borrow_mut().push(ix);
+                    div().h(px(10.)).w_full().bg(crate::red()).into_any()
+                })
+                .row_keys(|ix, _| Some(ix as u64))
+                .w_full()
+                .h_full()
+            }
+        }
+
+        struct Host(Entity<Pane>);
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut style = crate::StyleRefinement::default();
+                style.size.width = Some(crate::relative(1.).into());
+                style.size.height = Some(crate::relative(1.).into());
+                div()
+                    .size_full()
+                    .child(crate::AnyView::from(self.0.clone()).cached(style))
+            }
+        }
+
+        #[gpui::test]
+        fn reused_rows_still_draw_inside_a_repainted_view(cx: &mut TestAppContext) {
+            let rendered = Rc::new(RefCell::new(Vec::new()));
+            let pane = cx.new(|_| Pane {
+                state: ListState::new(5, ListAlignment::Top, px(0.)),
+                rendered: rendered.clone(),
+            });
+            let (_, cx) = cx.add_window_view({
+                let pane = pane.clone();
+                move |_, _| Host(pane)
+            });
+            cx.simulate_mouse_move(point(px(500.), px(500.)), None, crate::Modifiers::none());
+            let quads = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| {
+                    window.draw(cx).clear();
+                    window.rendered_frame.scene.quads.len()
+                })
+            };
+            let drawn = quads(cx);
+            assert!(drawn >= 5, "{drawn} quads for five rows");
+            rendered.borrow_mut().clear();
+            // the pane renders again, and reuses all five rows.
+            pane.update(cx, |_, cx| cx.notify());
+            assert_eq!(quads(cx), drawn);
+            assert!(rendered.borrow().is_empty(), "{:?}", rendered.borrow());
+            assert_eq!(quads(cx), drawn);
+        }
+
         #[gpui::test]
         fn a_refresh_renders_every_row(cx: &mut TestAppContext) {
             let (cx, _, rendered, _) = setup(cx);
             draw(cx, &rendered);
-            cx.update(|window, _| window.refreshing = true);
+            cx.update(|window, _| window.refresh());
             assert_eq!(draw(cx, &rendered), [0, 1, 2, 3, 4]);
         }
     }

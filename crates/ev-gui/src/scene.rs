@@ -298,28 +298,33 @@ impl Scene {
     }
 
     /// Seals the chunk `begin_chunk` started and adds it to the frame.
-    pub fn end_chunk(&mut self) {
+    pub fn end_chunk(&mut self) -> Rc<SceneChunk> {
         let mut recorder = self.open.pop().expect("a chunk to end");
         let mut primitives = std::mem::replace(
             &mut recorder.primitives,
             self.spare_primitives.pop().unwrap_or_default(),
         );
+        // the chunks inside, such as a list's rows, join this one's own
+        // primitives as one sorted run: a frame that reuses this chunk then
+        // lays out one run, not one per row.
+        for (child, base) in recorder.children.drain(..) {
+            flatten_into(&mut primitives, &child, Some(base), 0);
+        }
         primitives.sort();
         let chunk = Rc::new(SceneChunk {
             primitives,
-            children: std::mem::replace(
-                &mut recorder.children,
-                self.spare_children.pop().unwrap_or_default(),
-            ),
+            children: self.spare_children.pop().unwrap_or_default(),
             bounds: recorder.bounds,
             max_order: recorder.max_order,
         });
         recorder.clear();
         self.spare.push(recorder);
-        self.insert_chunk(chunk);
+        self.insert_chunk(chunk.clone());
+        chunk
     }
 
-    fn insert_chunk(&mut self, chunk: Rc<SceneChunk>) {
+    /// Adds a sealed chunk to the frame, as a reused view or row does.
+    pub(crate) fn insert_chunk(&mut self, chunk: Rc<SceneChunk>) {
         let recording_operations = self.recording_operations();
         let recorder = self.recorder();
         if let Some(bounds) = chunk.bounds {

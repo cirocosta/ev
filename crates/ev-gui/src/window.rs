@@ -912,6 +912,10 @@ pub struct Window {
     pub(crate) animation_now: u32,
     pub(crate) last_input_timestamp: Rc<Cell<Instant>>,
     pub(crate) refreshing: bool,
+    /// Whether this frame follows a refresh of the whole window, as
+    /// opposed to `refreshing`, which a cached view also sets while it
+    /// renders anew: list rows honor only a refresh.
+    pub(crate) refresh_requested: bool,
     /// List rows being recorded for reuse, innermost last: whether each
     /// has asked for later invalidation through its view.
     pub(crate) row_recordings: Vec<Cell<bool>>,
@@ -1289,6 +1293,7 @@ impl Window {
             element_id_stack: Default::default(),
             text_style_stack: Vec::new(),
             rendered_entity_stack: Vec::new(),
+            refresh_requested: false,
             row_recordings: Vec::new(),
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
@@ -1441,6 +1446,7 @@ impl Window {
     pub fn refresh(&mut self) {
         if self.invalidator.not_drawing() {
             self.refreshing = true;
+            self.refresh_requested = true;
             self.invalidator.set_dirty(true);
         }
     }
@@ -2058,6 +2064,7 @@ impl Window {
         self.record_entities_accessed(cx);
         self.reset_cursor_style(cx);
         self.refreshing = false;
+        self.refresh_requested = false;
         self.invalidator.set_phase(DrawPhase::None);
         self.needs_present.set(true);
 
@@ -2399,16 +2406,39 @@ impl Window {
 
     /// Paints a cached view's fresh output into a scene chunk of its own,
     /// so that the next frame can reuse it whole.
-    pub(crate) fn paint_chunk<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+    /// Returns the sealed chunk, or none when a layer was open and the
+    /// view painted into it.
+    pub(crate) fn paint_chunk<R>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> (R, Option<Rc<crate::SceneChunk>>) {
         let chunked = self.next_frame.scene.begin_chunk();
         let result = f(self);
-        if chunked {
-            self.next_frame.scene.end_chunk();
-        }
-        result
+        let chunk = chunked.then(|| self.next_frame.scene.end_chunk());
+        (result, chunk)
+    }
+
+    /// Reuses what `range` of the last frame painted but its scene, for a
+    /// list row that adds its own sealed chunk: inside a chunk being
+    /// painted, a range keeps no scene operations to replay.
+    pub(crate) fn reuse_paint_with_chunk(
+        &mut self,
+        range: Range<PaintIndex>,
+        chunk: Rc<crate::SceneChunk>,
+    ) {
+        self.reuse_paint_outside_scene(&range);
+        self.next_frame.scene.insert_chunk(chunk);
     }
 
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
+        self.reuse_paint_outside_scene(&range);
+        self.next_frame.scene.replay(
+            range.start.scene_index..range.end.scene_index,
+            &self.rendered_frame.scene,
+        );
+    }
+
+    fn reuse_paint_outside_scene(&mut self, range: &Range<PaintIndex>) {
         self.next_frame.cursor_styles.extend(
             self.rendered_frame.cursor_styles
                 [range.start.cursor_styles_index..range.end.cursor_styles_index]
@@ -2445,11 +2475,8 @@ impl Window {
         {
             self.record_debug_bounds(selector, bounds);
         }
-        self.text_system
-            .reuse_layouts(range.start.line_layout_index..range.end.line_layout_index);
-        self.next_frame.scene.replay(
-            range.start.scene_index..range.end.scene_index,
-            &self.rendered_frame.scene,
+        self.text_system.reuse_layouts(
+            range.start.line_layout_index.clone()..range.end.line_layout_index.clone(),
         );
     }
 
