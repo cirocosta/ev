@@ -392,3 +392,38 @@ fn terminal_actions_only_appear_inside_expansion(cx: &mut gpui::TestAppContext) 
         assert_eq!(view.command, "python3 - <<'PY'\nprint('😀')\nPY");
     });
 }
+
+#[gpui::test]
+fn expanded_terminal_actions_support_keyboard_traversal(cx: &mut gpui::TestAppContext) {
+    let copied = Rc::new(Cell::new(0));
+    let originals = Rc::new(Cell::new(0));
+    let (_, cx) = cx.add_window_view(|_, _| {
+        let copy = copied.clone();
+        let original = originals.clone();
+        Terminal::new(
+            "printf hello".into(),
+            Rc::new(move |_| copy.set(copy.get() + 1)),
+            Rc::new(move |_| original.set(original.get() + 1)),
+        )
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let toggle = cx.debug_bounds("collapse-terminal").unwrap();
+    cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.simulate_keystrokes("tab enter");
+    assert_eq!(copied.get(), 0);
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    assert_eq!(copied.get(), 1);
+    cx.simulate_keystrokes("tab space");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    assert_eq!(originals.get(), 1);
+    cx.simulate_keystrokes("shift-tab enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    assert_eq!(copied.get(), 2);
+}

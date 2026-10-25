@@ -248,7 +248,22 @@ impl Terminal {
             .text_color(theme::muted())
             .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
             .focus(|s| s.bg(theme::hover()).text_color(theme::text()))
-            // GPUI synthesizes keyboard clicks on key-up; no parallel key handler.
+            .on_key_down(|event, window, cx| {
+                let modifiers = event.keystroke.modifiers;
+                if event.keystroke.key == "tab"
+                    && !modifiers.platform
+                    && !modifiers.control
+                    && !modifiers.alt
+                {
+                    if modifiers.shift {
+                        window.focus_prev();
+                    } else {
+                        window.focus_next();
+                    }
+                    cx.stop_propagation();
+                }
+            })
+            // GPUI synthesizes activation clicks on key-up.
             .on_click(cx.listener(move |this, _, _, cx| this.act(action, cx)))
             .child(label)
     }
