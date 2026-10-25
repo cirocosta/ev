@@ -505,14 +505,18 @@ d='{root}'
 {{ printf '%s\n' "$@"; echo @end; }} >> "$d/log"
 case "$*" in
 *"apply --filename -"*)
+  # read what ev sends before answering, as kubectl does, so a quick
+  # exit cannot break ev's pipe.
+  cat > "$d/manifest"
   if [ ! -e "$d/namespace" ]; then
     echo 'Error from server (NotFound): namespaces "ev" not found' >&2; exit 1
   fi
-  cat > "$d/manifest"; touch "$d/created" ;;
+  touch "$d/created" ;;
 *"create namespace ev"*) touch "$d/namespace" ;;
 *"--ignore-not-found --output json"*) [ -e "$d/created" ] && cat "$d/pod" ;;
 *"get pod ev-abc --output json"*) cat "$d/pod" ;;
 *"uname -m; sha256sum"*) echo x86_64; [ -e "$d/placed" ] && cat "$d/placed" || echo; echo no ;;
+*"worker unpack"*) cat > /dev/null ;;
 *"cat > /ev/ev.tmp"*) cat > "$d/worker"; echo "$(cat '{root}/sha') /ev/ev" > "$d/placed" ;;
 esac
 exit 0
