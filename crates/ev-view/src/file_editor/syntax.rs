@@ -888,12 +888,14 @@ mod tests {
     #[test]
     fn unknown_captures_do_not_mask_valid_tokens() {
         let cancel = AtomicBool::new(false);
-        let deadline = Instant::now() + BUDGET;
         let mut syntax = Syntax::new(
             &Language::Rust.grammar(),
             "(integer_literal) @number\n(integer_literal) @unrecognized",
         )
         .unwrap();
+        // the names are under test, not the budget, which a busy machine
+        // running every test at once can spend.
+        let deadline = Instant::now() + Duration::from_secs(30);
         let text = "fn main() { 42; }";
         assert!(syntax.parse(text, deadline, &cancel));
         let mut captures = Vec::new();
@@ -938,6 +940,17 @@ mod tests {
         }
     }
 
+    /// The spans of a whole text. A busy machine can spend the budget,
+    /// which falls back for that request, so ask again.
+    fn ready(engine: &mut Engine, len: usize) -> Vec<Span> {
+        for _ in 0..50 {
+            if let Outcome::Ready(spans) = engine.highlight_outcome(0..len) {
+                return spans;
+            }
+        }
+        panic!("highlighting kept falling back");
+    }
+
     #[test]
     fn randomized_incremental_matches_fresh() {
         let mut seed = 47_u64;
@@ -961,10 +974,11 @@ mod tests {
                     ["", "α", "\n", "/*", "`", "42"][usize::try_from((seed >> 32) % 6).unwrap()];
                 engine.edit(Edit::new(&text, start..end, inserted));
                 text.replace_range(start..end, inserted);
-                let actual = engine.highlight_outcome(0..text.len());
-                let expected = Engine::new(text.clone(), language)
-                    .unwrap()
-                    .highlight_outcome(0..text.len());
+                let actual = ready(&mut engine, text.len());
+                let expected = ready(
+                    &mut Engine::new(text.clone(), language).unwrap(),
+                    text.len(),
+                );
                 assert_eq!(actual, expected, "{language:?}: {text:?}");
             }
         }
