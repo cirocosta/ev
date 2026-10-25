@@ -2405,6 +2405,7 @@ dependencies = [
  "image",
  "libc",
  "memchr",
+ "percent-encoding",
  "pulldown-cmark",
  "reqwest",
  "rustix 1.1.5",

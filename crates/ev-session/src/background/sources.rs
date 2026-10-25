@@ -315,7 +315,8 @@ struct Branch {
 struct PullRequest {
     number: i64,
     title: String,
-    body: String,
+    // GitHub sends null for a pull request without a description.
+    body: Option<String>,
     #[serde(rename = "html_url")]
     url: String,
     draft: bool,
@@ -329,9 +330,9 @@ impl PullRequest {
     fn source(&self, repository: &str) -> Result<Value> {
         // match the selected state of the original adapter; an updated timestamp
         // alone does not create an execution when the selected state is unchanged.
-        let digest = json!({"Title":self.title,"Body":self.body,"State":self.state,"HeadSHA":self.head.sha,"HeadRef":self.head.reference,"BaseSHA":self.base.sha,"BaseRef":self.base.reference,"Draft":self.draft,"Merged":self.merged_at.is_some()});
+        let digest = json!({"Title":self.title,"Body":self.body.as_deref().unwrap_or_default(),"State":self.state,"HeadSHA":self.head.sha,"HeadRef":self.head.reference,"BaseSHA":self.base.sha,"BaseRef":self.base.reference,"Draft":self.draft,"Merged":self.merged_at.is_some()});
         Ok(
-            json!({"kind":"github","id":format!("{repository}#{}",self.number),"version":execution_id(repository,&serde_json::to_string(&digest)?),"title":self.title,"url":self.url,"summary":clip(&self.body,16384),"time":self.updated_at}),
+            json!({"kind":"github","id":format!("{repository}#{}",self.number),"version":execution_id(repository,&serde_json::to_string(&digest)?),"title":self.title,"url":self.url,"summary":clip(self.body.as_deref().unwrap_or_default(),16384),"time":self.updated_at}),
         )
     }
 }
@@ -428,6 +429,13 @@ mod tests {
         assert_eq!(before["version"], pr.source("o/r").unwrap()["version"]);
         pr.head.sha = "changed".into();
         assert_ne!(before["version"], pr.source("o/r").unwrap()["version"]);
+    }
+    #[test]
+    fn a_pull_request_without_a_description_decodes() {
+        let pr: PullRequest =
+            serde_json::from_value(json!({"number":1,"title":"T","body":null,"state":"open"}))
+                .unwrap();
+        assert_eq!(pr.source("o/r").unwrap()["summary"], "");
     }
 }
 
