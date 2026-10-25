@@ -10,6 +10,7 @@ pub mod sessions;
 pub mod shell;
 pub mod skills;
 pub mod test_runs;
+pub mod worker;
 
 use ev_protocol::Facts;
 use ev_protocol::model::{Attachment, ToolCall, ToolSpec as Tool};
@@ -97,6 +98,8 @@ pub struct ToolSet {
     shells: shell::Manager,
     extensions: Vec<Arc<dyn ToolExtension>>,
     skills: Vec<ev_protocol::Skill>,
+    /// Runs the core tools elsewhere, such as in the session's pod.
+    runner: Option<Arc<dyn worker::Runner>>,
 }
 impl ToolSet {
     pub fn new(directory: PathBuf, environment: BTreeMap<String, String>) -> Self {
@@ -105,7 +108,14 @@ impl ToolSet {
             shells: shell::Manager::new(environment),
             extensions: Vec::new(),
             skills: Vec::new(),
+            runner: None,
         }
+    }
+    /// Send the core tools to `runner` instead of running them here.
+    #[must_use]
+    pub fn with_runner(mut self, runner: Arc<dyn worker::Runner>) -> Self {
+        self.runner = Some(runner);
+        self
     }
     #[must_use]
     pub fn with_skills(mut self, catalog: Vec<ev_protocol::Skill>) -> Self {
@@ -124,7 +134,17 @@ impl ToolSet {
         &self.shells
     }
     pub fn reserve_shell_id(&self, id: &str) {
-        self.shells.reserve_id(id);
+        match &self.runner {
+            Some(runner) => runner.reserve_shell_id(id),
+            None => self.shells.reserve_id(id),
+        }
+    }
+    /// The background processes, wherever the core tools run.
+    pub fn shell_list(&self) -> Vec<shell::Info> {
+        match &self.runner {
+            Some(runner) => runner.shells(),
+            None => self.shells.list(),
+        }
     }
     pub fn begin_turn(&self) {
         for extension in &self.extensions {
@@ -139,6 +159,9 @@ impl ToolSet {
     pub fn close(&self) {
         for extension in &self.extensions {
             extension.close();
+        }
+        if let Some(runner) = &self.runner {
+            runner.close();
         }
         self.shells.close();
     }
@@ -308,6 +331,14 @@ impl ToolSet {
                 codemode::Data::FromText,
             );
         }
+        if let Some(runner) = &self.runner
+            && worker::CORE.contains(&call.name.as_str())
+        {
+            return match runner.run(call, cancelled, true) {
+                Ok((result, data)) => (cap(result), data.bounded()),
+                Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
+            };
+        }
         let (mut result, data) = match call.name.as_str() {
             "read_file" => match decode(&call.arguments)
                 .and_then(|a| files::read_window(&self.directory, a, true))
@@ -367,6 +398,11 @@ fn cap(mut result: ToolResult) -> ToolResult {
 
 impl ToolSet {
     fn run(&self, call: &ToolCall, cancelled: &AtomicBool) -> Result<ToolResult> {
+        if let Some(runner) = &self.runner
+            && worker::CORE.contains(&call.name.as_str())
+        {
+            return runner.run(call, cancelled, false).map(|(result, _)| result);
+        }
         match call.name.as_str() {
             "read_file" => files::read(&self.directory, decode(&call.arguments)?),
             "write_file" => files::write(&self.directory, decode(&call.arguments)?),

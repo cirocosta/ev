@@ -1,0 +1,576 @@
+//! Core tools run somewhere else, such as inside a session's pod, over one
+//! line-delimited JSON stream. [`serve`] runs where the files are; [`Remote`]
+//! is the session's side, which sends each call and waits for its result.
+//! Calls run concurrently; a call ends with exactly one result, even when the
+//! connection is lost.
+use crate::{Result, ToolError, ToolResult, ToolSet, codemode, shell};
+use ev_protocol::Facts;
+use ev_protocol::model::ToolCall;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::{BufRead, Read as _, Write};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::Duration;
+
+/// The tools a [`Runner`] executes; the rest stay with the session.
+pub const CORE: &[&str] = &[
+    "shell",
+    "experiment",
+    "read_file",
+    "write_file",
+    "edit_file",
+    "glob_files",
+    "grep_files",
+];
+
+/// How long a cancelled call may take to stop before the connection is
+/// abandoned.
+const CANCEL_WAIT: Duration = Duration::from_secs(10);
+
+/// Executes core tool calls for a [`ToolSet`].
+pub trait Runner: Send + Sync {
+    /// Run `call`; `structured` asks for the data code mode reads too.
+    fn run(
+        &self,
+        call: &ToolCall,
+        cancelled: &AtomicBool,
+        structured: bool,
+    ) -> Result<(ToolResult, codemode::Data)>;
+    /// The background processes the runner keeps.
+    fn shells(&self) -> Vec<shell::Info>;
+    /// Keep `id` from naming a new shell, as recovery does for recorded ones.
+    fn reserve_shell_id(&self, id: &str);
+    fn close(&self);
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Request {
+    Call {
+        id: u64,
+        call: ToolCall,
+        #[serde(default)]
+        structured: bool,
+    },
+    Cancel {
+        id: u64,
+    },
+    Shells {
+        id: u64,
+    },
+    Reserve {
+        shell: String,
+    },
+    /// Stop every shell, as before the workspace is copied out.
+    Stop {
+        id: u64,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Reply {
+    Result {
+        id: u64,
+        text: String,
+        #[serde(default)]
+        failed: bool,
+        #[serde(default)]
+        facts: Option<Box<Facts>>,
+        #[serde(default)]
+        data: codemode::Data,
+    },
+    Shells {
+        id: u64,
+        shells: Vec<shell::Info>,
+    },
+    Stopped {
+        id: u64,
+    },
+}
+
+/// Serve calls from `input` until it ends, writing results to `output`.
+/// Ending the input interrupts running calls and stops the shells.
+#[cfg(test)]
+fn serve(tools: ToolSet, input: impl BufRead, output: impl Write + Send + 'static) {
+    let tools = Arc::new(tools);
+    serve_connection(&tools, input, output);
+    tools.close();
+}
+
+/// Serve one connection at a time on a Unix socket, keeping the tools and
+/// their shells across connections, so a session reconnecting after its
+/// server restarts finds its processes still running. Runs until killed.
+pub fn serve_socket(tools: ToolSet, path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::net::UnixListener;
+    let _ = std::fs::remove_file(path);
+    let listener = UnixListener::bind(path)?;
+    let tools = Arc::new(tools);
+    for stream in listener.incoming() {
+        let stream = stream?;
+        let reader = std::io::BufReader::new(stream.try_clone()?);
+        // a new connection supersedes the old one, as after a lost link.
+        let tools = tools.clone();
+        std::thread::spawn(move || serve_connection(&tools, reader, stream));
+    }
+    Ok(())
+}
+
+/// Relay standard input and output to the worker's socket, which is how the
+/// session reaches a worker through `kubectl exec`.
+pub fn relay(path: &std::path::Path) -> std::io::Result<()> {
+    relay_with(path, std::io::stdin(), std::io::stdout())
+}
+
+fn relay_with(
+    path: &std::path::Path,
+    mut input: impl std::io::Read + Send + 'static,
+    mut output: impl Write,
+) -> std::io::Result<()> {
+    use std::os::unix::net::UnixStream;
+    let mut stream = UnixStream::connect(path)?;
+    let mut reader = stream.try_clone()?;
+    let upstream = std::thread::spawn(move || {
+        let _ = forward(&mut input, &mut stream);
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+    });
+    forward(&mut reader, &mut output)?;
+    drop(upstream);
+    Ok(())
+}
+
+/// Copy as data arrives. `std::io::copy` may splice in large blocks and hold
+/// a reply until more follows, which a request/reply stream never sends.
+fn forward(from: &mut impl std::io::Read, to: &mut impl Write) -> std::io::Result<()> {
+    let mut buffer = vec![0; 64 << 10];
+    loop {
+        match from.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(count) => {
+                to.write_all(&buffer[..count])?;
+                to.flush()?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Serve one connection; its end interrupts its running calls.
+fn serve_connection(
+    tools: &Arc<ToolSet>,
+    input: impl BufRead,
+    output: impl Write + Send + 'static,
+) {
+    let output = Arc::new(Mutex::new(output));
+    let running: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>> = Arc::default();
+    let send = {
+        let output = output.clone();
+        move |reply: &Reply| {
+            let mut line = serde_json::to_vec(reply).unwrap_or_default();
+            line.push(b'\n');
+            let mut output = output.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = output.write_all(&line).and_then(|()| output.flush());
+        }
+    };
+    for line in bounded_lines(input) {
+        let Ok(request) = serde_json::from_str::<Request>(&line) else {
+            continue;
+        };
+        match request {
+            Request::Call {
+                id,
+                call,
+                structured,
+            } => {
+                let cancelled = Arc::new(AtomicBool::new(false));
+                lock(&running).insert(id, cancelled.clone());
+                let (tools, running, send) = (tools.clone(), running.clone(), send.clone());
+                std::thread::spawn(move || {
+                    let (result, data) = if structured {
+                        tools.execute_structured(&call, &cancelled)
+                    } else {
+                        (tools.execute(&call, &cancelled), codemode::Data::FromText)
+                    };
+                    lock(&running).remove(&id);
+                    send(&Reply::Result {
+                        id,
+                        text: result.text,
+                        failed: result.failed,
+                        facts: result.facts.map(Box::new),
+                        data,
+                    });
+                });
+            }
+            Request::Cancel { id } => {
+                if let Some(cancelled) = lock(&running).get(&id) {
+                    cancelled.store(true, Ordering::Release);
+                }
+            }
+            Request::Shells { id } => send(&Reply::Shells {
+                id,
+                shells: tools.shells().list(),
+            }),
+            Request::Reserve { shell } => tools.reserve_shell_id(&shell),
+            Request::Stop { id } => {
+                tools.shells().close();
+                send(&Reply::Stopped { id });
+            }
+        }
+    }
+    for cancelled in lock(&running).values() {
+        cancelled.store(true, Ordering::Release);
+    }
+}
+
+/// One connection to a worker: its output, its input, and whatever keeps it
+/// alive, such as the child process that relays it.
+pub struct Link {
+    pub reader: Box<dyn BufRead + Send>,
+    pub writer: Box<dyn Write + Send>,
+    pub guard: Box<dyn Send>,
+}
+
+/// The calls waiting on a connection; `None` once it ended, so a call that
+/// arrives late fails instead of waiting forever.
+type Pending = Arc<Mutex<Option<HashMap<u64, mpsc::Sender<Reply>>>>>;
+
+struct Connection {
+    writer: Mutex<Box<dyn Write + Send>>,
+    pending: Pending,
+    generation: u64,
+    _guard: Mutex<Box<dyn Send>>,
+}
+
+impl Connection {
+    fn alive(&self) -> bool {
+        lock(&self.pending).is_some()
+    }
+
+    fn send(&self, request: &Request) -> std::io::Result<()> {
+        let mut writer = lock(&self.writer);
+        write_line(&mut **writer, request)
+    }
+
+    fn end(&self) {
+        lock(&self.pending).take();
+    }
+}
+
+/// How long a shell listing may take before it is given up.
+const LISTING_WAIT: Duration = Duration::from_secs(5);
+
+/// The session's side of a worker. It connects on first use and again after
+/// the connection is lost; the worker keeps its shells across connections.
+pub struct Remote {
+    connect: Box<dyn Fn() -> std::io::Result<Link> + Send + Sync>,
+    /// Paths the worker may report on; facts naming others are dropped.
+    root: Option<std::path::PathBuf>,
+    connection: Mutex<Option<Arc<Connection>>>,
+    /// Serializes connecting, which can be slow, without blocking calls on
+    /// a live connection.
+    opening: Mutex<()>,
+    reserved: Mutex<Vec<String>>,
+    /// The worker's shells as of the last shell call, so listing sessions
+    /// never waits on the worker.
+    shells: Mutex<Vec<shell::Info>>,
+    next: AtomicU64,
+}
+
+impl Remote {
+    pub fn new(connect: impl Fn() -> std::io::Result<Link> + Send + Sync + 'static) -> Self {
+        Self {
+            connect: Box::new(connect),
+            root: None,
+            connection: Mutex::new(None),
+            opening: Mutex::new(()),
+            reserved: Mutex::new(Vec::new()),
+            shells: Mutex::new(Vec::new()),
+            next: AtomicU64::new(1),
+        }
+    }
+
+    /// Trust the worker's facts only about files below `root`, as for a
+    /// worker in a pod whose code could claim anything.
+    #[must_use]
+    pub fn within(mut self, root: impl Into<std::path::PathBuf>) -> Self {
+        self.root = Some(root.into());
+        self
+    }
+
+    /// Keep what a worker may say about its own tool call: no memory, plan
+    /// or subagent facts, and files only below the root.
+    fn sanitize(&self, facts: Option<Box<Facts>>) -> Option<Facts> {
+        let mut facts = *facts?;
+        facts.memory = None;
+        facts.plan = None;
+        facts.subagent = None;
+        if let Some(root) = &self.root {
+            let outside = |path: &str| !inside(root, std::path::Path::new(path));
+            if facts.edit.as_ref().is_some_and(|edit| outside(&edit.path)) {
+                facts.edit = None;
+            }
+            if facts.diff.as_ref().is_some_and(|diff| outside(&diff.path)) {
+                facts.diff = None;
+            }
+            if facts.read.as_ref().is_some_and(|read| outside(&read.path)) {
+                facts.read = None;
+            }
+        }
+        Some(facts)
+    }
+
+    fn current(&self) -> Option<Arc<Connection>> {
+        lock(&self.connection)
+            .as_ref()
+            .filter(|connection| connection.alive())
+            .cloned()
+    }
+
+    fn connection(&self) -> Result<Arc<Connection>> {
+        if let Some(connection) = self.current() {
+            return Ok(connection);
+        }
+        let _opening = lock(&self.opening);
+        if let Some(connection) = self.current() {
+            return Ok(connection);
+        }
+        let connection = Arc::new(self.open()?);
+        *lock(&self.connection) = Some(connection.clone());
+        Ok(connection)
+    }
+
+    /// Drop `connection` if it is still the current one, as when its worker
+    /// stopped answering.
+    fn abandon(&self, connection: &Connection) {
+        connection.end();
+        let mut current = lock(&self.connection);
+        if current
+            .as_ref()
+            .is_some_and(|c| c.generation == connection.generation)
+        {
+            current.take();
+        }
+    }
+
+    /// Send `request` and wait for the reply to `id`, or `None` if the
+    /// connection ends, the call is cancelled and ignored, or `deadline`
+    /// passes first.
+    fn exchange(
+        &self,
+        id: u64,
+        request: &Request,
+        cancelled: Option<&AtomicBool>,
+        deadline: Option<Duration>,
+    ) -> Result<Option<Reply>> {
+        let connection = self.connection()?;
+        let (sender, receiver) = mpsc::channel();
+        match lock(&connection.pending).as_mut() {
+            Some(pending) => pending.insert(id, sender),
+            None => {
+                return Err(ToolError(
+                    "the connection to the worker ended before the call was sent; retry it".into(),
+                ));
+            }
+        };
+        if let Err(error) = connection.send(request) {
+            self.abandon(&connection);
+            return Err(ToolError(format!(
+                "the worker connection was lost before the call was sent: {error}"
+            )));
+        }
+        let started = std::time::Instant::now();
+        let mut cancel_sent: Option<std::time::Instant> = None;
+        loop {
+            match receiver.recv_timeout(Duration::from_millis(50)) {
+                Ok(reply) => return Ok(Some(reply)),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if deadline.is_some_and(|deadline| started.elapsed() > deadline) {
+                if let Some(pending) = lock(&connection.pending).as_mut() {
+                    pending.remove(&id);
+                }
+                return Ok(None);
+            }
+            match cancel_sent {
+                None if cancelled.is_some_and(|c| c.load(Ordering::Acquire)) => {
+                    cancel_sent = Some(std::time::Instant::now());
+                    let _ = connection.send(&Request::Cancel { id });
+                }
+                // a worker that ignores cancellation must not hold the turn.
+                Some(sent) if sent.elapsed() > CANCEL_WAIT => {
+                    self.abandon(&connection);
+                    return Ok(None);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn open(&self) -> Result<Connection> {
+        let link = (self.connect)()
+            .map_err(|error| ToolError(format!("cannot reach the worker: {error}")))?;
+        let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));
+        {
+            let pending = pending.clone();
+            let reader = link.reader;
+            std::thread::spawn(move || {
+                for line in bounded_lines(reader) {
+                    let Ok(reply) = serde_json::from_str::<Reply>(&line) else {
+                        continue;
+                    };
+                    let id = match &reply {
+                        Reply::Result { id, .. }
+                        | Reply::Shells { id, .. }
+                        | Reply::Stopped { id } => *id,
+                    };
+                    let sender = lock(&pending).as_mut().and_then(|p| p.remove(&id));
+                    if let Some(sender) = sender {
+                        let _ = sender.send(reply);
+                    }
+                }
+                // dropping every waiting sender tells their calls it ended.
+                lock(&pending).take();
+            });
+        }
+        let connection = Connection {
+            writer: Mutex::new(link.writer),
+            pending,
+            generation: self.next.fetch_add(1, Ordering::Relaxed),
+            _guard: Mutex::new(link.guard),
+        };
+        for shell in lock(&self.reserved).iter() {
+            connection
+                .send(&Request::Reserve {
+                    shell: shell.clone(),
+                })
+                .map_err(|error| ToolError(format!("cannot reach the worker: {error}")))?;
+        }
+        Ok(connection)
+    }
+}
+
+impl Runner for Remote {
+    fn run(
+        &self,
+        call: &ToolCall,
+        cancelled: &AtomicBool,
+        structured: bool,
+    ) -> Result<(ToolResult, codemode::Data)> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let request = Request::Call {
+            id,
+            call: call.clone(),
+            structured,
+        };
+        let reply = self.exchange(id, &request, Some(cancelled), None);
+        if matches!(call.name.as_str(), "shell" | "experiment") {
+            let id = self.next.fetch_add(1, Ordering::Relaxed);
+            let listing = self.exchange(
+                id,
+                &Request::Shells { id },
+                Some(cancelled),
+                Some(LISTING_WAIT),
+            );
+            if let Ok(Some(Reply::Shells { shells, .. })) = listing {
+                *lock(&self.shells) = shells;
+            }
+        }
+        match reply? {
+            Some(Reply::Result {
+                text,
+                failed,
+                facts,
+                data,
+                ..
+            }) => Ok((
+                ToolResult {
+                    text,
+                    failed,
+                    facts: self.sanitize(facts),
+                    ..ToolResult::default()
+                },
+                data,
+            )),
+            Some(_) => Err(ToolError("the worker answered out of turn".into())),
+            None => Err(ToolError(
+                "the connection to the worker was lost; the call may have run, and its shells keep running there"
+                    .into(),
+            )),
+        }
+    }
+
+    fn shells(&self) -> Vec<shell::Info> {
+        lock(&self.shells).clone()
+    }
+
+    fn reserve_shell_id(&self, id: &str) {
+        lock(&self.reserved).push(id.to_owned());
+        if let Some(connection) = self.current() {
+            let _ = connection.send(&Request::Reserve {
+                shell: id.to_owned(),
+            });
+        }
+    }
+
+    fn close(&self) {
+        // the worker and its shells keep running; only this link ends.
+        if let Some(connection) = lock(&self.connection).take() {
+            connection.end();
+        }
+        lock(&self.shells).clear();
+    }
+}
+
+/// Ask the worker on `path` to stop its shells, as before its workspace is
+/// copied out, so nothing writes to the files being read.
+pub fn stop(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::net::UnixStream;
+    let mut stream = UnixStream::connect(path)?;
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    write_line(&mut stream, &Request::Stop { id: 0 })?;
+    let mut line = String::new();
+    std::io::BufReader::new(stream).read_line(&mut line)?;
+    match serde_json::from_str::<Reply>(&line) {
+        Ok(Reply::Stopped { .. }) => Ok(()),
+        _ => Err(std::io::Error::other("the worker did not stop its shells")),
+    }
+}
+
+/// Lines of at most 16 MiB; a longer line ends the stream, since nothing
+/// either side sends is that large.
+fn bounded_lines(mut input: impl BufRead) -> impl Iterator<Item = String> {
+    std::iter::from_fn(move || {
+        let mut line = Vec::new();
+        match (&mut input).take(16 << 20).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => None,
+            Ok(_) if !line.ends_with(b"\n") => None,
+            Ok(_) => String::from_utf8(line).ok(),
+        }
+    })
+}
+
+/// Whether `path` is `root` or below it, by its components.
+pub fn inside(root: &std::path::Path, path: &std::path::Path) -> bool {
+    path.is_absolute()
+        && path.starts_with(root)
+        && !path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+}
+
+fn write_line(writer: &mut (impl Write + ?Sized), request: &Request) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(request)?;
+    line.push(b'\n');
+    writer.write_all(&line)?;
+    writer.flush()
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests;
