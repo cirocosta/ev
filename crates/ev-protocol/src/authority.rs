@@ -1273,8 +1273,50 @@ fn check_pod(s: &Value) -> Result<()> {
     {
         return Err("a pod runs a volume session and is named after it".into());
     }
+    let entries = |key: &str| p[key].as_object().map_or(0, serde_json::Map::len);
+    let clean = |path: &str| {
+        path.len() <= 1024
+            && std::path::Path::new(path).is_absolute()
+            && path != "/"
+            && !path.ends_with('/')
+            && std::path::Path::new(path).components().all(|c| {
+                matches!(
+                    c,
+                    std::path::Component::RootDir | std::path::Component::Normal(_)
+                )
+            })
+    };
+    let mounts = p["mounts"].as_object().into_iter().flatten();
+    if !p["mounts"].is_null() && !p["mounts"].is_object()
+        || entries("mounts") > MAX_POD_ENTRIES
+        || mounts
+            .clone()
+            .any(|(path, claim)| !clean(path) || !label(claim.as_str().unwrap_or("")))
+    {
+        return Err("a pod mounts claims, named as DNS labels, at clean absolute paths".into());
+    }
+    let variable = |name: &str| {
+        name.len() <= 128
+            && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let env = p["env"].as_object().into_iter().flatten();
+    if !p["env"].is_null() && !p["env"].is_object()
+        || entries("env") > MAX_POD_ENTRIES
+        || env.clone().any(|(name, value)| {
+            !variable(name)
+                || value
+                    .as_str()
+                    .is_none_or(|value| value.len() > 4096 || value.chars().any(char::is_control))
+        })
+    {
+        return Err("a pod's environment maps variable names to plain text".into());
+    }
     Ok(())
 }
+
+/// How many claims, and how many variables, a pod may add.
+const MAX_POD_ENTRIES: usize = 32;
 
 /// A volume session runs in its own volume, composed from inputs whose
 /// versions were resolved before the session existed.
@@ -1941,6 +1983,48 @@ mod tests {
         );
         assert!(s.apply(&bad).is_err());
         assert_eq!(number(&s.compact, "start"), 1);
+    }
+
+    #[test]
+    fn pod_mounts_and_variables_are_checked() {
+        let id = "a".repeat(32);
+        let volume = "b".repeat(32);
+        let header = |extra: Value| {
+            let mut pod = json!({"context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
+                "image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"});
+            for (key, value) in extra.as_object().unwrap() {
+                pod[key] = value.clone();
+            }
+            json!({"id":id,"cwd":format!("/state/volumes/live/{volume}/data"),
+                "volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[]},
+                "pod":pod})
+        };
+        let mut s = AuthoritativeState::default();
+        apply(
+            &mut s,
+            "session",
+            "session",
+            header(
+                json!({"mounts":{"/usr/local/cargo/registry":"cargo-registry"},
+                "env":{"CARGO_TARGET_DIR":"/cache/target"}}),
+            ),
+        );
+        for bad in [
+            json!({"mounts":{"relative":"cache"}}),
+            json!({"mounts":{"/cache/../etc":"cache"}}),
+            json!({"mounts":{"/cache":"Not_A_Label"}}),
+            json!({"mounts":["/cache"]}),
+            json!({"env":{"1BAD":"x"}}),
+            json!({"env":{"GOOD":"line\nbreak"}}),
+            json!({"env":{"GOOD":7}}),
+        ] {
+            let mut s = AuthoritativeState::default();
+            assert!(
+                s.apply(&event(&s, "session", "session", header(bad.clone())))
+                    .is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

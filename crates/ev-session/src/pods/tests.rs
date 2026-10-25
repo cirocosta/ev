@@ -2,6 +2,7 @@ use super::*;
 use crate::{Arc, BTreeMap, Config, fs, json, new_id};
 use ev_tools::worker::serve_socket;
 use std::collections::HashMap;
+use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio_util::sync::CancellationToken;
@@ -15,8 +16,8 @@ struct Fake {
     unpacks: AtomicUsize,
     /// Make the next pack fail after streaming its archive.
     fail_pack: AtomicBool,
-    /// The environment of each pod started.
-    environments: Mutex<Vec<BTreeMap<String, String>>>,
+    /// Each pod started, as the cluster was asked for it.
+    started: Mutex<Vec<Pod>>,
 }
 
 impl Fake {
@@ -40,10 +41,7 @@ impl Pods for Fake {
             return Err("the cluster is unreachable".into());
         }
         progress("starting the fake pod");
-        self.environments
-            .lock()
-            .unwrap()
-            .push(pod.environment.clone());
+        self.started.lock().unwrap().push(pod.clone());
         let mut uids = self.uids.lock().unwrap();
         if let Some(uid) = uids.get(&pod.name) {
             return Ok(uid.clone());
@@ -522,8 +520,8 @@ fn pods_commit_as_the_server_account() {
     )
     .unwrap();
     fixture.create(&new_id(), "kind-test").unwrap();
-    let environments = fixture.pods.environments.lock().unwrap();
-    let environment = environments.last().unwrap();
+    let started = fixture.pods.started.lock().unwrap();
+    let environment = &started.last().unwrap().environment;
     let configured = |key: &str| {
         let output = std::process::Command::new("git")
             .args(["config", "--get", key])
@@ -536,4 +534,51 @@ fn pods_commit_as_the_server_account() {
     };
     assert_eq!(configured("user.name"), "Ada Lovelace");
     assert_eq!(configured("user.email"), "ada@example.invalid");
+}
+
+#[test]
+fn context_settings_mount_claims_and_set_variables() {
+    let fixture = Fixture::new();
+    let settings = fixture
+        .manager
+        .config
+        .config_directory
+        .join("settings.json");
+    let write = |entry: Value| {
+        fs::write(&settings, json!({"pods": {"kind-test": entry}}).to_string()).unwrap();
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write(json!({
+        "mounts": {"/usr/local/cargo/registry": "cargo-registry"},
+        "env": {"CARGO_TARGET_DIR": "/cache/target"},
+    }));
+    let session = fixture.create(&new_id(), "kind-test").unwrap();
+    let header = lock(&session.inner).state.session["pod"].clone();
+    assert_eq!(
+        header["mounts"]["/usr/local/cargo/registry"],
+        "cargo-registry"
+    );
+    assert_eq!(header["env"]["CARGO_TARGET_DIR"], "/cache/target");
+    let started = fixture.pods.started.lock().unwrap().last().unwrap().clone();
+    assert_eq!(
+        started.mounts["/usr/local/cargo/registry"],
+        "cargo-registry"
+    );
+    assert_eq!(started.environment["CARGO_TARGET_DIR"], "/cache/target");
+    assert_eq!(Fixture::pod(&session).mounts, started.mounts);
+
+    let state = fixture
+        .manager
+        .state_directory()
+        .unwrap()
+        .display()
+        .to_string();
+    write(json!({"mounts": {state: "cache"}}));
+    let Err(refused) = fixture.create(&new_id(), "kind-test") else {
+        panic!("mounted over ev's state");
+    };
+    assert!(
+        refused.to_string().contains("pods.kind-test.mounts"),
+        "{refused}"
+    );
 }

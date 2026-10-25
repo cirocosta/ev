@@ -26,6 +26,8 @@ pub struct Pod {
     pub limits: Limits,
     /// Environment variables of the pod's container, set when it is created.
     pub environment: BTreeMap<String, String>,
+    /// Persistent volume claims mounted at paths, such as shared caches.
+    pub mounts: BTreeMap<String, String>,
 }
 
 /// Resource bounds of a pod; the defaults suit one agent's builds.
@@ -582,6 +584,19 @@ impl Worker {
 /// empty directories.
 pub fn manifest(pod: &Pod) -> Value {
     let workspace = pod.workspace.to_string_lossy();
+    let mut mounts = vec![
+        json!({"name": "workspace", "mountPath": workspace}),
+        json!({"name": "ev", "mountPath": "/ev"}),
+    ];
+    let mut volumes = vec![
+        json!({"name": "workspace", "emptyDir": {"sizeLimit": pod.limits.disk}}),
+        json!({"name": "ev", "emptyDir": {"sizeLimit": "1Gi"}}),
+    ];
+    for (n, (path, claim)) in pod.mounts.iter().enumerate() {
+        let name = format!("mount-{n}");
+        mounts.push(json!({"name": name, "mountPath": path}));
+        volumes.push(json!({"name": name, "persistentVolumeClaim": {"claimName": claim}}));
+    }
     json!({
         "apiVersion": "v1",
         "kind": "Pod",
@@ -622,15 +637,9 @@ pub fn manifest(pod: &Pod) -> Value {
                         "ephemeral-storage": pod.limits.disk,
                     },
                 },
-                "volumeMounts": [
-                    {"name": "workspace", "mountPath": workspace},
-                    {"name": "ev", "mountPath": "/ev"},
-                ],
+                "volumeMounts": mounts,
             }],
-            "volumes": [
-                {"name": "workspace", "emptyDir": {"sizeLimit": pod.limits.disk}},
-                {"name": "ev", "emptyDir": {"sizeLimit": "1Gi"}},
-            ],
+            "volumes": volumes,
         },
     })
 }
@@ -760,6 +769,7 @@ mod tests {
             workspace: "/state/volumes/live/h/data".into(),
             limits: Limits::default(),
             environment: BTreeMap::from([("GIT_AUTHOR_NAME".into(), "Ada".into())]),
+            mounts: BTreeMap::from([("/cache/cargo".into(), "cargo".into())]),
         };
         let value = manifest(&pod);
         let spec = &value["spec"];
@@ -770,6 +780,14 @@ mod tests {
         assert_eq!(
             spec["containers"][0]["env"][1]["valueFrom"]["resourceFieldRef"]["resource"],
             "limits.cpu"
+        );
+        assert_eq!(
+            spec["containers"][0]["volumeMounts"][2],
+            json!({"name": "mount-0", "mountPath": "/cache/cargo"})
+        );
+        assert_eq!(
+            spec["volumes"][2],
+            json!({"name": "mount-0", "persistentVolumeClaim": {"claimName": "cargo"}})
         );
         assert_eq!(spec["automountServiceAccountToken"], false);
         assert_eq!(spec["enableServiceLinks"], false);
