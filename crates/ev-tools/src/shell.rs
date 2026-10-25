@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -284,7 +284,7 @@ impl Process {
         start_waiter: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
     ) -> Result<Self> {
         let (reader, writer) = std::io::pipe()?;
-        let child = Command::new("bash")
+        let child = Command::new(program("bash", directory, environment))
             .args(["-c", command])
             .current_dir(directory)
             .env_clear()
@@ -541,9 +541,67 @@ fn wait_exit(pid: Pid) -> i64 {
     }
 }
 
+/// `name` as the child's `PATH` finds it, as `execvp` would, or `name`
+/// itself. Given the child's own `PATH`, std spawns a program named by path
+/// with `posix_spawn`, but forks the whole server to look one up.
+fn program(name: &str, directory: &Path, environment: &BTreeMap<String, String>) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(path) = environment.get("PATH") else {
+        return name.into();
+    };
+    path.split(':')
+        // an empty entry is the working directory, as are relative ones.
+        .map(|entry| directory.join(entry).join(name))
+        .find(|candidate| {
+            std::fs::metadata(candidate)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+        .unwrap_or_else(|| name.into())
+}
+
 #[cfg(test)]
 mod construction_tests {
     use super::*;
+    #[test]
+    fn programs_resolve_through_the_child_path_as_execvp_does() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["plain", "tools", "work/bin"] {
+            std::fs::create_dir_all(root.path().join(dir)).unwrap();
+        }
+        std::fs::write(root.path().join("plain/bash"), "not executable").unwrap();
+        for exe in ["tools/bash", "work/bin/bash", "work/bash"] {
+            let path = root.path().join(exe);
+            std::fs::write(&path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let work = root.path().join("work");
+        let env = |path: String| BTreeMap::from([("PATH".to_string(), path)]);
+        let plain = root.path().join("plain").display().to_string();
+        let tools = root.path().join("tools").display().to_string();
+        // a file that is not executable is passed over, as a missing directory is.
+        assert_eq!(
+            program("bash", &work, &env(format!("/missing:{plain}:{tools}"))),
+            root.path().join("tools/bash")
+        );
+        // relative and empty entries name the child's working directory.
+        assert_eq!(
+            program("bash", &work, &env("bin".into())),
+            work.join("bin/bash")
+        );
+        assert_eq!(
+            program("bash", &work, &env(format!(":{tools}"))),
+            work.join("bash")
+        );
+        assert_eq!(
+            program("bash", &work, &env("/missing".into())),
+            PathBuf::from("bash")
+        );
+        assert_eq!(
+            program("bash", &work, &BTreeMap::new()),
+            PathBuf::from("bash")
+        );
+    }
     #[test]
     fn waiter_start_failure_kills_and_reaps_provisional_group_and_joins_reader() {
         let root = tempfile::tempdir().unwrap();
