@@ -512,12 +512,24 @@ pub struct Session {
     peer_tree: Mutex<Option<(String, peers::Tree)>>,
 }
 pub struct Subscription {
-    pub replay: Vec<Value>,
+    /// Durable records after the cursor as journaled, one JSON line each.
+    /// Streams forward these bytes without decoding them.
+    pub replay: Vec<u8>,
     pub live: Value,
     /// Live frames cross independent queues without copying their JSON payloads.
     pub receiver: Receiver<Arc<Value>>,
     id: u64,
     session: std::sync::Weak<Session>,
+}
+impl Subscription {
+    /// Decode and take the replayed records.
+    pub fn take_replay(&mut self) -> Result<Vec<Value>> {
+        std::mem::take(&mut self.replay)
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).map_err(Into::into))
+            .collect()
+    }
 }
 impl Drop for Subscription {
     fn drop(&mut self) {
@@ -613,6 +625,9 @@ impl Session {
                 "the session log is shorter than the client's; attach again",
             ));
         }
+        let replay = owner
+            .journal
+            .replay_bytes(usize::try_from(after).expect("validated replay cursor"))?;
         if !claim.is_empty() {
             claim.clone_into(&mut owner.controller);
             self.broadcast(
@@ -630,9 +645,7 @@ impl Session {
             json!({"controller":owner.controller,"status":{"activity":owner.activity},"text":owner.partial}),
         );
         Ok(Subscription {
-            replay: owner.journal.records
-                [usize::try_from(after).expect("validated replay cursor")..]
-                .to_vec(),
+            replay,
             live,
             receiver,
             id,

@@ -36,6 +36,7 @@ pub(crate) struct EncodedRecord<'event> {
 trait Storage: Write + Send {
     fn truncate(&mut self, size: u64) -> std::io::Result<()>;
     fn sync(&mut self) -> std::io::Result<()>;
+    fn read_range(&self, start: u64, end: u64) -> std::io::Result<Vec<u8>>;
     fn unlock(&mut self) -> std::io::Result<()> {
         Ok(())
     }
@@ -49,6 +50,13 @@ impl Storage for File {
     fn sync(&mut self) -> std::io::Result<()> {
         self.sync_all()
     }
+    fn read_range(&self, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
+        use std::os::unix::fs::FileExt as _;
+        let length = usize::try_from(end - start).map_err(std::io::Error::other)?;
+        let mut bytes = vec![0; length];
+        self.read_exact_at(&mut bytes, start)?;
+        Ok(bytes)
+    }
     fn unlock(&mut self) -> std::io::Result<()> {
         File::unlock(self)
     }
@@ -58,6 +66,9 @@ pub(crate) struct Journal {
     storage: Box<dyn Storage>,
     pub size: u64,
     pub records: Vec<Value>,
+    /// The file offset where each record ends, so replay can copy the
+    /// journaled bytes instead of cloning and encoding records again.
+    ends: Vec<u64>,
     pending: Option<Vec<u8>>,
     #[cfg(test)]
     fail_sync: bool,
@@ -88,13 +99,14 @@ impl Journal {
             storage: Box::new(file),
             size: 0,
             records: Vec::new(),
+            ends: Vec::new(),
             pending: None,
             #[cfg(test)]
             fail_sync: false,
         })
     }
     pub fn snapshot(path: &Path) -> Result<Vec<Value>> {
-        read_records(&open_bounded(path)?).map(|(records, _)| records)
+        read_records(&open_bounded(path)?).map(|(records, _, _)| records)
     }
     /// Whether the journal's bytes contain `needle`, without decoding records.
     /// A cheap superset test before a full snapshot: ev writes strings with
@@ -121,13 +133,14 @@ impl Journal {
                 "session journal must be a bounded regular file",
             ));
         }
-        let (records, size) = read_records(&file)?;
+        let (records, ends, size) = read_records(&file)?;
         file.set_len(size)?;
         file.sync_all()?;
         Ok(Self {
             storage: Box::new(file),
             size,
             records,
+            ends,
             pending: None,
             #[cfg(test)]
             fail_sync: false,
@@ -177,6 +190,7 @@ impl Journal {
         self.pending = Some(bytes);
         self.write_pending()?;
         self.records.push(event);
+        self.ends.push(self.size);
         Ok(())
     }
     fn write_pending(&mut self) -> Result<()> {
@@ -207,7 +221,14 @@ impl Journal {
         self.storage.truncate(self.size)?;
         self.write_pending()?;
         self.records.push(event.clone());
+        self.ends.push(self.size);
         Ok(Some(event))
+    }
+    /// The journaled lines of the records from index `after` on, byte for
+    /// byte as they were written.
+    pub fn replay_bytes(&self, after: usize) -> Result<Vec<u8>> {
+        let start = after.checked_sub(1).map_or(0, |index| self.ends[index]);
+        Ok(self.storage.read_range(start, self.size)?)
     }
     pub fn close(&mut self) -> Result<()> {
         let synced = self.storage.sync();
@@ -249,9 +270,10 @@ fn private_options(options: &mut OpenOptions) {
     }
 }
 
-fn read_records(file: &File) -> Result<(Vec<Value>, u64)> {
+fn read_records(file: &File) -> Result<(Vec<Value>, Vec<u64>, u64)> {
     let mut reader = BufReader::new(file);
     let mut records = Vec::new();
+    let mut ends = Vec::new();
     let mut size = 0;
     let mut line = Vec::new();
     loop {
@@ -263,6 +285,7 @@ fn read_records(file: &File) -> Result<(Vec<Value>, u64)> {
             Ok(event) => {
                 records.push(event);
                 size += line.len() as u64;
+                ends.push(size);
             }
             Err(error) => {
                 if reader.fill_buf()?.is_empty() {
@@ -275,7 +298,7 @@ fn read_records(file: &File) -> Result<(Vec<Value>, u64)> {
             }
         }
     }
-    Ok((records, size))
+    Ok((records, ends, size))
 }
 
 #[cfg(test)]
@@ -331,12 +354,17 @@ mod tests {
                 Ok(())
             }
         }
+        fn read_range(&self, start: u64, end: u64) -> io::Result<Vec<u8>> {
+            let bytes = self.bytes.lock().unwrap();
+            Ok(bytes[usize::try_from(start).unwrap()..usize::try_from(end).unwrap()].to_vec())
+        }
     }
     fn memory_journal(size: u64, storage: FaultFile) -> Journal {
         Journal {
             storage: Box::new(storage),
             size,
             records: Vec::new(),
+            ends: Vec::new(),
             pending: None,
             fail_sync: false,
         }
@@ -354,6 +382,7 @@ mod tests {
             }),
             size: MAX_LOG_BYTES - record_size,
             records: Vec::new(),
+            ends: Vec::new(),
             pending: None,
             fail_sync: false,
         };
@@ -492,6 +521,7 @@ mod tests {
             }),
             size: 0,
             records: vec![],
+            ends: Vec::new(),
             pending: None,
             #[cfg(test)]
             fail_sync: false,
@@ -573,6 +603,7 @@ mod ownership_tests {
             storage: Box::new(file),
             size: 0,
             records: Vec::new(),
+            ends: Vec::new(),
             pending: None,
             #[cfg(test)]
             fail_sync: false,

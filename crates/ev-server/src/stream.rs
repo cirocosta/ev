@@ -48,11 +48,12 @@ pub(crate) async fn events(
     })
     .await
     .map_err(|error| ServerError::internal(error.to_string()))??;
-    let mut replay = std::mem::take(&mut subscription.replay);
-    replay.push(subscription.live.clone());
+    let journaled = std::mem::take(&mut subscription.replay);
+    let live = subscription.live.clone();
     Ok(values(
         app,
-        replay,
+        journaled,
+        vec![live],
         Source::Session(subscription),
         crate::frame("ping", Value::Null),
     ))
@@ -69,16 +70,33 @@ pub(crate) async fn memory(app: App, after: u64) -> Result<Response, ServerError
     replay.push(json!({"seq":0}));
     Ok(values(
         app,
+        Vec::new(),
         replay,
         Source::Memory(watcher),
         json!({"seq":0}),
     ))
 }
-pub(crate) fn values(app: App, replay: Vec<Value>, mut source: Source, ping: Value) -> Response {
+/// Stream `journaled` NDJSON bytes as they are, then `replay`, then live
+/// frames from `source`.
+pub(crate) fn values(
+    app: App,
+    journaled: Vec<u8>,
+    replay: Vec<Value>,
+    mut source: Source,
+    ping: Value,
+) -> Response {
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();
+        let mut journaled = Bytes::from(journaled);
+        while journaled.len() > 64 << 10 {
+            let chunk = journaled.split_to(64 << 10);
+            if !send_bytes(&sender, chunk).await {
+                return;
+            }
+        }
         let mut buffer = Vec::with_capacity(64 << 10);
+        buffer.extend_from_slice(&journaled);
         for event in replay {
             let Ok(bytes) = line(&event) else {
                 return;
@@ -130,7 +148,13 @@ async fn send(
     sender: &tokio::sync::mpsc::Sender<Result<Bytes, Infallible>>,
     bytes: Vec<u8>,
 ) -> bool {
-    tokio::time::timeout(WRITE_TIMEOUT, sender.send(Ok(Bytes::from(bytes))))
+    send_bytes(sender, Bytes::from(bytes)).await
+}
+async fn send_bytes(
+    sender: &tokio::sync::mpsc::Sender<Result<Bytes, Infallible>>,
+    bytes: Bytes,
+) -> bool {
+    tokio::time::timeout(WRITE_TIMEOUT, sender.send(Ok(bytes)))
         .await
         .is_ok_and(|result| result.is_ok())
 }

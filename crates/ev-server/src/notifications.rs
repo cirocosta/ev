@@ -139,6 +139,7 @@ pub(crate) async fn events(app: App) -> Result<Response, ServerError> {
         json!({"type":"snapshot","version":initial.version,"notifications":initial.notifications});
     Ok(crate::stream::values(
         app,
+        Vec::new(),
         vec![snapshot],
         crate::stream::Source::Notifications(subscription),
         json!({"type":"ping"}),

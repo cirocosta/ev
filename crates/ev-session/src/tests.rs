@@ -136,8 +136,11 @@ fn accepted_input_is_idempotent_and_observer_disconnect_does_not_cancel() {
     let input = input("hello");
     session.submit("client", input.clone()).unwrap();
     wait(|| !lock(&script.requests).is_empty());
-    let subscription = session.subscribe(0, "").unwrap();
-    assert_eq!(subscription.replay.len(), session.events().len());
+    let mut subscription = session.subscribe(0, "").unwrap();
+    assert_eq!(
+        subscription.take_replay().unwrap().len(),
+        session.events().len()
+    );
     drop(subscription);
     session.claim("other").unwrap();
     session.submit("client", input.clone()).unwrap();
@@ -326,11 +329,14 @@ fn invalid_cursor_is_rejected_and_raw_future_payload_replays() {
             .unwrap();
     }
     assert!(session.subscribe(3, "").is_err());
-    let subscription = session.subscribe(1, "").unwrap();
-    assert_eq!(
-        subscription.replay[0]["future"]["nested"][1]["retained"],
-        true
-    );
+    let mut subscription = session.subscribe(1, "").unwrap();
+    // replay forwards the journal's own bytes after the cursor.
+    let id = text(&session.info(), "id").to_owned();
+    let journal = fs::read(root.join("sessions").join(format!("{id}.jsonl"))).unwrap();
+    assert!(journal.ends_with(&subscription.replay));
+    assert!(journal.len() > subscription.replay.len());
+    let replay = subscription.take_replay().unwrap();
+    assert_eq!(replay[0]["future"]["nested"][1]["retained"], true);
     drop(subscription);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
@@ -385,8 +391,8 @@ fn live_subscribers_share_frames_and_disconnect_without_changing_replay() {
     assert_eq!(next["seq"], 3);
     assert_eq!(next["future"]["continued"], true);
     assert_eq!(a["seq"], 2);
-    let resumed = session.subscribe(1, "").unwrap();
-    assert_eq!(resumed.replay, session.events()[1..]);
+    let mut resumed = session.subscribe(1, "").unwrap();
+    assert_eq!(resumed.take_replay().unwrap(), session.events()[1..]);
     drop(resumed);
     drop(second);
     manager.shutdown().unwrap();
@@ -437,10 +443,11 @@ fn full_live_queue_drops_transients_and_disconnects_before_a_durable_gap() {
             .iter()
             .all(|event| event["seq"].as_u64().unwrap_or_default() == 0)
     );
-    let resumed = session.subscribe(1, "").unwrap();
-    assert_eq!(resumed.replay.len(), 1);
-    assert_eq!(resumed.replay[0]["seq"], 2);
-    assert_eq!(resumed.replay[0]["future"]["durable"], true);
+    let mut resumed = session.subscribe(1, "").unwrap();
+    let replay = resumed.take_replay().unwrap();
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0]["seq"], 2);
+    assert_eq!(replay[0]["future"]["durable"], true);
     drop(resumed);
     drop(slow);
     manager.shutdown().unwrap();

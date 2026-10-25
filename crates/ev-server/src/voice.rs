@@ -335,7 +335,7 @@ impl VoiceHost for Host {
 }
 fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error> {
     let mut subscription = session.subscribe(0, "")?;
-    let replay = std::mem::take(&mut subscription.replay);
+    let replay = subscription.take_replay()?;
     let mut after = replay
         .last()
         .and_then(|event| event["seq"].as_u64())
@@ -374,7 +374,16 @@ fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error
                             return;
                         }
                     };
-                    for event in std::mem::take(&mut subscription.replay) {
+                    let replay = match subscription.take_replay() {
+                        Ok(replay) => replay,
+                        Err(error) => {
+                            let _ = sender.try_send(Arc::new(
+                                json!({"type":"voice.target.error","error":error.to_string()}),
+                            ));
+                            return;
+                        }
+                    };
+                    for event in replay {
                         let sequence = event["seq"].as_u64().unwrap_or_default();
                         let closed = sequence > 0 && event["type"] == "close";
                         if !send_local(&sender, Arc::new(event), &stopped) {
