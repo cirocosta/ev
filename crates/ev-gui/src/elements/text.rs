@@ -334,11 +334,9 @@ impl TextLayout {
             .line_height
             .to_pixels(font_size.into(), window.rem_size());
 
-        let mut runs = if let Some(runs) = runs {
-            runs
-        } else {
-            vec![text_style.to_run(text.len())]
-        };
+        // plain text has one run; a Vec for it would allocate each frame.
+        let default_run = runs.is_none().then(|| text_style.to_run(text.len()));
+        let mut runs = runs;
 
         window.request_measured_layout(Default::default(), {
             let element_state = self.clone();
@@ -381,23 +379,28 @@ impl TextLayout {
                     // only truncation needs a wrapper, taken from a pool.
                     let mut line_wrapper =
                         cx.text_system().line_wrapper(text_style.font(), font_size);
+                    let runs = runs.get_or_insert_with(|| default_run.iter().cloned().collect());
                     line_wrapper.truncate_line(
                         text.clone(),
                         truncate_width,
                         &truncation_suffix,
-                        &mut runs,
+                        runs,
                     )
                 } else {
                     text.clone()
                 };
                 let len = text.len();
+                let runs = match &runs {
+                    Some(runs) => runs.as_slice(),
+                    None => default_run.as_slice(),
+                };
 
                 let Some(lines) = window
                     .text_system()
                     .shape_text(
                         text,
                         font_size,
-                        &runs,
+                        runs,
                         wrap_width,            // Wrap if we know the width.
                         text_style.line_clamp, // Limit the number of lines if line_clamp is set.
                     )
