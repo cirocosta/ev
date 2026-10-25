@@ -728,7 +728,7 @@ impl SessionView {
 }
 
 /// Adds `key` to `set`, or removes it when it is there.
-fn flip<T: std::hash::Hash + Eq>(set: &mut HashSet<T>, key: T) {
+fn flip<T: std::hash::Hash + Eq, S: std::hash::BuildHasher>(set: &mut HashSet<T, S>, key: T) {
     if !set.remove(&key) {
         set.insert(key);
     }

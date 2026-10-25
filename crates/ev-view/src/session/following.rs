@@ -215,7 +215,7 @@ impl SessionView {
         let mut reset = false;
         let was_replayed = self.replayed;
         // ordinary rows change only at the current end of history.
-        let mut terminal_entries = std::collections::HashSet::new();
+        let mut terminal_entries = rustc_hash::FxHashSet::default();
         let last = self.transcript.entries.len().saturating_sub(1);
         // a child's lifecycle can change any earlier spawn card; without
         // children, approvals stay as cheap as before.
@@ -337,7 +337,7 @@ impl SessionView {
         reset: bool,
         from: usize,
         mut only_activity: bool,
-        terminal_entries: &std::collections::HashSet<usize>,
+        terminal_entries: &rustc_hash::FxHashSet<usize>,
         cx: &mut Context<Self>,
     ) {
         self.sync_compaction_clock(cx);

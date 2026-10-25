@@ -37,6 +37,7 @@ pub const CASES: &[Case] = &[
     Case::new("session.replayed", 150_000, session_replayed),
     Case::new("session.prefold", 150_000, session_prefold),
     Case::new("subagent.fold", 150_000, subagent_fold),
+    Case::new("subagent.live", 4_000, subagent_live),
     Case::new("session.first_frame", 50_000, session_first_frame),
     // half a frame at 120 Hz, leaving the rest to layout and paint.
     Case::new("model.update.live", 4_000, |_| updates(Mode::Live)),
@@ -256,6 +257,41 @@ fn session_open(cx: &mut App) -> Vec<Sample> {
             took
         })
         .collect()
+}
+
+/// How many subagents of the long session's last turn run at once.
+const LIVE_CHILDREN: usize = 24;
+
+/// Times each of 120 frames the running subagents of a long session's
+/// last turn send, in turn, as the parent follows them.
+fn subagent_live(cx: &mut App) -> Vec<Sample> {
+    let view = replayed_view(cx, &long());
+    view.update(cx, |view, cx| {
+        let last = view.transcript.entries.len() - 1;
+        let calls: Vec<(usize, usize)> = (0..LIVE_CHILDREN).map(|item| (last, item)).collect();
+        for &call in &calls {
+            let mut child = crate::subagent::Child::new("perf".into(), format!("child-{}", call.1));
+            child.apply(replay(&long()[..40]));
+            view.children.insert(call, child);
+        }
+        (0..120)
+            .map(|i| {
+                let call = calls[i % calls.len()];
+                let status: Event = serde_json::from_value(json!({
+                    "type": "status", "time": "2026-10-18T21:42:00Z",
+                    "status": {"activity": format!("step {i}")}
+                }))
+                .unwrap();
+                let start = Timer::start();
+                view.child_changed(
+                    call,
+                    vec![Followed::Signal(Signal::Event(Box::new(status)))],
+                    cx,
+                );
+                start.stop()
+            })
+            .collect()
+    })
 }
 
 /// Folds a long child's first replay, which runs away from the drawing

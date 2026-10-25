@@ -3,7 +3,7 @@
 //! when its row needs measuring again.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -104,29 +104,29 @@ pub(super) enum DiffLine {
 /// What a reader opened or folded.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Folds {
-    pub(super) setup: HashSet<usize>,
+    pub(super) setup: rustc_hash::FxHashSet<usize>,
     /// Tool calls whose output, or child, shows.
-    pub(super) calls: HashSet<Key>,
+    pub(super) calls: rustc_hash::FxHashSet<Key>,
     /// Runs of calls shown one per line, by their first item.
-    pub(super) runs: HashSet<Key>,
+    pub(super) runs: rustc_hash::FxHashSet<Key>,
     /// Turns shown open, by entry; the others show as one line.
-    pub(super) open: HashSet<usize>,
+    pub(super) open: rustc_hash::FxHashSet<usize>,
     /// Prompts and open calls that show all of their text, not only its
     /// start.
-    pub(super) full: HashSet<Key>,
+    pub(super) full: rustc_hash::FxHashSet<Key>,
     /// Structured results shown as raw output, independently of the text cap.
-    pub(super) raw: HashSet<Key>,
+    pub(super) raw: rustc_hash::FxHashSet<Key>,
     /// Process origins explicitly opened as their original tool observations.
     #[serde(default)]
-    pub(super) shells: HashSet<Key>,
+    pub(super) shells: rustc_hash::FxHashSet<Key>,
     /// Plans the reader opened or folded, by their first call: a plan is
     /// open while its turn runs, and folds once the turn ends.
-    pub(super) plans: HashSet<Key>,
+    pub(super) plans: rustc_hash::FxHashSet<Key>,
     /// Files and cases of test runs the reader opened or folded, by call,
     /// file, and case: those that failed open, the others fold.
-    pub(super) tests: HashSet<(Key, usize, Option<usize>)>,
+    pub(super) tests: rustc_hash::FxHashSet<(Key, usize, Option<usize>)>,
     /// Diagrams shown as their source, by message and source hash.
-    pub(super) sources: HashSet<(Key, u64)>,
+    pub(super) sources: rustc_hash::FxHashSet<(Key, u64)>,
 }
 
 impl Folds {
