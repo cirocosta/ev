@@ -157,8 +157,6 @@ pub fn composer(
     let Some(query) = question.questions.get(draft.step) else {
         return div().into_any_element();
     };
-    let keys = view.clone();
-    let focus = form.focus.clone();
     let message = view.clone();
     let header = div()
         .flex()
@@ -184,15 +182,8 @@ pub fn composer(
     let context = composer_context(query, draft, view, height);
     let focused =
         form.editor.read(cx).focus_handle(cx).is_focused(window) || form.focus.is_focused(window);
-    let shell = Mode::Answer
-        .shell(focused)
+    let shell = composer_keys(Mode::Answer.shell(focused), form.focus, view)
         .debug_selector(|| "question-composer".into())
-        .track_focus(form.focus)
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if focus.is_focused(window) {
-                keys.update(cx, |view, cx| view.question_key(event, cx));
-            }
-        })
         .child(header)
         .child(context)
         .child(
@@ -241,7 +232,14 @@ pub fn composer(
                             || "Click the button to continue".to_owned(),
                             |key| {
                                 let escape = crate::shortcuts::hints::key("composer.interrupt", cx)
-                                    .map(|escape| format!(" · {escape} for option shortcuts"))
+                                    .map(|escape| {
+                                        let target = if form.focus.is_focused(window) {
+                                            "to write an answer"
+                                        } else {
+                                            "for option shortcuts"
+                                        };
+                                        format!(" · {escape} {target}")
+                                    })
                                     .unwrap_or_default();
                                 format!("{key} to continue{escape}")
                             },
@@ -249,6 +247,34 @@ pub fn composer(
                     ),
             ),
     )
+}
+
+/// option focus uses the same configurable submit action as the text editor.
+fn composer_keys(shell: Div, focus: &FocusHandle, view: &Entity<SessionView>) -> Div {
+    let keys = view.clone();
+    let key_focus = focus.clone();
+    let submit = view.clone();
+    let submit_focus = focus.clone();
+    let write = view.clone();
+    let write_focus = focus.clone();
+    shell
+        .track_focus(focus)
+        .key_context("Editor Composer")
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if key_focus.is_focused(window) {
+                keys.update(cx, |view, cx| view.question_key(event, cx));
+            }
+        })
+        .on_action(move |_: &crate::editor::Send, window, cx| {
+            if submit_focus.is_focused(window) {
+                submit.update(cx, |view, cx| view.question_step(1, cx));
+            }
+        })
+        .on_action(move |_: &crate::editor::Interrupt, window, cx| {
+            if write_focus.is_focused(window) {
+                write.read(cx).focus_box(window, cx);
+            }
+        })
 }
 
 fn composer_context(

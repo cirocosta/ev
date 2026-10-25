@@ -172,15 +172,13 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Letters pick options, Enter goes to the next question or sends,
-    /// and the left arrow goes back.
+    /// Letters pick options and the left arrow goes back; submit uses composer actions.
     pub fn question_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = &e.keystroke;
         if key.modifiers.modified() {
             return;
         }
         match key.key.as_str() {
-            "enter" => self.question_step(1, cx),
             "left" => self.question_step(-1, cx),
             other => {
                 // the typed character, so that letters follow the layout.
@@ -447,10 +445,18 @@ mod tests {
         fn render(
             &mut self,
             _: &mut gpui::Window,
-            _: &mut Context<Self>,
+            cx: &mut Context<Self>,
         ) -> impl gpui::IntoElement {
-            use gpui::{ParentElement, Styled};
-            gpui::div().size_full().child(self.0.clone())
+            use gpui::{ParentElement, Styled, prelude::*};
+            gpui::div()
+                .on_action(
+                    cx.listener(|host, action: &super::super::FindFeed, window, cx| {
+                        host.0
+                            .update(cx, |view, cx| view.find_feed(action, window, cx));
+                    }),
+                )
+                .size_full()
+                .child(self.0.clone())
         }
     }
 
@@ -507,6 +513,12 @@ mod tests {
         cx.run_until_parked();
         view.read_with(cx, |view, _| {
             assert_eq!(view.asking.draft.as_ref().unwrap().picks[0], [1]);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.asking.draft.as_ref().unwrap().step, 1);
+            assert!(!view.asking.draft.as_ref().unwrap().sending);
         });
         view.update(cx, |view, cx| view.answer_mode(false, cx));
         cx.run_until_parked();
@@ -585,6 +597,19 @@ mod tests {
             window.draw(cx).clear();
             view.read_with(cx, |view, _| assert!(view.asking.focus.is_focused(window)));
         });
+        cx.simulate_keystrokes("ctrl-k");
+        cx.update(|window, cx| {
+            use gpui::Focusable as _;
+            view.read_with(cx, |view, cx| {
+                assert!(
+                    view.asking
+                        .editor
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                );
+            });
+        });
     }
 
     #[gpui::test]
@@ -640,5 +665,90 @@ mod tests {
         assert!(context.size.height <= px(154.), "{context:?}");
         assert!(actions.bottom() < px(480.), "{actions:?}");
         assert!(actions.top() > context.bottom());
+    }
+
+    #[gpui::test]
+    fn question_option_focus_respects_rebound_and_unbound_send(cx: &mut TestAppContext) {
+        use gpui::KeyBinding;
+        let view = session(cx, "");
+        let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            cx.clear_key_bindings();
+            cx.bind_keys(crate::editor::bindings());
+            cx.bind_keys([KeyBinding::new(
+                "ctrl-enter",
+                crate::editor::Send,
+                Some("Editor && Composer"),
+            )]);
+        });
+        view.update(cx, |view, cx| view.pick_option(0, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.asking.draft.as_ref().unwrap().step, 0);
+        });
+        cx.simulate_keystrokes("ctrl-enter");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.asking.draft.as_ref().unwrap().step, 1);
+        });
+        cx.update(|_, cx| {
+            cx.clear_key_bindings();
+            cx.bind_keys(crate::editor::bindings());
+        });
+        view.update(cx, |view, cx| view.pick_option(0, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_keystrokes("enter ctrl-enter");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(!view.asking.draft.as_ref().unwrap().sending);
+            assert!(
+                view.notice.is_none(),
+                "unbound Send must not make an answer request"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn question_find_works_from_answer_and_option_focus(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys(crate::editor::bindings());
+            cx.bind_keys(super::super::search_bindings());
+        });
+        let view = session(cx, "preserved message");
+        view.update(cx, |view, cx| {
+            view.replayed = true;
+            view.answer_mode(true, cx);
+            view.asking
+                .editor
+                .update(cx, |editor, cx| editor.set_text("preserved answer", cx));
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
+        for options in [false, true] {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                view.read_with(cx, |view, cx| {
+                    if options {
+                        view.asking.focus.focus(window);
+                    } else {
+                        view.focus_box(window, cx);
+                    }
+                });
+            });
+            cx.simulate_keystrokes("cmd-f");
+            cx.run_until_parked();
+            view.read_with(cx, |view, cx| {
+                assert!(
+                    view.feed_search.is_some(),
+                    "Find should work with options={options}"
+                );
+                assert_eq!(view.editor.read(cx).text(), "preserved message");
+                assert_eq!(view.asking.editor.read(cx).text(), "preserved answer");
+            });
+            view.update(cx, SessionView::leave_feed_search);
+        }
     }
 }
