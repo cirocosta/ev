@@ -1,37 +1,30 @@
 ---
 name: gpui-upstream
-description: Use when updating ev's gpui fork (github.com/cirocosta/gpui-upstream) to a newer upstream gpui release, rebasing ev's patches onto it, or adding a gpui patch for ev. Keeps the fork's main upstream-only and ev's changes on its ev branch, then repins ev.
+description: Use when looking at upstream gpui (Zed) for a fix or idea to bring into ev-gui, ev's own UI framework in crates/ev-gui*, or when refreshing the private reference fork github.com/cirocosta/gpui-upstream with a newer gpui release.
 ---
 
-# Keep ev's gpui fork current
+# Bring upstream gpui changes into ev-gui
 
-ev-view builds on nanogpui (github.com/cirocosta/nanogpui), a minimal
-port of gpui for macOS, pinned as the workspace `gpui` dependency.
-gpui-upstream is the private fork that tracks gpui as published: it is
-where upstream changes come from, to port into nanogpui by hand. The
-repin steps below applied while ev pinned gpui-upstream itself; for
-nanogpui, port the upstream change there and repin nanogpui instead.
+ev-gui (`crates/ev-gui` and the `ev-gui-*` helper crates) is ev's own UI
+framework. It started as Zed's gpui 0.2.2 and now changes freely for
+ev: there is no fork to rebase and no API to keep in step. Upstream is
+a source of fixes and ideas, ported by hand when they help ev.
 
-The fork has two branches:
-
-| Branch | Holds | Moves by |
-| --- | --- | --- |
-| `main` | gpui exactly as published to crates.io, plus the README notice | One import commit per upstream release; fast-forward only |
-| `ev` | `main` plus ev's patches, one commit each | Rebase onto `main`; new patch commits |
-
-Never commit ev changes to the fork's `main`. `git log main..ev` in the
-fork must list every ev change.
+The private fork github.com/cirocosta/gpui-upstream keeps gpui as
+published on `main` (one import commit per crates.io release), so
+upstream changes can be read as plain diffs. Its `ev` branch holds the
+two macOS patches ev-gui started with.
 
 ## Check for a new release
 
 ```sh
 curl -sS -H 'User-Agent: ev' https://crates.io/api/v1/crates/gpui | jq -r .crate.max_stable_version
-grep -A2 'name = "gpui"' Cargo.lock | grep version
 ```
 
-If the versions match, the fork is current; stop.
+The fork's README names the version on its `main`. If they match, there
+is nothing new.
 
-## Import the release on main
+## Import a release into the reference fork
 
 1. Create one AGI workspace for the fork:
    `agi workspace create gpui-fork --project ev --namespace ev --git-repository https://github.com/cirocosta/gpui-upstream --no-input`.
@@ -44,54 +37,21 @@ If the versions match, the fork is current; stop.
    notice=$(sed '/^# Welcome to GPUI!/,$d' README.md)
    git rm -rq . && git clean -fdq
    tar -xzf /tmp/gpui.crate --strip-components=1
-   jq -r .git.sha1 .cargo_vcs_info.json   # the zed commit, for the notice and message
+   jq -r .git.sha1 .cargo_vcs_info.json   # the zed commit, for the notice
    rm .cargo_vcs_info.json
    { printf '%s\n' "$notice"; cat README.md; } > README.new && mv README.new README.md
    ```
 
-3. Update the version and zed commit in the notice. Check that only the
-   notice differs from the crate: `diff` the tree against the extracted
-   tarball.
-4. Commit as `import gpui NEW_VERSION as published to crates.io`, with
-   the zed commit in the body. Push `main` without force; it only moves
-   forward.
+3. Update the version and zed commit in the notice, commit as
+   `import gpui NEW_VERSION as published to crates.io`, and push `main`
+   without force.
 
-## Rebase ev's patches
+## Port a change into ev-gui
 
-1. Tag the commit that ev now pins, so older ev commits still build:
-   `git tag -a ev-pin-SHORT_SHA FULL_SHA -m "pinned by ev before rebasing onto gpui NEW_VERSION"`.
-   Push the tag before rewriting `ev`.
-2. `git rebase main ev`. Resolve each conflict by the patch's intent.
-   Drop a patch that upstream already contains, and say so in the ev PR.
-   Keep one commit per patch, with subjects like `mac: ...`.
-3. Check each commit: `git rebase -x 'cargo check -q --all-targets' main`.
-   macOS patches compile only on macOS: build them on `macbook-air` from a
-   `git archive` copy in a scratch directory.
-4. Push with `git push --force-with-lease origin ev`. Only `ev` is ever
-   force-pushed.
-
-## Repin ev
-
-1. In an ev workspace, set the `rev` under `[patch.crates-io]` in the root
-   `Cargo.toml` to the new `ev` head.
-2. For a rebase on the same gpui version, change only gpui's `source` line
-   in `Cargo.lock`; `cargo update -p gpui` also moves unrelated
-   dependencies. For a new version, raise the workspace `gpui` requirement,
-   run `cargo update -p gpui`, and review every changed lock entry.
-3. Verify:
-   - `cargo check --locked --workspace --all-targets`
-   - `cargo clippy --workspace --all-targets --all-features -- -D warnings`
-   - `cargo test -p ev-view`
-   - `make install INSTALL_WORKERS=1`, which fetches the private fork for
-     the worker container
-   - On `macbook-air`, `ev-view perf` for the old pin and the new one,
-     same machine, alternating. Report cases that change.
-4. Open the ev PR with the upstream changelog link, the dropped and kept
-   patches, and the perf comparison. Merge with `gh pr merge --rebase`.
-
-## Add a patch
-
-Branch from the fork's `ev`, make one commit for one change, and measure
-it with `ev-view perf` against the current pin. Push it to `ev` (fast
-forward), then repin ev as above. A patch that does not measurably help
-ev does not belong on `ev`.
+1. Read the upstream diff (`git diff OLD_IMPORT NEW_IMPORT -- src/PATH`
+   in the fork) and decide whether ev-gui still has the code it touches;
+   much of gpui is gone or rewritten in ev-gui.
+2. Port the fix by intent into `crates/ev-gui`, in ev's style, as one
+   commit that names the upstream change.
+3. Verify with the viewer gate: `make fmt check test` on Linux, and on
+   macOS `ev-view perf` for the base and the change on the same machine.
