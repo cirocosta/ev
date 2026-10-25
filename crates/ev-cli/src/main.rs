@@ -6,6 +6,7 @@ mod paths;
 mod pod;
 mod selection;
 mod terminal;
+mod time;
 mod view;
 mod volumes;
 mod worker;

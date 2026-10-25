@@ -2229,6 +2229,7 @@ dependencies = [
 name = "ev-cli"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "crossterm",
  "ev-client",
  "ev-mcp",

@@ -226,6 +226,8 @@ fn line(volume: &VolumeInfo) -> String {
     };
     format!(
         "{}\t{}\t{}\t{describe}",
-        volume.handle, volume.created, volume.copy_mode
+        volume.handle,
+        crate::time::volume(&volume.created),
+        volume.copy_mode
     )
 }
