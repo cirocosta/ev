@@ -114,7 +114,9 @@ impl State {
         Ok(())
     }
     pub(super) fn check_prompt_event(&self, e: &Event) -> Result<(), String> {
-        let prompt = e.prompt.as_ref().ok_or("missing prompt")?;
+        self.check_prompt(e.prompt.as_ref().ok_or("missing prompt")?)
+    }
+    pub(super) fn check_prompt(&self, prompt: &crate::Prompt) -> Result<(), String> {
         if self.turn.as_deref() != Some(prompt.turn.as_str()) || prompt.turn.is_empty() {
             return Err("prompt outside its active turn".into());
         }

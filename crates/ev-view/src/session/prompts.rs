@@ -19,7 +19,7 @@ pub(crate) enum Page {
 }
 
 pub(super) struct Inspector {
-    records: Vec<(u64, ev_protocol::Time, Prompt)>,
+    records: Vec<(u64, ev_protocol::Time, std::sync::Arc<Prompt>)>,
     selected: usize,
     sources: String,
     page: Page,

@@ -4,6 +4,7 @@ use admission::{check_meta_event, check_settings_event};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 use crate::event::{
     Approval, Compact, Event, Input, Plan, QUEUE, Question, ROLE_TOOL, STEER, Session, TYPE_ANSWER,
@@ -34,8 +35,9 @@ pub struct State {
     pub compact: Compact,
     /// The open turn, `None` while the session is idle.
     pub turn: Option<String>,
-    /// The latest recorded prompt; absent in older sessions.
-    pub prompt: Option<Box<crate::Prompt>>,
+    /// The latest recorded prompt; absent in older sessions. A transcript
+    /// shares it with its prompt history.
+    pub prompt: Option<Arc<crate::Prompt>>,
     /// The failed compaction turn, until a human input is accepted.
     pub compaction_paused: Option<String>,
     /// The approval that waits for a decision.
@@ -67,6 +69,14 @@ pub struct State {
     observation_seen: HashMap<String, crate::Observation>,
 }
 
+/// Payloads an owner took out of an event, so the fold keeps them without a
+/// copy: the input of an input event, or the prompt of a prompt event.
+#[derive(Debug, Default)]
+pub struct Moved {
+    pub input: Option<Input>,
+    pub prompt: Option<Box<crate::Prompt>>,
+}
+
 /// An event that does not fit the log so far.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoldError {
@@ -86,13 +96,13 @@ impl State {
     /// Folds the next persisted event into the state. An inconsistent
     /// event leaves the state unchanged.
     pub fn apply(&mut self, e: &Event) -> Result<(), FoldError> {
-        self.apply_with(e, None)
+        self.apply_with(e, Moved::default())
     }
 
-    /// Folds the next event as [`State::apply`] does, given the input
-    /// taken out of an input event (`e.input` is then `None`), so the
-    /// queue keeps it without a copy.
-    pub fn apply_with(&mut self, e: &Event, input: Option<Input>) -> Result<(), FoldError> {
+    /// Folds the next event as [`State::apply`] does, given payloads taken
+    /// out of it (`e.input` or `e.prompt` is then `None`), so the state
+    /// keeps them without a copy.
+    pub fn apply_with(&mut self, e: &Event, moved: Moved) -> Result<(), FoldError> {
         self.check_envelope(e)?;
         let fail = |message| FoldError {
             seq: e.seq,
@@ -107,7 +117,7 @@ impl State {
             crate::TYPE_FILE_EDIT => self.apply_file_edit(e),
             TYPE_INPUT => self.apply_input(
                 e.seq,
-                match input {
+                match moved.input {
                     Some(input) => Some(Cow::Owned(input)),
                     None => e.input.as_ref().map(Cow::Borrowed),
                 },
@@ -115,7 +125,10 @@ impl State {
             TYPE_DISCARD => self.apply_discard(e),
             TYPE_TURN_START => self.apply_turn_start(e),
             TYPE_MESSAGE => self.apply_message(e),
-            crate::TYPE_PROMPT => self.apply_prompt(e),
+            crate::TYPE_PROMPT => self.apply_prompt(match moved.prompt {
+                Some(prompt) => Some(Cow::Owned(*prompt)),
+                None => e.prompt.as_deref().map(Cow::Borrowed),
+            }),
             crate::TYPE_DIAGRAM_REPAIR => {
                 self.apply_diagram_repair(e);
                 Ok(())
@@ -453,9 +466,10 @@ impl State {
         Ok(())
     }
 
-    fn apply_prompt(&mut self, e: &Event) -> Result<(), String> {
-        self.check_prompt_event(e)?;
-        self.prompt = Some(e.prompt.as_ref().expect("validated prompt").clone());
+    fn apply_prompt(&mut self, prompt: Option<Cow<'_, crate::Prompt>>) -> Result<(), String> {
+        let prompt = prompt.ok_or("missing prompt")?;
+        self.check_prompt(&prompt)?;
+        self.prompt = Some(Arc::new(prompt.into_owned()));
         Ok(())
     }
 

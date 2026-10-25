@@ -1,14 +1,13 @@
 use std::collections::HashMap;
 
 use crate::event::{
-    Answer, Approval, Attachment, Decision, Event, Fact, Facts, Input, MEMORY_HEADER,
-    MEMORY_SEARCH, Mark, Message, ModelCall, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER,
-    Recall, Review, Run, TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION,
-    TYPE_DISCARD, TYPE_INPUT, TYPE_MEMORY, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END,
-    TYPE_TURN_START, TYPE_VOICE, Time, ToolCall, TurnEnd, VOICE_END, VOICE_START, VOICE_UTTERANCE,
-    Voice, VoiceInput, WorkspaceError,
+    Answer, Approval, Attachment, Decision, Event, Fact, Facts, MEMORY_HEADER, MEMORY_SEARCH, Mark,
+    Message, ModelCall, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, Recall, Review, Run,
+    TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT,
+    TYPE_MEMORY, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END, TYPE_TURN_START, TYPE_VOICE, Time,
+    ToolCall, TurnEnd, VOICE_END, VOICE_START, VOICE_UTTERANCE, Voice, VoiceInput, WorkspaceError,
 };
-use crate::state::{FoldError, State};
+use crate::state::{FoldError, Moved, State};
 
 /// What the viewer draws: the log grouped into turns, with each tool call
 /// next to its result. It is built one event at a time, so a live session
@@ -19,7 +18,7 @@ pub struct Transcript {
     pub shells: crate::Shells,
     pub entries: Vec<Entry>,
     /// Captured prompts in log order, separate from visible conversation items.
-    pub prompts: Vec<(u64, Time, crate::Prompt)>,
+    pub prompts: Vec<(u64, Time, std::sync::Arc<crate::Prompt>)>,
     /// The reviews that inputs carried, by input id, in order.
     pub reviews: Vec<(String, Review)>,
     /// The facts the session saw or wrote, in the order it met them.
@@ -349,7 +348,7 @@ impl Transcript {
     /// Adds the next event. Live frames are ignored; an event the fold
     /// refuses becomes an error note.
     pub fn push(&mut self, e: &Event) {
-        match self.fold(e, None) {
+        match self.fold(e, Moved::default()) {
             Rest::Nothing => {}
             Rest::TurnStart => {
                 let id = e.turn_start.as_ref().map(|t| t.id.clone());
@@ -369,15 +368,22 @@ impl Transcript {
     }
 
     /// Adds the next event as [`Transcript::push`] does, moving its
-    /// input, message, and turn into the transcript rather than copying
-    /// them.
+    /// input, prompt, message, and turn into the transcript rather than
+    /// copying them.
     pub fn push_owned(&mut self, mut e: Box<Event>) {
-        let input = if e.kind == TYPE_INPUT {
-            e.input.take()
-        } else {
-            None
+        let moved = Moved {
+            input: if e.kind == TYPE_INPUT {
+                e.input.take()
+            } else {
+                None
+            },
+            prompt: if e.kind == crate::TYPE_PROMPT {
+                e.prompt.take()
+            } else {
+                None
+            },
         };
-        match self.fold(&e, input) {
+        match self.fold(&e, moved) {
             Rest::Nothing => {}
             Rest::TurnStart => {
                 let id = e.turn_start.take().map(|t| t.id);
@@ -397,9 +403,9 @@ impl Transcript {
     }
 
     /// Adds all of the event but the payload [`Rest`] names, which the
-    /// caller copies or moves in. `input` is the input taken out of an
-    /// input event.
-    fn fold(&mut self, e: &Event, input: Option<Input>) -> Rest {
+    /// caller copies or moves in. `moved` holds payloads taken out of the
+    /// event.
+    fn fold(&mut self, e: &Event, moved: Moved) -> Rest {
         if !e.persisted() {
             return Rest::Nothing;
         }
@@ -409,7 +415,7 @@ impl Transcript {
             let input = self.state.queue().iter().find(|i| i.id == d.input)?;
             Some(input.text.clone())
         });
-        if let Err(err) = self.state.apply_with(e, input) {
+        if let Err(err) = self.state.apply_with(e, moved) {
             // step over an event that the fold refused, so the rest still
             // shows.
             self.state.skip(e.seq);
@@ -435,8 +441,10 @@ impl Transcript {
                 }
             }
             crate::TYPE_PROMPT => {
-                if let Some(prompt) = &e.prompt {
-                    self.prompts.push((e.seq, e.time, (**prompt).clone()));
+                // the prompt the fold just kept, which an owned event no
+                // longer holds.
+                if let Some(prompt) = &self.state.prompt {
+                    self.prompts.push((e.seq, e.time, prompt.clone()));
                 }
             }
             crate::TYPE_SESSION => self.start_setup(e),
