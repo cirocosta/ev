@@ -23,7 +23,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::perf::cpu;
 
-pub use ev_view_document::bench::{Case, Sample, Timer, WINDOW, close, draw, first_frames, window};
+pub use ev_view_document::bench::{
+    Case, Sample, Timer, WINDOW, close, draw, first_frames, render, represent, window,
+};
 #[cfg(test)]
 pub(crate) use ev_view_ui::bench::headless;
 pub(crate) use ev_view_ui::bench::sites;
@@ -111,6 +113,9 @@ struct Timings {
     /// timed it, the fewest of the rounds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<u64>,
+    /// The median time the GPU took on a sample, for cases that render.
+    #[serde(skip)]
+    pub gpu_us: u64,
     /// The share of the cycles spent on efficiency cores, in percent:
     /// timings with a high share are not comparable.
     #[serde(skip)]
@@ -132,6 +137,7 @@ impl Timings {
         let allocs = median(|s| s.allocs.allocs);
         let alloc_bytes = median(|s| s.allocs.bytes);
         let instructions = median(|s| s.cpu.instructions);
+        let gpu_us = median(|s| u64::try_from(s.gpu.as_micros()).unwrap_or(u64::MAX));
         let cpu: cpu::Count = samples
             .iter()
             .map(|s| s.cpu)
@@ -153,6 +159,7 @@ impl Timings {
             allocs: Some(allocs),
             alloc_bytes,
             instructions: (instructions > 0).then_some(instructions),
+            gpu_us,
             e_share,
             provisional: false,
         }
@@ -496,7 +503,7 @@ fn report(
         &mut table,
         [
             "case", "p50", "p95", "p99", "max", ">8/16ms", "base p95", "change", "budget",
-            "allocs", "KB", "change", "kinstr", "change", "E%",
+            "allocs", "KB", "change", "kinstr", "change", "E%", "gpu",
         ]
         .map(String::from),
         "result",
@@ -556,6 +563,11 @@ fn report(
                     .map_or_else(|| "-".into(), |i| i.div_ceil(1000).to_string()),
                 count_change(now.instructions, base_instructions),
                 now.e_share.to_string(),
+                if now.gpu_us == 0 {
+                    "-".into()
+                } else {
+                    ms(now.gpu_us)
+                },
             ],
             &result,
         );
@@ -640,8 +652,8 @@ fn timing_result(
 }
 
 /// One line of the report's table.
-fn row(table: &mut String, cells: [String; 15], result: &str) {
-    const WIDTHS: [usize; 14] = [9, 9, 9, 9, 7, 9, 7, 9, 7, 7, 7, 8, 7, 3];
+fn row(table: &mut String, cells: [String; 16], result: &str) {
+    const WIDTHS: [usize; 15] = [9, 9, 9, 9, 7, 9, 7, 9, 7, 7, 7, 8, 7, 3, 8];
     let [case, rest @ ..] = cells;
     let _ = write!(table, "{case:<24}");
     for (cell, width) in rest.iter().zip(WIDTHS) {
@@ -807,6 +819,7 @@ mod tests {
             allocs: Some(100),
             alloc_bytes: 0,
             instructions: None,
+            gpu_us: 0,
             e_share: 0,
             provisional: false,
         };
@@ -847,6 +860,7 @@ mod tests {
             allocs: Some(allocs),
             alloc_bytes: 0,
             instructions: None,
+            gpu_us: 0,
             e_share: 0,
             provisional: true,
         };

@@ -80,6 +80,18 @@ pub const CASES: &[Case] = &[
     Case::new("transcript.fork_hover", 8_333, transcript_fork_hover),
     // a frame lays out only the blocks of the answer in view: about 1 ms.
     Case::new("session.stream", 12_000, session_stream),
+    // the same frames, and scrolling, drawn as the display shows them:
+    // the renderer's upload and encoding with the frame, and the GPU's
+    // time in its own column.
+    Case::new("render.stream", 12_000, |cx| {
+        stream_frames(cx, bench::render)
+    }),
+    Case::new("render.scroll", 8_333, |cx| {
+        scroll_frames(cx, bench::render)
+    }),
+    // the last frame shown again unchanged, as each frame is for a second
+    // after input.
+    Case::new("render.represent", 8_333, render_represent),
     // a second of a compaction attempt in the running turn: the elapsed
     // clock under its rule line ticks.
     Case::new("session.compacting", 4_000, session_compacting),
@@ -436,8 +448,16 @@ fn transcript_first_frame(cx: &mut App) -> Vec<Sample> {
 
 /// Frames as the reader scrolls up from the end of the long session.
 fn transcript_scroll(cx: &mut App) -> Vec<Sample> {
+    scroll_frames(cx, bench::draw)
+}
+
+/// Scrolls the long transcript a step a frame, drawing each with `frame`.
+fn scroll_frames(
+    cx: &mut App,
+    frame: fn(&mut App, gpui::WindowHandle<SessionView>) -> Sample,
+) -> Vec<Sample> {
     let window = open(cx, &long());
-    bench::draw(cx, window);
+    frame(cx, window);
     let frames = (0..SCROLL_FRAMES)
         .map(|_| {
             window
@@ -445,8 +465,19 @@ fn transcript_scroll(cx: &mut App) -> Vec<Sample> {
                     view.scroll_transcript(px(-SCROLL_STEP), cx);
                 })
                 .unwrap();
-            bench::draw(cx, window)
+            frame(cx, window)
         })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// The long transcript's last frame rendered again and again unchanged.
+fn render_represent(cx: &mut App) -> Vec<Sample> {
+    let window = open(cx, &long());
+    bench::render(cx, window);
+    let frames = (0..SCROLL_FRAMES)
+        .map(|_| bench::represent(cx, window))
         .collect();
     bench::close(cx, window);
     frames
@@ -882,9 +913,18 @@ fn status_frames(cx: &mut App, folded: bool) -> Vec<Sample> {
 /// Frames of an answer that streams into a running turn at the end of a
 /// session: each applies a text frame, then draws.
 fn session_stream(cx: &mut App) -> Vec<Sample> {
+    stream_frames(cx, bench::draw)
+}
+
+/// Streams a long answer into the running turn, a frame a delta, drawing
+/// each with `frame`.
+fn stream_frames(
+    cx: &mut App,
+    frame: fn(&mut App, gpui::WindowHandle<SessionView>) -> Sample,
+) -> Vec<Sample> {
     let (events, turn, last) = streaming_session(20);
     let window = open(cx, &events);
-    bench::draw(cx, window);
+    frame(cx, window);
     let answer = long_answer(30);
     let mut offset = 0;
     let mut frames = Vec::new();
@@ -893,7 +933,7 @@ fn session_stream(cx: &mut App) -> Vec<Sample> {
         while !answer.is_char_boundary(end) {
             end += 1;
         }
-        let frame: Event = serde_json::from_value(json!({
+        let event: Event = serde_json::from_value(json!({
             "time": last.to_rfc3339(),
             "type": "text",
             "text": {"turn": turn, "offset": offset, "delta": &answer[offset..end]},
@@ -903,11 +943,13 @@ fn session_stream(cx: &mut App) -> Vec<Sample> {
         let start = Timer::start();
         window
             .update(cx, |view, _, cx| {
-                view.apply_sync(vec![Followed::Signal(Signal::Event(Box::new(frame)))], cx);
+                view.apply_sync(vec![Followed::Signal(Signal::Event(Box::new(event)))], cx);
             })
             .unwrap();
-        bench::draw(cx, window);
-        frames.push(start.stop());
+        let drawn = frame(cx, window);
+        let mut sample = start.stop();
+        sample.gpu = drawn.gpu;
+        frames.push(sample);
     }
     bench::close(cx, window);
     frames

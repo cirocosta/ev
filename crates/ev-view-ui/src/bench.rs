@@ -117,6 +117,38 @@ pub fn draw(cx: &mut App, window: impl Into<AnyWindowHandle>) -> Sample {
         .expect("draw the window")
 }
 
+/// Draws a frame of `window` as [`draw`] does, then renders it as
+/// presenting it would, off the screen; the sample holds the CPU work of
+/// both and how long the GPU took.
+pub fn render(cx: &mut App, window: impl Into<AnyWindowHandle>) -> Sample {
+    window
+        .into()
+        .update(cx, |_, window, cx| {
+            let start = Timer::start();
+            window.draw(cx).clear();
+            let gpu = window.draw_offscreen();
+            let mut sample = start.stop();
+            sample.gpu = gpu.unwrap_or_default();
+            sample
+        })
+        .expect("render the window")
+}
+
+/// Renders the last frame of `window` again, as the display link does
+/// for a second after input, without drawing a new one.
+pub fn represent(cx: &mut App, window: impl Into<AnyWindowHandle>) -> Sample {
+    window
+        .into()
+        .update(cx, |_, window, _| {
+            let start = Timer::start();
+            let gpu = window.draw_offscreen();
+            let mut sample = start.stop();
+            sample.gpu = gpu.unwrap_or_default();
+            sample
+        })
+        .expect("render the window")
+}
+
 /// One sample of a case: how long it took and what it allocated.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Sample {
@@ -125,6 +157,8 @@ pub struct Sample {
     pub allocs: alloc::Count,
     /// What that thread retired meanwhile.
     pub cpu: cpu::Count,
+    /// How long the GPU took to draw it, for cases that render.
+    pub gpu: Duration,
 }
 
 impl std::ops::Add for Sample {
@@ -135,6 +169,7 @@ impl std::ops::Add for Sample {
             took: self.took + other.took,
             allocs: self.allocs + other.allocs,
             cpu: self.cpu + other.cpu,
+            gpu: self.gpu + other.gpu,
         }
     }
 }
@@ -148,6 +183,7 @@ impl std::ops::Div<u32> for Sample {
             took: self.took / n,
             allocs: self.allocs / n,
             cpu: self.cpu / n,
+            gpu: self.gpu / n,
         }
     }
 }
@@ -190,6 +226,7 @@ impl Timer {
             took,
             allocs,
             cpu: cpu::counted() - self.cpu,
+            gpu: Duration::ZERO,
         }
     }
 }

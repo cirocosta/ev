@@ -1,12 +1,19 @@
 //! Benchmark drawing waits for document resources outside the frame timer.
 
-pub use ev_view_ui::bench::{Case, Sample, Timer, WINDOW, close, headless, window};
+pub use ev_view_ui::bench::{Case, Sample, Timer, WINDOW, close, headless, represent, window};
 use gpui::{AnyWindowHandle, App, Entity, Render};
 
 /// Draws a frame after pending diagram layers have settled.
 pub fn draw(cx: &mut App, window: impl Into<AnyWindowHandle>) -> Sample {
     crate::diagram::settle(cx);
     ev_view_ui::bench::draw(cx, window)
+}
+
+/// Renders a frame, as the display shows it, after pending diagram layers
+/// have settled.
+pub fn render(cx: &mut App, window: impl Into<AnyWindowHandle>) -> Sample {
+    crate::diagram::settle(cx);
+    ev_view_ui::bench::render(cx, window)
 }
 
 /// The first frame of `n` windows whose root views `build` makes, then
