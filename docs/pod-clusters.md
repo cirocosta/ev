@@ -1,17 +1,17 @@
 # Pod clusters
 
-Each Kubernetes or Docker context, or SSH host, that runs [pods](pods.md)
-can have settings: its provider, the namespace, image, and limits of its pods, where
-they run, the caches they share, when idle pods are freed, and whether
-network callers may use the context.
+Each pool, a name for the Kubernetes or Docker context, or SSH host, that
+runs [pods](pods.md), can have settings: its provider, the namespace, image,
+and limits of its pods, where they run, the caches they share, when idle pods
+are freed, and whether network callers may use it.
 
 ## Set defaults
 
-Optional defaults per context go in the server's `$EV_HOME/settings.json`:
+Pools go under `compute` in the server's `$EV_HOME/settings.json`:
 
 ```json
 {
-  "pods": {
+  "compute": {
     "kind-ev": {
       "namespace": "ev",
       "image": "buildpack-deps:stable",
@@ -24,17 +24,16 @@ Optional defaults per context go in the server's `$EV_HOME/settings.json`:
 ```
 
 These are the defaults. The namespace is created when it is missing. A
-session records its namespace, image, limits, mounts, variables, and
-placement when it starts. Going over the disk limit evicts the pod; the next
+session records its pool, provider, namespace, image, limits, mounts,
+variables, and placement when it starts. Going over the disk limit evicts the pod; the next
 tool call starts a new one from the last turn's copy.
 
 ## Name pools
 
-A `compute` entry is a pool: a name for a place to run pods. It takes the
-same fields as a `pods` entry, and `context`, `labels`, and `explicit`. The
-context defaults to the pool's name, and several pools may share one, each
-with its own settings. A `pods` entry is the pool of the context of its
-name; one name cannot be in both sections. `ev --pod NAME` names a pool.
+A `compute` entry is a pool: a name for a place to run pods. Besides the
+fields above, it takes `context`, `labels`, and `explicit`. The context
+defaults to the pool's name, and several pools may share one, each with its
+own settings. `ev --pod NAME` names a pool.
 
 ```json
 "compute": {
@@ -46,20 +45,20 @@ Pool names have no whitespace, `=`, or `,`. Label keys and values are 1
 to 63 bytes of `a-z`, `0-9`, `.`, `_`, `/`, and `-`, and start and end
 with a letter or digit. `provider`, `pool`, and keys starting with `ev.`
 are ev's own; `os` can only be `linux`, and `arch` `amd64` or `arm64`.
-ev checks names and labels when it places a pod. A session records the
-pool of a `compute` entry and uses its settings, such as `idle`, while it
-runs.
+ev checks names and labels when it places a pod. A session records its
+pool's name, or the context it named when `compute` lists no such pool, and
+uses the settings of the pool of that name, such as `idle`, while it runs.
 
 ## Choose a pool by labels
 
 `--on NAME` names a pool, as `--pod NAME` does. `--on KEY=VALUE`, with
 pairs joined by `,`, asks the server to choose: of the pools under
-`compute` and `pods`, sorted by the bytes of their names (so uppercase
-first), it takes the first whose labels have every value asked for.
+`compute`, sorted by the bytes of their names (so uppercase first), it
+takes the first whose labels have every value asked for.
 Besides its own labels, each pool has `provider` (`kubernetes`, `docker`,
 or `ssh`), `pool` (its name), and `os` (`linux`); `arch` matches only
-where a pool sets it. A `pods` entry has no other
-labels. A pool with `"explicit": true` is never chosen; name it instead.
+where a pool sets it. A pool with `"explicit": true` is never chosen; name
+it instead.
 
 ```sh
 ev --on gpu=l4
@@ -88,11 +87,9 @@ one with a remote's URL and token, is refused.
 
 ## Run pods in Docker
 
-`"provider": "docker"` runs a context's pods as containers on the Docker
-context of that name, as `docker context ls` lists them, through the
-`docker` CLI (or `EV_DOCKER`). Kubernetes is the default provider. One name
-under `pods` serves one provider, so a Kubernetes and a Docker context
-cannot share a name there.
+`"provider": "docker"` runs a pool's pods as containers on the Docker
+context its `context` names, as `docker context ls` lists them, through the
+`docker` CLI (or `EV_DOCKER`). Kubernetes is the default provider.
 
 ```json
 "colima": {
@@ -127,8 +124,8 @@ a container only on the server's own machine.
 
 ## Run pods on a machine over SSH
 
-`"provider": "ssh"` runs a context's pods on the Linux machine that the
-context's name reaches as an SSH alias or `user@host`, through the server's
+`"provider": "ssh"` runs a pool's pods on the Linux machine that its
+context reaches as an SSH alias or `user@host`, through the server's
 `ssh` (or `EV_SSH`) and its `~/.ssh/config`. ev runs ssh in batch mode,
 never accepts an unknown or changed host key, and forwards nothing; run
 `ssh HOST` once to add the machine's key to `known_hosts`. The machine needs
@@ -251,8 +248,8 @@ uses that limit.
 
 A requested name resolves to a pool first, so a pool hides a context of the
 same name. Requests over the local socket may also name any other context
-of the server's kubeconfig, with the defaults. Requests over a network
-listener may only name pools listed under `compute` or `pods`, and cannot
-use `dir:` inputs; an empty entry, such as `"kind-ev": {}`, allows a
-context. Network callers can send a checkout as a volume with
-`PUT /v1/volumes/HANDLE`; see [volumes](volumes.md).
+of the server's kubeconfig, with the defaults; the session records that
+context as its pool. Requests over a network listener may only name pools
+listed under `compute`, and cannot use `dir:` inputs; an empty entry, such
+as `"kind-ev": {}`, allows a context. Network callers can send a checkout
+as a volume with `PUT /v1/volumes/HANDLE`; see [volumes](volumes.md).

@@ -22,7 +22,6 @@ use std::time::Duration;
 /// Where a pod keeps ev's worker unless its provider gives the session a
 /// directory of its own.
 pub const HOME: &str = "/ev";
-/// The provider of a pod that names none.
 pub const KUBERNETES: &str = "kubernetes";
 pub const DOCKER: &str = "docker";
 /// Linux machines reached over SSH, which give each session a directory of
@@ -32,7 +31,7 @@ pub const SSH: &str = "ssh";
 /// A session's pod, as its journal records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pod {
-    /// The provider, such as `docker`; empty for Kubernetes.
+    /// The provider: `kubernetes`, `docker`, or `ssh`.
     pub provider: String,
     /// The provider's context: a kubeconfig or Docker context, or an SSH
     /// alias or `user@host`.
@@ -129,10 +128,10 @@ pub struct Providers {
 }
 
 impl Providers {
-    /// The provider a pod names: Kubernetes when it names none.
+    /// The provider a pod names.
     pub fn get(&self, name: &str) -> Result<&dyn Provider> {
         match name {
-            "" | KUBERNETES => Ok(&self.kubernetes),
+            KUBERNETES => Ok(&self.kubernetes),
             DOCKER => Ok(&self.docker),
             SSH => Ok(&self.ssh),
             other => Err(Error(format!(

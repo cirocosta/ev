@@ -104,7 +104,6 @@ mod tests {
         let pools = vec![
             ComputePool {
                 name: "gpu".into(),
-                section: "compute".into(),
                 provider: "kubernetes".into(),
                 context: "kind-ev".into(),
                 labels: BTreeMap::from([
@@ -120,7 +119,6 @@ mod tests {
             },
             ComputePool {
                 name: "a-pool-with-a-rather-long-name".into(),
-                section: "compute".into(),
                 context: "arn:aws:eks:eu-west-1:123456789012:cluster/agents".into(),
                 status: "settings compute.a-pool-with-a-rather-long-name.provider must be kubernetes, docker, or ssh\nnext".into(),
                 ..ComputePool::default()

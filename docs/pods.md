@@ -1,7 +1,7 @@
 # Pods
 
 A pod session runs its tools in its own Kubernetes pod, in a Docker
-container, or in a directory on a Linux machine over SSH, when a context's
+container, or in a directory on a Linux machine over SSH, when a pool's
 settings choose Docker or SSH. The server keeps
 everything else: the journal, model calls, provider credentials, and
 approvals. The pod gets a copy of the session's [volume](volumes.md) and
@@ -170,7 +170,7 @@ its pod. Otherwise remove the pod yourself:
 
 ## Configure clusters
 
-Each context can set its pods' namespace, image, limits, placement (such as
+Each pool can set its pods' namespace, image, limits, placement (such as
 node selectors or a gVisor runtime class), shared caches, environment, and
 an idle time after which unused pods are freed. Network callers may only use
 the pools listed. See [Pod clusters](pod-clusters.md).
@@ -191,7 +191,5 @@ the pools listed. See [Pod clusters](pod-clusters.md).
   endpoints. Use pods on clusters you trust; they are not a sandbox for
   hostile code unless the context sets a sandboxing runtime class (see
   [Pod clusters](pod-clusters.md#place-pods)).
-- Close pod sessions before downgrading the server: an older server reads
-  only the first pod UID and takes a restarted pod for a replaced one. It
-  also refuses Docker and SSH pod sessions and a `provider` in the `pods`
-  settings.
+- Close pod sessions before downgrading the server: an older server
+  refuses the provider and pool that every pod session records.

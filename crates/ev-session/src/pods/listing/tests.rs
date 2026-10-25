@@ -86,7 +86,7 @@ fn slow(delay: Duration) -> (Arc<Slow>, Arc<dyn Pods>) {
 /// without a manager.
 fn target(pool: &Pool) -> Pod {
     Pod {
-        provider: String::new(),
+        provider: "kubernetes".into(),
         context: pool.context.clone(),
         namespace: "ev".into(),
         name: format!("ev-{CHECK_ID}"),
@@ -170,7 +170,7 @@ fn a_hung_check_keeps_its_slot_and_the_listing_keeps_its_deadline() {
         &listing,
         true,
         &pods,
-        json!({"pods": {"unreachable": {}}}),
+        json!({"compute": {"unreachable": {}}}),
         Vec::new(),
     );
     assert_eq!(
@@ -227,7 +227,10 @@ fn one_listing_serves_callers_for_a_few_seconds_unless_refreshed() {
         reads.fetch_add(1, Ordering::SeqCst);
         // long enough that every caller asks while the first lists.
         std::thread::sleep(Duration::from_millis(500));
-        Ok((json!({"pods": {"kind-ev": {}, "colima": {}}}), Vec::new()))
+        Ok((
+            json!({"compute": {"kind-ev": {}, "colima": {}}}),
+            Vec::new(),
+        ))
     };
     // callers at the same time share one run of checks, refreshing or not.
     for refresh in [false, true] {
@@ -271,40 +274,31 @@ fn pools_list_their_labels_settings_errors_and_open_sessions() {
         "box": {"provider": "ssh"},
         "bad": {"zone": "a"},
         "old": {"provider": "podman"},
-        "both": {},
         "prod": {"context": "elsewhere"},
         "Upper": {"labels": {"OS": "x"}},
-    }, "pods": {"kind-ev": {}, "both": {}}});
-    let pod = |pool: &str, context: &str, status: &str| {
-        let mut header = json!({"context": context});
-        if !pool.is_empty() {
-            header["pool"] = json!(pool);
-        }
-        json!({"status": status, "pod": header})
-    };
+        "kind-ev": {},
+    }});
+    let pod = |pool: &str, context: &str, status: &str| json!({"status": status, "pod": {"pool": pool, "context": context}});
     let sessions = vec![
         pod("gpu", "kind-ev", "idle"),
         pod("gpu", "kind-ev", "running"),
         pod("gpu", "kind-ev", "closed"),
-        // recorded before pools: its context's pool, on that context.
-        pod("", "kind-ev", "idle"),
-        pod("", "prod", "idle"),
+        // the pool a pod recorded, not its context, counts it.
+        pod("kind-ev", "kind-ev", "idle"),
+        pod("gone", "elsewhere", "idle"),
         json!({"status": "idle"}),
     ];
     let listed = list(&Listing::default(), false, &pods, settings, sessions);
     let names: Vec<_> = listed.iter().map(|pool| pool.name.as_str()).collect();
     assert_eq!(
         names,
-        [
-            "Upper", "bad", "both", "box", "gpu", "kind-ev", "old", "prod"
-        ]
+        ["Upper", "bad", "box", "gpu", "kind-ev", "old", "prod"]
     );
     let gpu = listed.iter().find(|pool| pool.name == "gpu").unwrap();
     assert_eq!(
         gpu,
         &ComputePool {
             name: "gpu".into(),
-            section: "compute".into(),
             provider: "kubernetes".into(),
             context: "kind-ev".into(),
             labels: BTreeMap::from([
@@ -336,10 +330,6 @@ fn pools_list_their_labels_settings_errors_and_open_sessions() {
     assert!(
         status(&listed, "bad").starts_with("settings compute.bad: unknown field `zone`"),
         "{listed:?}"
-    );
-    assert_eq!(
-        status(&listed, "both"),
-        "settings compute.both and pods.both both define both; keep one"
     );
     assert_eq!(
         status(&listed, "old"),

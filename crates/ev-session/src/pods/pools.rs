@@ -1,22 +1,18 @@
 //! Pools: the named places where a server runs pods, from the `compute`
-//! and `pods` sections of its settings.json. A `pods` entry is the pool of
-//! the context of its name, with no labels; its fields stay as they were
-//! before pools existed. A `compute` entry names its own context, so two
-//! pools may share one, each with its own settings.
+//! section of its settings.json. An entry names its own context, its
+//! name by default, so two pools may share one, each with its own
+//! settings.
 use super::PodSettings;
 use crate::{ErrorCode, Result, SessionError, Value};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const COMPUTE: &str = "compute";
-pub(crate) const PODS: &str = "pods";
 
 /// A named place to run pods.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Pool {
     pub name: String,
-    /// The settings section that lists the pool: `compute` or `pods`.
-    pub section: &'static str,
     /// The kubeconfig or Docker context, or SSH host, its pods run on.
     pub context: String,
     pub settings: PodSettings,
@@ -28,12 +24,11 @@ pub(crate) struct Pool {
 }
 
 impl Pool {
-    /// A context that no section lists, with the default settings that a
-    /// trusted caller may use; its errors read as a `pods` entry's.
+    /// A context that `compute` does not list, with the default settings
+    /// that a trusted caller may use: a pool named after its context.
     pub fn unlisted(name: &str) -> Self {
         Self {
             name: name.into(),
-            section: PODS,
             context: name.into(),
             ..Self::default()
         }
@@ -41,22 +36,13 @@ impl Pool {
 
     /// The settings key of one of the pool's fields, for errors.
     pub fn at(&self, field: &str) -> String {
-        format!("settings {}.{}.{field}", self.section, self.name)
+        format!("settings {COMPUTE}.{}.{field}", self.name)
     }
 
-    /// Whether a session's pod records the pool's name: only a `compute`
-    /// pool's, so a `pods` entry keeps recording what it did before pools.
-    pub fn recorded(&self) -> bool {
-        self.section == COMPUTE
-    }
-
-    /// Check what placing a pod reads: a `compute` pool's name, context,
-    /// and labels. Lookups for running pods skip this, so editing a label
-    /// cannot break them.
+    /// Check what placing a pod reads: the pool's name, which its pod
+    /// records, context, and labels. Lookups for running pods skip this,
+    /// so editing a label cannot break them.
     fn check(&self) -> Result<()> {
-        if !self.recorded() {
-            return Ok(());
-        }
         if !pool_name(&self.name) {
             return Err(SessionError::invalid(format!(
                 "settings {COMPUTE}.{:?}: a pool name is at most 253 bytes, without whitespace, = or ,",
@@ -79,12 +65,7 @@ impl Pool {
         let provider = super::provider(&self.settings, &|field: &str| self.at(field))
             .map_err(|error| error.message)?;
         self.check().map_err(|error| error.message)?;
-        // kubernetes records no provider, as pods did before providers.
-        Ok(match provider.as_str() {
-            ev_remote::compute::DOCKER => ev_remote::compute::DOCKER,
-            ev_remote::compute::SSH => ev_remote::compute::SSH,
-            _ => KUBERNETES,
-        })
+        Ok(provider)
     }
 
     /// The pool's labels with ev's own: `provider`, `pool`, and `os`, as
@@ -119,9 +100,7 @@ impl Pool {
     }
 }
 
-const KUBERNETES: &str = ev_remote::compute::KUBERNETES;
-
-/// One entry under `compute`: a `pods` entry's fields, and the pool's own.
+/// One entry under `compute`: the pod's settings, and the pool's own.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Entry {
@@ -144,19 +123,20 @@ struct Entry {
 /// admits it: a listed pool, checked, or for a trusted caller, which may
 /// name any context, the defaults of an unlisted one.
 pub(crate) fn place(settings: &Value, name: &str, listed_only: bool) -> Result<Pool> {
-    match find(settings, name)? {
-        Some(pool) => {
-            pool.check()?;
-            Ok(pool)
-        }
+    let pool = match find(settings, name)? {
+        Some(pool) => pool,
         // a network caller must not reach a cluster the server's owner did
         // not list for it.
-        None if listed_only => Err(SessionError::new(
-            ErrorCode::Forbidden,
-            format!("list {name} under compute or pods in the server's settings to run pods there"),
-        )),
-        None => Ok(Pool::unlisted(name)),
-    }
+        None if listed_only => {
+            return Err(SessionError::new(
+                ErrorCode::Forbidden,
+                format!("list {name} under compute in the server's settings to run pods there"),
+            ));
+        }
+        None => Pool::unlisted(name),
+    };
+    pool.check()?;
+    Ok(pool)
 }
 
 /// The pool the selector `on` chooses: the first, by name, of the pools
@@ -191,7 +171,7 @@ pub(crate) fn select(settings: &Value, on: &BTreeMap<String, String>) -> Result<
     }
     if reasons.is_empty() {
         return Err(SessionError::invalid(format!(
-            "no pool matches --on {asked}: the server's settings list no pools under compute or pods"
+            "no pool matches --on {asked}: the server's settings list no pools under compute"
         )));
     }
     Err(SessionError::invalid(format!(
@@ -242,55 +222,35 @@ fn check_selector(on: &BTreeMap<String, String>) -> Result<()> {
     Ok(())
 }
 
+/// The entries of the server's `compute` settings.
+fn entries(settings: &Value) -> Result<Option<&serde_json::Map<String, Value>>> {
+    match settings.get(COMPUTE) {
+        None => Ok(None),
+        Some(Value::Object(entries)) => Ok(Some(entries)),
+        Some(_) => Err(SessionError::invalid(format!(
+            "settings {COMPUTE} must be an object of entries by name"
+        ))),
+    }
+}
+
 /// The name of every pool the server's settings list, sorted by name.
 pub(crate) fn names(settings: &Value) -> Result<BTreeSet<String>> {
-    let mut names = BTreeSet::new();
-    for key in [COMPUTE, PODS] {
-        match settings.get(key) {
-            None => {}
-            Some(Value::Object(entries)) => names.extend(entries.keys().cloned()),
-            Some(_) => return Err(not_an_object(key)),
-        }
-    }
-    Ok(names)
+    Ok(entries(settings)?
+        .into_iter()
+        .flat_map(|entries| entries.keys().cloned())
+        .collect())
 }
 
-fn not_an_object(key: &str) -> SessionError {
-    SessionError::invalid(format!(
-        "settings {key} must be an object of entries by name"
-    ))
-}
-
-/// The pool `name` in the server's settings, or `None` when neither
-/// section lists it. A pool name hides a context of the same name.
+/// The pool `name` in the server's settings, or `None` when `compute`
+/// does not list it. A pool name hides a context of the same name.
 pub(crate) fn find(settings: &Value, name: &str) -> Result<Option<Pool>> {
-    let section = |key: &str| match settings.get(key) {
-        None => Ok(None),
-        Some(Value::Object(entries)) => Ok(entries.get(name)),
-        Some(_) => Err(not_an_object(key)),
-    };
-    let (computed, listed) = (section(COMPUTE)?, section(PODS)?);
-    if computed.is_some() && listed.is_some() {
-        return Err(SessionError::invalid(format!(
-            "settings {COMPUTE}.{name} and {PODS}.{name} both define {name}; keep one"
-        )));
-    }
-    if let Some(entry) = listed {
-        let settings = serde_json::from_value(entry.clone())
-            .map_err(|e| SessionError::invalid(format!("settings {PODS}.{name}: {e}")))?;
-        return Ok(Some(Pool {
-            settings,
-            ..Pool::unlisted(name)
-        }));
-    }
-    let Some(entry) = computed else {
+    let Some(entry) = entries(settings)?.and_then(|entries| entries.get(name)) else {
         return Ok(None);
     };
     let entry: Entry = serde_json::from_value(entry.clone())
         .map_err(|e| SessionError::invalid(format!("settings {COMPUTE}.{name}: {e}")))?;
     Ok(Some(Pool {
         name: name.into(),
-        section: COMPUTE,
         context: entry.context.unwrap_or_else(|| name.into()),
         settings: PodSettings {
             provider: entry.provider,
@@ -372,25 +332,17 @@ mod tests {
     }
 
     #[test]
-    fn a_pods_entry_is_the_pool_of_its_context() {
-        let settings = json!({"pods": {"kind-ev": {"idle": "30m"}}});
-        let pool = find(&settings, "kind-ev").unwrap().unwrap();
+    fn an_unlisted_context_is_a_pool_of_its_name() {
+        let pool = Pool::unlisted("kind-ev");
         assert_eq!(
-            (pool.section, pool.context.as_str(), pool.explicit),
-            (PODS, "kind-ev", false)
+            (pool.name.as_str(), pool.context.as_str()),
+            ("kind-ev", "kind-ev")
         );
-        assert!(pool.labels.is_empty() && !pool.recorded());
-        assert_eq!(pool.settings.idle.as_deref(), Some("30m"));
-        assert_eq!(pool.at("idle"), "settings pods.kind-ev.idle");
-        assert_eq!(find(&settings, "other").unwrap(), None);
-        // pods entries stay as they were: no pool fields.
-        for field in ["context", "labels", "explicit"] {
-            let error = refusal(&json!({"pods": {"kind-ev": {field: "x"}}}), "kind-ev");
-            assert!(
-                error.contains("settings pods.kind-ev: unknown field"),
-                "{error}"
-            );
-        }
+        assert!(pool.labels.is_empty() && !pool.explicit);
+        assert_eq!(pool.at("idle"), "settings compute.kind-ev.idle");
+        // its pod records the context as its pool, so it must read as one.
+        assert!(refusal(&json!({}), "a,b").contains("a pool name"));
+        assert_eq!(find(&json!({}), "kind-ev").unwrap(), None);
     }
 
     #[test]
@@ -402,8 +354,8 @@ mod tests {
             "kind-ev": {"cpu": "1"},
         }});
         let gpu = find(&settings, "gpu").unwrap().unwrap();
-        assert_eq!((gpu.section, gpu.context.as_str()), (COMPUTE, "kind-ev"));
-        assert!(gpu.explicit && gpu.recorded());
+        assert_eq!(gpu.context, "kind-ev");
+        assert!(gpu.explicit);
         assert_eq!(gpu.labels["accelerator"], "nvidia-l4");
         assert_eq!(gpu.settings.provider.as_deref(), Some("kubernetes"));
         assert_eq!(gpu.settings.idle.as_deref(), Some("5m"));
@@ -413,18 +365,6 @@ mod tests {
         assert_eq!(own.context, "kind-ev");
         assert_eq!(own.settings.cpu.as_deref(), Some("1"));
         assert!(!own.explicit);
-    }
-
-    #[test]
-    fn a_name_in_both_sections_is_refused_with_both_keys() {
-        let error = refusal(
-            &json!({"compute": {"kind-ev": {}}, "pods": {"kind-ev": {}}}),
-            "kind-ev",
-        );
-        assert_eq!(
-            error,
-            "settings compute.kind-ev and pods.kind-ev both define kind-ev; keep one"
-        );
     }
 
     #[test]
@@ -533,8 +473,7 @@ mod tests {
 
     #[test]
     fn network_callers_may_place_only_listed_pools() {
-        let settings = json!({"compute": {"gpu": {"context": "kind-ev"}},
-            "pods": {"kind-dev": {}}});
+        let settings = json!({"compute": {"gpu": {"context": "kind-ev"}, "kind-dev": {}}});
         for name in ["gpu", "kind-dev"] {
             assert_eq!(
                 place(&settings, name, true).unwrap(),
@@ -546,7 +485,7 @@ mod tests {
         assert_eq!(error.code, ErrorCode::Forbidden);
         assert_eq!(
             error.message,
-            "list kind-ev under compute or pods in the server's settings to run pods there"
+            "list kind-ev under compute in the server's settings to run pods there"
         );
         assert_eq!(
             place(&settings, "kind-ev", false).unwrap(),
@@ -560,18 +499,14 @@ mod tests {
 
     #[test]
     fn a_section_that_is_not_an_object_is_a_settings_error() {
-        for (section, value) in [
-            ("compute", json!([])),
-            ("pods", json!("kind-ev")),
-            ("compute", json!(null)),
-        ] {
+        for value in [json!([]), json!("kind-ev"), json!(null)] {
             for name in ["kind-ev", "other"] {
-                let error = find(&json!({section: value}), name)
+                let error = find(&json!({"compute": value}), name)
                     .unwrap_err()
                     .to_string();
                 assert_eq!(
                     error,
-                    format!("settings {section} must be an object of entries by name")
+                    "settings compute must be an object of entries by name"
                 );
             }
         }
@@ -595,7 +530,9 @@ mod tests {
             "zeta": {"context": "kind-ev", "labels": {"gpu": "l4"}},
             "alpha": {"context": "kind-ev", "labels": {"gpu": "l4", "arch": "amd64"}},
             "mid": {"provider": "docker", "labels": {"gpu": "t4"}},
-        }, "pods": {"kind-ev": {}, "box": {"provider": "ssh"}}});
+            "kind-ev": {},
+            "box": {"provider": "ssh"},
+        }});
         assert_eq!(chosen(&settings, &[("gpu", "l4")]), "alpha");
         assert_eq!(
             chosen(&settings, &[("gpu", "l4"), ("arch", "amd64")]),
@@ -609,10 +546,8 @@ mod tests {
         assert_eq!(chosen(&settings, &[("pool", "zeta")]), "zeta");
         assert_eq!(chosen(&settings, &[("pool", "kind-ev")]), "kind-ev");
         assert_eq!(chosen(&settings, &[("os", "linux")]), "alpha");
-        // a pods entry is chosen as itself, and records nothing.
         let listed = select(&settings, &on(&[("pool", "kind-ev")])).unwrap();
         assert_eq!(listed, find(&settings, "kind-ev").unwrap().unwrap());
-        assert!(!listed.recorded());
     }
 
     #[test]
@@ -623,7 +558,8 @@ mod tests {
             "t4": {"context": "kind-ev", "labels": {"gpu": "t4"}},
             "broken": {"labels": {"os": "darwin"}},
             "box": {"provider": "ssh", "namespace": "ev"},
-        }, "pods": {"kind-ev": {}}});
+            "kind-ev": {},
+        }});
         let error = select(&settings, &on(&[("gpu", "l4")])).unwrap_err();
         assert_eq!(error.code, ErrorCode::Invalid);
         assert_eq!(
@@ -632,7 +568,7 @@ mod tests {
         );
         // arch matches only where a pool declares it.
         let error = select(
-            &json!({"pods": {"kind-ev": {}}}),
+            &json!({"compute": {"kind-ev": {}}}),
             &on(&[("arch", "amd64"), ("os", "linux")]),
         )
         .unwrap_err();
@@ -644,7 +580,7 @@ mod tests {
             select(&json!({}), &on(&[("gpu", "l4")]))
                 .unwrap_err()
                 .message,
-            "no pool matches --on gpu=l4: the server's settings list no pools under compute or pods"
+            "no pool matches --on gpu=l4: the server's settings list no pools under compute"
         );
         // an explicit pool is still named.
         assert!(place(&settings, "gpu", true).unwrap().explicit);
@@ -652,14 +588,12 @@ mod tests {
 
     #[test]
     fn a_broken_entry_does_not_match_wherever_it_sorts() {
-        // entries that do not parse, or that both sections define, are
-        // reasons, not the end of the choice.
+        // entries that do not parse are reasons, not the end of the choice.
         for broken in ["a", "z"] {
             let settings = json!({"compute": {
                 broken: {"zone": "a"},
                 "m": {"context": "kind-ev", "labels": {"gpu": "l4"}},
-                "both": {},
-            }, "pods": {"both": {}}});
+            }});
             assert_eq!(chosen(&settings, &[("gpu", "l4")]), "m");
             let error = select(&settings, &on(&[("gpu", "t4")]))
                 .unwrap_err()
@@ -670,18 +604,12 @@ mod tests {
                 )),
                 "{error}"
             );
-            assert!(
-                error.contains(
-                    "\n  both: settings compute.both and pods.both both define both; keep one"
-                ),
-                "{error}"
-            );
         }
     }
 
     #[test]
     fn selectors_use_label_syntax_and_leave_evs_keys_alone() {
-        let settings = json!({"pods": {"kind-ev": {}}});
+        let settings = json!({"compute": {"kind-ev": {}}});
         let refused = |pairs: &[(&str, &str)]| select(&settings, &on(pairs)).unwrap_err().message;
         for key in ["GPU", "a b", "-gpu", "line\nbreak"] {
             assert_eq!(

@@ -1278,10 +1278,9 @@ fn check_pod(s: &Value) -> Result<()> {
     let label = crate::event::dns_label;
     let bare = |key: &str| p[key].as_object().is_none_or(serde_json::Map::is_empty);
     // a Kubernetes pod lives in a namespace; a Docker container or an SSH
-    // machine has none, so an older server, which reads every pod as
-    // Kubernetes, refuses them.
+    // machine has none.
     let placed = match text(p, "provider") {
-        "" => label(text(p, "namespace")),
+        "kubernetes" => label(text(p, "namespace")),
         "docker" | "ssh" => text(p, "namespace").is_empty() && bare("spec"),
         _ => false,
     };
@@ -1298,11 +1297,10 @@ fn check_pod(s: &Value) -> Result<()> {
     }
     // a pool names a settings entry; selectors read `=` and `,` as their
     // own, so a name never holds them.
-    // a present key holds a string, as a typed pod reads it.
-    if p.get("pool").is_some_and(|pool| {
-        pool.as_str()
-            .is_none_or(|pool| !plain(pool, 253) || pool.contains(['=', ',']))
-    }) {
+    if p.get("pool")
+        .and_then(Value::as_str)
+        .is_none_or(|pool| !plain(pool, 253) || pool.contains(['=', ',']))
+    {
         return Err("a pod's pool is plain text of at most 253 bytes, without = or ,".into());
     }
     // only an SSH machine gives the session a directory of its own, its
@@ -2045,7 +2043,7 @@ mod tests {
         let id = "a".repeat(32);
         let volume = "b".repeat(32);
         let header = |extra: Value| {
-            let mut pod = json!({"context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
+            let mut pod = json!({"provider":"kubernetes","pool":"kind-ev","context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
                 "image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"});
             for (key, value) in extra.as_object().unwrap() {
                 pod[key] = value.clone();
@@ -2100,7 +2098,8 @@ mod tests {
             json!({"namespace":""}),
             json!({"provider":"docker"}),
             json!({"provider":"docker","namespace":"","spec":{"runtimeClassName":"gvisor"}}),
-            json!({"provider":"kubernetes"}),
+            // every pod names its provider.
+            json!({"provider":""}),
             json!({"provider":"podman","namespace":""}),
         ] {
             let mut s = AuthoritativeState::default();
@@ -2118,7 +2117,7 @@ mod tests {
         let volume = "b".repeat(32);
         let cwd = format!("/state/volumes/live/{volume}/data");
         let header = |extra: Value| {
-            let mut pod = json!({"context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
+            let mut pod = json!({"provider":"kubernetes","pool":"kind-ev","context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
                 "image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"});
             for (key, value) in extra.as_object().unwrap() {
                 pod[key] = value.clone();
@@ -2135,14 +2134,14 @@ mod tests {
             }
             header(pod)
         };
-        // a pod without one records nothing new, byte for byte.
+        // a pod without one records no workspace, byte for byte.
         let plain = header(json!({}));
         let pod: crate::event::SessionPod = serde_json::from_value(plain["pod"].clone()).unwrap();
         assert_eq!(pod.workspace(&cwd), cwd);
         assert_eq!(
             serde_json::to_string(&pod).unwrap(),
             format!(
-                r#"{{"context":"kind-ev","namespace":"ev","name":"ev-{id}","image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"}}"#
+                r#"{{"provider":"kubernetes","pool":"kind-ev","context":"kind-ev","namespace":"ev","name":"ev-{id}","image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"}}"#
             )
         );
 
@@ -2206,7 +2205,7 @@ mod tests {
         let id = "a".repeat(32);
         let volume = "b".repeat(32);
         let header = |key: &str, value: Value| {
-            let mut pod = json!({"context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
+            let mut pod = json!({"provider":"kubernetes","pool":"kind-ev","context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
                 "image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"});
             pod[key] = value;
             json!({"id":id,"cwd":format!("/state/volumes/live/{volume}/data"),
@@ -2231,11 +2230,11 @@ mod tests {
     }
 
     #[test]
-    fn a_pod_records_its_pool_only_when_it_has_one() {
+    fn a_pod_records_its_pool() {
         let id = "a".repeat(32);
         let volume = "b".repeat(32);
         let header = |extra: Value| {
-            let mut pod = json!({"context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
+            let mut pod = json!({"provider":"kubernetes","pool":"kind-ev","context":"kind-ev","namespace":"ev","name":format!("ev-{id}"),
                 "image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"});
             for (key, value) in extra.as_object().unwrap() {
                 pod[key] = value.clone();
@@ -2244,14 +2243,13 @@ mod tests {
                 "volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[]},
                 "pod":pod})
         };
-        // a header without a pool keeps its bytes.
         let plain = header(json!({}));
         let pod: crate::event::SessionPod = serde_json::from_value(plain["pod"].clone()).unwrap();
-        assert_eq!(pod.pool, "");
+        assert_eq!(pod.pool, "kind-ev");
         assert_eq!(
             serde_json::to_string(&pod).unwrap(),
             format!(
-                r#"{{"context":"kind-ev","namespace":"ev","name":"ev-{id}","image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"}}"#
+                r#"{{"provider":"kubernetes","pool":"kind-ev","context":"kind-ev","namespace":"ev","name":"ev-{id}","image":"rust:1","cpu":"2","memory":"4Gi","disk":"20Gi"}}"#
             )
         );
         let pooled = header(json!({"pool":"gpu"}));
@@ -2282,6 +2280,11 @@ mod tests {
         // check does too, wherever a header reaches it.
         let error = check_pod(&header(json!({"pool":null}))).unwrap_err();
         assert!(error.contains("pool is plain text"), "{error}");
+        // every pod records one.
+        let mut missing = header(json!({}));
+        missing["pod"].as_object_mut().unwrap().remove("pool");
+        let error = check_pod(&missing).unwrap_err();
+        assert!(error.contains("pool is plain text"), "{error}");
         for bad in [json!({"pool":7}), json!({"pool":["gpu"]})] {
             let mut s = AuthoritativeState::default();
             assert!(
@@ -2310,7 +2313,7 @@ mod tests {
             "session",
             json!({"id":id,"cwd":format!("/state/volumes/live/{volume}/data"),
                 "volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[]},
-                "pod":{"provider":"docker","context":"colima","namespace":"",
+                "pod":{"provider":"docker","pool":"colima","context":"colima","namespace":"",
                     "name":format!("ev-{id}"),"image":"rust:1","cpu":"2","memory":"4Gi",
                     "disk":"20Gi","mounts":{"/cache":"cargo"}}}),
         );

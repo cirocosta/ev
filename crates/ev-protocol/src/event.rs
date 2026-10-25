@@ -1614,16 +1614,12 @@ pub struct SessionVolume {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct SessionPod {
-    /// `docker` for a container, `ssh` for a machine reached over SSH;
-    /// empty for a Kubernetes pod, as every pod recorded before providers
-    /// existed.
-    #[serde(skip_serializing_if = "String::is_empty")]
+    /// `kubernetes` for a pod, `docker` for a container, `ssh` for a
+    /// machine reached over SSH.
     pub provider: String,
     /// The `compute` entry of the server's settings that placed the pod,
-    /// whose settings, such as `idle`, apply to it while it runs. Empty
-    /// for a pod placed by a `pods` entry, or recorded before pools
-    /// existed: its pool is its context.
-    #[serde(skip_serializing_if = "String::is_empty")]
+    /// whose settings, such as `idle`, apply to it while it runs; for a
+    /// context that `compute` does not list, the context.
     pub pool: String,
     pub context: String,
     pub namespace: String,
@@ -1689,8 +1685,6 @@ impl SessionPod {
 #[serde(default)]
 pub struct ComputePool {
     pub name: String,
-    /// The settings section that lists it: `compute` or `pods`.
-    pub section: String,
     /// `kubernetes`, `docker`, or `ssh`; empty when its settings are invalid.
     pub provider: String,
     pub context: String,

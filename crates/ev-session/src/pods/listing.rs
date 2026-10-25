@@ -4,7 +4,7 @@
 //! once, the whole listing has a deadline, and one run serves every caller
 //! for a few seconds.
 use super::Pods;
-use super::pools::{self, COMPUTE, PODS, Pool};
+use super::pools::{self, Pool};
 use crate::{Result, Value, lock, text};
 use ev_protocol::ComputePool;
 use ev_remote::compute::Pod;
@@ -137,7 +137,7 @@ impl Listing {
         {
             if let Some(entry) = entries
                 .iter_mut()
-                .find(|entry| uses(&entry.listed, entry.pool.as_ref(), &summary["pod"]))
+                .find(|entry| entry.listed.name == text(&summary["pod"], "pool"))
             {
                 entry.listed.sessions += 1;
             }
@@ -204,11 +204,10 @@ impl Listing {
     }
 }
 
-/// One pool being listed: what the listing says, the pool when its entry
-/// parses, and the pod to check when its settings are valid.
+/// One pool being listed: what the listing says, and the pod to check
+/// when its settings are valid.
 struct Entry {
     listed: ComputePool,
-    pool: Option<Pool>,
     target: Option<Pod>,
 }
 
@@ -217,14 +216,8 @@ struct Entry {
 fn describe(settings: &Value, prepare: &dyn Fn(&Pool) -> Result<Pod>) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for name in pools::names(settings)? {
-        let section = if settings[COMPUTE].get(&name).is_some() {
-            COMPUTE
-        } else {
-            PODS
-        };
         let mut listed = ComputePool {
             name: name.clone(),
-            section: section.into(),
             ..ComputePool::default()
         };
         let pool = match pools::find(settings, &name) {
@@ -234,7 +227,6 @@ fn describe(settings: &Value, prepare: &dyn Fn(&Pool) -> Result<Pod>) -> Result<
                 listed.status = error.message;
                 entries.push(Entry {
                     listed,
-                    pool: None,
                     target: None,
                 });
                 continue;
@@ -258,26 +250,9 @@ fn describe(settings: &Value, prepare: &dyn Fn(&Pool) -> Result<Pod>) -> Result<
                 None
             }
         };
-        entries.push(Entry {
-            listed,
-            pool: Some(pool),
-            target,
-        });
+        entries.push(Entry { listed, target });
     }
     Ok(entries)
-}
-
-/// Whether a session's pod runs in the listed pool: the pool it recorded,
-/// or for a pod recorded before pools, a pool of its context's name that
-/// runs pods on that context, as its idle time is found.
-fn uses(listed: &ComputePool, pool: Option<&Pool>, header: &Value) -> bool {
-    match text(header, "pool") {
-        "" => {
-            let context = text(header, "context");
-            listed.name == context && pool.is_some_and(|pool| pool.context == context)
-        }
-        recorded => listed.name == recorded,
-    }
 }
 
 #[cfg(test)]

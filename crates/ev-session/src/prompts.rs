@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn pod_sessions_learn_where_their_tools_run() {
         let pod = compose(
-            &json!({"cwd":"/w","pod":{"image":"rust:1","cpu":"8","memory":"12Gi"}}),
+            &json!({"cwd":"/w","pod":{"provider":"kubernetes","image":"rust:1","cpu":"8","memory":"12Gi"}}),
             false,
         );
         assert!(pod.contains("from image rust:1, limited to 8 CPUs and 12Gi of memory"));
@@ -172,7 +172,7 @@ mod tests {
         assert!(pod.contains("\n\nWorking directory: /w\n"));
         // a pod with a workspace of its own names that one.
         let own = compose(
-            &json!({"cwd":"/w","pod":{"image":"rust:1","cpu":"8","memory":"12Gi",
+            &json!({"cwd":"/w","pod":{"provider":"kubernetes","image":"rust:1","cpu":"8","memory":"12Gi",
                 "workspace":"/home/dev/.ev/s/work"}}),
             false,
         );

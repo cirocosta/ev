@@ -9,7 +9,6 @@ use crate::lifecycle::{store_error, validate_history};
 use crate::{ErrorCode, Manager, PathBuf, Result, Session, SessionError, Value, json, lock, text};
 use ev_remote::compute::{self, Limits, Pod, Provider, Providers, SSH, Started, Worker};
 use ev_tools::worker::Link;
-use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
@@ -157,11 +156,9 @@ impl Drop for Reaped {
     }
 }
 
-/// One context's entry under `pods` in settings.json, and the pod fields
-/// of an entry under `compute`; see [`Pool`]. The fields of `pods`
-/// entries stay as they are: pool fields go under `compute`.
-#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+/// The pod fields of an entry under `compute` in settings.json; see
+/// [`Pool`].
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct PodSettings {
     /// `docker` runs pods as containers on the Docker context of this
     /// name, `ssh` as directories on the machine this SSH alias reaches;
@@ -184,13 +181,13 @@ pub struct PodSettings {
     pub idle: Option<String>,
 }
 
-/// The provider a context's settings name, recorded empty for Kubernetes
-/// as pods were before providers; Kubernetes fields stay Kubernetes's.
-fn provider(settings: &PodSettings, at: &dyn Fn(&str) -> String) -> Result<String> {
+/// The provider a pool's settings name, Kubernetes by default; Kubernetes
+/// fields stay Kubernetes's.
+fn provider(settings: &PodSettings, at: &dyn Fn(&str) -> String) -> Result<&'static str> {
     let provider = match settings.provider.as_deref() {
-        None | Some(compute::KUBERNETES) => String::new(),
-        Some(compute::DOCKER) => compute::DOCKER.to_owned(),
-        Some(SSH) => SSH.to_owned(),
+        None | Some(compute::KUBERNETES) => compute::KUBERNETES,
+        Some(compute::DOCKER) => compute::DOCKER,
+        Some(SSH) => SSH,
         Some(_) => {
             return Err(SessionError::invalid(format!(
                 "{} must be {}, {}, or {}",
@@ -201,7 +198,9 @@ fn provider(settings: &PodSettings, at: &dyn Fn(&str) -> String) -> Result<Strin
             )));
         }
     };
-    if !provider.is_empty() && (settings.namespace.is_some() || !settings.spec.is_empty()) {
+    if provider != compute::KUBERNETES
+        && (settings.namespace.is_some() || !settings.spec.is_empty())
+    {
         return Err(SessionError::invalid(format!(
             "{} and {} apply to Kubernetes only",
             at("namespace"),
@@ -278,8 +277,7 @@ impl Manager {
 
     /// The pool a new pod session names or chooses by labels, which admits
     /// the request and then places its pod. With `listed_only`, as for
-    /// network callers, a named pool must be listed under `compute` or
-    /// `pods`.
+    /// network callers, a named pool must be listed under `compute`.
     pub(crate) fn request_pool(
         &self,
         request: &ev_protocol::PodRequest,
@@ -315,13 +313,9 @@ impl Manager {
     }
 
     /// The pool whose settings apply to a running session's pod: the one
-    /// it recorded or, for a pod recorded before pools, the pool of its
-    /// context's name, if that pool still runs pods on the context.
+    /// it recorded, while the server's settings list it.
     fn running_pool(&self, description: &Value) -> Result<Option<Pool>> {
-        let header = &description["pod"];
-        let recorded = !text(header, "pool").is_empty();
-        let pool = pools::find(&self.server_settings()?, session_pool(description))?;
-        Ok(pool.filter(|pool| recorded || pool.context == text(header, "context")))
+        pools::find(&self.server_settings()?, session_pool(description))
     }
 
     /// The pod a new session will record: its request completed from the
@@ -372,7 +366,7 @@ impl Manager {
         let at = |field: &str| pool.at(field);
         let settings = pool.settings.clone();
         let provider = provider(&settings, &at)?;
-        let kubernetes = provider.is_empty();
+        let kubernetes = provider == compute::KUBERNETES;
         if settings
             .idle
             .as_deref()
@@ -385,12 +379,8 @@ impl Manager {
         }
         let limits = Limits::default();
         let pod = ev_protocol::SessionPod {
-            provider: provider.clone(),
-            pool: if pool.recorded() {
-                pool.name.clone()
-            } else {
-                String::new()
-            },
+            provider: provider.into(),
+            pool: pool.name.clone(),
             context: pool.context.clone(),
             namespace: if kubernetes {
                 settings.namespace.unwrap_or_else(|| NAMESPACE.into())
@@ -429,7 +419,7 @@ impl Manager {
         }
         self.check_additions(&pod, &at)?;
         let target = Pod {
-            provider,
+            provider: provider.into(),
             context: pod.context.clone(),
             namespace: pod.namespace.clone(),
             name: pod.name.clone(),
@@ -1002,13 +992,9 @@ pub(crate) fn pod_workspace(description: &Value) -> &str {
     }
 }
 
-/// The pool whose settings apply to a session's pod: the one it recorded,
-/// or its context, as for pods recorded before pools existed.
+/// The pool whose settings apply to a session's pod: the one it recorded.
 pub(crate) fn session_pool(description: &Value) -> &str {
-    match text(&description["pod"], "pool") {
-        "" => text(&description["pod"], "context"),
-        pool => pool,
-    }
+    text(&description["pod"], "pool")
 }
 
 /// The pod a session's header records.

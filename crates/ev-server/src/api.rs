@@ -1376,8 +1376,8 @@ mod tests {
         // reaches a cluster.
         std::fs::write(
             home.join("settings.json"),
-            json!({"pods": {"kind-ev": {"cpu": "two cpus"}},
-                "compute": {"gpu": {"context": "kind-ev", "cpu": "two cpus",
+            json!({"compute": {"kind-ev": {"cpu": "two cpus"},
+                "gpu": {"context": "kind-ev", "cpu": "two cpus",
                     "labels": {"accelerator": "l4"}}}})
             .to_string(),
         )
@@ -1413,7 +1413,7 @@ mod tests {
             }
         };
         // a listed pool is placed from its own settings.
-        for (listed, key) in [("kind-ev", "pods.kind-ev"), ("gpu", "compute.gpu")] {
+        for (listed, key) in [("kind-ev", "compute.kind-ev"), ("gpu", "compute.gpu")] {
             let placed = outcome(json!({"context":listed})).await;
             assert_eq!(
                 placed["message"],
@@ -1426,14 +1426,14 @@ mod tests {
         assert_eq!(refused["code"], "forbidden", "{refused}");
         assert_eq!(
             refused["message"],
-            "list kind-other under compute or pods in the server's settings to run pods there"
+            "list kind-other under compute in the server's settings to run pods there"
         );
         assert_eq!(outcome(json!({"context":""})).await["code"], "invalid");
         // labels choose among listed pools only, the first by name.
         for (on, name, key) in [
             (json!({"accelerator":"l4"}), "gpu", "compute.gpu"),
             (json!({"provider":"kubernetes"}), "gpu", "compute.gpu"),
-            (json!({"pool":"kind-ev"}), "kind-ev", "pods.kind-ev"),
+            (json!({"pool":"kind-ev"}), "kind-ev", "compute.kind-ev"),
         ] {
             let chosen = outcome(json!({"on":on})).await;
             assert_eq!(

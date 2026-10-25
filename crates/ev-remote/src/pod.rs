@@ -389,7 +389,7 @@ mod tests {
     #[test]
     fn manifests_are_hardened_and_mount_the_workspace_at_its_server_path() {
         let pod = Pod {
-            provider: String::new(),
+            provider: compute::KUBERNETES.into(),
             context: "kind-ev".into(),
             namespace: "ev".into(),
             name: "ev-abc".into(),
@@ -476,7 +476,7 @@ mod tests {
         std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let pod = Pod {
-            provider: String::new(),
+            provider: compute::KUBERNETES.into(),
             context: "kind-ev".into(),
             namespace: "ev".into(),
             name: "ev-abc".into(),

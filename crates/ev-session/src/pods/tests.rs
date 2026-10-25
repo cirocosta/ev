@@ -212,10 +212,10 @@ impl Fixture {
         )
     }
 
-    /// Write `pods` as the server's pod settings.
-    fn settings(&self, pods: &Value) {
+    /// Write `pools` as the server's compute settings.
+    fn settings(&self, pools: &Value) {
         let path = self.manager.config.config_directory.join("settings.json");
-        fs::write(&path, json!({ "pods": pods }).to_string()).unwrap();
+        fs::write(&path, json!({ "compute": pools }).to_string()).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
@@ -661,7 +661,11 @@ fn context_settings_mount_claims_and_set_variables() {
         .config_directory
         .join("settings.json");
     let write = |entry: Value| {
-        fs::write(&settings, json!({"pods": {"kind-test": entry}}).to_string()).unwrap();
+        fs::write(
+            &settings,
+            json!({"compute": {"kind-test": entry}}).to_string(),
+        )
+        .unwrap();
         fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
     };
     write(json!({
@@ -695,7 +699,7 @@ fn context_settings_mount_claims_and_set_variables() {
     assert!(
         refused
             .to_string()
-            .contains("pods.kind-test.spec cannot set containers"),
+            .contains("compute.kind-test.spec cannot set containers"),
         "{refused}"
     );
 
@@ -712,7 +716,7 @@ fn context_settings_mount_claims_and_set_variables() {
             panic!("mounted at {path}");
         };
         assert!(
-            refused.to_string().contains("pods.kind-test.mounts"),
+            refused.to_string().contains("compute.kind-test.mounts"),
             "{path}: {refused}"
         );
     }
@@ -906,7 +910,7 @@ fn what_a_command_writes_after_its_turn_is_copied_before_idle_deletion() {
         .join("settings.json");
     fs::write(
         &settings,
-        json!({"pods": {"kind-test": {"idle": "2s"}}}).to_string(),
+        json!({"compute": {"kind-test": {"idle": "2s"}}}).to_string(),
     )
     .unwrap();
     fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
@@ -944,7 +948,7 @@ fn idle_pods_are_deleted_and_come_back_on_the_next_call() {
     let configure = |idle: &str| {
         fs::write(
             &settings,
-            json!({"pods": {"kind-test": {"idle": idle}}}).to_string(),
+            json!({"compute": {"kind-test": {"idle": idle}}}).to_string(),
         )
         .unwrap();
         fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
@@ -996,7 +1000,7 @@ fn docker_settings_record_a_container_with_no_namespace() {
         .config_directory
         .join("settings.json");
     let write = |entry: Value| {
-        fs::write(&settings, json!({"pods": {"colima": entry}}).to_string()).unwrap();
+        fs::write(&settings, json!({"compute": {"colima": entry}}).to_string()).unwrap();
         fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
     };
     write(
@@ -1010,17 +1014,19 @@ fn docker_settings_record_a_container_with_no_namespace() {
     assert_eq!(started.provider, "docker");
     assert_eq!(Fixture::pod(&session).provider, "docker");
 
-    // the default provider records nothing, as pods did before providers.
-    write(json!({"provider": "kubernetes"}));
-    let session = fixture.create(&new_id(), "colima").unwrap();
-    let header = lock(&session.inner).state.session["pod"].clone();
-    assert!(header.get("provider").is_none(), "{header}");
-    assert_eq!(header["namespace"], "ev");
+    // every pod records its provider, the default one too.
+    for entry in [json!({"provider": "kubernetes"}), json!({})] {
+        write(entry);
+        let session = fixture.create(&new_id(), "colima").unwrap();
+        let header = lock(&session.inner).state.session["pod"].clone();
+        assert_eq!(header["provider"], "kubernetes", "{header}");
+        assert_eq!(header["namespace"], "ev");
+    }
 
     for (entry, expected) in [
         (
             json!({"provider": "podman"}),
-            "pods.colima.provider must be",
+            "compute.colima.provider must be",
         ),
         (
             json!({"provider": "docker", "namespace": "ev"}),
@@ -1032,24 +1038,24 @@ fn docker_settings_record_a_container_with_no_namespace() {
         ),
         (
             json!({"provider": "docker", "cpu": "lots"}),
-            "pods.colima.cpu must be a CPU quantity",
+            "compute.colima.cpu must be a CPU quantity",
         ),
         (
             json!({"provider": "docker", "memory": "1.5Gi"}),
-            "pods.colima.memory must be a byte quantity",
+            "compute.colima.memory must be a byte quantity",
         ),
         // docker takes no limit as none, and needs a hundredth of a CPU.
         (
             json!({"provider": "docker", "memory": "0"}),
-            "pods.colima.memory must be a byte quantity of at least 6Mi",
+            "compute.colima.memory must be a byte quantity of at least 6Mi",
         ),
         (
             json!({"provider": "docker", "cpu": "1m"}),
-            "pods.colima.cpu must be a CPU quantity of at least 10m",
+            "compute.colima.cpu must be a CPU quantity of at least 10m",
         ),
         (
             json!({"provider": "docker", "mounts": {"/x,type=bind,source=/": "cargo"}}),
-            "pods.colima.mounts maps",
+            "compute.colima.mounts maps",
         ),
         (
             json!({"provider": "docker", "image": "--privileged"}),
@@ -1111,7 +1117,7 @@ fn a_workspace_over_its_limit_says_how_to_close() {
         .join("settings.json");
     fs::write(
         &settings,
-        json!({"pods": {"kind-test": {"disk": "1"}}}).to_string(),
+        json!({"compute": {"kind-test": {"disk": "1"}}}).to_string(),
     )
     .unwrap();
     fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1347,9 +1353,9 @@ fn only_ssh_pods_ask_for_a_directory_which_must_be_clean() {
     refused("no-dir", "gave the session no directory");
     refused(
         "own-dir",
-        "pods.own-dir.mounts apply to Kubernetes and Docker only",
+        "compute.own-dir.mounts apply to Kubernetes and Docker only",
     );
-    refused("spec", "pods.spec.spec apply to Kubernetes only");
+    refused("spec", "compute.spec.spec apply to Kubernetes only");
 
     // kubectl and docker keep the volume's path, whatever a provider says.
     for provider in ["kubernetes", "docker"] {
@@ -1495,7 +1501,8 @@ impl Fixture {
             .join("settings.json");
         fs::write(
             &settings,
-            json!({"pods": {docker_context(): {"provider": "docker", "image": image}}}).to_string(),
+            json!({"compute": {docker_context(): {"provider": "docker", "image": image}}})
+                .to_string(),
         )
         .unwrap();
         fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1941,7 +1948,7 @@ fn live_ssh_leaves_nothing_after_its_supervisor_is_killed_outright() {
 }
 
 #[test]
-fn a_pods_entry_and_a_compute_entry_plan_the_same_pod_apart_from_its_pool() {
+fn pools_on_one_context_plan_the_same_pod_apart_from_their_names() {
     let fixture = Fixture::new();
     let entry = json!({"image": "rust:1", "cpu": "1", "memory": "2Gi", "idle": "5m",
         "env": {"CARGO_HOME": "/cache/home"}, "spec": {"runtimeClassName": "gvisor"}});
@@ -1953,15 +1960,13 @@ fn a_pods_entry_and_a_compute_entry_plan_the_same_pod_apart_from_its_pool() {
         let pool = fixture.manager.request_pool(&request, false)?;
         fixture.manager.plan_pod(&"a".repeat(32), &request, &pool)
     };
-    fixture.settings_json(&json!({"pods": {"kind-test": entry}}));
+    fixture.settings_json(&json!({"compute": {"kind-test": entry}}));
     let listed = plan("kind-test").unwrap();
-    assert_eq!(listed.pool, "");
-    assert_eq!(listed.image, "rust:1");
-    // a pods entry records what it did before pools existed.
-    assert!(
-        serde_json::to_value(&listed).unwrap().get("pool").is_none(),
-        "{listed:?}"
+    assert_eq!(
+        (listed.pool.as_str(), listed.provider.as_str()),
+        ("kind-test", "kubernetes")
     );
+    assert_eq!(listed.image, "rust:1");
 
     // a pool of its own name on the context, and another one sharing it.
     let mut own = entry.clone();
@@ -1975,11 +1980,12 @@ fn a_pods_entry_and_a_compute_entry_plan_the_same_pod_apart_from_its_pool() {
         let mut computed = plan(name).unwrap();
         assert_eq!(computed.pool, name);
         assert_eq!(computed.context, "kind-test");
-        computed.pool.clear();
+        "kind-test".clone_into(&mut computed.pool);
         assert_eq!(computed, listed, "{name}");
     }
 
-    // a pool's errors name its key; a context no pool names gets defaults.
+    // a pool's errors name its key; a context no pool names gets defaults
+    // and records itself as its pool.
     fixture.settings_json(&json!({"compute": {"gpu": {"context": "kind-test", "idle": "soon"}}}));
     assert_eq!(
         plan("gpu").unwrap_err().to_string(),
@@ -1988,7 +1994,7 @@ fn a_pods_entry_and_a_compute_entry_plan_the_same_pod_apart_from_its_pool() {
     let defaults = plan("kind-test").unwrap();
     assert_eq!(
         (defaults.pool.as_str(), defaults.image.as_str()),
-        ("", IMAGE)
+        ("kind-test", IMAGE)
     );
     // the pool's context is the one checked.
     fixture.settings_json(&json!({"compute": {"far": {"context": "unreachable"}}}));
@@ -1997,11 +2003,6 @@ fn a_pods_entry_and_a_compute_entry_plan_the_same_pod_apart_from_its_pool() {
             .unwrap_err()
             .to_string()
             .contains("cannot reach")
-    );
-    fixture.settings_json(&json!({"compute": {"x": {}}, "pods": {"x": {}}}));
-    assert_eq!(
-        plan("x").unwrap_err().to_string(),
-        "settings compute.x and pods.x both define x; keep one"
     );
 }
 
@@ -2022,7 +2023,8 @@ fn pools_on_one_context_each_free_their_pods_on_their_own_idle_time() {
     fixture.settings_json(&json!({"compute": {
         "quick": {"context": "kind-test", "idle": "1s"},
         "patient": {"context": "kind-test", "idle": "1h"},
-    }, "pods": {"kind-test": {}}}));
+        "kind-test": {},
+    }}));
     let quick = fixture.create(&new_id(), "quick").unwrap();
     let patient = fixture.create(&new_id(), "patient").unwrap();
     let listed = fixture.create(&new_id(), "kind-test").unwrap();
@@ -2040,10 +2042,10 @@ fn pools_on_one_context_each_free_their_pods_on_their_own_idle_time() {
 fn a_restarted_server_finds_a_pods_settings_by_its_recorded_pool() {
     let mut fixture = Fixture::new();
     // the context's own entry has no idle time; the pool's has.
-    fixture.settings_json(
-        &json!({"compute": {"quick": {"context": "kind-test", "idle": "1s"}},
-        "pods": {"kind-test": {}}}),
-    );
+    fixture.settings_json(&json!({"compute": {
+        "quick": {"context": "kind-test", "idle": "1s"},
+        "kind-test": {},
+    }}));
     let id = new_id();
     let session = fixture.create(&id, "quick").unwrap();
     let header = lock(&session.inner).state.session["pod"].clone();
@@ -2060,29 +2062,19 @@ fn a_restarted_server_finds_a_pods_settings_by_its_recorded_pool() {
     use_and_end_a_turn(&session);
     let pod = Fixture::pod(&session);
     crate::tests::wait(|| fixture.pods.uid(&pod).unwrap().is_none());
-    // a pod recorded before pools uses its context's settings.
-    let mut old = description.clone();
-    old["pod"].as_object_mut().unwrap().remove("pool");
-    assert_eq!(session_pool(&old), "kind-test");
 }
 
 #[test]
-fn a_pod_recorded_before_pools_takes_only_a_pool_on_its_own_context() {
+fn an_unlisted_context_records_itself_as_the_pool_whose_settings_apply() {
     let fixture = Fixture::new();
-    fixture.settings_json(&json!({"pods": {"kind-test": {}}}));
     let session = fixture.create(&new_id(), "kind-test").unwrap();
     let pod = Fixture::pod(&session);
-    assert!(
-        lock(&session.inner).state.session["pod"]
-            .get("pool")
-            .is_none()
+    let header = lock(&session.inner).state.session["pod"].clone();
+    assert_eq!(
+        (header["pool"].as_str(), header["provider"].as_str()),
+        (Some("kind-test"), Some("kubernetes"))
     );
-    // a pool of the context's name now runs pods elsewhere: not this one's.
-    fixture.settings_json(&json!({"compute": {"kind-test": {"context": "prod", "idle": "1s"}}}));
-    use_and_end_a_turn(&session);
-    std::thread::sleep(Duration::from_millis(2500));
-    assert!(fixture.pods.uid(&pod).unwrap().is_some());
-    // one on the pod's own context is the pod's pool.
+    // a pool listed later under that name is the pod's pool.
     fixture.settings_json(&json!({"compute": {"kind-test": {"idle": "1s"}}}));
     use_and_end_a_turn(&session);
     crate::tests::wait(|| fixture.pods.uid(&pod).unwrap().is_none());
@@ -2121,7 +2113,8 @@ fn labels_choose_a_pool_which_the_session_records_as_a_named_one() {
     let fixture = Fixture::new();
     fixture.settings_json(&json!({"compute": {
         "gpu": {"context": "kind-test", "image": "rust:1", "labels": {"gpu": "l4"}},
-    }, "pods": {"kind-dev": {}}}));
+        "kind-dev": {},
+    }}));
     let session = create_with(&fixture, &new_id(), &json!({"on": {"gpu": "l4"}})).unwrap();
     let header = lock(&session.inner).state.session["pod"].clone();
     assert_eq!(
@@ -2129,11 +2122,13 @@ fn labels_choose_a_pool_which_the_session_records_as_a_named_one() {
         (Some("gpu"), Some("kind-test"))
     );
     assert_eq!(header["image"], "rust:1");
-    // a pods entry records nothing new, chosen or named.
+    // a pool chosen by its name records it too.
     let session = create_with(&fixture, &new_id(), &json!({"on": {"pool": "kind-dev"}})).unwrap();
     let header = lock(&session.inner).state.session["pod"].clone();
-    assert!(header.get("pool").is_none(), "{header}");
-    assert_eq!(header["context"], "kind-dev");
+    assert_eq!(
+        (header["pool"].as_str(), header["context"].as_str()),
+        (Some("kind-dev"), Some("kind-dev"))
+    );
     let Err(both) = create_with(
         &fixture,
         &new_id(),
@@ -2193,7 +2188,7 @@ fn a_retry_resumes_the_session_its_labels_chose_without_choosing_again() {
     let pod = json!({"on": {"gpu": "l4"}});
     create_with(&fixture, &id, &pod).unwrap();
     // nothing matches now; the retry still finds what the first chose.
-    fixture.settings_json(&json!({"pods": {"kind-test": {}}}));
+    fixture.settings_json(&json!({"compute": {"kind-test": {}}}));
     let session = create_with(&fixture, &id, &pod).unwrap();
     assert_eq!(lock(&session.inner).state.session["pod"]["pool"], "gpu");
     let Err(error) = create_with(&fixture, &new_id(), &pod) else {
