@@ -599,6 +599,9 @@ fn pods_commit_as_the_server_account() {
     };
     assert_eq!(configured("user.name"), "Ada Lovelace");
     assert_eq!(configured("user.email"), "ada@example.invalid");
+    // the workspace belongs to root; an image's own user may still use Git.
+    let workspace = started.last().unwrap().workspace.display().to_string();
+    assert_eq!(configured("safe.directory"), workspace);
 }
 
 #[test]

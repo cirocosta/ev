@@ -448,8 +448,8 @@ impl Manager {
     ) -> Result<String> {
         let pods = self.config.pods.clone();
         let mut pod = pod.clone();
-        // the context's own variables win over the server's identity.
-        let mut environment = git_identity(&self.config.user_home);
+        // the context's own variables win over the server's Git settings.
+        let mut environment = git_config(&self.config.user_home, &pod.workspace);
         environment.append(&mut pod.environment);
         pod.environment = environment;
         let pod = &pod;
@@ -886,13 +886,12 @@ pub(crate) fn session_pod(description: &Value) -> Option<Pod> {
     })
 }
 
-/// Whether `value` is a lowercase DNS label, as namespaces and claim names
-/// must be.
-/// The server account's Git identity, as commits made on the server get it,
-/// for the pod's commits: a fresh image has none, and `git commit` fails.
-/// It is Git configuration from the environment, so `git config user.name`
-/// shows it too.
-fn git_identity(home: &Path) -> BTreeMap<String, String> {
+/// Git configuration for the pod, from the environment, so `git config`
+/// shows it too: the server account's identity, as commits made on the
+/// server get it, since a fresh image has none and `git commit` fails; and
+/// the workspace as a safe directory, since it belongs to root while an
+/// image's own user may run Git there, which Git otherwise refuses.
+fn git_config(home: &Path, workspace: &Path) -> BTreeMap<String, String> {
     let get = |key: &str| {
         let output = std::process::Command::new("git")
             .args(["config", "--global", "--get", key])
@@ -904,16 +903,20 @@ fn git_identity(home: &Path) -> BTreeMap<String, String> {
         let value = String::from_utf8(output.stdout).ok()?.trim().to_owned();
         (output.status.success() && !value.is_empty()).then_some(value)
     };
-    let (Some(name), Some(email)) = (get("user.name"), get("user.email")) else {
-        return BTreeMap::new();
-    };
-    BTreeMap::from([
-        ("GIT_CONFIG_COUNT".into(), "2".into()),
-        ("GIT_CONFIG_KEY_0".into(), "user.name".into()),
-        ("GIT_CONFIG_VALUE_0".into(), name),
-        ("GIT_CONFIG_KEY_1".into(), "user.email".into()),
-        ("GIT_CONFIG_VALUE_1".into(), email),
-    ])
+    let mut entries = vec![(
+        "safe.directory".to_owned(),
+        workspace.to_string_lossy().into_owned(),
+    )];
+    if let (Some(name), Some(email)) = (get("user.name"), get("user.email")) {
+        entries.push(("user.name".into(), name));
+        entries.push(("user.email".into(), email));
+    }
+    let mut environment = BTreeMap::from([("GIT_CONFIG_COUNT".into(), entries.len().to_string())]);
+    for (n, (key, value)) in entries.into_iter().enumerate() {
+        environment.insert(format!("GIT_CONFIG_KEY_{n}"), key);
+        environment.insert(format!("GIT_CONFIG_VALUE_{n}"), value);
+    }
+    environment
 }
 
 /// The pod UID that `workspace_ready` recorded.
