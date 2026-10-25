@@ -2063,6 +2063,7 @@ dependencies = [
  "ev-gui-util-macros",
  "foreign-types",
  "futures",
+ "hashbrown 0.17.1",
  "image",
  "inventory",
  "itertools 0.14.0",

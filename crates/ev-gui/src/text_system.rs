@@ -58,11 +58,13 @@ pub struct TextSystem {
     wrapper_pool: Mutex<FxHashMap<FontIdWithSize, Vec<LineWrapper>>>,
     font_runs_pool: Mutex<Vec<Vec<FontRun>>>,
     fallback_font_stack: SmallVec<[Font; 2]>,
+    line_layout_cache: LineLayoutCache,
 }
 
 impl TextSystem {
     pub(crate) fn new(platform_text_system: Arc<dyn PlatformTextSystem>) -> Self {
         TextSystem {
+            line_layout_cache: LineLayoutCache::new(platform_text_system.clone()),
             platform_text_system,
             font_metrics: RwLock::default(),
             raster_bounds: RwLock::default(),
@@ -85,6 +87,11 @@ impl TextSystem {
         }
     }
 
+    /// Counters for the line layouts shared by all windows.
+    pub fn line_layout_cache_stats(&self) -> LineLayoutCacheStats {
+        self.line_layout_cache.stats()
+    }
+
     /// Get a list of all available font names from the operating system.
     pub fn all_font_names(&self) -> Vec<String> {
         let mut names = self.platform_text_system.all_font_names();
@@ -101,7 +108,10 @@ impl TextSystem {
 
     /// Add a font's data to the text system.
     pub fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
-        self.platform_text_system.add_fonts(fonts)
+        self.platform_text_system.add_fonts(fonts)?;
+        // a new font can change how cached text falls back.
+        self.line_layout_cache.clear();
+        Ok(())
     }
 
     /// Get the FontId for the configure font family and style.
@@ -330,7 +340,9 @@ impl TextSystem {
 /// The GPUI text layout subsystem.
 #[derive(Deref)]
 pub struct WindowTextSystem {
-    line_layout_cache: LineLayoutCache,
+    // layouts live in the app-wide cache; this window records the ones it
+    // used, so a reused prepaint keeps them.
+    layout_uses: Mutex<LayoutUses>,
     #[deref]
     text_system: Arc<TextSystem>,
 }
@@ -338,21 +350,23 @@ pub struct WindowTextSystem {
 impl WindowTextSystem {
     pub(crate) fn new(text_system: Arc<TextSystem>) -> Self {
         Self {
-            line_layout_cache: LineLayoutCache::new(text_system.platform_text_system.clone()),
+            layout_uses: Mutex::default(),
             text_system,
         }
     }
 
     pub(crate) fn layout_index(&self) -> LineLayoutIndex {
-        self.line_layout_cache.layout_index()
+        self.layout_uses.lock().index()
     }
 
     pub(crate) fn reuse_layouts(&self, index: Range<LineLayoutIndex>) {
-        self.line_layout_cache.reuse_layouts(index)
+        self.layout_uses
+            .lock()
+            .reuse(index, &self.text_system.line_layout_cache)
     }
 
     pub(crate) fn truncate_layouts(&self, index: LineLayoutIndex) {
-        self.line_layout_cache.truncate_layouts(index)
+        self.layout_uses.lock().truncate(index)
     }
 
     /// Shape the given line, at the given font_size, for painting to the screen.
@@ -481,6 +495,7 @@ impl WindowTextSystem {
                 &font_runs,
                 wrap_width,
                 Some(max_wrap_lines - wrapped_lines),
+                &mut self.layout_uses.lock(),
             );
             wrapped_lines += layout.wrap_boundaries.len();
 
@@ -524,7 +539,8 @@ impl WindowTextSystem {
     }
 
     pub(crate) fn finish_frame(&self) {
-        self.line_layout_cache.finish_frame()
+        self.layout_uses.lock().finish_frame();
+        self.text_system.line_layout_cache.finish_frame()
     }
 
     /// Layout the given line of text, at the given font_size.
@@ -577,6 +593,7 @@ impl WindowTextSystem {
             font_size,
             &font_runs,
             force_width,
+            &mut self.layout_uses.lock(),
         );
 
         self.font_runs_pool.lock().push(font_runs);

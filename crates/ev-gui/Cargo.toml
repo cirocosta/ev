@@ -27,6 +27,7 @@ ctor = { version = "0.4.0" }
 derive_more = { version = "0.99.17" }
 etagere = { version = "0.2" }
 futures = { version = "0.3" }
+hashbrown = { version = "0.17", default-features = false }
 gpui_macros = { path = "../ev-gui-macros", package = "ev-gui-macros" }
 http_client = { path = "../ev-gui-http-client", package = "ev-gui-http-client" }
 image = { version = "0.25.1" }
