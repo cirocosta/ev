@@ -475,6 +475,7 @@ impl AuthoritativeState {
             }
             "bug.report" => self.check_bug(payload(raw, "bug_report")?),
             "pod.restart" => self.check_pod_restart(payload(raw, "pod_restart")?),
+            "container.restart" => self.check_container_restart(payload(raw, "container_restart")?),
             _ => Ok(()),
         }?;
         Ok(None)
@@ -492,6 +493,21 @@ impl AuthoritativeState {
             || uid.chars().any(|c| c.is_whitespace() || c.is_control())
         {
             return Err("only an open, ready pod session restarts its pod".into());
+        }
+        Ok(())
+    }
+
+    /// Likewise for a container session, which records the new container's
+    /// ID.
+    fn check_container_restart(&self, p: &Value) -> Result<()> {
+        let id = text(p, "id");
+        if !present(&self.session, "container")
+            || self.closed
+            || !self.workspace.as_ref().is_some_and(|w| flag(w, "ready"))
+            || id.len() != 64
+            || !id.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err("only an open, ready container session restarts its container".into());
         }
         Ok(())
     }
@@ -2232,6 +2248,34 @@ mod tests {
             }
             apply(&mut s, "workspace_ready", "workspace_ready", ready(good));
             assert!(s.runnable());
+            // each guest restarts as its own kind, with a well-formed identity.
+            let restart = |kind: &str, key: &str, value: Value| event(&s, kind, key, value);
+            let (ours, theirs) = match guest {
+                "pod" => (
+                    restart("pod.restart", "pod_restart", json!({"uid":"u2"})),
+                    restart(
+                        "container.restart",
+                        "container_restart",
+                        json!({"id":"e".repeat(64)}),
+                    ),
+                ),
+                _ => (
+                    restart(
+                        "container.restart",
+                        "container_restart",
+                        json!({"id":"e".repeat(64)}),
+                    ),
+                    restart("pod.restart", "pod_restart", json!({"uid":"u2"})),
+                ),
+            };
+            assert!(s.clone().apply(&theirs).is_err(), "{guest}");
+            let short = restart(
+                "container.restart",
+                "container_restart",
+                json!({"id":"short"}),
+            );
+            assert!(s.clone().apply(&short).is_err(), "{guest}");
+            s.apply(&ours).unwrap();
         }
         // a plain volume session names no guest.
         let mut s = AuthoritativeState::default();

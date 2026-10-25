@@ -431,29 +431,33 @@ impl Docker {
         }
     }
 
+    /// The IDs of every container of this session's volume, running or not.
+    pub fn labeled(&self, container: &Container) -> Result<Vec<String>> {
+        let out = self.run(
+            container,
+            &[
+                "ps",
+                "--all",
+                "--quiet",
+                "--no-trunc",
+                "--filter",
+                &format!("label=ev.session={}", container.session),
+                "--filter",
+                &format!("label=ev.volume={}", container.volume),
+            ],
+        )?;
+        Ok(String::from_utf8_lossy(&out)
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect())
+    }
+
     /// Remove the container `id` with its volumes, or with `None` every
     /// container of this session's volume, as before readiness.
     pub fn remove(&self, container: &Container, id: Option<&str>) -> Result<()> {
-        let ids = if let Some(id) = id {
-            vec![id.to_owned()]
-        } else {
-            let out = self.run(
-                container,
-                &[
-                    "ps",
-                    "--all",
-                    "--quiet",
-                    "--no-trunc",
-                    "--filter",
-                    &format!("label=ev.session={}", container.session),
-                    "--filter",
-                    &format!("label=ev.volume={}", container.volume),
-                ],
-            )?;
-            String::from_utf8_lossy(&out)
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect()
+        let ids = match id {
+            Some(id) => vec![id.to_owned()],
+            None => self.labeled(container)?,
         };
         if ids.is_empty() {
             return Ok(());

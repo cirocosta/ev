@@ -91,6 +91,9 @@ pub const TYPE_WORKSPACE_ERROR: &str = "workspace_error";
 /// A pod session's pod was gone, and the server started another from the
 /// session volume; `pod_restart.uid` names the new pod.
 pub const TYPE_POD_RESTART: &str = "pod.restart";
+/// Likewise for a container session; `container_restart.id` names the new
+/// container.
+pub const TYPE_CONTAINER_RESTART: &str = "container.restart";
 pub const TYPE_INPUT: &str = "input";
 pub const TYPE_DISCARD: &str = "discard";
 pub const TYPE_TURN_START: &str = "turn.start";

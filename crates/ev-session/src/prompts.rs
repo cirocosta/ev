@@ -23,8 +23,8 @@ pub(crate) fn compose(session: &Value, annotations: bool) -> String {
         if annotations {
             section(&mut result, REFERENCES);
         }
-        // pod sessions have no subagent tool.
-        if !session["pod"].is_object() {
+        // guest sessions have no subagent tool.
+        if !crate::pods::confined(session) {
             section(&mut result, SUBAGENTS);
         }
     }
@@ -36,6 +36,17 @@ pub(crate) fn compose(session: &Value, annotations: bool) -> String {
                 "Pod: your shell, experiment, and file tools run in a Kubernetes pod of your own, from image {}, limited to {} CPUs and {} of memory. Install what you need with the image's package manager; nothing outside the pod changes. The server copies the working directory back after each turn, leaving out what Git ignores, so keep work there. Commands still running when the session closes are stopped.",
                 field("image"),
                 field("cpu"),
+                field("memory")
+            ),
+        );
+    }
+    if let Some(container) = session["container"].as_object() {
+        let field = |key: &str| container.get(key).and_then(Value::as_str).unwrap_or("");
+        section(
+            &mut result,
+            &format!(
+                "Container: your shell, experiment, and file tools run in a Docker container of your own, from image {}, limited to {} of memory. Install what you need with the image's package manager; the container is yours, though it shares the server's machine and network. The server copies the working directory back after each turn, leaving out what Git ignores, so keep work there. Commands still running when the session closes are stopped.",
+                field("image"),
                 field("memory")
             ),
         );
@@ -142,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    fn pod_sessions_learn_where_their_tools_run() {
+    fn guest_sessions_learn_where_their_tools_run() {
         let pod = compose(
             &json!({"cwd":"/w","pod":{"image":"rust:1","cpu":"8","memory":"12Gi"}}),
             false,
@@ -150,5 +161,13 @@ mod tests {
         assert!(pod.contains("from image rust:1, limited to 8 CPUs and 12Gi of memory"));
         assert!(!pod.contains(SUBAGENTS.trim()));
         assert!(compose(&json!({"cwd":"/w"}), false).contains(SUBAGENTS.trim()));
+        let container = compose(
+            &json!({"cwd":"/w","container":{"image":"rust:1","memory":"8g"}}),
+            false,
+        );
+        assert!(
+            container.contains("Docker container of your own, from image rust:1, limited to 8g")
+        );
+        assert!(!container.contains(SUBAGENTS.trim()));
     }
 }

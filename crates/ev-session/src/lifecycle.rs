@@ -415,17 +415,17 @@ impl Manager {
             return session.close_aside(client);
         }
         session.approve_archive_review(client, review, keep)?;
-        if lock(&session.inner).state.session["pod"].is_object() {
+        if crate::pods::confined(&lock(&session.inner).state.session) {
             if keep {
                 return Err(SessionError::invalid(
-                    "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
+                    "a pod or container session always keeps its volume; use --discard-workspace to skip copying its files back",
                 ));
             }
-            // close first so no tool writes while the pod's workspace comes
-            // back; the archive completes only after it has.
+            // close first so no tool writes while the guest's workspace
+            // comes back; the archive completes only after it has.
             drop(operation);
             session.close(client)?;
-            self.finish_pod(&session, force)?;
+            self.finish_guest(&session, force)?;
             return session.close_with_archive(client, Some(false));
         }
         let owns_workspace = lock(&session.inner).state.session["workspace"].is_object();
@@ -623,7 +623,7 @@ impl Manager {
         // removing a large volume's data must not hold up other sessions.
         drop(operation);
         drop(lifecycle);
-        self.delete_pod(&description);
+        self.delete_guest(&session);
         if let Some(retired) = retired {
             retired.remove().map_err(store_error)?;
         }
@@ -1294,6 +1294,7 @@ fn fork_events(source: &[Value], target: &str, seq: u64) -> Result<Vec<Value>> {
                 | "workspace_ready"
                 | "workspace_error"
                 | "pod.restart"
+                | "container.restart"
                 | "close"
                 | "delete"
         ) {
@@ -1417,7 +1418,15 @@ fn rewrite_fork_header(
     }
     // a fork shares the source's directory, as with any other fork; the
     // volume stays owned by the source.
-    for field in ["aside", "parent", "routine", "workspace", "volume", "pod"] {
+    for field in [
+        "aside",
+        "parent",
+        "routine",
+        "workspace",
+        "volume",
+        "pod",
+        "container",
+    ] {
         object.remove(field);
     }
     Ok(())

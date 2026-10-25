@@ -131,23 +131,23 @@ impl Session {
                     owner.recovery_usage = usage;
                 }
             }
-            let pod = owner.state.session["pod"].is_object();
+            let guest = crate::pods::confined(&owner.state.session);
             drop(owner);
-            if pod {
+            if guest {
                 let session = session.clone();
                 // the copy takes seconds; the next turn need not wait for it.
                 thread::spawn(move || {
                     if let Err(error) = session
                         .manager()
-                        .and_then(|manager| manager.checkpoint_pod(&session))
+                        .and_then(|manager| manager.checkpoint_guest(&session))
                     {
-                        // the pod holds the turn's only copy; keep it.
-                        eprintln!("ev pod checkpoint: {error}");
+                        // the guest holds the turn's only copy; keep it.
+                        eprintln!("ev guest checkpoint: {error}");
                     } else if let Err(error) = session
                         .manager()
                         .and_then(|manager| manager.hibernate_when_idle(&session))
                     {
-                        eprintln!("ev pod idle: {error}");
+                        eprintln!("ev guest idle: {error}");
                     }
                 });
             }
@@ -205,15 +205,15 @@ impl Session {
         self.tools
             .get_or_init(|| {
                 let description = lock(&self.inner).state.session.clone();
-                if description["pod"].is_object() {
-                    // the pod runs the core tools; host integrations would
-                    // escape it, so a pod session does without them.
+                if crate::pods::confined(&description) {
+                    // the guest runs the core tools; host integrations
+                    // would escape it, so a guest session does without them.
                     let tools = ev_tools::ToolSet::new(cwd.clone(), crate::BTreeMap::new())
                         .with_skills(skills.clone());
                     let runner = self
                         .manager()
                         .ok()
-                        .and_then(|manager| manager.pod_runner(self, &description));
+                        .and_then(|manager| manager.guest_runner(self, &description));
                     return Arc::new(match runner {
                         Some(runner) => tools.with_runner(runner),
                         None => tools.with_runner(Arc::new(crate::pods::Unavailable)),
@@ -326,7 +326,7 @@ impl Session {
         if tools.is_some() && !session["aside"].is_object() {
             specs.push(ev_tools::codemode::spec());
         }
-        let pod = session["pod"].is_object();
+        let pod = crate::pods::confined(&session);
         if tools.is_some() && !session["aside"].is_object() && !session["parent"].is_object() {
             specs.push(question_spec());
             if !pod {
@@ -388,13 +388,13 @@ impl Session {
                 &settings.provider
             }) && connection.adapter == "claude"
             {
-                if lock(&self.inner).state.session["pod"].is_object() {
+                if crate::pods::confined(&lock(&self.inner).state.session) {
                     // the Claude CLI runs its own tools where it runs, which is
-                    // the server, not the session's pod.
+                    // the server, not the session's guest.
                     return (
                         Usage::default(),
                         Some(
-                            "Claude runs its own tools on the server, so it cannot work in a pod; choose another provider for this session"
+                            "Claude runs its own tools on the server, so it cannot work in a pod or container; choose another provider for this session"
                                 .into(),
                         ),
                     );

@@ -28,6 +28,8 @@ struct Request {
     settings: RequestSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pod: Option<ev_protocol::PodRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    container: Option<ev_protocol::ContainerRequest>,
 }
 
 impl Manager {
@@ -47,9 +49,19 @@ impl Manager {
         validate_id(&request.id)?;
         // the identity is what was asked for, not the defaults a client
         // filled in, so rerunning the same command resumes the session.
-        let hash = match &request.pod {
-            Some(pod) => hash_json(&(&request.id, &request.inputs, pod))?,
-            None => hash_json(&(&request.id, &request.inputs))?,
+        // a tag keeps a container request from resuming a pod session with
+        // the same context and image.
+        let hash = match (&request.pod, &request.container) {
+            (Some(_), Some(_)) => {
+                return Err(SessionError::invalid(
+                    "a session runs in a pod or a container, not both",
+                ));
+            }
+            (Some(pod), None) => hash_json(&(&request.id, &request.inputs, pod))?,
+            (None, Some(container)) => {
+                hash_json(&("container", &request.id, &request.inputs, container))?
+            }
+            (None, None) => hash_json(&(&request.id, &request.inputs))?,
         };
         let existing = {
             let _operation = lock(&self.operations);
@@ -65,6 +77,11 @@ impl Manager {
                 .pod
                 .as_ref()
                 .map(|pod| self.plan_pod(&request.id, pod))
+                .transpose()?;
+            let container = request
+                .container
+                .as_ref()
+                .map(|container| self.plan_container(&request.id, container))
                 .transpose()?;
             let _operation = lock(&self.operations);
             if let Some(session) = self.existing_volumes(&request.id, &hash)? {
@@ -89,6 +106,9 @@ impl Manager {
                     json!({"id":request.id,"cwd":cwd,"settings":settings,"volume":volume});
                 if let Some(pod) = &pod {
                     description["pod"] = json!(pod);
+                }
+                if let Some(container) = &container {
+                    description["container"] = json!(container);
                 }
                 if let Some(repository) = repository {
                     description["repository"] = json!(repository);
@@ -261,9 +281,9 @@ impl Manager {
                         "close session {owner} before using its volume"
                     )));
                 }
-                Ok(_) if !self.pod_settled(owner)? => {
+                Ok(_) if !self.guest_settled(owner)? => {
                     return Err(SessionError::conflict(format!(
-                        "close session {owner} again to copy its pod's workspace back first"
+                        "close session {owner} again to copy its workspace back first"
                     )));
                 }
                 Ok(_) => {}
@@ -405,10 +425,12 @@ impl Manager {
             }
             staged.publish().map_err(store_error)?;
         }
-        let pod_uid = match crate::pods::session_pod(description) {
-            Some(pod) => self.start_pod(&pod, &spec.handle, progress, &cancelled)?,
-            None => String::new(),
-        };
+        let guest = crate::pods::session_guest(description)
+            .map(|guest| {
+                self.start_guest(&guest, &spec.handle, progress, &cancelled)
+                    .map(|id| (guest, id))
+            })
+            .transpose()?;
         let discovery =
             ev_store::instructions::discover_managed(&cwd, &self.config.config_directory)
                 .map_err(store_error)?;
@@ -425,8 +447,8 @@ impl Manager {
             "workspace_ready",
             {
                 let mut ready = json!({"id":id,"path":cwd,"instructions":discovery.instructions,"instruction_sources":discovery.instruction_sources,"skills":skills.catalog});
-                if !pod_uid.is_empty() {
-                    ready["pod_uid"] = json!(pod_uid);
+                if let Some((guest, id)) = &guest {
+                    ready[guest.id_key()] = json!(id);
                 }
                 ready
             },

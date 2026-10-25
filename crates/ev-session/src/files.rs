@@ -179,7 +179,7 @@ impl Session {
     pub fn save_file(self: &Arc<Self>, client: &str, request: Value) -> Result<Value> {
         {
             let owner = lock(&self.inner);
-            crate::pods::refuse_open_pod(&owner.state.session, owner.state.closed)?;
+            crate::pods::refuse_open_guest(&owner.state.session, owner.state.closed)?;
         }
         self.save_file_at(client, request, None)
     }
@@ -325,8 +325,7 @@ impl Session {
         // a pod reports its own edits; never read a server file it names.
         let confined = {
             let owner = lock(&self.inner);
-            owner.state.session["pod"]
-                .is_object()
+            crate::pods::confined(&owner.state.session)
                 .then(|| crate::PathBuf::from(text(&owner.state.session, "cwd")))
         };
         let mut edits: BTreeMap<String, (Value, usize, usize, String, bool)> = BTreeMap::new();

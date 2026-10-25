@@ -34,7 +34,10 @@ pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 pub use files::{file_version, read_file};
 use flume::{Receiver, Sender as SyncSender};
 use journal::{AppendClass, Journal};
-pub use pods::{IMAGE as POD_IMAGE, Kube, NAMESPACE as POD_NAMESPACE, PodSettings, Pods};
+pub use pods::{
+    ContainerSettings, Guest, GuestState, Guests, IMAGE as GUEST_IMAGE, Installed,
+    NAMESPACE as POD_NAMESPACE, PodSettings,
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -83,8 +86,8 @@ pub struct Config {
     pub tool_extensions: Option<ToolExtensions>,
     pub remote_children: Option<Arc<dyn RemoteChildren>>,
     pub machine: Option<Arc<dyn Fn() -> String + Send + Sync>>,
-    /// Where pod sessions' pods run.
-    pub pods: Arc<dyn Pods>,
+    /// Where pod and container sessions' guests run.
+    pub guests: Arc<dyn Guests>,
 }
 impl Config {
     pub fn new(directory: PathBuf) -> Self {
@@ -109,7 +112,7 @@ impl Config {
             tool_extensions: None,
             remote_children: None,
             machine: None,
-            pods: Arc::new(Kube::installed()),
+            guests: Arc::new(Installed::new()),
             config_directory,
             user_home,
             build: env!("CARGO_PKG_VERSION").into(),
@@ -1246,6 +1249,7 @@ fn summarize(
         "workspace",
         "volume",
         "pod",
+        "container",
         "discovery",
         "parent",
         "routine",
