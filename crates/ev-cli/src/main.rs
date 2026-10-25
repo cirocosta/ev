@@ -10,6 +10,11 @@ mod worker;
 
 use std::fmt;
 
+// sessions decode, fold, and drop many small JSON values; the system
+// allocators (glibc, and musl in static workers) spend much of that time.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const BUILD: &str = env!("EV_BUILD");
 const USAGE: &str = "ev: a coding agent whose sessions live on a server\n\nUsage:\n  ev [flags] [PROMPT]\n  ev ask [flags] PROMPT\n  ev resume [flags] [ID|last]\n  ev sessions [--remote NAME] [--project ALIAS] [--status STATUSES] [--top-level]\n  ev projects [show ALIAS] [--remote NAME]\n  ev mcp list|show|add|remove|enable|disable|trust|auth|logout\n  ev volumes [show H | remove H | export H | pull MACHINE H] [--remote NAME]\n  ev machines\n  ev view [open ID | DIR [--resume ID]]\n  ev close [--remote NAME] [--keep-workspace|--discard-workspace] ID\n  ev serve [--listen ADDR] [--tailscale=false]\n  ev stop | restart [--force]\n  ev remote add NAME --url URL --token-stdin [--default]\n  ev remote list | remove NAME\n  ev dictate [--stdio]\n  ev version | --version | -v\n\nSession flags:\n  --remote NAME  --cwd DIR  --provider NAME  --model ID\n  --effort LEVEL  --permissions full-access|ask\n  --project ALIAS  --base BRANCH  --project-retry ID\n  --input NAME=RESOURCE[@COMMIT]  --input NAME=volume:HANDLE[/PATH]  --input NAME=dir:PATH\n  --pod CONTEXT  --image IMAGE  --id ID\n";
 
