@@ -217,13 +217,14 @@ impl Terminal {
 
     fn button(
         id: &'static str,
-        label: impl Into<SharedString>,
+        label: impl IntoElement,
         action: Action,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         div()
             .id(id)
             .debug_selector(move || id.into())
+            .flex_none()
             .focusable()
             .tab_index(0)
             .cursor_pointer()
@@ -232,6 +233,9 @@ impl Terminal {
             .when(matches!(action, Action::Collapse | Action::Menu), |d| {
                 d.h(px(24.)).py_0().flex().items_center()
             })
+            .when(matches!(action, Action::Collapse), |d| {
+                d.px_0().w(px(crate::cards::DISCLOSURE_WIDTH))
+            })
             .rounded_md()
             .text_size(px(11.5))
             .text_color(theme::muted())
@@ -239,7 +243,7 @@ impl Terminal {
             .focus(|s| s.bg(theme::hover()).text_color(theme::text()))
             // GPUI synthesizes keyboard clicks on key-up; no parallel key handler.
             .on_click(cx.listener(move |this, _, _, cx| this.act(action, cx)))
-            .child(label.into())
+            .child(label)
     }
 
     fn menu(cx: &mut Context<Self>) -> Div {
@@ -338,9 +342,7 @@ impl Render for Terminal {
                 div()
                     .w_full()
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .justify_between()
                     .child(
                         div()
                             .flex()
@@ -349,7 +351,7 @@ impl Render for Terminal {
                             .flex_1()
                             .child(Self::button(
                                 "collapse-terminal",
-                                if self.collapsed { "›" } else { "⌄" },
+                                crate::cards::chevron(!self.collapsed),
                                 Action::Collapse,
                                 cx,
                             ))
@@ -358,13 +360,16 @@ impl Render for Terminal {
                                     .debug_selector(|| "terminal-icon".into())
                                     .flex()
                                     .items_center()
-                                    .mr_1p5()
-                                    .child(icons::icon(Icon::Terminal, 13., theme::faint())),
+                                    .flex_none()
+                                    .w(px(crate::cards::MARK_WIDTH))
+                                    .child(icons::icon(Icon::Terminal, 14., theme::faint())),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .debug_selector(|| "terminal-title".into())
+                                    .text_size(px(theme::ACTIVITY_TEXT))
                                     .text_color(theme::muted())
+                                    .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .child(if self.collapsed {
@@ -377,11 +382,14 @@ impl Render for Terminal {
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
+                            .flex_none()
                             .items_center()
+                            .ml_2()
                             .gap_1()
                             .child(
                                 div()
+                                    .debug_selector(|| "terminal-status".into())
+                                    .flex_none()
                                     .text_size(px(11.))
                                     .text_color(color)
                                     .child(self.tail.status()),
