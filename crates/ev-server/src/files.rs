@@ -50,23 +50,30 @@ pub(crate) fn all(root: &str) -> Result<Value, ServerError> {
         &[
             "ls-files",
             "-z",
+            "-t",
             "--cached",
+            "--deleted",
             "--others",
             "--exclude-standard",
         ],
     ) {
         let mut names = BTreeSet::new();
         let mut truncated = false;
-        // the index still lists tracked paths removed from the worktree; one
-        // more listing names them, where a check per file would cost a stat
-        // each and fail on odd trees.
-        let deleted = git(root, &["ls-files", "-z", "--deleted"]).unwrap_or_default();
-        let deleted: BTreeSet<&[u8]> = deleted
+        // the index still lists tracked paths removed from the worktree;
+        // the same listing tags them R, where a check per file would cost a
+        // stat each and fail on odd trees.
+        let entries: Vec<(&[u8], &[u8])> = bytes
             .split(|b| *b == 0)
-            .filter(|n| !n.is_empty())
+            .filter_map(|entry| Some((entry.get(..2)?, entry.get(2..)?)))
+            .filter(|(_, name)| !name.is_empty())
             .collect();
-        for name in bytes.split(|b| *b == 0).filter(|n| !n.is_empty()) {
-            if deleted.contains(name) {
+        let deleted: BTreeSet<&[u8]> = entries
+            .iter()
+            .filter(|(tag, _)| *tag == b"R ")
+            .map(|(_, name)| *name)
+            .collect();
+        for (tag, name) in entries {
+            if tag == b"R " || deleted.contains(name) {
                 continue;
             }
             let name = std::str::from_utf8(name)
@@ -397,11 +404,10 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         sh(
             repo.path(),
-            "git init -q && echo a > kept && echo b > gone && git add . && rm gone",
+            "git init -q && echo a > kept && echo b > gone && git add . && rm gone && echo n > new && echo skip > .gitignore && echo i > skip",
         );
-        let listed = all(repo.path().to_str().unwrap()).unwrap().to_string();
-        assert!(listed.contains("kept"), "{listed}");
-        assert!(!listed.contains("gone"), "{listed}");
+        let listed = all(repo.path().to_str().unwrap()).unwrap();
+        assert_eq!(listed["files"], json!([".gitignore", "kept", "new"]));
     }
 
     #[test]
