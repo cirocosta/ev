@@ -738,10 +738,6 @@ impl Session {
             AppendClass::Normal,
         )
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "batching, steering, and dispatch share one ordered call loop"
-    )]
     fn calls(
         self: &Arc<Self>,
         tools: &Arc<ev_tools::ToolSet>,
