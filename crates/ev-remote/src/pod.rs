@@ -28,6 +28,8 @@ pub struct Pod {
     pub environment: BTreeMap<String, String>,
     /// Persistent volume claims mounted at paths, such as shared caches.
     pub mounts: BTreeMap<String, String>,
+    /// Pod spec fields that place the pod, merged over ev's own.
+    pub spec: serde_json::Map<String, Value>,
 }
 
 /// Resource bounds of a pod; the defaults suit one agent's builds.
@@ -648,7 +650,7 @@ pub fn manifest(pod: &Pod) -> Value {
         mounts.push(json!({"name": name, "mountPath": path}));
         volumes.push(json!({"name": name, "persistentVolumeClaim": {"claimName": claim}}));
     }
-    json!({
+    let mut manifest = json!({
         "apiVersion": "v1",
         "kind": "Pod",
         "metadata": {
@@ -692,7 +694,12 @@ pub fn manifest(pod: &Pod) -> Value {
             }],
             "volumes": volumes,
         },
-    })
+    });
+    // placement only: the settings that allow these fields check them.
+    for (field, value) in &pod.spec {
+        manifest["spec"][field] = value.clone();
+    }
+    manifest
 }
 
 /// Start `command`, retrying briefly while its executable is busy: a file
@@ -838,9 +845,11 @@ mod tests {
             limits: Limits::default(),
             environment: BTreeMap::from([("GIT_AUTHOR_NAME".into(), "Ada".into())]),
             mounts: BTreeMap::from([("/cache/cargo".into(), "cargo".into())]),
+            spec: serde_json::Map::from_iter([("runtimeClassName".into(), json!("gvisor"))]),
         };
         let value = manifest(&pod);
         let spec = &value["spec"];
+        assert_eq!(spec["runtimeClassName"], "gvisor");
         assert_eq!(
             spec["containers"][0]["env"][0],
             json!({"name": "GIT_AUTHOR_NAME", "value": "Ada"})
@@ -902,6 +911,7 @@ mod tests {
             limits: Limits::default(),
             environment: BTreeMap::new(),
             mounts: BTreeMap::new(),
+            spec: serde_json::Map::new(),
         };
         let worker = Worker {
             path: Some("/ev".into()),
@@ -939,6 +949,7 @@ mod tests {
             limits: Limits::default(),
             environment: BTreeMap::new(),
             mounts: BTreeMap::from([("/nope".into(), "nope".into())]),
+            spec: serde_json::Map::new(),
         };
         let started = Instant::now();
         let error = Kubectl::new(&program)
@@ -963,6 +974,7 @@ mod tests {
             limits: Limits::default(),
             environment: BTreeMap::new(),
             mounts: BTreeMap::new(),
+            spec: serde_json::Map::new(),
         };
         (dir, Kubectl::new(program), pod)
     }
