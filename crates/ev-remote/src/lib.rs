@@ -6,6 +6,7 @@
 pub mod bundle;
 pub mod discovery;
 mod http;
+pub mod pod;
 pub mod ssh;
 pub mod tailnet;
 
