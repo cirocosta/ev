@@ -51,7 +51,7 @@ impl Target {
 pub enum Scope {
     /// The verified task tree, on any machine.
     Tree,
-    /// Every session of one machine; outside the tree this needs approval.
+    /// Every session of one machine; governed by `approvals.sessions.list_machine`.
     Machine,
 }
 
@@ -280,19 +280,19 @@ pub fn definitions() -> Vec<ToolSpec> {
         ),
         spec(
             LIST,
-            "Passively list sessions without loading or waking them. scope=tree (default) lists your verified task tree on every machine. scope=machine lists all sessions of one machine and needs explicit human approval even in full-access. after is an offset into the listing.",
+            "Passively list sessions without loading or waking them. scope=tree (default) lists your verified task tree on every machine. scope=machine lists all sessions of one machine under approvals.sessions.list_machine (default allow; ask requires human approval even in full-access; deny blocks it). after is an offset into the listing.",
             json!({"scope":{"type":"string","enum":["tree","machine"]},"machine":target,"after":after,"limit":limit}),
             &[],
         ),
         spec(
             READ,
-            "Passively read bounded public records of a session after a sequence number. Does not load, recover, claim, or wake it. Sessions outside your task tree need explicit human approval. Each record's seq and digest can be shared as evidence with session_send.",
+            "Passively read bounded public records of a session after a sequence number. Does not load, recover, claim, or wake it. Outside-tree reads follow approvals.sessions.read_outside_tree (default allow; ask requires human approval; deny blocks it). Each record's seq and digest can be shared as evidence with session_send.",
             json!({"session":session,"machine":target,"after":after,"limit":limit}),
             &["session"],
         ),
         spec(
             SEND,
-            "Send one peer message to 1-20 explicit sessions. Mail never wakes an idle session or claims control; an active recipient sees it at its next safe boundary as attributed data, not a human request. Recipients outside your task tree need explicit human approval. accepted means a durable receipt, not that the work was done. On a lost or unknown result, retry with the same key, text, and evidence; a changed payload under the same key is refused.",
+            "Send one peer message to 1-20 explicit sessions. Mail never wakes an idle session or claims control; an active recipient sees it at its next safe boundary as attributed data, not a human request. Outside-tree recipients follow approvals.sessions.send_outside_tree; outside-tree evidence independently follows read_outside_tree, including retries (default allow; ask requires human approval even in full-access; deny blocks it). accepted means a durable receipt, not that the work was done. On a lost or unknown result, retry with the same key, text, and evidence; a changed payload under the same key is refused.",
             json!({"recipients":{"type":"array","minItems":1,"maxItems":MAX_RECIPIENTS,"items":{"type":"object","properties":{"session":session,"machine":target},"required":["session"],"additionalProperties":false}},"key":{"type":"string","minLength":1,"maxLength":MAX_MAIL_KEY},"text":{"type":"string","minLength":1,"maxLength":MAX_MAIL_TEXT},"evidence":{"type":"array","maxItems":MAX_EVIDENCE,"items":{"type":"object","properties":{"session":session,"machine":target,"seq":{"type":"integer","minimum":1},"digest":{"type":"string","minLength":64,"maxLength":64}},"required":["session","seq","digest"],"additionalProperties":false}}}),
             &["recipients", "key", "text"],
         ),

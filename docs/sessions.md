@@ -197,14 +197,16 @@ For example, ask: "Read the parser child's last records without resuming it," or
 A task tree is a root session and its children. A root uses its own journal to
 identify its children. A child is in the tree only when its parent records it
 with the same tool call. Forks, shared directories, and known IDs do not grant
-access. When the tree cannot be verified, it contains only the session itself,
-so a child that cannot reach its parent's machine needs approval to reach its
-siblings. Tree members match by machine route and session ID. Listing a machine,
-or reading or messaging a session outside the tree, needs an explicit approval
-in every permission mode. A child's approval appears in its parent for a person
-to decide. These approvals cover only the coordination tools: in `full-access`,
-shell and file tools can still read session journals with the server account's
-access.
+tree membership. When the tree cannot be verified, it contains only the session
+itself. Tree members match by machine route and session ID. Machine listing and
+outside-tree reads and sends follow [session approval settings](configuration.md#session-approvals),
+all defaulting to `allow`. Explicit `ask` requires human approval in every
+permission mode; a child's approval appears in its parent for a person to decide.
+`deny` blocks the access. Outside-tree evidence applies the read policy
+independently of the recipient send policy, including frozen retries. All
+applicable denials are checked before approval, outside evidence reads, or mail
+effects. These policies cover only native coordination tools, not passive HTTP
+API access or shell/file access to journals with the server account's permissions.
 
 Inspection does not load, recover, claim, or wake a session. Public records omit
 provider replay, tool arguments, host facts, and attachment bytes. Their text can
