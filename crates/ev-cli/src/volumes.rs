@@ -44,8 +44,13 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         }
         args.get("id").clone_into(&mut request.id);
     }
+    let pod = args.pod().then(|| args.pod_request()).transpose()?;
+    // before anything is sent: an older server cannot choose by labels.
+    if pod.as_ref().is_some_and(|pod| !pod.on.is_empty()) {
+        client.require_compute()?;
+    }
     let mut image = args.get("image").to_owned();
-    if args.has("pod") && inputs.is_empty() {
+    if pod.is_some() && inputs.is_empty() {
         // the server names the directory as it copies it.
         eprintln!("ev: copying this directory into the pod; --input chooses other inputs");
         let directory = cwd.canonicalize()?;
@@ -66,12 +71,9 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         });
     }
     request.inputs = inputs;
-    if args.has("pod") {
-        request.pod = Some(ev_client::PodRequest {
-            context: args.get("pod").to_owned(),
-            image,
-        });
-    }
+    // a failed create keeps an upload: a retry with --id sends nothing
+    // again, and a success removes it below.
+    request.pod = pod.map(|pod| ev_client::PodRequest { image, ..pod });
     session_settings(client, args, &mut request.settings)?;
     eprintln!(
         "ev: session {}; if this fails, rerun with --id {}",
@@ -274,5 +276,79 @@ mod tests {
         assert_eq!(line.matches('\t').count(), 3, "{line}");
         assert!(!line.contains('\n'), "{line}");
         assert!(line.ends_with("r forged row@abcdefghijk"), "{line}");
+    }
+
+    /// A server that answers every request with `info` and records each
+    /// request line, until `stop` is set.
+    fn info_server(
+        info: &'static str,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> (Client, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader, Read};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let client = Client::new(
+            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "test",
+        );
+        let task = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                let Ok((mut conn, _)) = listener.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    continue;
+                };
+                conn.set_nonblocking(false).unwrap();
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse::<u64>().unwrap();
+                    }
+                }
+                std::io::copy(&mut reader.by_ref().take(length), &mut std::io::sink()).unwrap();
+                requests.push(first);
+                write!(
+                    conn,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{info}",
+                    info.len()
+                )
+                .unwrap();
+            }
+            requests
+        });
+        (client, task)
+    }
+
+    #[test]
+    fn labels_for_a_server_that_cannot_choose_send_nothing() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (client, task) = info_server(
+            r#"{"api":7,"capabilities":["volumes","pods","volume-upload"]}"#,
+            stop.clone(),
+        );
+        let args = Args::parse(&["--on".into(), "gpu=l4".into()], &[], &[]).unwrap();
+        let error = create(&client, &args, false).unwrap_err().to_string();
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        assert!(
+            error.contains("this server cannot choose a pool by labels"),
+            "{error}"
+        );
+        // no directory went up before the refusal.
+        let requests = task.join().unwrap();
+        assert_ne!(requests, Vec::<String>::new());
+        assert!(
+            requests
+                .iter()
+                .all(|line| line.starts_with("GET /v1/info ")),
+            "{requests:?}"
+        );
     }
 }

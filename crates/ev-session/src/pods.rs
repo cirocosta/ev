@@ -276,20 +276,26 @@ impl Manager {
         }
     }
 
-    /// The pool a new pod session asks for, which admits the request and
-    /// then places its pod. With `listed_only`, as for network callers, it
-    /// must be listed under `compute` or `pods`.
+    /// The pool a new pod session names or chooses by labels, which admits
+    /// the request and then places its pod. With `listed_only`, as for
+    /// network callers, a named pool must be listed under `compute` or
+    /// `pods`.
     pub(crate) fn request_pool(
         &self,
         request: &ev_protocol::PodRequest,
         listed_only: bool,
     ) -> Result<Pool> {
-        if request.context.is_empty() {
-            return Err(SessionError::invalid(
-                "a pod session names a kubeconfig or Docker context: --pod CONTEXT",
-            ));
+        match (request.context.is_empty(), request.on.is_empty()) {
+            (true, true) => Err(SessionError::invalid(
+                "a pod session names a pool or a kubeconfig or Docker context, or chooses a pool by its labels: --pod NAME, --on NAME, or --on KEY=VALUE",
+            )),
+            (false, false) => Err(SessionError::invalid(
+                "a pod session names its pool or chooses one by its labels, not both",
+            )),
+            (false, true) => pools::place(&self.server_settings()?, &request.context, listed_only),
+            // only listed pools have labels, so no caller reaches past them.
+            (true, false) => pools::select(&self.server_settings()?, &request.on),
         }
-        pools::place(&self.server_settings()?, &request.context, listed_only)
     }
 
     /// The pool whose settings apply to a running session's pod: the one
@@ -305,6 +311,22 @@ impl Manager {
     /// The pod a new session will record: its request completed from the
     /// settings of its pool and checked against the cluster.
     pub(crate) fn plan_pod(
+        &self,
+        id: &str,
+        request: &ev_protocol::PodRequest,
+        pool: &Pool,
+    ) -> Result<ev_protocol::SessionPod> {
+        // a chosen pool's failure is that pool's; the session does not move
+        // on to the next match, so the error says which pool failed.
+        self.plan_in(id, request, pool).map_err(|mut error| {
+            if !request.on.is_empty() {
+                error.message = format!("--on chose pool {}: {}", pool.name, error.message);
+            }
+            error
+        })
+    }
+
+    fn plan_in(
         &self,
         id: &str,
         request: &ev_protocol::PodRequest,

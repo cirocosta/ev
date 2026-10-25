@@ -1759,16 +1759,23 @@ pub fn overlaps(a: &str, b: &str) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
-/// A request to run a session's tools in a pod on `context`, a kubeconfig
-/// or Docker context of the server, with an optional image.
+/// A request to run a session's tools in a pod: in the pool `context`
+/// names, or in the first pool, by name, whose labels have the values `on`
+/// asks for; with an optional image.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PodRequest {
     /// The pool to run in, listed under `compute` or `pods` in the
     /// server's settings, or a context of the server, with its defaults.
+    /// Empty when `on` chooses the pool.
     pub context: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub image: String,
+    /// Labels the chosen pool must have, as `--on key=value`. Servers
+    /// without the `compute` capability refuse the field; a request
+    /// without it keeps the bytes, and so the identity, it had before.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub on: BTreeMap<String, String>,
 }
 
 /// One input, copied to `name` below the session volume (`.` for its root):
@@ -1916,6 +1923,26 @@ pub struct WorkspaceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pod_request_without_labels_keeps_its_bytes() {
+        // the bytes are the request's identity, which a retry must match.
+        let plain = PodRequest {
+            context: "kind-ev".into(),
+            ..PodRequest::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&plain).unwrap(),
+            r#"{"context":"kind-ev"}"#
+        );
+        let chosen = PodRequest {
+            on: BTreeMap::from([("arch".into(), "arm64".into()), ("gpu".into(), "l4".into())]),
+            ..PodRequest::default()
+        };
+        let text = serde_json::to_string(&chosen).unwrap();
+        assert_eq!(text, r#"{"context":"","on":{"arch":"arm64","gpu":"l4"}}"#);
+        assert_eq!(serde_json::from_str::<PodRequest>(&text).unwrap(), chosen);
+    }
 
     #[test]
     fn a_pod_says_where_it_runs_for_each_provider() {

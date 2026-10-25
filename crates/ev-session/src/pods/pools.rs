@@ -6,7 +6,7 @@
 use super::PodSettings;
 use crate::{ErrorCode, Result, SessionError, Value};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const COMPUTE: &str = "compute";
 pub(crate) const PODS: &str = "pods";
@@ -57,8 +57,7 @@ impl Pool {
         if !self.recorded() {
             return Ok(());
         }
-        // the journal records the name, and selectors read `=` and `,`.
-        if !plain(&self.name, 253) || self.name.contains(['=', ',']) {
+        if !pool_name(&self.name) {
             return Err(SessionError::invalid(format!(
                 "settings {COMPUTE}.{:?}: a pool name is at most 253 bytes, without whitespace, = or ,",
                 self.name
@@ -72,7 +71,46 @@ impl Pool {
         }
         check_labels(self)
     }
+
+    /// Whether the pool matches the selector `on`: valid settings, and
+    /// ev's labels and the pool's own with every value asked for. The
+    /// error says why not.
+    fn matches(&self, on: &BTreeMap<String, String>) -> std::result::Result<(), String> {
+        // the checks placing the pod makes; an unknown provider is a
+        // setting to fix.
+        let provider = super::provider(&self.settings, &|field: &str| self.at(field))
+            .map_err(|error| error.message)?;
+        self.check().map_err(|error| error.message)?;
+        if self.explicit {
+            return Err(format!("explicit: name it with --on {}", self.name));
+        }
+        // kubernetes records no provider, as pods did before providers.
+        let provider = if provider.is_empty() {
+            KUBERNETES
+        } else {
+            provider.as_str()
+        };
+        for (key, wanted) in on {
+            let have = match key.as_str() {
+                "provider" => Some(provider),
+                "pool" => Some(self.name.as_str()),
+                // pods run ev's Linux worker; a declared os can only agree.
+                "os" => Some("linux"),
+                _ => self.labels.get(key).map(String::as_str),
+            };
+            match have {
+                None => return Err(format!("{key} is not set")),
+                Some(have) if have != wanted => {
+                    return Err(format!("{key} is {have}, not {wanted}"));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
 }
+
+const KUBERNETES: &str = ev_remote::compute::KUBERNETES;
 
 /// One entry under `compute`: a `pods` entry's fields, and the pool's own.
 #[derive(Debug, Default, Deserialize)]
@@ -112,15 +150,115 @@ pub(crate) fn place(settings: &Value, name: &str, listed_only: bool) -> Result<P
     }
 }
 
+/// The pool the selector `on` chooses: the first, by name, of the pools
+/// that the server's settings list whose labels match; `arch` matches only
+/// where the pool declares it. A pool that only a name may use never
+/// matches. Choosing only among listed pools keeps network callers to
+/// them. The chosen pool's own failures, such as an unreachable cluster,
+/// do not move the session to the next one.
+pub(crate) fn select(settings: &Value, on: &BTreeMap<String, String>) -> Result<Pool> {
+    check_selector(on)?;
+    let asked = on
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut reasons = Vec::new();
+    for name in names(settings)? {
+        // a broken entry is one more pool that does not match, so the
+        // choice does not depend on where it sorts.
+        let pool = match find(settings, &name) {
+            Ok(Some(pool)) => pool,
+            Ok(None) => continue,
+            Err(error) => {
+                reasons.push(format!("\n  {name}: {}", error.message));
+                continue;
+            }
+        };
+        match pool.matches(on) {
+            Ok(()) => return Ok(pool),
+            Err(reason) => reasons.push(format!("\n  {name}: {reason}")),
+        }
+    }
+    if reasons.is_empty() {
+        return Err(SessionError::invalid(format!(
+            "no pool matches --on {asked}: the server's settings list no pools under compute or pods"
+        )));
+    }
+    Err(SessionError::invalid(format!(
+        "no pool matches --on {asked}:{}",
+        reasons.concat()
+    )))
+}
+
+/// The most labels a selector may ask for.
+const MAX_SELECTOR: usize = 32;
+
+/// Check a selector, which a network caller may send, before reading any
+/// pool: label syntax, ev's keys left alone, and values ev's own labels
+/// can have.
+fn check_selector(on: &BTreeMap<String, String>) -> Result<()> {
+    if on.len() > MAX_SELECTOR {
+        return Err(SessionError::invalid(format!(
+            "--on asks for {} labels; at most {MAX_SELECTOR}",
+            on.len()
+        )));
+    }
+    for (key, value) in on {
+        if !label(key) {
+            return Err(SessionError::invalid(format!(
+                "--on key {key:?}: {LABEL_FORMAT}"
+            )));
+        }
+        if key.starts_with("ev.") {
+            return Err(SessionError::invalid(format!(
+                "--on key {key:?}: keys starting with ev. are ev's own"
+            )));
+        }
+        let refusal = match key.as_str() {
+            // a pool's name is its `pool` label.
+            "pool" if !pool_name(value) => {
+                "a pool name is at most 253 bytes, without whitespace, = or ,"
+            }
+            "pool" => continue,
+            _ if !label(value) => LABEL_FORMAT,
+            "os" if value != "linux" => "pods run only on linux",
+            "arch" if value != "amd64" && value != "arm64" => "arch must be amd64 or arm64",
+            _ => continue,
+        };
+        return Err(SessionError::invalid(format!(
+            "--on {key}={value:?}: {refusal}"
+        )));
+    }
+    Ok(())
+}
+
+/// The name of every pool the server's settings list, sorted by name.
+fn names(settings: &Value) -> Result<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    for key in [COMPUTE, PODS] {
+        match settings.get(key) {
+            None => {}
+            Some(Value::Object(entries)) => names.extend(entries.keys().cloned()),
+            Some(_) => return Err(not_an_object(key)),
+        }
+    }
+    Ok(names)
+}
+
+fn not_an_object(key: &str) -> SessionError {
+    SessionError::invalid(format!(
+        "settings {key} must be an object of entries by name"
+    ))
+}
+
 /// The pool `name` in the server's settings, or `None` when neither
 /// section lists it. A pool name hides a context of the same name.
 pub(crate) fn find(settings: &Value, name: &str) -> Result<Option<Pool>> {
     let section = |key: &str| match settings.get(key) {
         None => Ok(None),
         Some(Value::Object(entries)) => Ok(entries.get(name)),
-        Some(_) => Err(SessionError::invalid(format!(
-            "settings {key} must be an object of entries by name"
-        ))),
+        Some(_) => Err(not_an_object(key)),
     };
     let (computed, listed) = (section(COMPUTE)?, section(PODS)?);
     if computed.is_some() && listed.is_some() {
@@ -171,20 +309,9 @@ fn plain(text: &str, limit: usize) -> bool {
 /// Labels are what selectors match: `key=value` pairs joined by `,`, as
 /// Kubernetes writes node labels, so neither part may hold either.
 fn check_labels(pool: &Pool) -> Result<()> {
-    let valid = |text: &str| {
-        let ends = |c: Option<u8>| c.is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-        text.len() <= 63
-            && ends(text.bytes().next())
-            && ends(text.bytes().next_back())
-            && text.bytes().all(|c| {
-                c.is_ascii_lowercase()
-                    || c.is_ascii_digit()
-                    || matches!(c, b'.' | b'_' | b'/' | b'-')
-            })
-    };
     for (key, value) in &pool.labels {
         let at = pool.at(&format!("labels.{key}"));
-        if !valid(key) || !valid(value) {
+        if !label(key) || !label(value) {
             return Err(SessionError::invalid(format!("{at}: {LABEL_FORMAT}")));
         }
         if key == "provider" || key == "pool" || key.starts_with("ev.") {
@@ -205,6 +332,23 @@ fn check_labels(pool: &Pool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether `text` is a label key or value; see [`LABEL_FORMAT`].
+fn label(text: &str) -> bool {
+    let ends = |c: Option<u8>| c.is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    text.len() <= 63
+        && ends(text.bytes().next())
+        && ends(text.bytes().next_back())
+        && text.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'/' | b'-')
+        })
+}
+
+/// Whether `text` can name a pool: the journal records the name, and
+/// selectors read `=` and `,`.
+fn pool_name(text: &str) -> bool {
+    plain(text, 253) && !text.contains(['=', ','])
 }
 
 const LABEL_FORMAT: &str = "label keys and values are 1 to 63 bytes of a-z, 0-9, ., _, / and -, starting and ending with a letter or digit";
@@ -422,5 +566,161 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn on(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    fn chosen(settings: &Value, pairs: &[(&str, &str)]) -> String {
+        select(settings, &on(pairs)).unwrap().name
+    }
+
+    #[test]
+    fn a_selector_chooses_the_first_matching_pool_by_name() {
+        // settings order is not the order: names are.
+        let settings = json!({"compute": {
+            "zeta": {"context": "kind-ev", "labels": {"gpu": "l4"}},
+            "alpha": {"context": "kind-ev", "labels": {"gpu": "l4", "arch": "amd64"}},
+            "mid": {"provider": "docker", "labels": {"gpu": "t4"}},
+        }, "pods": {"kind-ev": {}, "box": {"provider": "ssh"}}});
+        assert_eq!(chosen(&settings, &[("gpu", "l4")]), "alpha");
+        assert_eq!(
+            chosen(&settings, &[("gpu", "l4"), ("arch", "amd64")]),
+            "alpha"
+        );
+        assert_eq!(chosen(&settings, &[("gpu", "t4")]), "mid");
+        // ev's own labels: provider, pool, and os for every pool.
+        assert_eq!(chosen(&settings, &[("provider", "docker")]), "mid");
+        assert_eq!(chosen(&settings, &[("provider", "ssh")]), "box");
+        assert_eq!(chosen(&settings, &[("provider", "kubernetes")]), "alpha");
+        assert_eq!(chosen(&settings, &[("pool", "zeta")]), "zeta");
+        assert_eq!(chosen(&settings, &[("pool", "kind-ev")]), "kind-ev");
+        assert_eq!(chosen(&settings, &[("os", "linux")]), "alpha");
+        // a pods entry is chosen as itself, and records nothing.
+        let listed = select(&settings, &on(&[("pool", "kind-ev")])).unwrap();
+        assert_eq!(listed, find(&settings, "kind-ev").unwrap().unwrap());
+        assert!(!listed.recorded());
+    }
+
+    #[test]
+    fn a_failed_selection_says_why_each_pool_did_not_match() {
+        let settings = json!({"compute": {
+            "gpu": {"context": "kind-ev", "explicit": true, "labels": {"gpu": "l4"}},
+            "old": {"provider": "podman"},
+            "t4": {"context": "kind-ev", "labels": {"gpu": "t4"}},
+            "broken": {"labels": {"os": "darwin"}},
+            "box": {"provider": "ssh", "namespace": "ev"},
+        }, "pods": {"kind-ev": {}}});
+        let error = select(&settings, &on(&[("gpu", "l4")])).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Invalid);
+        assert_eq!(
+            error.message,
+            "no pool matches --on gpu=l4:\n  box: settings compute.box.namespace and settings compute.box.spec apply to Kubernetes only\n  broken: settings compute.broken.labels.os must be linux, the only system pods run\n  gpu: explicit: name it with --on gpu\n  kind-ev: gpu is not set\n  old: settings compute.old.provider must be kubernetes, docker, or ssh\n  t4: gpu is t4, not l4"
+        );
+        // arch matches only where a pool declares it.
+        let error = select(
+            &json!({"pods": {"kind-ev": {}}}),
+            &on(&[("arch", "amd64"), ("os", "linux")]),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.message,
+            "no pool matches --on arch=amd64,os=linux:\n  kind-ev: arch is not set"
+        );
+        assert_eq!(
+            select(&json!({}), &on(&[("gpu", "l4")]))
+                .unwrap_err()
+                .message,
+            "no pool matches --on gpu=l4: the server's settings list no pools under compute or pods"
+        );
+        // an explicit pool is still named.
+        assert!(place(&settings, "gpu", true).unwrap().explicit);
+    }
+
+    #[test]
+    fn a_broken_entry_does_not_match_wherever_it_sorts() {
+        // entries that do not parse, or that both sections define, are
+        // reasons, not the end of the choice.
+        for broken in ["a", "z"] {
+            let settings = json!({"compute": {
+                broken: {"zone": "a"},
+                "m": {"context": "kind-ev", "labels": {"gpu": "l4"}},
+                "both": {},
+            }, "pods": {"both": {}}});
+            assert_eq!(chosen(&settings, &[("gpu", "l4")]), "m");
+            let error = select(&settings, &on(&[("gpu", "t4")]))
+                .unwrap_err()
+                .message;
+            assert!(
+                error.contains(&format!(
+                    "\n  {broken}: settings compute.{broken}: unknown field `zone`"
+                )),
+                "{error}"
+            );
+            assert!(
+                error.contains(
+                    "\n  both: settings compute.both and pods.both both define both; keep one"
+                ),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn selectors_use_label_syntax_and_leave_evs_keys_alone() {
+        let settings = json!({"pods": {"kind-ev": {}}});
+        let refused = |pairs: &[(&str, &str)]| select(&settings, &on(pairs)).unwrap_err().message;
+        for key in ["GPU", "a b", "-gpu", "line\nbreak"] {
+            assert_eq!(
+                refused(&[(key, "l4")]),
+                format!("--on key {key:?}: {LABEL_FORMAT}")
+            );
+        }
+        for value in ["L4", "", "-l4", "a\"b"] {
+            assert_eq!(
+                refused(&[("gpu", value)]),
+                format!("--on gpu={value:?}: {LABEL_FORMAT}")
+            );
+        }
+        assert_eq!(
+            refused(&[("ev.session", "x")]),
+            "--on key \"ev.session\": keys starting with ev. are ev's own"
+        );
+        // ev's own labels can only have ev's values.
+        assert_eq!(
+            refused(&[("os", "darwin")]),
+            "--on os=\"darwin\": pods run only on linux"
+        );
+        assert_eq!(
+            refused(&[("arch", "x86_64")]),
+            "--on arch=\"x86_64\": arch must be amd64 or arm64"
+        );
+        assert_eq!(
+            refused(&[("pool", "a,b")]),
+            "--on pool=\"a,b\": a pool name is at most 253 bytes, without whitespace, = or ,"
+        );
+        let many: Vec<(String, String)> = (0..33).map(|n| (format!("k{n}"), "v".into())).collect();
+        let many: Vec<(&str, &str)> = many.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(refused(&many), "--on asks for 33 labels; at most 32");
+        // a pool's name may be any pool name; an unknown key is unset.
+        let named = json!({"compute": {"Big_Box": {"context": "kind-ev"}}});
+        assert_eq!(chosen(&named, &[("pool", "Big_Box")]), "Big_Box");
+        assert_eq!(
+            select(&named, &on(&[("zone", "a")])).unwrap_err().message,
+            "no pool matches --on zone=a:\n  Big_Box: zone is not set"
+        );
+        // names sort by bytes: uppercase first.
+        let sorted = json!({"compute": {"b": {"context": "x"}, "B": {"context": "x"}, "a": {"context": "x"}}});
+        assert_eq!(chosen(&sorted, &[("os", "linux")]), "B");
+        assert_eq!(
+            select(&json!({"compute": []}), &on(&[("zone", "a")]))
+                .unwrap_err()
+                .message,
+            "settings compute must be an object of entries by name"
+        );
     }
 }

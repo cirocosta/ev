@@ -141,6 +141,18 @@ impl Client {
         )
     }
 
+    /// Fails unless the server can choose a pool by labels; an older one
+    /// refuses a pod request's `on`, so say why before sending it.
+    pub fn require_compute(&self) -> Result<(), Error> {
+        if self.info()?.capabilities.iter().any(|c| c == "compute") {
+            return Ok(());
+        }
+        Err(Error::Invalid(
+            "this server cannot choose a pool by labels; upgrade it, or name a pool with --on NAME"
+                .into(),
+        ))
+    }
+
     /// The request for a session with `inputs` and the server's defaults.
     pub fn volume_session_request(
         &self,
@@ -170,6 +182,9 @@ impl Client {
     ) -> Result<SessionInfo, Error> {
         if request.project_id.is_some() {
             self.require_project_catalog()?;
+        }
+        if request.pod.as_ref().is_some_and(|pod| !pod.on.is_empty()) {
+            self.require_compute()?;
         }
         let body = self.post_stream(VOLUME_SESSIONS, &encode(request)?, ATTEMPT)?;
         let info = read_stream(body, &request.id, &mut progress, ready)?;
@@ -235,5 +250,54 @@ mod tests {
         assert!(run(frame("a", true), "a").is_ok());
         assert!(run(frame("a", false), "a").is_err());
         assert!(run(frame("a", true), "b").is_err());
+    }
+
+    fn chosen_by_labels() -> VolumeSessionCreate {
+        VolumeSessionCreate {
+            project_id: None,
+            id: "a".repeat(32),
+            inputs: Vec::new(),
+            settings: ev_protocol::Settings::default(),
+            pod: Some(PodRequest {
+                on: [("gpu".to_owned(), "l4".to_owned())].into(),
+                ..PodRequest::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn labels_go_only_to_a_server_that_can_choose_by_them() {
+        let (client, task) = crate::general_tests::server(vec![
+            r#"{"api":7,"capabilities":["volumes","pods"]}"#.into(),
+        ]);
+        let error = client
+            .create_volume_session(&chosen_by_labels(), |_| ControlFlow::Continue(()))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("this server cannot choose a pool by labels; upgrade it, or name a pool with --on NAME"),
+            "{error}"
+        );
+        let requests = task.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].0.starts_with("GET /v1/info "));
+
+        let id = "a".repeat(32);
+        let result = format!(
+            "{{\"type\":\"result\",\"result\":{{\"id\":\"{id}\",\"cwd\":\"/v\",\"status\":\"idle\",\"updated\":\"2026-10-24T00:00:00Z\",\"volume\":{{\"handle\":\"h\"}},\"provisioning\":{{\"ready\":true}}}}}}\n"
+        );
+        let (client, task) = crate::general_tests::server(vec![
+            r#"{"api":7,"capabilities":["volumes","pods","compute"]}"#.into(),
+            result,
+        ]);
+        client
+            .create_volume_session(&chosen_by_labels(), |_| ControlFlow::Continue(()))
+            .unwrap();
+        let requests = task.join().unwrap();
+        assert!(requests[1].0.starts_with("POST /v1/volume-sessions "));
+        assert_eq!(
+            requests[1].1["pod"],
+            serde_json::json!({"context":"","on":{"gpu":"l4"}})
+        );
     }
 }

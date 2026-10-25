@@ -2102,3 +2102,105 @@ fn editing_a_pools_labels_keeps_its_running_pods_idle_time() {
     use_and_end_a_turn(&session);
     crate::tests::wait(|| fixture.pods.uid(&pod).unwrap().is_none());
 }
+
+/// Create a session whose pod request is `pod`.
+fn create_with(fixture: &Fixture, id: &str, pod: &Value) -> Result<Arc<Session>> {
+    fixture.manager.create_volumes(
+        json!({"id":id,"inputs":[{"name":".","directory":fixture.checkout}],
+            "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
+            "pod":pod}),
+        Vec::new(),
+        false,
+        &CancellationToken::new(),
+        &|_| {},
+    )
+}
+
+#[test]
+fn labels_choose_a_pool_which_the_session_records_as_a_named_one() {
+    let fixture = Fixture::new();
+    fixture.settings_json(&json!({"compute": {
+        "gpu": {"context": "kind-test", "image": "rust:1", "labels": {"gpu": "l4"}},
+    }, "pods": {"kind-dev": {}}}));
+    let session = create_with(&fixture, &new_id(), &json!({"on": {"gpu": "l4"}})).unwrap();
+    let header = lock(&session.inner).state.session["pod"].clone();
+    assert_eq!(
+        (header["pool"].as_str(), header["context"].as_str()),
+        (Some("gpu"), Some("kind-test"))
+    );
+    assert_eq!(header["image"], "rust:1");
+    // a pods entry records nothing new, chosen or named.
+    let session = create_with(&fixture, &new_id(), &json!({"on": {"pool": "kind-dev"}})).unwrap();
+    let header = lock(&session.inner).state.session["pod"].clone();
+    assert!(header.get("pool").is_none(), "{header}");
+    assert_eq!(header["context"], "kind-dev");
+    let Err(both) = create_with(
+        &fixture,
+        &new_id(),
+        &json!({"context": "gpu", "on": {"gpu": "l4"}}),
+    ) else {
+        panic!("took a name and labels");
+    };
+    assert!(both.to_string().contains("not both"), "{both}");
+}
+
+#[test]
+fn a_chosen_pool_that_fails_does_not_move_the_session_to_the_next() {
+    let fixture = Fixture::new();
+    fixture.settings_json(&json!({"compute": {
+        "a": {"context": "unreachable", "labels": {"gpu": "l4"}},
+        "b": {"context": "kind-test", "labels": {"gpu": "l4"}},
+    }}));
+    let id = new_id();
+    let Err(error) = create_with(&fixture, &id, &json!({"on": {"gpu": "l4"}})) else {
+        panic!("started a pod");
+    };
+    assert!(
+        error
+            .to_string()
+            .starts_with("--on chose pool a: cannot reach"),
+        "{error}"
+    );
+    assert!(!fixture.manager.path(&id).exists());
+    assert!(fixture.pods.started.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_request_without_labels_keeps_the_identity_it_had_before() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, "kind-test").unwrap();
+    let recorded = text(
+        &lock(&session.inner).state.session["volume"],
+        "request_hash",
+    )
+    .to_owned();
+    let inputs: Vec<ev_protocol::VolumeInput> =
+        serde_json::from_value(json!([{"name":".","directory":fixture.checkout}])).unwrap();
+    // the hash ev recorded before requests could carry labels.
+    let before =
+        crate::lifecycle::hash_json(&(&id, &inputs, &json!({"context":"kind-test"}))).unwrap();
+    assert_eq!(recorded, before);
+}
+
+#[test]
+fn a_retry_resumes_the_session_its_labels_chose_without_choosing_again() {
+    let fixture = Fixture::new();
+    fixture.settings_json(
+        &json!({"compute": {"gpu": {"context": "kind-test", "labels": {"gpu": "l4"}}}}),
+    );
+    let id = new_id();
+    let pod = json!({"on": {"gpu": "l4"}});
+    create_with(&fixture, &id, &pod).unwrap();
+    // nothing matches now; the retry still finds what the first chose.
+    fixture.settings_json(&json!({"pods": {"kind-test": {}}}));
+    let session = create_with(&fixture, &id, &pod).unwrap();
+    assert_eq!(lock(&session.inner).state.session["pod"]["pool"], "gpu");
+    let Err(error) = create_with(&fixture, &new_id(), &pod) else {
+        panic!("chose a pool without the label");
+    };
+    assert!(
+        error.to_string().starts_with("no pool matches --on gpu=l4"),
+        "{error}"
+    );
+}

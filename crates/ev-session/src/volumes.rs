@@ -50,11 +50,13 @@ impl Manager {
     ) -> Result<Arc<Session>> {
         let request: Request = serde_json::from_value(raw)?;
         validate_id(&request.id)?;
-        // one read of settings admits the pool and places the pod, even
-        // when the request resumes a session.
-        let pool = request
+        // one read of settings admits a named pool and places the pod, even
+        // when the request resumes a session. labels choose a pool only for
+        // a new session; a retry resumes the one they chose.
+        let named = request
             .pod
             .as_ref()
+            .filter(|pod| pod.on.is_empty())
             .map(|pod| self.request_pool(pod, listed_only))
             .transpose()?;
         // the identity is what was asked for, not the defaults a client
@@ -80,12 +82,14 @@ impl Manager {
             let inputs = self.resolve_inputs(&request.inputs, cancellation)?;
             // reach the cluster before anything is copied or recorded, and
             // outside the manager's lock.
-            let pod = request
-                .pod
-                .as_ref()
-                .zip(pool.as_ref())
-                .map(|(pod, pool)| self.plan_pod(&request.id, pod, pool))
-                .transpose()?;
+            let pod = match (&request.pod, named) {
+                (Some(pod), Some(pool)) => Some(self.plan_pod(&request.id, pod, &pool)?),
+                (Some(pod), None) => {
+                    let pool = self.request_pool(pod, listed_only)?;
+                    Some(self.plan_pod(&request.id, pod, &pool)?)
+                }
+                (None, _) => None,
+            };
             let _operation = lock(&self.operations);
             if let Some(session) = self.existing_volumes(&request.id, &hash)? {
                 session

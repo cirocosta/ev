@@ -192,7 +192,7 @@ impl App {
         if args.has("project") || args.has("project-retry") {
             return self.create_project(client, args);
         }
-        if args.has("input") || args.has("pod") {
+        if args.has("input") || args.pod() {
             return crate::volumes::create(client, args, self.local_client(client));
         }
         let cwd = self.cwd(client, args)?;
@@ -263,12 +263,12 @@ impl App {
     fn sessions(&self, input: &[String]) -> Result<()> {
         let args = Args::parse(input, &["status"], &["top-level"])?;
         no_words(&args)?;
-        if ["input", "id", "pod", "image"]
+        if ["input", "id", "pod", "on", "image"]
             .iter()
             .any(|flag| args.has(flag))
         {
             return Err(Error::Usage(
-                "--input, --pod, --image and --id create sessions; ev sessions only lists them"
+                "--input, --pod, --on, --image and --id create sessions; ev sessions only lists them"
                     .into(),
             ));
         }
@@ -906,12 +906,12 @@ pub(crate) fn no_words(args: &Args) -> Result<()> {
 }
 fn reject_project(args: &Args, command: &str) -> Result<()> {
     if command != "ask"
-        && ["input", "id", "pod", "image"]
+        && ["input", "id", "pod", "on", "image"]
             .iter()
             .any(|flag| args.has(flag))
     {
         return Err(Error::Usage(format!(
-            "--input, --pod, --image and --id are unsupported for ev {command}"
+            "--input, --pod, --on, --image and --id are unsupported for ev {command}"
         )));
     }
     if args.has("project") || args.has("project-retry") || args.has("base") {

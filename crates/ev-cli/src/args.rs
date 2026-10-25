@@ -15,6 +15,7 @@ const COMMON: &[&str] = &[
     "input",
     "id",
     "pod",
+    "on",
     "image",
 ];
 
@@ -85,6 +86,13 @@ impl Args {
                         .cloned()
                         .ok_or_else(|| Error::Usage(format!("--{name} requires a value")))?,
                 };
+                // one --on chooses the pool; a second would silently win.
+                if name == "on" && parsed.values.contains_key(name) {
+                    return Err(Error::Usage(
+                        "--on chooses one pool; give it once, with KEY=VALUE pairs joined by ,"
+                            .into(),
+                    ));
+                }
                 if REPEATED.contains(&name) {
                     parsed
                         .lists
@@ -128,23 +136,32 @@ impl Args {
                 "--input builds the session's own volume; it excludes --project and --cwd".into(),
             ));
         }
-        if parsed.has("pod")
+        if parsed.has("pod") && parsed.has("on") {
+            return Err(Error::Usage(
+                "--pod and --on both choose the pod's pool; give one".into(),
+            ));
+        }
+        if parsed.has("on") {
+            parsed.pod_request()?;
+        }
+        if parsed.pod()
             && ["project", "project-retry", "cwd"]
                 .iter()
                 .any(|flag| parsed.has(flag))
         {
             return Err(Error::Usage(
-                "--pod runs the session in its own volume; it excludes --project and --cwd".into(),
+                "--pod or --on runs the session in its own volume; it excludes --project and --cwd"
+                    .into(),
             ));
         }
-        if parsed.has("image") && !parsed.has("pod") {
+        if parsed.has("image") && !parsed.pod() {
             return Err(Error::Usage(
-                "--image chooses the image of a --pod session".into(),
+                "--image chooses the image of a --pod or --on session".into(),
             ));
         }
-        if parsed.has("id") && !parsed.has("input") && !parsed.has("pod") {
+        if parsed.has("id") && !parsed.has("input") && !parsed.pod() {
             return Err(Error::Usage(
-                "--id retries a session with --input or --pod".into(),
+                "--id retries a session with --input, --pod, or --on".into(),
             ));
         }
         if parsed.has("base") && !parsed.has("project") {
@@ -189,6 +206,51 @@ impl Args {
 
     pub fn flag(&self, name: &str) -> bool {
         self.booleans.contains(name)
+    }
+
+    /// Whether the session runs in a pod: `--pod` or `--on` asks for one.
+    pub fn pod(&self) -> bool {
+        self.has("pod") || self.has("on")
+    }
+
+    /// The pod `--pod NAME` or `--on` asks for, without its image. `--on`
+    /// takes a pool's name, the same as `--pod`, or labels the server
+    /// chooses a pool by, `key=value` pairs joined by `,`.
+    pub fn pod_request(&self) -> Result<ev_client::PodRequest> {
+        let mut request = ev_client::PodRequest::default();
+        if self.has("pod") {
+            self.get("pod").clone_into(&mut request.context);
+            return Ok(request);
+        }
+        let on = self.get("on");
+        if on.is_empty() {
+            return Err(Error::Usage(
+                "--on takes NAME or KEY=VALUE[,KEY=VALUE]".into(),
+            ));
+        }
+        if !on.contains('=') {
+            if on.contains(',') {
+                return Err(Error::Usage(format!(
+                    "--on {on}: name one pool, or choose by labels with KEY=VALUE[,KEY=VALUE]"
+                )));
+            }
+            on.clone_into(&mut request.context);
+            return Ok(request);
+        }
+        for pair in on.split(',') {
+            let (key, value) = pair
+                .split_once('=')
+                .filter(|(key, value)| !key.is_empty() && !value.is_empty())
+                .ok_or_else(|| {
+                    Error::Usage(format!(
+                        "--on takes NAME or KEY=VALUE[,KEY=VALUE]; got {pair:?}"
+                    ))
+                })?;
+            if request.on.insert(key.into(), value.into()).is_some() {
+                return Err(Error::Usage(format!("--on names {key} twice")));
+            }
+        }
+        Ok(request)
     }
 }
 
@@ -241,5 +303,66 @@ mod tests {
         assert!(parse(&["--pod", "kind-ev", "--cwd", "/tmp"]).is_err());
         assert!(parse(&["--image", "rust:1"]).is_err());
         assert!(parse(&["--pod", "kind-ev", "--image", "rust:1", "--id", "x"]).is_ok());
+    }
+
+    #[test]
+    fn on_names_a_pool_or_chooses_one_by_labels() {
+        let named = parse(&["--on", "gpu"]).unwrap();
+        assert!(named.pod());
+        let request = named.pod_request().unwrap();
+        assert_eq!((request.context.as_str(), request.on.len()), ("gpu", 0));
+        // the same request as --pod, and so the same identity.
+        assert_eq!(
+            request,
+            parse(&["--pod", "gpu"]).unwrap().pod_request().unwrap()
+        );
+        let chosen = parse(&["--on=gpu=l4,arch=arm64", "--image", "rust:1", "--id", "x"]).unwrap();
+        let request = chosen.pod_request().unwrap();
+        assert_eq!(request.context, "");
+        assert_eq!(
+            request.on,
+            BTreeMap::from([("arch".into(), "arm64".into()), ("gpu".into(), "l4".into())])
+        );
+        for (bad, expected) in [
+            (
+                vec!["--on", "gpu=l4,arm64"],
+                "--on takes NAME or KEY=VALUE[,KEY=VALUE]; got \"arm64\"",
+            ),
+            (vec!["--on", "gpu="], "--on takes NAME or KEY=VALUE"),
+            (vec!["--on", "=l4"], "--on takes NAME or KEY=VALUE"),
+            (vec!["--on", "gpu=l4,"], "--on takes NAME or KEY=VALUE"),
+            (vec!["--on", "gpu=l4,gpu=t4"], "--on names gpu twice"),
+            (
+                vec!["--on", "gpu", "--pod", "kind-ev"],
+                "--pod and --on both choose",
+            ),
+            (
+                vec!["--on", "gpu", "--cwd", "/tmp"],
+                "--pod or --on runs the session",
+            ),
+            (vec!["--on", ""], "--on takes NAME or KEY=VALUE"),
+            (vec!["--on="], "--on takes NAME or KEY=VALUE"),
+            (
+                vec!["--on", "gpu,cpu"],
+                "--on gpu,cpu: name one pool, or choose by labels",
+            ),
+            (
+                vec!["--on", "gpu=l4", "--on", "arch=arm64"],
+                "--on chooses one pool; give it once",
+            ),
+            (
+                vec!["--image", "rust:1"],
+                "--image chooses the image of a --pod or --on session",
+            ),
+            (
+                vec!["--id", "x"],
+                "--id retries a session with --input, --pod, or --on",
+            ),
+        ] {
+            let Err(Error::Usage(error)) = parse(&bad) else {
+                panic!("accepted {bad:?}");
+            };
+            assert!(error.contains(expected), "{bad:?}: {error}");
+        }
     }
 }

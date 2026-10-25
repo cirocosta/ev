@@ -404,6 +404,8 @@ fn dispatch(
                 "volumes",
                 "volume-upload",
                 "pods",
+                // pools in a compute section, chosen by labels with `on`.
+                "compute",
                 "label-refresh",
                 "projects",
                 "project-management",
@@ -1338,7 +1340,7 @@ mod tests {
         serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap()
     }
     #[tokio::test(flavor = "multi_thread")]
-    async fn network_callers_may_name_only_listed_pools() {
+    async fn network_callers_may_name_or_choose_only_listed_pools() {
         let (root, app) = fixture(false);
         let home = root.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -1352,9 +1354,9 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let create = |pool: &str| {
+        let create = |pod: Value| {
             let body = json!({"id":"0123456789abcdef0123456789abcdef","inputs":[],
-                "pod":{"context":pool},
+                "pod":pod,
                 "settings":{"provider":"codex","model":"m","permissions":"ask"}});
             Request::builder()
                 .method("POST")
@@ -1364,9 +1366,9 @@ mod tests {
                 .body(Body::from(body.to_string()))
                 .unwrap()
         };
-        let outcome = |pool: &str| {
+        let outcome = |pod: Value| {
             let app = app.clone();
-            let request = create(pool);
+            let request = create(pod);
             async move {
                 let response = crate::router(app).oneshot(request).await.unwrap();
                 assert_eq!(response.status(), StatusCode::OK);
@@ -1384,7 +1386,7 @@ mod tests {
         };
         // a listed pool is placed from its own settings.
         for (listed, key) in [("kind-ev", "pods.kind-ev"), ("gpu", "compute.gpu")] {
-            let placed = outcome(listed).await;
+            let placed = outcome(json!({"context":listed})).await;
             assert_eq!(
                 placed["message"],
                 format!("settings {key}.cpu must be a Kubernetes quantity such as 2 or 4Gi"),
@@ -1392,14 +1394,45 @@ mod tests {
             );
         }
         // a context only a pool names is not itself a pool.
-        let refused = outcome("kind-other").await;
+        let refused = outcome(json!({"context":"kind-other"})).await;
         assert_eq!(refused["code"], "forbidden", "{refused}");
         assert_eq!(
             refused["message"],
             "list kind-other under compute or pods in the server's settings to run pods there"
         );
-        assert_eq!(outcome("").await["code"], "invalid");
+        assert_eq!(outcome(json!({"context":""})).await["code"], "invalid");
+        // labels choose among listed pools only, the first by name.
+        for (on, name, key) in [
+            (json!({"accelerator":"l4"}), "gpu", "compute.gpu"),
+            (json!({"provider":"kubernetes"}), "gpu", "compute.gpu"),
+            (json!({"pool":"kind-ev"}), "kind-ev", "pods.kind-ev"),
+        ] {
+            let chosen = outcome(json!({"on":on})).await;
+            assert_eq!(
+                chosen["message"],
+                format!(
+                    "--on chose pool {name}: settings {key}.cpu must be a Kubernetes quantity such as 2 or 4Gi"
+                ),
+                "{on}"
+            );
+        }
+        let unmatched = outcome(json!({"on":{"accelerator":"t4"}})).await;
+        assert_eq!(
+            unmatched["message"],
+            "no pool matches --on accelerator=t4:\n  gpu: accelerator is l4, not t4\n  kind-ev: accelerator is not set"
+        );
         app.sessions.shutdown().unwrap();
+        // clients ask before they send labels, which older servers refuse.
+        let (_root, local) = fixture(true);
+        let info = value(request(local.clone(), "GET", "/v1/info", "").await).await;
+        assert!(
+            info["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("compute")),
+            "{info}"
+        );
+        local.sessions.shutdown().unwrap();
     }
 
     #[tokio::test]
