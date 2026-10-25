@@ -23,11 +23,7 @@ pub fn run(input: &[String]) -> Result<()> {
             Ok(ev_tools::worker::serve_socket(tools, Path::new(socket))?)
         }
         ["connect", socket] => {
-            // the worker starts once the server has placed it; wait briefly.
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while !Path::new(socket).exists() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(100));
-            }
+            wait_for(Path::new(socket), Duration::from_secs(30));
             Ok(ev_tools::worker::relay(Path::new(socket))?)
         }
         ["unpack", directory, marker] => {
@@ -56,8 +52,17 @@ pub fn run(input: &[String]) -> Result<()> {
         ["pack", directory, socket] => {
             // nothing may write to the files while they are read: stop the
             // worker's shells, then anything they left running detached.
+            // an earlier pack that failed after stopping everything left
+            // its marker and no worker; packing again goes on without one.
+            let again = packing(socket).exists();
             std::fs::write(packing(socket), b"")?;
-            ev_tools::worker::stop(Path::new(socket))?;
+            // a container just started again serves a moment later.
+            wait_for(Path::new(socket), Duration::from_secs(30));
+            if let Err(error) = ev_tools::worker::stop(Path::new(socket))
+                && !again
+            {
+                return Err(error.into());
+            }
             stop_everything_else();
             // what Git ignores, such as build output, stayed out of the pod
             // when it was filled; keep it out of the copy back too.
@@ -74,6 +79,22 @@ pub fn run(input: &[String]) -> Result<()> {
                 .map_err(|error| Error::Message(error.to_string()))
         }
         _ => Err(Error::Usage(USAGE.into())),
+    }
+}
+
+/// Wait up to `limit` for the worker to accept connections on `socket`: it
+/// starts once the server has placed it, or a moment after its instance
+/// started again, when a socket file from before may still be there.
+fn wait_for(socket: &Path, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        if std::os::unix::net::UnixStream::connect(socket).is_ok() {
+            return true;
+        }
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -175,6 +196,19 @@ fn others() -> Vec<rustix::process::Pid> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waiting_for_the_worker_needs_it_to_listen() {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("sock");
+        // a socket file left by a worker that is gone is not enough.
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        assert!(socket.exists());
+        assert!(!wait_for(&socket, Duration::from_millis(300)));
+        std::fs::remove_file(&socket).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert!(wait_for(&socket, Duration::from_millis(300)));
+    }
 
     #[test]
     fn supervisor_forwards_sigterm_even_after_a_pack() {
