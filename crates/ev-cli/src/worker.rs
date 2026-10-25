@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::{Error, Result};
 
-const USAGE: &str = "worker serve --socket PATH DIR | connect PATH | unpack DIR MARKER | pack DIR SOCKET | snapshot DIR";
+const USAGE: &str = "worker serve --socket PATH DIR | connect PATH | unpack DIR MARKER | unpack --fresh DIR | pack DIR SOCKET | snapshot DIR";
 
 pub fn run(input: &[String]) -> Result<()> {
     let words: Vec<&str> = input.iter().map(String::as_str).collect();
@@ -30,6 +30,16 @@ pub fn run(input: &[String]) -> Result<()> {
             }
             Ok(ev_tools::worker::relay(Path::new(socket))?)
         }
+        ["unpack", "--fresh", directory] => {
+            // a container's workspace is new; anything in it is work that
+            // must not be replaced.
+            if std::fs::read_dir(directory)?.next().is_some() {
+                return Err(Error::Message(format!(
+                    "{directory} already holds files; refusing to fill it again"
+                )));
+            }
+            unpack(Path::new(directory))
+        }
         ["unpack", directory, marker] => {
             if Path::new(marker).exists() {
                 return Ok(());
@@ -43,13 +53,7 @@ pub fn run(input: &[String]) -> Result<()> {
                     std::fs::remove_file(&path)?;
                 }
             }
-            // links into the server's filesystem mean nothing here.
-            let dropped =
-                ev_store::volume::import_dir(std::io::stdin().lock(), Path::new(directory), true)
-                    .map_err(|error| Error::Message(error.to_string()))?;
-            if dropped > 0 {
-                eprintln!("dropped {dropped} links that pointed outside the workspace");
-            }
+            unpack(Path::new(directory))?;
             std::fs::write(marker, b"")?;
             Ok(())
         }
@@ -75,6 +79,23 @@ pub fn run(input: &[String]) -> Result<()> {
         }
         _ => Err(Error::Usage(USAGE.into())),
     }
+}
+
+/// Fill `directory` from the tar stream on standard input, and flush it to
+/// disk, since the session counts as ready once this succeeds.
+fn unpack(directory: &Path) -> Result<()> {
+    // links into the server's filesystem mean nothing here.
+    let dropped = ev_store::volume::import_dir(std::io::stdin().lock(), directory, true)
+        .map_err(|error| Error::Message(error.to_string()))?;
+    if dropped > 0 {
+        eprintln!("dropped {dropped} links that pointed outside the workspace");
+    }
+    // guests run Linux; other builds of the worker never fill one.
+    #[cfg(target_os = "linux")]
+    rustix::fs::syncfs(std::fs::File::open(directory)?).map_err(std::io::Error::from)?;
+    #[cfg(not(target_os = "linux"))]
+    rustix::fs::sync();
+    Ok(())
 }
 
 /// Marks a pack in progress, which ends the tool worker on purpose.
