@@ -12,7 +12,7 @@ use crate::state::{FoldError, Moved, State};
 /// What the viewer draws: the log grouped into turns, with each tool call
 /// next to its result. It is built one event at a time, so a live session
 /// only appends.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Transcript {
     pub state: State,
     pub shells: crate::Shells,
@@ -43,7 +43,7 @@ pub struct Transcript {
 /// Where a subagent call is, by entry and item, the delegation it
 /// started once one names it, and how many delegations it was checked
 /// against.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Spawn {
     entry: usize,
     item: usize,
