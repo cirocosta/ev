@@ -50,6 +50,10 @@ impl Root {
     }
 
     pub(super) fn refresh_directory_places(&self, cx: &mut Context<Self>) {
+        if let Some(page) = &self.new_session {
+            let places = self.directory_places();
+            page.update(cx, |page, cx| page.refresh_places(places, cx));
+        }
         if let Some(page) = &self.directory_session {
             let places = self.directory_places();
             page.update(cx, |page, cx| page.refresh_places(places, cx));

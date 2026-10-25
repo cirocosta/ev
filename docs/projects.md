@@ -1,13 +1,22 @@
 # Projects
 
-A project creates an independent Git workspace for each task. Use projects when
-sessions must edit separate files and Git state. Tools still run with the
-executing server account's access; a workspace is not an OS sandbox.
+A project organizes related sessions. Create one with a name and optional
+description; it does not need a repository. Linking a project does not select
+inputs or change repository-scoped memory. In the viewer, open **Projects** and
+choose **New project**. See [the session composer](viewer.md#start-with-a-prompt)
+for inline project mentions and optional inputs.
 
-For work in an existing checkout, use `ev --cwd /absolute/path` instead. To
-start a session from one or more repositories next to a scratch directory, use
-[volumes](volumes.md): each project is also a resource that `--input` names.
-See [sessions](sessions.md) for ordinary conversations and resuming work.
+Repositories are separate Git resources. The viewer's **Repositories** page
+manages them; the existing `ev projects` and `ev --project` commands below keep
+their Git-workspace behavior for compatibility. Use [volumes](volumes.md) to
+compose working copies of resources, folders, and previous volume outputs.
+
+For work directly in an existing checkout, use `ev --cwd /absolute/path`.
+Tools run with the executing server account's access; copies are not OS sandboxes.
+
+The native macOS form, with sample data in an isolated preview:
+
+![Create a project with a name and optional description](images/ev-view-project-create.png)
 
 ## Organizational catalog
 
@@ -31,22 +40,24 @@ retain it with the session ID across retries. The journal header records it,
 session summaries expose it, and forks inherit it. Retries of accepted sessions
 still work after catalog deletion. Omission preserves historical request hashes.
 
-The catalog persists under `$EV_STATE/project-catalog/`. On first access, existing legacy Git
-aliases are imported once without rewriting settings or historical journals. Each
-alias retains its name and a deterministic stable identity. If several aliases
-name one normalized repository, the first alias in lexical order imported for
-that repository permanently supplies its effective association. Later Git
+The catalog persists under `$EV_STATE/project-catalog/`. On first access, existing
+legacy Git aliases are imported once without rewriting settings or historical
+journals. Each alias retains its name; its stable identity includes the alias and
+normalized repository, so equal aliases on unrelated repositories do not collide.
+Several aliases for one repository remain separate entries; the first in lexical
+order permanently supplies historical sessions' effective association. Later Git
 resources do not create organizational projects, and Git definition changes do
-not retarget that mapping. Explicit
-session association wins. Deleted entries are not resurrected by legacy import.
+not retarget that mapping. Explicit session association wins. Deleted entries are
+not resurrected by legacy import.
 
-## Configure a project
+## Configure a Git resource
 
-Configure the project on the machine that will execute the session. That machine
+Configure the resource on the machine that will execute the session. That machine
 needs Git and access to the repository, including any SSH keys or Git credentials.
 
-In the viewer, open **Projects**, choose **Manage projects**, select the machine,
-and choose **New project**. Enter an alias, repository, and base branch.
+In the viewer, open **Projects**, choose **Manage projects**, then
+**Repositories** and **New repository**. Enter an alias, repository, and base
+branch.
 
 Alternatively, merge this entry into that server's `$EV_HOME/settings.json`:
 

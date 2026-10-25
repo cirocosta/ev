@@ -34,6 +34,8 @@ pub(super) enum Page {
     Starting(Entity<super::starting::Starting>),
     Projects(Entity<crate::project_manager::ProjectManager>),
     Directory(Entity<crate::directory_session::DirectorySession>),
+    NewSession(Entity<crate::new_session::NewSession>),
+    WorkProjects(Entity<crate::work_project_manager::Manager>),
     Archive(Entity<crate::archives::Library>),
     /// A project's memory.
     Memory(Entity<crate::memory::ProjectMemory>),
@@ -45,6 +47,8 @@ impl Page {
             Page::Starting(page) => page.clone().into(),
             Page::Projects(page) => page.clone().into(),
             Page::Directory(page) => page.clone().into(),
+            Page::NewSession(page) => page.clone().into(),
+            Page::WorkProjects(page) => page.clone().into(),
             Page::Archive(page) => page.clone().into(),
             Page::Machine(page) => page.clone().into(),
             Page::Memory(page) => page.clone().into(),
@@ -449,6 +453,9 @@ impl Root {
         };
         let page =
             cx.new(|cx| MachineView::new(&m.server, m.sessions.clone(), self.refresh.clone(), cx));
+        page.update(cx, |page, _| {
+            page.set_work_projects(m.work_projects.clone().unwrap_or_default());
+        });
         let events = vec![
             cx.subscribe(&page, |root, _, request: &OpenSession, cx| {
                 root.open_session(request, cx);
@@ -585,23 +592,12 @@ impl Root {
             let sessions = m.sessions.clone();
             page.update(cx, |page, cx| {
                 page.set_sessions(sessions);
+                if let Ok(projects) = &m.work_projects {
+                    page.set_work_projects(projects.clone());
+                }
                 cx.notify();
             });
         }
-    }
-
-    /// Starts a session on a machine in a directory with the server's
-    /// default settings; its page shows while the server makes it.
-    pub(super) fn new_session(&mut self, machine: String, cwd: String, cx: &mut Context<Self>) {
-        let Some(client) = self.client(&machine) else {
-            return;
-        };
-        let request = ev_client::Create {
-            id: ev_client::new_input_id(),
-            cwd,
-            ..ev_client::Create::default()
-        };
-        self.start_setup(machine, client, super::starting::Plan::Plain(request), cx);
     }
 }
 

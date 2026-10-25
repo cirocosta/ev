@@ -36,6 +36,7 @@ mod layout;
 mod machine;
 use ev_view_document::markdown;
 mod memory;
+mod new_session;
 mod notify;
 use ev_view_ui::perf;
 mod placement;
@@ -63,6 +64,7 @@ use ev_view_ui::theme;
 mod timeline;
 mod tools;
 mod voice;
+mod work_project_manager;
 mod workbench_store;
 
 use gpui::{

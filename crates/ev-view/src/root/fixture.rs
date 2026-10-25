@@ -78,6 +78,7 @@ pub fn listing(sessions: impl Iterator<Item = SessionInfo>) -> Vec<MachineSessio
         },
         sessions: Ok(sessions.collect()),
         projects: Ok(Vec::new()),
+        work_projects: Err("fixture server has no organizational catalog".into()),
         project_error: None,
         routines: Vec::new(),
         stale: None,

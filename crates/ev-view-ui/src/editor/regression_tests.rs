@@ -122,3 +122,75 @@ fn caret_keeps_visual_wrap_order_when_glyph_indices_decrease(cx: &mut gpui::Test
         assert_eq!(shaped.position(6), point(px(0.), px(20.)));
     });
 }
+
+#[test]
+fn mention_spans_shift_and_overlaps_drop_identity() {
+    let original = Mention {
+        range: 4..12,
+        key: "repo-identity".into(),
+    };
+    let mut mentions = vec![original.clone()];
+    edit_mentions(&mut mentions, &(0..0), "日本".len());
+    assert_eq!(mentions[0].range, 10..18);
+    edit_mentions(&mut mentions, &(18..18), 3);
+    assert_eq!(
+        mentions[0].range,
+        10..18,
+        "insertion after token keeps identity"
+    );
+    edit_mentions(&mut mentions, &(12..12), 1);
+    assert!(
+        mentions.is_empty(),
+        "insertion inside token removes its side effects"
+    );
+    for range in [0..5, 5..6, 4..12, 0..20] {
+        let mut mentions = vec![original.clone()];
+        edit_mentions(&mut mentions, &range, 0);
+        assert!(mentions.is_empty(), "overlapping deletion {range:?}");
+    }
+}
+
+#[gpui::test]
+fn typed_mentions_are_not_reconstructed_from_pasted_text(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    cx.new(|cx| {
+        let mut editor = Editor::new("", cx).new_session();
+        editor.set_text("日本 @rep", cx);
+        let (range, query) = editor.mention_query().unwrap();
+        assert_eq!(query, "rep");
+        editor.insert_mention(range, "répo", "opaque-id".into(), cx);
+        assert_eq!(editor.text(), "日本 @répo ");
+        assert_eq!(editor.mentions()[0].range, 7..13);
+        editor.open_mentions(cx);
+        assert_eq!(
+            editor.mentions().len(),
+            1,
+            "plus fallback preserves existing marks"
+        );
+        let text = editor.text().to_owned();
+        editor.set_text(&text, cx);
+        assert!(
+            editor.mentions().is_empty(),
+            "programmatic replacement/paste is plain text"
+        );
+        editor
+    });
+}
+
+#[gpui::test]
+fn ime_overlap_invalidates_mention_and_preserves_provisional_range(cx: &mut gpui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| {
+        let mut editor = Editor::new("", cx).new_session();
+        editor.set_text("@r", cx);
+        editor.insert_mention(0..2, "repo", "repo".into(), cx);
+        editor
+    });
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.replace_and_mark_text_in_range(Some(1..2), "語", None, window, cx);
+            assert_eq!(editor.mentions(), []);
+            assert_eq!(editor.provisional_range(), Some(&(1..4)));
+            assert!(editor.mention_query().is_none());
+        });
+    });
+}

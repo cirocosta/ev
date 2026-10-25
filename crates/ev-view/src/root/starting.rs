@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ev_client::{Client, ConfiguredProject, Create, ProjectCreate, SessionInfo};
+use ev_client::{Client, Create, SessionInfo};
 use ev_protocol::Input;
 use gpui::{
     App, Context, Entity, EventEmitter, Focusable, Subscription, Window, div, prelude::*, px,
@@ -46,12 +46,10 @@ pub(super) enum Action {
 pub(super) enum Plan {
     /// A session in a directory.
     Plain(Create),
-    /// A session in a fresh workspace of a configured project. The
-    /// request is resolved once, then pinned: a retry uses the original
-    /// target and settings.
-    Project {
-        target: ConfiguredProject,
-        request: Option<Box<ProjectCreate>>,
+    Volume {
+        create: Create,
+        inputs: Vec<ev_protocol::VolumeInput>,
+        request: Option<Box<ev_client::VolumeSessionCreate>>,
     },
 }
 
@@ -400,7 +398,6 @@ fn plain_title(cwd: &str, machine: &str) -> String {
 /// and the session or why not.
 fn attempt(
     client: &Client,
-    id: &str,
     plan: Plan,
     cancel: &AtomicBool,
     progress: &async_channel::Sender<String>,
@@ -418,50 +415,68 @@ fn attempt(
             };
             (Plan::Plain(create), created)
         }
-        Plan::Project { target, request } if stopped() => {
-            (Plan::Project { target, request }, Err(String::new()))
-        }
-        Plan::Project { target, request } => {
-            let request =
-                match request.map_or_else(|| client.project_request(&target).map(Box::new), Ok) {
-                    Ok(request) => Box::new(ProjectCreate {
-                        id: id.to_owned(),
-                        ..*request
-                    }),
-                    Err(e) => {
-                        let why = format!("Could not prepare the project: {e}");
-                        return (
-                            Plan::Project {
-                                target,
-                                request: None,
-                            },
-                            Err(why),
-                        );
-                    }
-                };
+        Plan::Volume {
+            create,
+            inputs,
+            request,
+        } => {
             if stopped() {
-                let plan = Plan::Project {
-                    target,
-                    request: Some(request),
-                };
-                return (plan, Err(String::new()));
+                return (
+                    Plan::Volume {
+                        create,
+                        inputs,
+                        request,
+                    },
+                    Err(String::new()),
+                );
             }
-            let created = client
-                .create_project(&request, |message| {
-                    if stopped() {
-                        return ControlFlow::Break(());
-                    }
-                    if let Some(message) = message {
-                        let _ = progress.try_send(message.to_string());
-                    }
-                    ControlFlow::Continue(())
-                })
-                .map_err(|e| format!("Setup failed: {e}"));
-            let plan = Plan::Project {
-                target,
-                request: Some(request),
+            let request = match request.map_or_else(
+                || {
+                    client
+                        .volume_session_request(inputs.clone())
+                        .map(|mut request| {
+                            request.id.clone_from(&create.id);
+                            request.project_id.clone_from(&create.project_id);
+                            Box::new(request)
+                        })
+                },
+                Ok,
+            ) {
+                Ok(request) => request,
+                Err(error) => {
+                    return (
+                        Plan::Volume {
+                            create,
+                            inputs,
+                            request: None,
+                        },
+                        Err(error.to_string()),
+                    );
+                }
             };
-            (plan, created)
+            let result = if stopped() {
+                Err(String::new())
+            } else {
+                client
+                    .create_volume_session(&request, |message| {
+                        if stopped() {
+                            return ControlFlow::Break(());
+                        }
+                        if let Some(message) = message {
+                            let _ = progress.try_send(message.to_owned());
+                        }
+                        ControlFlow::Continue(())
+                    })
+                    .map_err(|e| format!("Setup failed: {e}"))
+            };
+            (
+                Plan::Volume {
+                    create,
+                    inputs,
+                    request: Some(request),
+                },
+                result,
+            )
         }
     }
 }
@@ -476,8 +491,19 @@ impl Root {
         plan: Plan,
         cx: &mut Context<Self>,
     ) {
+        self.start_setup_with_input(machine, client, plan, None, cx);
+    }
+
+    pub(super) fn start_setup_with_input(
+        &mut self,
+        machine: String,
+        client: Client,
+        plan: Plan,
+        initial: Option<Input>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.leave_archive_review(cx) {
-            return;
+            return false;
         }
         let (id, title, path) = match &plan {
             Plan::Plain(create) => (
@@ -489,13 +515,15 @@ impl Root {
                 },
                 (!create.general).then_some(create.cwd.as_str()),
             ),
-            Plan::Project { target, .. } => (
-                ev_client::new_input_id(),
-                format!("New {} session on {machine}", target.alias),
-                None,
-            ),
+            Plan::Volume { create, .. } => {
+                (create.id.clone(), format!("New session on {machine}"), None)
+            }
         };
-        let view = cx.new(|cx| Starting::new(title.clone(), path, cx));
+        let view = cx.new(|cx| {
+            let mut view = Starting::new(title.clone(), path, cx);
+            view.queued = initial;
+            view
+        });
         self.setups.push(Setup {
             id: id.clone(),
             title,
@@ -509,6 +537,7 @@ impl Root {
         });
         self.show_setup(&id, cx);
         self.run_setup(&id, cx);
+        true
     }
 
     fn setup(&mut self, id: &str) -> Option<&mut Setup> {
@@ -617,10 +646,9 @@ impl Root {
         })
         .detach();
         cx.spawn(async move |this, cx| {
-            let attempt_id = id.clone();
             let (plan, outcome) = cx
                 .background_executor()
-                .spawn(async move { attempt(&client, &attempt_id, plan, &cancel, &tx) })
+                .spawn(async move { attempt(&client, plan, &cancel, &tx) })
                 .await;
             let _ = this.update(cx, |root, cx| root.setup_done(&id, plan, outcome, cx));
         })
@@ -854,6 +882,7 @@ impl Root {
 mod tests {
     use super::super::Seen;
     use super::*;
+    use ev_client::ConfiguredProject;
     use gpui::TestAppContext;
 
     fn root(cx: &mut TestAppContext) -> (Entity<Root>, &mut gpui::VisualTestContext) {
@@ -861,6 +890,33 @@ mod tests {
         cx.add_window_view(|_, cx| {
             Root::with_feed(None, rx, Seen::new(chrono::Utc::now().fixed_offset()), cx)
         })
+    }
+
+    #[gpui::test]
+    fn initial_input_is_queued_before_setup_attempt_and_keeps_its_id(cx: &mut TestAppContext) {
+        let (root, cx) = root(cx);
+        let first = Input {
+            id: "first-frozen-id".into(),
+            text: "Inspect the copied inputs".into(),
+            mode: ev_protocol::QUEUE.into(),
+            ..Input::default()
+        };
+        root.update(cx, |root, cx| {
+            assert!(root.start_setup_with_input(
+                "mac".into(),
+                nowhere(),
+                plain("frozen-create-id"),
+                Some(first.clone()),
+                cx
+            ));
+            let setup = &root.setups[0];
+            assert_eq!(setup.id, "frozen-create-id");
+            assert_eq!(setup.view.read(cx).queued.as_ref(), Some(&first));
+            assert!(
+                setup.view.read(cx).editor.read(cx).text().is_empty(),
+                "initial message is queued, not an unsent editor draft"
+            );
+        });
     }
 
     fn nowhere() -> Client {
@@ -1302,18 +1358,15 @@ mod tests {
     }
 
     #[gpui::test]
-    fn project_setup_has_no_directory_to_correct(cx: &mut TestAppContext) {
+    fn volume_setup_has_no_directory_to_correct(cx: &mut TestAppContext) {
         let (root, cx) = root(cx);
         root.update(cx, |root, cx| {
-            let target = ConfiguredProject {
-                alias: "a".into(),
-                repository: "/r".into(),
-                base_branch: "main".into(),
-                repository_key: "r".into(),
-                endpoint_hash: "h".into(),
-            };
-            let plan = Plan::Project {
-                target,
+            let plan = Plan::Volume {
+                create: Create {
+                    id: "volume-id".into(),
+                    ..Create::default()
+                },
+                inputs: Vec::new(),
                 request: None,
             };
             root.start_setup("mac".into(), nowhere(), plan, cx);
@@ -1342,24 +1395,26 @@ mod tests {
     }
 
     #[gpui::test]
-    fn project_request_is_pinned_once_resolved(cx: &mut TestAppContext) {
-        // the info call answers; the project call fails, twice.
-        let info = r#"{"api":4,"machine":"host","capabilities":["projects"],"defaults":{"model":"first"}}"#;
+    fn volume_request_is_pinned_once_resolved(cx: &mut TestAppContext) {
+        // defaults resolve once; both provisioning attempts use the frozen request.
+        let info =
+            r#"{"api":4,"machine":"host","capabilities":["volumes"],"defaults":{"model":"first"}}"#;
         let (client, task) = server(3, 200, info);
         let (root, cx) = root(cx);
-        let target = ConfiguredProject {
-            alias: "a".into(),
-            repository: "https://host/repo".into(),
-            base_branch: "main".into(),
-            repository_key: "host/repo".into(),
-            endpoint_hash: "pin".into(),
-        };
         root.update(cx, |root, cx| {
             root.start_setup(
                 "mac".into(),
                 client,
-                Plan::Project {
-                    target,
+                Plan::Volume {
+                    create: Create {
+                        id: "volume-id".into(),
+                        ..Create::default()
+                    },
+                    inputs: vec![ev_protocol::VolumeInput {
+                        name: "src".into(),
+                        directory: "/source".into(),
+                        ..Default::default()
+                    }],
                     request: None,
                 },
                 cx,
@@ -1375,9 +1430,9 @@ mod tests {
         let id = root.read_with(cx, |root, _| root.setups[0].id.clone());
         assert_eq!(seen[0].0, "GET /v1/info HTTP/1.1");
         for (request, body) in &seen[1..] {
-            assert_eq!(request, "POST /v1/project-sessions HTTP/1.1");
+            assert_eq!(request, "POST /v1/volume-sessions HTTP/1.1");
             assert_eq!(body["id"], id.as_str(), "a retry keeps the ID");
-            assert_eq!(body["repository"], "host/repo");
+            assert_eq!(body["inputs"][0]["directory"], "/source");
             assert_eq!(body["settings"]["model"], "first");
         }
     }
