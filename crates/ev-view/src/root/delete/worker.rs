@@ -185,6 +185,7 @@ mod tests {
         Confirmation {
             peers: vec![("a".into(), targets[0].client.clone())],
             targets,
+            skipped: Vec::new(),
             drafts: false,
             running: false,
         }

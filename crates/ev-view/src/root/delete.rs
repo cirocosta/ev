@@ -25,6 +25,7 @@ struct Target {
 pub(super) struct Confirmation {
     targets: Vec<Target>,
     peers: Vec<(String, Client)>,
+    skipped: Vec<String>,
     drafts: bool,
     running: bool,
 }
@@ -148,7 +149,7 @@ impl Root {
             return;
         }
         match self.capture_delete(roots) {
-            Ok(targets) if !targets.is_empty() => {
+            Ok((targets, skipped)) if !targets.is_empty() => {
                 let drafts = self.delete_has_drafts(&targets, cx);
                 let peers = self
                     .machines
@@ -159,18 +160,23 @@ impl Root {
                     .collect();
                 self.deletion = Some(Confirmation {
                     targets,
+                    skipped,
                     peers,
                     drafts,
                     running: false,
                 });
             }
-            Ok(_) => (),
+            Ok((_, skipped)) => {
+                if let Some(reason) = skipped.first() {
+                    self.report("failed", "Could not delete sessions", reason.clone(), cx);
+                }
+            }
             Err(e) => self.report("failed", "Could not delete sessions", e, cx),
         }
         cx.notify();
     }
 
-    fn capture_delete(&self, roots: Vec<Key>) -> Result<Vec<Target>, String> {
+    fn capture_delete(&self, roots: Vec<Key>) -> Result<(Vec<Target>, Vec<String>), String> {
         let machines = self.machines.as_ref().map_err(Clone::clone)?;
         // an unavailable peer could hide a child; do not discard its parent.
         if machines
@@ -194,31 +200,41 @@ impl Root {
             })
             .collect();
         let mut out = Vec::new();
-        let (mut active, mut done) = (HashSet::new(), HashSet::new());
+        let mut skipped = Vec::new();
         for key in roots {
-            let root = all
-                .iter()
-                .find(|t| t.key == key)
-                .ok_or("Session is no longer listed")?;
-            if !archived(&root.session) {
-                return Err("Archive the session before deleting it".into());
+            // stage each tree separately so a refusal cannot leak partial targets.
+            let mut tree = Vec::new();
+            let result = visit(
+                &key,
+                &all,
+                &mut HashSet::new(),
+                &mut HashSet::new(),
+                &mut tree,
+            );
+            let result = result.and_then(|()| {
+                if tree.iter().any(|t| {
+                    all.iter().any(|p| {
+                        is_child((&t.key.0, &t.session), (&p.key.0, &p.session))
+                            && !archived(&p.session)
+                    })
+                }) {
+                    Err("Archive the parent session before deleting its subagent".into())
+                } else {
+                    Ok(())
+                }
+            });
+            match result {
+                Ok(()) => {
+                    for target in tree {
+                        if !out.iter().any(|t: &Target| t.key == target.key) {
+                            out.push(target);
+                        }
+                    }
+                }
+                Err(reason) => skipped.push(format!("{} / {}: {reason}", key.0, key.1)),
             }
-            visit(&key, &all, &mut active, &mut done, &mut out)?;
         }
-        // a live parent may follow its delegation again and start the
-        // child afresh.
-        let kept = |t: &Target| !out.iter().any(|o| o.key == t.key);
-        let live_parent = out.iter().any(|t| {
-            all.iter().any(|p| {
-                is_child((&t.key.0, &t.session), (&p.key.0, &p.session))
-                    && !archived(&p.session)
-                    && kept(p)
-            })
-        });
-        if live_parent {
-            return Err("Archive the parent session before deleting its subagent".into());
-        }
-        Ok(out)
+        Ok((out, skipped))
     }
 
     fn delete_has_drafts(&self, targets: &[Target], cx: &gpui::App) -> bool {
@@ -264,7 +280,10 @@ impl Root {
             .filter(|t| archived(&t.session))
             .map(|t| t.key.clone())
             .collect();
-        let current = self.capture_delete(roots)?;
+        let (current, skipped) = self.capture_delete(roots)?;
+        if !skipped.is_empty() {
+            return Err("Session tree changed; refresh and confirm again".into());
+        }
         if current.len() != plan.targets.len()
             || current
                 .iter()
@@ -339,7 +358,7 @@ impl Root {
                 }
             }
         }
-        let kind = if removed.len() < plan.targets.len() {
+        let kind = if removed.len() < plan.targets.len() || !plan.skipped.is_empty() {
             "failed"
         } else {
             "finished"
@@ -477,6 +496,14 @@ fn deletion_notice(plan: &Confirmation, removed: &[Key], failures: &[Failure]) -
     if kept > 0 {
         let _ = write!(notice, "; kept {}", count(kept, "session", "sessions"));
     }
+    if !plan.skipped.is_empty() {
+        let _ = write!(
+            notice,
+            "; skipped {} selected session trees. {}",
+            plan.skipped.len(),
+            plan.skipped[0]
+        );
+    }
     if let Some(failure) = failures.first() {
         let _ = write!(notice, ". {}", failure.reason);
     }
@@ -504,6 +531,14 @@ fn describe(plan: &Confirmation) -> String {
         );
     }
     about.push_str(" Workspace files are not removed.");
+    if !plan.skipped.is_empty() {
+        let _ = write!(
+            about,
+            " Skipping {} selected session trees that cannot be safely deleted. {}",
+            plan.skipped.len(),
+            plan.skipped[0]
+        );
+    }
     about
 }
 
@@ -549,6 +584,60 @@ mod tests {
     }
     fn last_report(root: &Root, cx: &gpui::App) -> String {
         root.inbox.read(cx).all().next().unwrap().1.detail.clone()
+    }
+
+    #[gpui::test]
+    fn bulk_delete_skips_unsafe_trees_without_leaking_children(cx: &mut gpui::TestAppContext) {
+        let root = root(cx);
+        root.update(cx, |root, cx| {
+            let sessions = [
+                target("mac", "blocked", None, "closed").session,
+                target("mac", "closed-child", Some("blocked"), "closed").session,
+                target("mac", "active-child", Some("blocked"), "idle").session,
+                target("mac", "safe", None, "closed").session,
+            ];
+            root.machines = Ok(super::super::fixture::listing(sessions.into_iter()));
+            for ids in [["blocked", "safe"], ["safe", "blocked"]] {
+                root.prepare_delete(ids.map(|id| ("mac".into(), id.into())).to_vec(), cx);
+                let plan = root.deletion.as_ref().expect("safe tree still confirms");
+                assert_eq!(plan.targets.len(), 1);
+                assert_eq!(plan.targets[0].key.1, "safe");
+                assert_eq!(plan.skipped.len(), 1);
+                assert!(describe(plan).contains("Skipping 1"));
+                assert!(root.recheck_delete(plan).is_ok());
+                let notice = deletion_notice(plan, &[plan.targets[0].key.clone()], &[]);
+                assert!(notice.contains("Deleted 1 session; skipped 1"));
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn unrelated_roots_survive_other_planning_refusals(cx: &mut gpui::TestAppContext) {
+        let root = root(cx);
+        root.update(cx, |root, cx| {
+            let sessions = [
+                target("mac", "safe", None, "closed").session,
+                target("mac", "live", None, "idle").session,
+                target("mac", "child", Some("live"), "closed").session,
+                target("mac", "cycle-a", Some("cycle-b"), "closed").session,
+                target("mac", "cycle-b", Some("cycle-a"), "closed").session,
+            ];
+            root.machines = Ok(super::super::fixture::listing(sessions.into_iter()));
+            for blocked in ["child", "cycle-a", "missing", "live"] {
+                root.prepare_delete(
+                    vec![
+                        ("mac".into(), blocked.into()),
+                        ("mac".into(), "safe".into()),
+                    ],
+                    cx,
+                );
+                let plan = root.deletion.as_ref().expect("safe root confirms");
+                assert_eq!(plan.targets.len(), 1);
+                assert_eq!(plan.targets[0].key.1, "safe");
+                assert_eq!(plan.skipped.len(), 1);
+                assert!(root.recheck_delete(plan).is_ok());
+            }
+        });
     }
 
     #[gpui::test]
