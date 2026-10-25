@@ -1080,11 +1080,14 @@ fn a_workspace_over_its_limit_says_how_to_close() {
     );
 }
 
-/// The Docker context that live tests run pods on.
-const DOCKER_CONTEXT: &str = "default";
+/// The Docker context that live tests run pods on: `default`, or the one
+/// in `EV_DOCKER_TEST_CONTEXT`, such as `colima`.
+fn docker_context() -> String {
+    std::env::var("EV_DOCKER_TEST_CONTEXT").unwrap_or_else(|_| "default".into())
+}
 
 impl Fixture {
-    /// Pods on the real Docker engine of [`DOCKER_CONTEXT`], in `image`,
+    /// Pods on the real Docker engine of [`docker_context`], in `image`,
     /// with the static worker in `EV_POD_WORKER`.
     fn docker(image: &str) -> Self {
         let mut fixture = Self::new();
@@ -1099,7 +1102,7 @@ impl Fixture {
             .join("settings.json");
         fs::write(
             &settings,
-            json!({"pods": {DOCKER_CONTEXT: {"provider": "docker", "image": image}}}).to_string(),
+            json!({"pods": {docker_context(): {"provider": "docker", "image": image}}}).to_string(),
         )
         .unwrap();
         fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1107,12 +1110,12 @@ impl Fixture {
     }
 }
 
-/// `docker` on [`DOCKER_CONTEXT`], or the program in `EV_DOCKER`, as the
+/// `docker` on [`docker_context`], or the program in `EV_DOCKER`, as the
 /// server runs it.
 fn docker_command(args: &[&str]) -> std::process::Command {
     let program = std::env::var_os("EV_DOCKER").unwrap_or_else(|| "docker".into());
     let mut command = std::process::Command::new(program);
-    command.args(["--context", DOCKER_CONTEXT]).args(args);
+    command.args(["--context", &docker_context()]).args(args);
     command
 }
 
@@ -1165,7 +1168,7 @@ fn live_docker_pods_survive_restarts_and_interrupted_closes() {
     let never = AtomicBool::new(false);
     let start = |id: &str| {
         leftovers.sessions.lock().unwrap().push(id.to_owned());
-        let session = fixture.create(id, DOCKER_CONTEXT).unwrap();
+        let session = fixture.create(id, &docker_context()).unwrap();
         let container = Fixture::pod(&session).name;
         (session, container)
     };
@@ -1277,7 +1280,7 @@ fn live_docker_pods_let_the_images_own_user_run_git() {
     .unwrap();
     assert!(build.wait().unwrap().success());
     let fixture = Fixture::docker(&image);
-    let session = fixture.create(&id, DOCKER_CONTEXT).unwrap();
+    let session = fixture.create(&id, &docker_context()).unwrap();
     let result = session.toolset().execute(
         &call(
             "shell",

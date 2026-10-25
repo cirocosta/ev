@@ -125,9 +125,10 @@ Platform integration checks are separate from pure tests:
 
 - Browser live tests need Chrome or Chromium with a usable sandbox. Set
   `EV_BROWSER_TEST_CHROME` to its absolute path and run the ignored browser test.
-- Docker pod live tests need Docker on its `default` context and a static Linux
-  worker from `make workers`: set `EV_POD_WORKER` to its `linux-amd64/ev` or
-  `linux-arm64/ev` and run
+- Docker pod live tests need Docker and a static Linux worker from
+  `make workers`. They use the `default` context; set `EV_DOCKER_TEST_CONTEXT`
+  for another, such as `colima`. Set `EV_POD_WORKER` to the worker's
+  `linux-amd64/ev` or `linux-arm64/ev` and run
   `cargo test -p ev-session --lib live_docker -- --ignored --test-threads 1`.
 - macOS audio and desktop helpers need Swift, a usable desktop, and OS permissions.
   Desktop actions move the pointer and take focus; use a disposable test session.
