@@ -114,7 +114,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("catalog/catalog.json");
         let store = Catalog::open(&path);
-        assert!(store.list().unwrap().is_empty());
+        assert_eq!(store.list().unwrap(), []);
         let first = WorkProject {
             id: "a".repeat(32),
             name: "app".into(),
@@ -137,7 +137,7 @@ mod tests {
         assert_eq!(reopened.get(&first.id).unwrap(), next);
         assert!(matches!(reopened.remove(&first), Err(Error::Conflict(_))));
         reopened.remove(&next).unwrap();
-        assert!(Catalog::open(&path).list().unwrap().is_empty());
+        assert_eq!(Catalog::open(&path).list().unwrap(), []);
         assert!(matches!(
             Catalog::open(&path).get(&first.id),
             Err(Error::NotFound(_))
