@@ -1,14 +1,15 @@
 //! Revisioned machine configuration and destination-bound private credentials.
 use crate::{
     Error,
-    auth::{lock, private_read, replace},
+    auth::{Stamp, lock, private_read, private_read_stamped, private_stamp, replace},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
 };
 
 pub use ev_protocol::providers::{Assignment, Config, Connection, Defaults};
@@ -28,32 +29,76 @@ pub struct Store {
     home: PathBuf,
     codex_home: PathBuf,
     environment: BTreeMap<String, String>,
-    seed: Config,
+    // legacy settings matter only while providers.json is absent.
+    seed: OnceLock<Config>,
+}
+/// Settings parsed from a providers.json, with the stamp of the file they
+/// came from; a changed file misses and is read again.
+struct Parsed {
+    stamp: Stamp,
+    config: Config,
+    revision: String,
+}
+static PARSED: Mutex<BTreeMap<PathBuf, Parsed>> = Mutex::new(BTreeMap::new());
+const PARSED_PATHS: usize = 16;
+fn parsed(path: &Path, stamp: Stamp) -> Option<(Config, String)> {
+    let cache = PARSED.lock().ok()?;
+    let hit = cache.get(path).filter(|hit| hit.stamp == stamp)?;
+    Some((hit.config.clone(), hit.revision.clone()))
+}
+fn remember(path: &Path, stamp: Stamp, config: &Config, revision: &str) {
+    let Ok(mut cache) = PARSED.lock() else {
+        return;
+    };
+    if cache.len() >= PARSED_PATHS && !cache.contains_key(path) {
+        cache.clear();
+    }
+    cache.insert(
+        path.to_owned(),
+        Parsed {
+            stamp,
+            config: config.clone(),
+            revision: revision.to_owned(),
+        },
+    );
 }
 impl Store {
     pub fn new(home: PathBuf, codex_home: PathBuf, environment: BTreeMap<String, String>) -> Self {
-        let seed = legacy_seed(&home);
         Self {
             home,
             codex_home,
             environment,
-            seed,
+            seed: OnceLock::new(),
         }
     }
     #[must_use]
     pub fn with_seed(mut self, seed: Config) -> Self {
-        self.seed = seed;
+        self.seed = OnceLock::from(seed);
         self
     }
     pub fn config(&self) -> Result<(Config, String), Error> {
-        let bytes = match private_read(&self.home.join("providers.json"), 1 << 20) {
-            Ok(v) => v,
-            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                serde_json::to_vec(&self.seed)?
-            }
-            Err(e) => return Err(e),
+        let path = self.home.join("providers.json");
+        let fresh = match private_stamp(&path) {
+            Ok(stamp) => match parsed(&path, stamp) {
+                Some(hit) => return Ok(hit),
+                None => private_read_stamped(&path, 1 << 20),
+            },
+            Err(e) => Err(e),
         };
-        let mut config: Config = serde_json::from_slice(&bytes).map_err(|_| {
+        match fresh {
+            Ok((bytes, stamp)) => {
+                let (config, revision) = Self::parse(&bytes)?;
+                remember(&path, stamp, &config, &revision);
+                Ok((config, revision))
+            }
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Self::parse(
+                &serde_json::to_vec(self.seed.get_or_init(|| legacy_seed(&self.home)))?,
+            ),
+            Err(e) => Err(e),
+        }
+    }
+    fn parse(bytes: &[u8]) -> Result<(Config, String), Error> {
+        let mut config: Config = serde_json::from_slice(bytes).map_err(|_| {
             Error::Protocol("invalid provider settings JSON; repair or remove the file".into())
         })?;
         // replace legacy picker aliases without guessing the model of saved assignments.
@@ -77,8 +122,10 @@ impl Store {
     }
     pub fn effective(&self) -> Result<Config, Error> {
         let (mut c, _) = self.config()?;
-        self.overrides(&mut c);
-        validate(&c)?;
+        // config already validated the file; only overrides can invalidate it.
+        if !self.overrides(&mut c).is_empty() {
+            validate(&c)?;
+        }
         Ok(c)
     }
     pub fn connection(&self, id: &str) -> Result<Connection, Error> {
@@ -897,6 +944,36 @@ mod tests {
         v["unexpected"] = json!(true);
         replace(&path, &serde_json::to_vec(&v).unwrap()).unwrap();
         assert!(store.config().is_err());
+    }
+    #[test]
+    fn cached_settings_follow_edits_permissions_and_removal() {
+        let temp = Scratch::new();
+        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let (seeded, seed_rev) = store.config().unwrap();
+        store.save(&seed_rev, seeded).unwrap();
+        let (mut config, rev) = store.config().unwrap();
+        assert_eq!(store.config().unwrap().1, rev);
+        // an in-place edit keeps the inode, so only the stamp's size and times change.
+        let path = temp.0.join("providers.json");
+        chat(&mut config, "https://example.com/v1");
+        fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        let other = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        for store in [&store, &other] {
+            let (loaded, edited) = store.config().unwrap();
+            assert_ne!(edited, rev);
+            assert!(loaded.connections.iter().any(|c| c.id == "custom"));
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(store.config().is_err());
+        assert!(store.effective().is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(store.connection("custom").is_ok());
+        fs::write(&path, b"{").unwrap();
+        assert!(store.config().is_err());
+        assert!(store.config().is_err());
+        fs::remove_file(&path).unwrap();
+        assert_eq!(store.config().unwrap().1, seed_rev);
+        assert!(store.connection("custom").is_err());
     }
     #[test]
     fn private_files_and_symlinks_are_rejected() {

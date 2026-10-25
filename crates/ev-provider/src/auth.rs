@@ -14,6 +14,32 @@ use std::{
 };
 
 pub(crate) fn private_read(path: &Path, limit: u64) -> Result<Vec<u8>, Error> {
+    private_read_stamped(path, limit).map(|(bytes, _)| bytes)
+}
+/// The identity and version of a private file, so a reader can tell when its
+/// contents may have changed without reading them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+impl Stamp {
+    fn of(meta: &fs::Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            mtime: (meta.mtime(), meta.mtime_nsec()),
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+}
+/// Checks a private file without opening it, with the same ownership and mode
+/// rules as [`private_read`].
+pub(crate) fn private_stamp(path: &Path) -> Result<Stamp, Error> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file()
         || meta.permissions().mode() & 0o077 != 0
@@ -23,6 +49,11 @@ pub(crate) fn private_read(path: &Path, limit: u64) -> Result<Vec<u8>, Error> {
             "private credential/settings file must be a regular file with mode 0600".into(),
         ));
     }
+    Ok(Stamp::of(&meta))
+}
+/// Reads a private file and returns the stamp of the file it opened.
+pub(crate) fn private_read_stamped(path: &Path, limit: u64) -> Result<(Vec<u8>, Stamp), Error> {
+    private_stamp(path)?;
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW)
@@ -45,7 +76,7 @@ pub(crate) fn private_read(path: &Path, limit: u64) -> Result<Vec<u8>, Error> {
             "private credential/settings file exceeds size limit".into(),
         ));
     }
-    Ok(bytes)
+    Ok((bytes, Stamp::of(&opened)))
 }
 pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     let parent = path
