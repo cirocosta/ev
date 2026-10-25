@@ -15,6 +15,7 @@ mod lifecycle;
 mod marks;
 mod memory;
 mod peers;
+mod pods;
 mod prompts;
 mod questions;
 mod runtime;
@@ -33,6 +34,7 @@ pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 pub use files::{file_version, read_file};
 use flume::{Receiver, Sender as SyncSender};
 use journal::{AppendClass, Journal};
+pub use pods::{IMAGE as POD_IMAGE, Kube, NAMESPACE as POD_NAMESPACE, PodSettings, Pods};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -81,6 +83,8 @@ pub struct Config {
     pub tool_extensions: Option<ToolExtensions>,
     pub remote_children: Option<Arc<dyn RemoteChildren>>,
     pub machine: Option<Arc<dyn Fn() -> String + Send + Sync>>,
+    /// Where pod sessions' pods run.
+    pub pods: Arc<dyn Pods>,
 }
 impl Config {
     pub fn new(directory: PathBuf) -> Self {
@@ -105,6 +109,7 @@ impl Config {
             tool_extensions: None,
             remote_children: None,
             machine: None,
+            pods: Arc::new(Kube::installed()),
             config_directory,
             user_home,
             build: env!("CARGO_PKG_VERSION").into(),
@@ -570,7 +575,7 @@ impl Session {
     }
     pub fn shells(&self) -> Vec<ev_tools::shell::Info> {
         let tools = self.tools.get().cloned();
-        tools.map_or_else(Vec::new, |tools| tools.shells().list())
+        tools.map_or_else(Vec::new, |tools| tools.shell_list())
     }
     pub fn info(&self) -> Value {
         let shells = self.shells().iter().filter(|s| s.running).count();
@@ -963,7 +968,9 @@ impl Session {
         if client.is_empty() {
             return Err(SessionError::invalid("a client identity is required"));
         }
-        if managed(&owner.state.session)
+        // a volume session's input waits for readiness in the authority;
+        // closing an unready one must stay possible.
+        if owner.state.session["workspace"].is_object()
             && owner
                 .state
                 .workspace
@@ -1164,6 +1171,7 @@ fn summarize(
         "fork",
         "workspace",
         "volume",
+        "pod",
         "discovery",
         "parent",
         "routine",

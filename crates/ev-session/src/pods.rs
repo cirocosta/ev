@@ -1,0 +1,513 @@
+//! Sessions whose tools run in their own Kubernetes pod. The server keeps the
+//! journal, model calls, credentials and approvals; the pod runs the core
+//! tools in a copy of the session's volume, which comes back when the session
+//! closes. Plugging in a cluster means having a kubeconfig context.
+use crate::lifecycle::{store_error, validate_history};
+use crate::{ErrorCode, Manager, PathBuf, Result, Session, SessionError, Value, lock, text};
+use ev_remote::pod::{Kubectl, Limits, Pod, Worker};
+use ev_tools::worker::Link;
+use serde::Deserialize;
+use std::io::{self, BufReader, Read};
+
+/// The image a pod runs when neither the request nor settings name one: it
+/// has bash, git and common build tools.
+pub const IMAGE: &str = "buildpack-deps:stable";
+pub const NAMESPACE: &str = "ev";
+/// The most a pod's workspace may bring back when its disk limit cannot be
+/// read.
+const PACK_LIMIT: u64 = 64 << 30;
+
+/// Where pods run. The server drives real clusters through kubectl; tests
+/// substitute a local directory.
+pub trait Pods: Send + Sync {
+    /// Create the pod if needed, wait for it, and place its worker; returns
+    /// the pod's UID. Safe to repeat.
+    fn start(
+        &self,
+        pod: &Pod,
+        progress: &dyn Fn(&str),
+        cancelled: &dyn Fn() -> bool,
+    ) -> std::result::Result<String, String>;
+    fn unpacked(&self, pod: &Pod) -> std::result::Result<bool, String>;
+    fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> std::result::Result<(), String>;
+    fn connect(&self, pod: &Pod) -> io::Result<Link>;
+    fn uid(&self, pod: &Pod) -> std::result::Result<Option<String>, String>;
+    /// Stop the pod's shells and hand its workspace's tar stream to
+    /// `consume`; fails unless both finish cleanly.
+    fn pack(
+        &self,
+        pod: &Pod,
+        consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
+    ) -> std::result::Result<(), String>;
+    fn delete(&self, pod: &Pod) -> std::result::Result<(), String>;
+    /// Whether the worker is installed and the pod's context and namespace
+    /// can be reached, before anything is copied or recorded.
+    fn check(&self, pod: &Pod) -> std::result::Result<(), String>;
+}
+
+/// Pods on the clusters of the server's kubeconfig.
+pub struct Kube {
+    kubectl: Kubectl,
+    worker: Worker,
+}
+
+impl Kube {
+    pub fn installed() -> Self {
+        Self {
+            kubectl: Kubectl::default(),
+            worker: Worker::installed(),
+        }
+    }
+}
+
+impl Pods for Kube {
+    fn start(
+        &self,
+        pod: &Pod,
+        progress: &dyn Fn(&str),
+        cancelled: &dyn Fn() -> bool,
+    ) -> std::result::Result<String, String> {
+        self.kubectl
+            .start(pod, &self.worker, progress, cancelled)
+            .map_err(|e| e.0)
+    }
+    fn unpacked(&self, pod: &Pod) -> std::result::Result<bool, String> {
+        self.kubectl.unpacked(pod).map_err(|e| e.0)
+    }
+    fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> std::result::Result<(), String> {
+        self.kubectl.unpack(pod, archive).map_err(|e| e.0)
+    }
+    fn connect(&self, pod: &Pod) -> io::Result<Link> {
+        let (child, stdout, stdin) = self.kubectl.connect(pod)?;
+        Ok(Link {
+            reader: Box::new(BufReader::new(stdout)),
+            writer: Box::new(stdin),
+            guard: Box::new(Reaped(child)),
+        })
+    }
+    fn uid(&self, pod: &Pod) -> std::result::Result<Option<String>, String> {
+        self.kubectl.uid(pod).map_err(|e| e.0)
+    }
+    fn pack(
+        &self,
+        pod: &Pod,
+        consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
+    ) -> std::result::Result<(), String> {
+        self.kubectl.pack(pod, consume).map_err(|e| e.0)
+    }
+    fn delete(&self, pod: &Pod) -> std::result::Result<(), String> {
+        self.kubectl.delete(pod).map_err(|e| e.0)
+    }
+    fn check(&self, pod: &Pod) -> std::result::Result<(), String> {
+        self.kubectl.check(pod, &self.worker).map_err(|e| e.0)
+    }
+}
+
+/// Ends the relay when its connection is dropped.
+struct Reaped(std::process::Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// One context's entry under `pods` in settings.json.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PodSettings {
+    pub namespace: Option<String>,
+    pub image: Option<String>,
+    pub cpu: Option<String>,
+    pub memory: Option<String>,
+    pub disk: Option<String>,
+}
+
+impl Manager {
+    /// The settings of `context`, or `None` when settings do not list it.
+    pub fn pod_settings(&self, context: &str) -> Result<Option<PodSettings>> {
+        let path = self.config.config_directory.join("settings.json");
+        let settings: Value = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        settings["pods"]
+            .get(context)
+            .map(|entry| serde_json::from_value(entry.clone()))
+            .transpose()
+            .map_err(|e| SessionError::invalid(format!("settings pods.{context}: {e}")))
+    }
+
+    /// The pod a new session will record: its request completed from the
+    /// context's settings and checked against the cluster.
+    pub(crate) fn plan_pod(
+        &self,
+        id: &str,
+        request: &ev_protocol::PodRequest,
+    ) -> Result<ev_protocol::SessionPod> {
+        if request.context.is_empty() {
+            return Err(SessionError::invalid(
+                "a pod session names a kubeconfig context: --pod CONTEXT",
+            ));
+        }
+        let settings = self.pod_settings(&request.context)?.unwrap_or_default();
+        let limits = Limits::default();
+        let pod = ev_protocol::SessionPod {
+            context: request.context.clone(),
+            namespace: settings.namespace.unwrap_or_else(|| NAMESPACE.into()),
+            name: format!("ev-{id}"),
+            image: if request.image.is_empty() {
+                settings.image.unwrap_or_else(|| IMAGE.into())
+            } else {
+                request.image.clone()
+            },
+            cpu: settings.cpu.unwrap_or(limits.cpu),
+            memory: settings.memory.unwrap_or(limits.memory),
+            disk: settings.disk.unwrap_or(limits.disk),
+        };
+        let at = |field: &str| format!("settings pods.{}.{field}", request.context);
+        let label = |value: &str| {
+            !value.is_empty()
+                && value.len() <= 63
+                && value
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                && !value.starts_with('-')
+                && !value.ends_with('-')
+        };
+        if !label(&pod.namespace) {
+            return Err(SessionError::invalid(format!(
+                "{} must be a lowercase DNS label",
+                at("namespace")
+            )));
+        }
+        for (field, value) in [
+            ("cpu", &pod.cpu),
+            ("memory", &pod.memory),
+            ("disk", &pod.disk),
+        ] {
+            if value.is_empty() || value.len() > 32 || value.chars().any(char::is_whitespace) {
+                return Err(SessionError::invalid(format!(
+                    "{} must be a Kubernetes quantity such as 2 or 4Gi",
+                    at(field)
+                )));
+            }
+        }
+        if pod.image.is_empty()
+            || pod.image.len() > 512
+            || pod.image.chars().any(char::is_whitespace)
+        {
+            return Err(SessionError::invalid(
+                "the pod image must be one image reference",
+            ));
+        }
+        let target = Pod {
+            context: pod.context.clone(),
+            namespace: pod.namespace.clone(),
+            name: pod.name.clone(),
+            image: pod.image.clone(),
+            session: id.into(),
+            workspace: PathBuf::new(),
+            limits: Limits {
+                cpu: pod.cpu.clone(),
+                memory: pod.memory.clone(),
+                disk: pod.disk.clone(),
+            },
+        };
+        self.config
+            .pods
+            .check(&target)
+            .map_err(SessionError::unavailable)?;
+        Ok(pod)
+    }
+
+    /// A directory input must not copy ev's own state or configuration, or
+    /// a whole home directory, into a pod or a volume.
+    pub(crate) fn check_directory(&self, directory: &str) -> Result<()> {
+        let Ok(path) = std::path::Path::new(directory).canonicalize() else {
+            return Ok(());
+        };
+        let canonical =
+            |path: &std::path::Path| path.canonicalize().unwrap_or_else(|_| path.into());
+        let state = canonical(self.state_directory()?);
+        let config = canonical(&self.config.config_directory);
+        let home = canonical(&self.config.user_home);
+        let overlaps =
+            |other: &std::path::Path| path.starts_with(other) || other.starts_with(&path);
+        if path == std::path::Path::new("/")
+            || home.starts_with(&path)
+            || overlaps(&state)
+            || overlaps(&config)
+        {
+            return Err(SessionError::invalid(format!(
+                "copying {} would take ev's own state or your whole home directory; run from a project directory or name one with --input .=dir:PATH",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Start a session's pod and fill its workspace from the session volume.
+    pub(crate) fn start_pod(
+        &self,
+        pod: &Pod,
+        volume: &str,
+        progress: &dyn Fn(&str),
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<String> {
+        let pods = self.config.pods.clone();
+        let uid = pods
+            .start(pod, progress, cancelled)
+            .map_err(SessionError::unavailable)?;
+        if !pods.unpacked(pod).map_err(SessionError::unavailable)? {
+            progress("Copying the session's inputs into the pod");
+            let volumes = self.volume_store()?;
+            let reader = volumes.reader(volume).map_err(store_error)?;
+            let (mut from, to) = io::pipe()?;
+            std::thread::scope(|scope| {
+                let export = scope.spawn(move || volumes.export(&reader, to));
+                let unpack = pods
+                    .unpack(pod, &mut from)
+                    .map_err(SessionError::unavailable);
+                drop(from);
+                let export = export
+                    .join()
+                    .map_err(|_| SessionError::unavailable("the volume export failed"))?;
+                unpack?;
+                export.map_err(store_error)
+            })?;
+        }
+        Ok(uid)
+    }
+
+    /// Bring a closed pod session's workspace back into its volume and
+    /// remove the pod. With `discard`, or when the pod never became ready,
+    /// the volume stays as it is. A pod that is gone has nothing to bring
+    /// back; one that was replaced holds someone else's files.
+    pub(crate) fn finish_pod(&self, session: &Session, discard: bool) -> Result<()> {
+        let (description, recorded) = {
+            let owner = lock(&session.inner);
+            (
+                owner.state.session.clone(),
+                recorded_uid(&owner.journal.records),
+            )
+        };
+        let Some(pod) = session_pod(&description) else {
+            return Ok(());
+        };
+        let pods = self.config.pods.clone();
+        let complete = lock(&session.inner)
+            .state
+            .archive
+            .as_ref()
+            .is_some_and(|archive| archive["complete"].as_bool() == Some(true));
+        if complete {
+            // the workspace already came back; closing again changes nothing.
+            return Ok(());
+        }
+        if discard {
+            // the cluster may be gone; discarding must still close.
+            let _ = pods.delete(&pod);
+            return Ok(());
+        }
+        let Some(recorded) = recorded else {
+            // a partial copy of the inputs is not the session's work.
+            return pods.delete(&pod).map_err(SessionError::unavailable);
+        };
+        match pods.uid(&pod).map_err(SessionError::unavailable)? {
+            None => return Ok(()),
+            Some(uid) if uid != recorded => {
+                return Err(SessionError::conflict(format!(
+                    "pod {} was replaced; close with --discard-workspace to keep the volume as it is",
+                    pod.name
+                )));
+            }
+            Some(_) => {}
+        }
+        let volumes = self.volume_store()?;
+        let handle = text(&description["volume"], "handle").to_owned();
+        let limit = quantity(&pod.limits.disk).unwrap_or(PACK_LIMIT);
+        let mut prepared = None;
+        pods.pack(&pod, &mut |archive| {
+            prepared = Some(
+                volumes
+                    .prepare_replace(&handle, archive, limit)
+                    .map_err(|error| error.to_string())?,
+            );
+            Ok(())
+        })
+        .map_err(|error| {
+            SessionError::unavailable(format!(
+                "copying the pod's workspace back failed; the pod is kept and closing again retries: {error}"
+            ))
+        })?;
+        // commit only once the pod said the stream was whole.
+        if let Some(prepared) = prepared {
+            prepared.commit().map_err(store_error)?;
+        }
+        // the work is home; a pod left behind must not undo that.
+        let _ = pods.delete(&pod);
+        Ok(())
+    }
+
+    /// Delete a session's pod, if the cluster can still be reached; a
+    /// deleted session must not depend on it.
+    pub(crate) fn delete_pod(&self, description: &Value) {
+        if let Some(pod) = session_pod(description) {
+            let _ = self.config.pods.delete(&pod);
+        }
+    }
+
+    /// Whether a pod session's workspace came back: its archive completed.
+    pub(crate) fn pod_settled(&self, owner: &str) -> Result<bool> {
+        let state = match self.capture_lifecycle(owner) {
+            Ok(events) => validate_history(&events)?,
+            Err(error) if error.code == ErrorCode::NotFound => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        Ok(!state.session["pod"].is_object()
+            || state
+                .archive
+                .as_ref()
+                .is_some_and(|archive| archive["complete"].as_bool() == Some(true)))
+    }
+
+    /// Core tools for a pod session, reaching its worker through the pod's
+    /// recorded UID so a replaced pod is never mistaken for it.
+    pub(crate) fn pod_runner(
+        &self,
+        session: &std::sync::Arc<Session>,
+        description: &Value,
+    ) -> Option<std::sync::Arc<dyn ev_tools::worker::Runner>> {
+        let pod = session_pod(description)?;
+        let pods = self.config.pods.clone();
+        let session = std::sync::Arc::downgrade(session);
+        let root = pod.workspace.clone();
+        let remote = ev_tools::worker::Remote::new(move || {
+            let lost = |why: &str| {
+                io::Error::other(format!(
+                    "the session's pod {why}; its changes since the session started are lost, and closing keeps the inputs"
+                ))
+            };
+            let recorded = session
+                .upgrade()
+                .and_then(|session| recorded_uid(&lock(&session.inner).journal.records))
+                .ok_or_else(|| io::Error::other("the session's pod is not ready"))?;
+            match pods.uid(&pod).map_err(io::Error::other)? {
+                Some(uid) if uid == recorded => pods.connect(&pod),
+                Some(_) => Err(lost("was replaced")),
+                None => Err(lost("is gone")),
+            }
+        });
+        Some(std::sync::Arc::new(remote.within(root)))
+    }
+}
+
+/// The pod a session's header records.
+pub(crate) fn session_pod(description: &Value) -> Option<Pod> {
+    let header = &description["pod"];
+    if !header.is_object() {
+        return None;
+    }
+    Some(Pod {
+        context: text(header, "context").into(),
+        namespace: text(header, "namespace").into(),
+        name: text(header, "name").into(),
+        image: text(header, "image").into(),
+        session: text(description, "id").into(),
+        workspace: PathBuf::from(text(description, "cwd")),
+        limits: Limits {
+            cpu: text(header, "cpu").into(),
+            memory: text(header, "memory").into(),
+            disk: text(header, "disk").into(),
+        },
+    })
+}
+
+/// Bytes of a Kubernetes quantity such as `20Gi` or `500M`.
+fn quantity(value: &str) -> Option<u64> {
+    let digits = value
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(value.len());
+    let number: u64 = value[..digits].parse().ok()?;
+    let scale: u64 = match &value[digits..] {
+        "" => 1,
+        "Ki" => 1 << 10,
+        "Mi" => 1 << 20,
+        "Gi" => 1 << 30,
+        "Ti" => 1 << 40,
+        "k" => 1_000,
+        "M" => 1_000_000,
+        "G" => 1_000_000_000,
+        "T" => 1_000_000_000_000,
+        _ => return None,
+    };
+    number.checked_mul(scale)
+}
+
+/// The pod UID that `workspace_ready` recorded.
+pub(crate) fn recorded_uid(records: &[Value]) -> Option<String> {
+    records
+        .iter()
+        .rev()
+        .find(|record| text(record, "type") == "workspace_ready")
+        .map(|record| text(&record["workspace_ready"], "pod_uid").to_owned())
+        .filter(|uid| !uid.is_empty())
+}
+
+/// Copying a running pod session's files from the server would read the
+/// copy its pod has not handed back yet.
+pub(crate) fn refuse_open_pod(description: &Value, closed: bool) -> Result<()> {
+    if description["pod"].is_object() && !closed {
+        return Err(SessionError::conflict(
+            "this session's files live in its pod while it runs; change them there",
+        ));
+    }
+    Ok(())
+}
+
+/// The core tools of a pod session whose pod cannot be described, such as
+/// one whose settings broke after it started.
+pub(crate) struct Unavailable;
+
+impl ev_tools::worker::Runner for Unavailable {
+    fn run(
+        &self,
+        _: &ev_protocol::model::ToolCall,
+        _: &std::sync::atomic::AtomicBool,
+        _: bool,
+    ) -> ev_tools::Result<(ev_tools::ToolResult, ev_tools::codemode::Data)> {
+        Err(ev_tools::ToolError(
+            "the session's pod is unavailable; close the session to keep its volume".into(),
+        ))
+    }
+    fn shells(&self) -> Vec<ev_tools::shell::Info> {
+        Vec::new()
+    }
+    fn reserve_shell_id(&self, _: &str) {}
+    fn close(&self) {}
+}
+
+/// A pod session's files live in its pod until it closes, so only a closed,
+/// handed-back pod session can be forked.
+pub(crate) fn refuse_open_fork(
+    header: &Value,
+    state: &ev_protocol::AuthoritativeState,
+) -> Result<()> {
+    if header["pod"].is_object()
+        && state
+            .archive
+            .as_ref()
+            .is_none_or(|archive| archive["complete"].as_bool() != Some(true))
+    {
+        return Err(SessionError::conflict(
+            "a pod session's files live in its pod; close it, then fork it",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

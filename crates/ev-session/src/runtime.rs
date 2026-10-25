@@ -170,7 +170,7 @@ impl Session {
             .iter()
             .any(|i| i.mode == "steer")
     }
-    fn toolset(self: &Arc<Self>) -> Arc<ev_tools::ToolSet> {
+    pub(crate) fn toolset(self: &Arc<Self>) -> Arc<ev_tools::ToolSet> {
         let (cwd, environment, id, skills) = {
             let owner = lock(&self.inner);
             (
@@ -185,6 +185,21 @@ impl Session {
         };
         self.tools
             .get_or_init(|| {
+                let description = lock(&self.inner).state.session.clone();
+                if description["pod"].is_object() {
+                    // the pod runs the core tools; host integrations would
+                    // escape it, so a pod session does without them.
+                    let tools = ev_tools::ToolSet::new(cwd.clone(), crate::BTreeMap::new())
+                        .with_skills(skills.clone());
+                    let runner = self
+                        .manager()
+                        .ok()
+                        .and_then(|manager| manager.pod_runner(self, &description));
+                    return Arc::new(match runner {
+                        Some(runner) => tools.with_runner(runner),
+                        None => tools.with_runner(Arc::new(crate::pods::Unavailable)),
+                    });
+                }
                 let weak = Arc::downgrade(self);
                 let blobs: ev_tools::integrations::BlobStore = Arc::new(move |bytes| {
                     let session = weak
@@ -292,14 +307,17 @@ impl Session {
         if tools.is_some() && !session["aside"].is_object() {
             specs.push(ev_tools::codemode::spec());
         }
+        let pod = session["pod"].is_object();
         if tools.is_some() && !session["aside"].is_object() && !session["parent"].is_object() {
             specs.push(question_spec());
-            specs.push(crate::delegation::subagent_spec());
+            if !pod {
+                specs.push(crate::delegation::subagent_spec());
+            }
         }
         if tools.is_some() && !session["aside"].is_object() {
             specs.extend(ev_tools::sessions::definitions());
         }
-        if tools.is_some() && !session["aside"].is_object() && self.config.bugs.is_some() {
+        if tools.is_some() && !session["aside"].is_object() && !pod && self.config.bugs.is_some() {
             specs.push(crate::bugs::spec());
         }
         if tools.is_some() && !session["aside"].is_object() && self.config.memory.is_some() {
