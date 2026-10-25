@@ -161,9 +161,11 @@ impl SessionView {
         self.folds.open.insert(hit.document.entry);
         let key = Key::top(hit.document.entry, hit.document.item);
         if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.entry) {
-            if let Some((start, _)) = find_run_with(turn, &self.tool_views, key, |range| {
-                range.0 <= key.item && key.item < range.1
-            }) {
+            if let Some((start, _)) =
+                find_run_with(&self.transcript, turn, &self.tool_views, key, |range| {
+                    range.0 <= key.item && key.item < range.1
+                })
+            {
                 self.folds.runs.insert(Key::top(key.entry, start));
             }
             if let Some(Item::Tool(tool)) = turn.items.get(key.item) {

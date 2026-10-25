@@ -12,10 +12,8 @@ mod activity_view;
 mod browser;
 pub use browser::{BrowserNode, BrowserSnapshot, browser_snapshot};
 pub mod present;
+pub(crate) mod timing;
 pub use activity_view::{Machine, activity_run_tally, machines, shell_action, shell_hint};
-
-/// A command that ran this long shows how long it took.
-const SLOW_MS: i64 = 3000;
 
 /// How a call ended, from the result and, for shell, its exit code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -981,11 +979,6 @@ pub fn details(call: &ToolCall, result: Option<&ToolResult>) -> Vec<(String, Ton
                     .map(|f| (f.level.clone(), Tone::Faint))
                     .collect(),
             })
-            .unwrap_or_default(),
-        "shell" => facts
-            .and_then(|f| f.shell.as_ref())
-            .filter(|s| s.duration_ms >= SLOW_MS && !s.background)
-            .map(|s| vec![(crate::theme::duration(s.duration_ms), Tone::Faint)])
             .unwrap_or_default(),
         _ => Vec::new(),
     }
@@ -2094,7 +2087,7 @@ mod tests {
             "",
             json!({"shell":{"id":"sh1","exit_code":1,"duration_ms":12400}}),
         );
-        assert_eq!(details(&shell, Some(&slow)), faint("12s"));
+        assert_eq!(details(&shell, Some(&slow)), vec![]);
         assert_eq!(status(&shell, Some(&slow)), Status::Failed("exit 1".into()));
         let quick = with_facts(
             "",

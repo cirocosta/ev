@@ -6,6 +6,11 @@ use ev_protocol::ToolCallItem;
 pub(super) fn label(calls: &[&ToolCallItem]) -> String {
     let noun = if calls.iter().all(|c| c.call.name == "memory") {
         "memory actions"
+    } else if calls
+        .iter()
+        .all(|c| matches!(c.call.name.as_str(), "shell" | "experiment"))
+    {
+        "shell calls"
     } else {
         "tool calls"
     };

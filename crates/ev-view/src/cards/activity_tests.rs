@@ -73,7 +73,11 @@ impl Render for Activity {
             "ssh -o BatchMode=yes tokyo 'printf {}'",
             "long-command-".repeat(30)
         );
-        let tool = call("shell", &command);
+        let mut tool = call("shell", &command);
+        tool.result.as_mut().unwrap().run = Some(ev_protocol::Run {
+            start: tool.time,
+            duration_ms: 1234,
+        });
         let body = Body::Command {
             command,
             output: "failed".into(),
@@ -169,6 +173,17 @@ fn activity_rows_lead_with_disclosures_and_align_titles_at_both_widths(cx: &mut 
                 left,
                 "{kind:?}: shared title column"
             );
+            if matches!(kind, Kind::Tool | Kind::Run) {
+                let timing = cx.debug_bounds("activity-timing").unwrap();
+                assert!(
+                    timing.left() >= title.right(),
+                    "{kind:?}: timing follows title"
+                );
+                assert!(
+                    timing.right() <= card.right(),
+                    "{kind:?}: timing fits at {width}"
+                );
+            }
             if matches!(kind, Kind::Tool) {
                 assert_failure_status_fits(cx, title, card, width);
             }

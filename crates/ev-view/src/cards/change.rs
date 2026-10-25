@@ -86,6 +86,9 @@ fn header(
                 .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
         )
         .children(details(tools::details(&tool.call, tool.result.as_ref())))
+        .children(super::timing(tools::timing::completed(
+            tool.result.as_ref(),
+        )))
 }
 
 fn open_button(key: Key, path: &str, line: usize, view: &Entity<SessionView>) -> Stateful<Div> {

@@ -55,7 +55,7 @@ pub(super) fn consumed(t: &Transcript, folds: &Folds, key: Key, originals: bool)
 }
 
 impl SessionView {
-    fn shell_transcript(&self, key: Key) -> Option<&Transcript> {
+    pub(super) fn shell_transcript(&self, key: Key) -> Option<&Transcript> {
         match key.call {
             None => Some(&self.transcript),
             Some(call) => self.children.get(&call).map(|child| &child.transcript),
@@ -174,7 +174,21 @@ impl SessionView {
                 terminal
             })
         });
-        terminal.update(cx, |terminal, cx| terminal.sync(process, cx));
+        let timing = self
+            .shell_transcript(key)
+            .and_then(|t| t.entries.get(key.entry))
+            .and_then(|entry| match entry {
+                Entry::Turn(turn) => turn.items.get(key.item),
+                _ => None,
+            })
+            .and_then(|item| match item {
+                Item::Tool(tool) => crate::tools::timing::completed(tool.result.as_ref()),
+                _ => None,
+            });
+        terminal.update(cx, |terminal, cx| {
+            terminal.sync(process, cx);
+            terminal.set_timing(timing, cx);
+        });
         Some(terminal.clone().into_any_element())
     }
 
