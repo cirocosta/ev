@@ -840,8 +840,8 @@ pub(crate) fn recorded_uid(records: &[std::sync::Arc<Value>]) -> Option<String> 
 const RESTARTED: &str = "note: the session's pod was gone, so ev started a new one from the session's files as of the last turn; changes since then and running commands were lost.\n";
 
 /// A pod session's runner: the pod's worker, with a note on the first
-/// result after the server started the pod again. Each call marks the pod
-/// as holding work the volume may lack.
+/// result after the server started the pod again. Each call but a read
+/// marks the pod as holding work the volume may lack.
 struct Restarting {
     inner: ev_tools::worker::Remote,
     notice: std::sync::Arc<AtomicBool>,
@@ -855,7 +855,12 @@ impl ev_tools::worker::Runner for Restarting {
         cancelled: &std::sync::atomic::AtomicBool,
         structured: bool,
     ) -> ev_tools::Result<(ev_tools::ToolResult, ev_tools::codemode::Data)> {
-        if let Some(session) = self.session.upgrade() {
+        // reads leave the workspace as the last copy has it.
+        let reads = matches!(
+            call.name.as_str(),
+            "read_file" | "glob_files" | "grep_files"
+        );
+        if !reads && let Some(session) = self.session.upgrade() {
             session.pod_pending.store(true, Ordering::Release);
         }
         let (mut result, data) = self.inner.run(call, cancelled, structured)?;
