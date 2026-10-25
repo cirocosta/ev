@@ -7,6 +7,11 @@ use derive_more::{Deref, DerefMut};
 use smallvec::SmallVec;
 use std::sync::Arc;
 
+/// Decoration runs a shaped line keeps inline. Most lines have one to a
+/// few; keeping 32 inline made every shaped line about 3 KB, which each
+/// text measure copied.
+pub(crate) const DECORATION_RUNS: usize = 4;
+
 /// Set the text decoration for a run of text.
 #[derive(Debug, Clone)]
 pub struct DecorationRun {
@@ -34,7 +39,7 @@ pub struct ShapedLine {
     pub(crate) layout: Arc<LineLayout>,
     /// The text that was shaped for this line.
     pub text: SharedString,
-    pub(crate) decoration_runs: SmallVec<[DecorationRun; 32]>,
+    pub(crate) decoration_runs: SmallVec<[DecorationRun; DECORATION_RUNS]>,
 }
 
 impl ShapedLine {
@@ -114,7 +119,7 @@ pub struct WrappedLine {
     pub(crate) layout: Arc<WrappedLineLayout>,
     /// The text that was shaped for this line.
     pub text: SharedString,
-    pub(crate) decoration_runs: SmallVec<[DecorationRun; 32]>,
+    pub(crate) decoration_runs: SmallVec<[DecorationRun; DECORATION_RUNS]>,
 }
 
 impl WrappedLine {
