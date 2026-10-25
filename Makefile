@@ -3,7 +3,12 @@
 INSTALL_WORKERS ?=
 BINDIR ?= $(HOME)/.cargo/bin
 CARGO_TARGET_DIR ?= target
+# the viewer runs on macOS only; Linux is the server.
+ifeq ($(shell uname -s),Darwin)
 INSTALL_VIEW ?= view-install
+else
+INSTALL_VIEW ?=
+endif
 INSTALL_VALIDATE ?=
 # include component unit tests; Cargo does not run dependency tests.
 VIEW_PACKAGES := -p ev-view -p ev-view-ui -p ev-view-editor -p ev-view-document

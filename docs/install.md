@@ -14,9 +14,8 @@ On macOS, install the Xcode command-line tools. Native microphone and desktop
 features also need Swift and the relevant macOS permissions; see [Voice](voice.md)
 and [Tools](tools.md).
 
-The Linux viewer needs a graphical session and its desktop libraries. GPUI builds
-with X11 and Wayland support and uses xkbcommon and fontconfig. A headless server
-can skip the viewer entirely.
+The viewer runs on macOS only. On Linux, ev is the server and the terminal
+client: `make install` skips the viewer there.
 
 ## Build and install
 

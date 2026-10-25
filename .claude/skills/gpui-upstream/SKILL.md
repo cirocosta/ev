@@ -5,8 +5,14 @@ description: Use when updating ev's gpui fork (github.com/cirocosta/gpui-upstrea
 
 # Keep ev's gpui fork current
 
-ev-view builds against a private fork of gpui, pinned in the root
-`Cargo.toml` under `[patch.crates-io]`. The fork has two branches:
+ev-view builds on nanogpui (github.com/cirocosta/nanogpui), a minimal
+port of gpui for macOS, pinned as the workspace `gpui` dependency.
+gpui-upstream is the private fork that tracks gpui as published: it is
+where upstream changes come from, to port into nanogpui by hand. The
+repin steps below applied while ev pinned gpui-upstream itself; for
+nanogpui, port the upstream change there and repin nanogpui instead.
+
+The fork has two branches:
 
 | Branch | Holds | Moves by |
 | --- | --- | --- |
