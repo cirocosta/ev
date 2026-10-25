@@ -113,23 +113,37 @@ pub struct Helper {
 struct Output {
     updates: Arc<Mutex<Updates>>,
     wake: async_channel::Sender<()>,
+    cues: Arc<Mutex<crate::sound::Dictation>>,
 }
 
 impl Output {
     fn push(&self, frame: Frame) {
-        self.updates.lock().unwrap().push(frame);
+        let mut updates = self.updates.lock().unwrap();
+        match &frame {
+            Frame::Ready if !updates.ready && !updates.finishing && updates.terminal.is_none() => {
+                self.cues.lock().unwrap().recording(true);
+            }
+            Frame::Finishing => self.stopped(),
+            _ => {}
+        }
+        updates.push(frame);
         let _ = self.wake.try_send(());
+    }
+
+    fn stopped(&self) {
+        self.cues.lock().unwrap().recording(false);
     }
 }
 
 impl Helper {
-    pub fn start() -> (Self, async_channel::Receiver<()>) {
+    pub fn start(cues: crate::sound::Dictation) -> (Self, async_channel::Receiver<()>) {
         let (command, receive) = mpsc::channel();
         let (wake, woken) = async_channel::bounded(1);
         let updates = Arc::new(Mutex::new(Updates::default()));
         let output = Output {
             updates: updates.clone(),
             wake,
+            cues: Arc::new(Mutex::new(cues)),
         };
         let signals = command.clone();
         std::thread::spawn(move || {
@@ -250,12 +264,17 @@ fn run_command(
     drop(stdin);
     reap(&mut child);
     let _ = reader.join();
+    // cancellation can drop the view before the helper has released capture.
+    // report the cut only after reaping, including malformed/failed helpers.
+    output.stopped();
     result
 }
 
 fn reap(child: &mut std::process::Child) {
-    // give EOF cancellation a short grace period before the hard backstop.
-    for _ in 0..10 {
+    // native capture shutdown can drain for two seconds. let the helper
+    // release its microphone child before the supervisor's hard backstop.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
         if child.try_wait().ok().flatten().is_some() {
             return;
         }
@@ -387,7 +406,83 @@ mod tests {
     pub(super) fn output() -> (Output, async_channel::Receiver<()>) {
         let (wake, woken) = async_channel::bounded(1);
         let updates = Arc::new(Mutex::new(Updates::default()));
-        (Output { updates, wake }, woken)
+        (
+            Output {
+                updates,
+                wake,
+                cues: Arc::new(Mutex::new(crate::sound::Dictation::default())),
+            },
+            woken,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn cues_follow_confirmed_capture_not_requests_or_duplicate_frames(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (mut output, _) = output();
+        let take = cx.update(|cx| {
+            let take = crate::sound::test_sink(cx);
+            output.cues = Arc::new(Mutex::new(crate::sound::Dictation::new(cx)));
+            take
+        });
+        assert_eq!(take(), None, "starting a helper is not recording");
+        output.push(Frame::Preview {
+            text: "early".into(),
+        });
+        assert_eq!(take(), None);
+        output.push(Frame::Ready);
+        assert_eq!(take(), Some(crate::sound::Cue::DictationStart));
+        output.push(Frame::Ready);
+        assert_eq!(take(), None);
+        output.push(Frame::Finishing);
+        assert_eq!(take(), Some(crate::sound::Cue::DictationStop));
+        output.push(Frame::Finishing);
+        output.push(Frame::Ready);
+        output.stopped();
+        assert_eq!(take(), None, "one pair per capture, with no late restart");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn canceled_and_failed_processes_sound_the_cut_after_reaping(cx: &mut gpui::TestAppContext) {
+        for cancel in [false, true] {
+            let (mut output, _) = output();
+            let take = cx.update(|cx| {
+                let take = crate::sound::test_sink(cx);
+                output.cues = Arc::new(Mutex::new(crate::sound::Dictation::new(cx)));
+                take
+            });
+            let (signals, receive) = mpsc::channel();
+            let worker_signals = signals.clone();
+            let worker_output = output.clone();
+            let worker = std::thread::spawn(move || {
+                let mut command = Command::new("/bin/sh");
+                command.args([
+                    "-c",
+                    "printf '%s\\n' '{\"type\":\"ready\"}'; IFS= read -r action; exit 3",
+                ]);
+                run_command(&mut command, &worker_signals, &receive, &worker_output)
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !output.updates.lock().unwrap().ready {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(take(), Some(crate::sound::Cue::DictationStart));
+            signals
+                .send(if cancel {
+                    Signal::Cancel
+                } else {
+                    Signal::Finish
+                })
+                .unwrap();
+            worker.join().unwrap().unwrap();
+            assert_eq!(take(), Some(crate::sound::Cue::DictationStop));
+            output.stopped();
+            assert_eq!(take(), None);
+        }
     }
 
     #[test]
@@ -541,6 +636,24 @@ mod process_tests {
                 .as_ref()
                 .unwrap()
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn cancellation_allows_native_capture_cleanup_before_reaping() {
+        let (signals, output, worker) = spawn(
+            "printf '%s\\n' '{\"type\":\"ready\"}'; IFS= read -r action; sleep 0.2; printf '%s\\n' '{\"type\":\"error\",\"error\":\"capture released\"}'",
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !output.updates.lock().unwrap().ready {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        signals.send(Signal::Cancel).unwrap();
+        worker.join().unwrap().unwrap();
+        assert_eq!(
+            output.updates.lock().unwrap().terminal,
+            Some(Err("capture released".into()))
         );
     }
 

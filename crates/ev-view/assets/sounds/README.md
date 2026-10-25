@@ -1,4 +1,4 @@
-# Notification sounds
+# Viewer sounds
 
 On macOS, `ev-view` plays a short cue for notifications from sessions that
 are not in the active window. To turn sounds off, open **Settings** and switch
@@ -23,6 +23,27 @@ identical requests are dropped and at most one cue waits, with priority
 `error`, `attention`, `success`, then `ready`. The waiting cue starts 200 ms
 after the current cue ends.
 
+## Dictation cues
+
+Dictation plays a quiet rising tone when the helper confirms capture is ready,
+and a falling tone when capture has stopped. The helper owns the pair, so the
+stop cue still plays after canceling or leaving a session. Failed startup is
+silent. These cues bypass notification burst delays and coalesce to the latest
+capture state; they respect the same Sounds switch and `EV_VIEW_SOUNDS=0`.
+
+Both tones are original synthesized 100 ms chirps: 24 kHz mono PCM16, peak
+amplitude 0.035 (below -29 dBFS), with a squared-sine envelope. The start sweeps
+from 660 to 880 Hz; stop sweeps from 660 to 440 Hz. To reproduce their samples,
+for `i` from 0 through 2399 use `t = i / 24000` and:
+
+```text
+round(32767 * 0.035 * sin(pi * i / 2399)^2
+      * sin(2 * pi * (660 * t + (end_hz - 660) * t^2 / 0.2)))
+```
+
+Write these as little-endian signed 16-bit samples with a standard 44-byte WAV
+header. They do not derive from the Cuelume assets below.
+
 ## Playback
 
 A worker thread plays cues with System Sound Services. The system sound server
@@ -31,7 +52,7 @@ Settings > Sound**, so the alert volume slider also controls these cues. The
 UI thread only sets a bit and wakes the worker. The worker blocks while idle,
 and the viewer holds no audio output open between cues.
 
-The first cue writes the four WAVs to `$TMPDIR/ev-view-sounds` and registers
+The first cue writes the six WAVs to `$TMPDIR/ev-view-sounds` and registers
 them; normal startup does no audio work. Tests, performance runs,
 settings-only windows, and dump commands do not start the worker.
 
@@ -39,7 +60,7 @@ macOS gives apps no public way to read Focus or Do Not Disturb without an
 entitlement, so a Focus mode does not silence these cues. Use the Settings
 switch or the alert volume.
 
-`ev-view sound-test` plays the four cues through the same path, without a
+`ev-view sound-test` plays all six cues through the same path, without a
 window or server. It plays even when sounds are off in Settings.
 
 ## Asset provenance

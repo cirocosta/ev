@@ -1,4 +1,4 @@
-//! One hold, one helper, one reversible composer transaction.
+//! One capture, one helper, one reversible composer transaction.
 use super::SessionView;
 use crate::{
     dictation,
@@ -17,10 +17,17 @@ enum Phase {
     Finishing,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    Hold,
+    Toggle,
+}
+
 pub(super) struct Active {
     generation: u64,
     helper: dictation::Helper,
     phase: Phase,
+    trigger: Trigger,
     _woken: Task<()>,
     _lifecycle: [Subscription; 2],
 }
@@ -81,13 +88,42 @@ impl SessionView {
     }
 
     fn start_dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_dictation_with(window, cx, dictation::Helper::start);
+        let cues = crate::sound::Dictation::new(cx);
+        self.start_dictation_with(window, cx, || dictation::Helper::start(cues));
+    }
+
+    pub(crate) fn toggle_dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cues = crate::sound::Dictation::new(cx);
+        self.toggle_dictation_with(window, cx, || dictation::Helper::start(cues));
+    }
+
+    fn toggle_dictation_with(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        helper: impl FnOnce() -> (dictation::Helper, async_channel::Receiver<()>),
+    ) {
+        if self.dictation.is_some() {
+            self.finish_dictation(cx);
+        } else {
+            self.start_dictation_with_trigger(window, cx, Trigger::Toggle, helper);
+        }
     }
 
     pub(super) fn start_dictation_with(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
+        helper: impl FnOnce() -> (dictation::Helper, async_channel::Receiver<()>),
+    ) {
+        self.start_dictation_with_trigger(window, cx, Trigger::Hold, helper);
+    }
+
+    fn start_dictation_with_trigger(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        trigger: Trigger,
         helper: impl FnOnce() -> (dictation::Helper, async_channel::Receiver<()>),
     ) {
         if self.dictation.is_some() {
@@ -113,6 +149,7 @@ impl SessionView {
             return;
         }
         let focus = self.editor.read(cx).focus_handle(cx);
+        focus.focus(window);
         let lifecycle = [
             cx.on_blur(&focus, window, |view, _, cx| view.cancel_dictation(cx)),
             cx.observe_window_activation(window, |view, window, cx| {
@@ -131,6 +168,7 @@ impl SessionView {
             generation,
             helper,
             phase: Phase::Starting,
+            trigger,
             _woken: woken,
             _lifecycle: lifecycle,
         });
@@ -141,6 +179,16 @@ impl SessionView {
     }
 
     pub(crate) fn release_dictation(&mut self, cx: &mut Context<Self>) {
+        if self
+            .dictation
+            .as_ref()
+            .is_some_and(|active| active.trigger == Trigger::Hold)
+        {
+            self.finish_dictation(cx);
+        }
+    }
+
+    fn finish_dictation(&mut self, cx: &mut Context<Self>) {
         let Some(active) = self.dictation.as_ref() else {
             return;
         };
@@ -263,7 +311,13 @@ impl SessionView {
         let active = self.dictation.as_ref()?;
         let (word, hint) = match active.phase {
             Phase::Starting => ("Starting microphone", None),
-            Phase::Recording => ("Listening", Some("release to finish")),
+            Phase::Recording => (
+                "Listening",
+                Some(match active.trigger {
+                    Trigger::Hold => "release to finish",
+                    Trigger::Toggle => "click the microphone to finish",
+                }),
+            ),
             Phase::Finishing => ("Finishing", None),
         };
         let meter = self.hub().map(|hub| {
@@ -406,6 +460,118 @@ mod tests {
             });
         });
         output
+    }
+
+    #[gpui::test]
+    fn recording_keeps_microphone_button_available_to_stop(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        let output = begin(&view, cx);
+        view.update(cx, |view, cx| {
+            output.lock().unwrap().ready = true;
+            view.dictation_woke(view.dictation_generation, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let button = cx
+            .debug_bounds("composer-dictation-hint")
+            .expect("recording must keep its stop button");
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        view.read_with(cx, |view, _| {
+            assert!(
+                view.dictation
+                    .as_ref()
+                    .is_some_and(|active| active.phase == Phase::Finishing)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn toggle_ignores_key_releases_and_finishes_once_without_sending(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        let (helper, output) = dictation::Helper::fixture();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear();
+            window.blur();
+            view.update(cx, |view, cx| {
+                view.editor
+                    .update(cx, |editor, cx| editor.set_text("draft", cx));
+                view.toggle_dictation_with(window, cx, || (helper, async_channel::bounded(1).1));
+                assert!(view.editor.read(cx).focus_handle(cx).is_focused(window));
+            });
+        });
+        for ready in [false, true] {
+            view.update(cx, |view, cx| {
+                output.lock().unwrap().ready = ready;
+                view.dictation_woke(view.dictation_generation, cx);
+            });
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("space").unwrap(),
+            });
+            cx.simulate_modifiers_change(gpui::Modifiers::default());
+            view.read_with(cx, |view, _| {
+                let active = view
+                    .dictation
+                    .as_ref()
+                    .expect("key release must not stop a toggle");
+                assert!(active.trigger == Trigger::Toggle);
+                assert!(
+                    active.phase
+                        == if ready {
+                            Phase::Recording
+                        } else {
+                            Phase::Starting
+                        }
+                );
+            });
+        }
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                output.lock().unwrap().preview = Some(" spoken".into());
+                view.dictation_woke(view.dictation_generation, cx);
+                view.send(false, true, cx);
+                view.send(true, true, cx);
+                for _ in 0..3 {
+                    view.toggle_dictation_with(window, cx, || {
+                        panic!("stop must not create a helper")
+                    });
+                    assert!(view.dictation.as_ref().unwrap().phase == Phase::Finishing);
+                }
+                output.lock().unwrap().terminal = Some(Ok(" final".into()));
+                assert!(!view.dictation_woke(view.dictation_generation, cx));
+                assert_eq!(view.editor.read(cx).text(), "draft final");
+                assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(
+            cx.debug_bounds("composer-dictation-hint").is_some(),
+            "a nonempty draft must still support dictation"
+        );
+    }
+
+    #[gpui::test]
+    fn second_click_before_ready_cancels_and_rejects_late_updates(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        let (helper, output) = dictation::Helper::fixture();
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| {
+                view.editor
+                    .update(cx, |editor, cx| editor.set_text("draft", cx));
+                view.toggle_dictation_with(window, cx, || (helper, async_channel::bounded(1).1));
+                let generation = view.dictation_generation;
+                view.toggle_dictation_with(window, cx, || {
+                    panic!("cancel must not create a helper")
+                });
+                output.lock().unwrap().ready = true;
+                output.lock().unwrap().terminal = Some(Ok("late".into()));
+                assert!(!view.dictation_woke(generation, cx));
+                assert!(view.dictation.is_none());
+                assert_eq!(view.editor.read(cx).text(), "draft");
+            });
+        });
     }
 
     #[gpui::test]

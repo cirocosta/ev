@@ -38,10 +38,19 @@ native microphone audio.
 
 ## Dictate a draft
 
-In the macOS viewer, hold **left Option + Space** while speaking. Release Space
-or left Option to finish. The transcription is inserted into the draft; it is
-not submitted automatically. Review it, then send it with the normal editor
-controls.
+In the macOS viewer, click the microphone beside Send to start dictation. Click
+it again to finish. You can also hold **left Option + Space** while speaking,
+then release Space or left Option to finish. Releasing those keys does not stop
+a recording started by clicking. Clicking again before the microphone is ready
+cancels startup; clicks while transcription is finishing do not restart it.
+
+A quiet rising tone confirms that the microphone is recording, not merely
+starting. A quiet falling tone indicates that capture has stopped, including
+cancellation or failure after recording began. These cues use the macOS alert
+volume and respect **Settings > Notifications > Sounds** and `EV_VIEW_SOUNDS=0`.
+
+The transcription is inserted into the draft; it is not submitted automatically.
+Review it, then send it with the normal editor controls.
 
 Press Escape or change focus to cancel. A failed or canceled attempt preserves
 the draft. Editor actions are suspended during capture so they do not race with
