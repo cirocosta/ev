@@ -52,3 +52,44 @@ sample; allocations within +0.4% everywhere:
 | window.scroll | -17.3% |
 | window.resize_answers | -7.9% |
 | stress.huge_scroll, transcript.scroll, session.stream | -6.8% to -7.5% |
+
+## 4. Glyph tiles cached per window (c9174ece)
+
+One lock-free map per window from glyph parameters to raster bounds and
+atlas tile, instead of two locked lookups per glyph per frame:
+transcript.scroll and stress.huge_scroll -3.2%, session.stream and
+window.scroll -2.5%, diff.scroll -2.2%; allocations unchanged.
+
+## 5. Element ids as a 64-bit path hash (ef372353)
+
+`GlobalElementId` was the whole id path, a SmallVec of 32 ids: 1288
+bytes inline in every element's draw state, moved about six times per
+element per frame. Now a Copy u64, mixed per push with splitmix64's
+finalizer. A text element's draw state went from 1408 to 128 bytes.
+
+| Case | Instructions |
+| --- | --- |
+| stress.windows_idle | -37.9% |
+| stress.windows_stream | -32.1% |
+| window.scroll | -22.4% |
+| transcript.scroll, stress.huge_scroll | -20.4% |
+| sidebar.scroll | -17.2% |
+| session.stream | -16.5% |
+| palette.type | -14.3% |
+| session.first_frame, sidebar.first_frame | -5% |
+
+## 6. Four decoration runs inline in a shaped line (8e3c7124)
+
+32 runs inline made `WrappedLine` and `ShapedLine` 2984 bytes; now 408:
+markdown.scroll -10.8%, session.stream -6.3%, window.resize_answers
+-5.6%, stress.huge_stream -5.4%, scrolling cases -3.5%.
+
+## Tried and dropped
+
+- A stable counting sort for scene primitives, applied in place by
+  swapping: fresh frames -2% to -4%, but stress.windows_idle +4.3% and
+  stress.windows_stream +2.4%; swapping ~100-byte sprites costs more
+  than the merging sort on frames assembled from sorted chunks.
+- Each div's style computed once and kept in the frame arena: every
+  case 1% to 3% slower; cloning the 624-byte Style costs more than the
+  refinements it saved.
