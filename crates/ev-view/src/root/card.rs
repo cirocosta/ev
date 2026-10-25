@@ -7,7 +7,7 @@ use ev_client::{Client, SESSION_CLOSED, SESSION_IDLE, SESSION_RUNNING, SessionIn
 use ev_protocol::{STEP_DONE, STEP_IN_PROGRESS, STEP_PENDING, Step};
 use gpui::{
     AnyElement, App, Context, Corner, Div, Font, FontWeight, LineFragment, MouseButton, Pixels,
-    Point, SharedString, Stateful, anchored, deferred, div, prelude::*, px, relative,
+    Point, SharedString, Stateful, anchored, deferred, div, prelude::*, px,
 };
 
 use super::listing::{archived, entries, is_child};
@@ -1082,10 +1082,7 @@ fn briefing(s: &SessionInfo, cx: &App) -> Option<Div> {
 
 /// The session plan can span turns; it is not a live activity claim.
 fn plan_progress(s: &SessionInfo, cx: &App) -> Option<Div> {
-    let plan = s.plan.as_ref()?;
-    if plan.steps.is_empty() {
-        return legacy_progress(s);
-    }
+    let plan = s.plan.as_ref().filter(|plan| !plan.steps.is_empty())?;
     Some(
         div()
             .debug_selector(|| "card-plan".into())
@@ -1201,63 +1198,6 @@ fn plan_row(index: usize, step: &Step, cx: &App) -> Div {
                     cx,
                 )),
         )
-}
-
-/// Older servers supply only counts and the current step, not a task list.
-fn legacy_progress(s: &SessionInfo) -> Option<Div> {
-    let plan = s.plan.as_ref().filter(|p| p.total > 0)?;
-    let done = plan.done.min(plan.total);
-    let fallback = s
-        .label
-        .as_ref()
-        .is_none_or(|l| l.briefing.trim().is_empty())
-        && done < plan.total
-        && !plan.current.trim().is_empty();
-    // a fraction in [0, 1] only needs pixel precision.
-    #[allow(clippy::cast_possible_truncation)]
-    let part = (f64::from(done) / f64::from(plan.total)) as f32;
-    Some(
-        div()
-            .debug_selector(|| "card-plan".into())
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .children(fallback.then(|| {
-                div()
-                    .debug_selector(|| "card-plan-current".into())
-                    .text_size(px(META))
-                    .text_color(theme::muted())
-                    .truncate()
-                    .child(
-                        plan.current
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    )
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .h(px(3.))
-                            .rounded_full()
-                            .overflow_hidden()
-                            .bg(theme::hover())
-                            .child(div().h_full().w(relative(part)).bg(theme::muted())),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(11.))
-                            .text_color(theme::faint())
-                            .child(format!("{done} of {} done", plan.total)),
-                    ),
-            ),
-    )
 }
 
 /// The inbox may lag the listing or retain a previous turn's verdict.
@@ -1735,7 +1675,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn legacy_card_shows_briefing_and_progress_without_metadata(cx: &mut TestAppContext) {
+    fn briefing_shows_without_metadata_or_plan_steps(cx: &mut TestAppContext) {
         let mut s = session(2);
         s.plan.as_mut().unwrap().steps.clear();
         s.label = Some(
@@ -1746,7 +1686,7 @@ mod tests {
         );
         let cx = fixture(cx, s, false);
         let content = content(cx);
-        for selector in ["card-briefing", "card-live", "card-plan"] {
+        for selector in ["card-briefing", "card-live"] {
             inside(
                 content,
                 cx.debug_bounds(selector).expect(selector),
@@ -1756,27 +1696,13 @@ mod tests {
         assert!(cx.debug_bounds("card-meta-0").is_none());
         assert!(cx.debug_bounds("card-summary").is_none());
         assert!(
-            cx.debug_bounds("card-plan-current").is_none(),
-            "briefing replaces the step prose"
+            cx.debug_bounds("card-plan").is_none(),
+            "a plan without steps draws nothing"
         );
         assert!(
             cx.debug_bounds("card-briefing").unwrap().bottom()
                 <= cx.debug_bounds("card-live").unwrap().top()
         );
-    }
-
-    #[gpui::test]
-    fn missing_briefing_falls_back_to_session_plan(cx: &mut TestAppContext) {
-        for briefing in ["", " \n\t "] {
-            let mut s = session(2);
-            s.plan.as_mut().unwrap().steps.clear();
-            s.label =
-                Some(serde_json::from_value(serde_json::json!({"briefing": briefing})).unwrap());
-            let cx = fixture(cx, s, false);
-            assert!(cx.debug_bounds("card-briefing").is_none());
-            assert!(cx.debug_bounds("card-plan-current").is_some());
-            assert!(cx.debug_bounds("card-plan").is_some());
-        }
     }
 
     #[gpui::test]
@@ -1803,20 +1729,6 @@ mod tests {
                     "failure is visible without inbox state"
                 );
             }
-        }
-    }
-
-    #[gpui::test]
-    fn empty_and_completed_plans_do_not_show_fallback_work(cx: &mut TestAppContext) {
-        for total in [0, 5] {
-            let mut s = session(2);
-            s.plan.as_mut().unwrap().steps.clear();
-            let p = s.plan.as_mut().unwrap();
-            p.total = total;
-            p.done = total;
-            let cx = fixture(cx, s, false);
-            assert!(cx.debug_bounds("card-plan-current").is_none());
-            assert_eq!(cx.debug_bounds("card-plan").is_some(), total > 0);
         }
     }
 
@@ -1854,17 +1766,11 @@ mod tests {
             s.title = text.clone();
             s.cwd = format!("/workspace/{}", "unbroken".repeat(60));
             s.model = "model".repeat(80);
-            s.plan.as_mut().unwrap().current =
-                "Run race tests and report scoped changes ".repeat(20);
             s.label = Some(serde_json::from_value(serde_json::json!({"briefing": text})).unwrap());
             let cx = fixture(cx, s, false);
             let content = content(cx);
-            for (selector, lines) in [
-                ("card-title", 2.),
-                ("card-briefing", 2.),
-                ("card-live", 1.),
-                ("card-plan", 1.),
-            ] {
+            for (selector, lines) in [("card-title", 2.), ("card-briefing", 2.), ("card-live", 1.)]
+            {
                 let bounds = cx.debug_bounds(selector).expect("text rendered");
                 inside(content, bounds, selector);
                 let limit = if text == "Short text" { 1. } else { lines };
@@ -1945,25 +1851,6 @@ mod tests {
         assert!(current_notification(&s, &n));
         s.ended.as_mut().unwrap().time = at(1);
         assert!(!current_notification(&s, &n));
-    }
-
-    #[gpui::test]
-    fn huge_plan_counts_and_long_fallback_stay_inside_the_card(cx: &mut TestAppContext) {
-        let mut s = session(2);
-        s.plan.as_mut().unwrap().steps.clear();
-        let plan = s.plan.as_mut().unwrap();
-        plan.total = u32::MAX;
-        plan.done = u32::MAX / 2;
-        plan.current = "A very long session plan step ".repeat(100);
-        let cx = fixture(cx, s, false);
-        let content = content(cx);
-        for selector in ["card-plan", "card-plan-current"] {
-            inside(
-                content,
-                cx.debug_bounds(selector).expect(selector),
-                selector,
-            );
-        }
     }
 
     #[test]
