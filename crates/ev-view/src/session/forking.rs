@@ -45,7 +45,7 @@ impl SessionView {
 
     /// Keeps the view, hidden or not, until its fork settles.
     pub(crate) fn has_fork_work(&self) -> bool {
-        self.forking.pending.is_some() || self.aside.as_ref().is_some_and(|aside| aside.pending)
+        self.forking.pending.is_some() || self.fork_composer_pending()
     }
 
     /// The last message a fork can start from, for /fork.

@@ -161,7 +161,7 @@ impl SessionView {
 
     /// Applies a batch as [`SessionView::apply`] does, but folds a long
     /// first replay here, so the view holds all of it on return.
-    #[cfg(any(test, feature = "perf"))]
+    #[cfg(feature = "perf")]
     pub(crate) fn apply_sync(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
         let (replay, rest) = replay_prefix(batch);
         if self.prefolding.is_none() && self.unfolded() && replay.len() >= PREFOLD_FROM {
@@ -304,10 +304,8 @@ impl SessionView {
         if self.streamed.text.is_empty() {
             self.stream_markdown = Growing::default();
         }
-        if self.is_recorded_aside() {
-            // dock owners redraw only their composer, including on text-only frames.
-            cx.emit(super::context_dock::Updated);
-        }
+        // any ordinary session may be previewed; text-only frames must update its dock.
+        cx.emit(super::context_dock::Updated);
         if only_meta && !reset {
             // an edit of the title or description changes no row.
             self.tell_named(cx);

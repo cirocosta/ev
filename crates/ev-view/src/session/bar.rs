@@ -429,6 +429,10 @@ mod tests {
             let (_, cx) = cx.add_window_view(|_, _| Header(view.clone()));
             cx.update(|window, cx| window.draw(cx).clear());
             let bar = cx.debug_bounds("session-bar").unwrap();
+            assert!(
+                cx.debug_bounds("stop").is_none(),
+                "stop is no longer a header action"
+            );
             let crumbs = cx.debug_bounds("bar-crumbs").unwrap();
             assert!(
                 crumbs.size.width >= px(if edits == 0 { 200. } else { 100. }),
@@ -438,7 +442,6 @@ mod tests {
             // text totals share the icon buttons' height.
             let toggle = cx.debug_bounds("inspector-toggle").unwrap();
             for selector in [
-                "stop",
                 "fold-all",
                 "changes-toggle",
                 "timeline-toggle",

@@ -925,23 +925,6 @@ impl Client {
         )
     }
 
-    /// Creates a journaled, tool-free conversation with a fixed reference boundary.
-    pub fn aside(
-        &self,
-        source: &str,
-        id: &str,
-        seq: u64,
-        input_id: &str,
-        question: &str,
-    ) -> Result<SessionInfo, Error> {
-        self.send(
-            &format!("/v1/sessions/{}/aside", escape(source)),
-            &serde_json::json!({
-                "id":id,"seq":seq,"input":{"id":input_id,"mode":"queue","text":question}
-            }),
-        )
-    }
-
     /// Accepts durable close-after-turn intent, without cancelling the answer.
     pub fn close_aside(&self, session: &str) -> Result<SessionInfo, Error> {
         self.send(

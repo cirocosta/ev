@@ -195,11 +195,15 @@ pub struct Composer<'a> {
     /// The voice's bar, while the voice is on the session.
     pub voice: Option<AnyElement>,
     pub control: Control,
-    pub stop: Option<AnyElement>,
     pub waiting: Vec<Waiting>,
     pub notice: Option<String>,
     /// A side question and its answer, above the box.
     pub aside: Option<AnyElement>,
+    /// A destination chip in the same editor; never another input surface.
+    pub destination: Option<AnyElement>,
+    pub destination_status: Option<AnyElement>,
+    pub submit_label: Option<&'static str>,
+    pub stop: Option<AnyElement>,
     /// A recorded conversation attached to this session's input.
     pub context: Option<AnyElement>,
     pub surface_height: f32,
@@ -236,6 +240,35 @@ impl Composer<'_> {
         }
     }
 
+    fn metadata(&self, cx: &gpui::App) -> gpui::Div {
+        let hint = self.hint(cx);
+        let hint = if cfg!(target_os = "macos")
+            && self.empty
+            && self.voice.is_none()
+            && !self.dictating
+            && !matches!(self.chips, Chips::Commands { .. })
+        {
+            Hint::Dictation
+        } else {
+            Hint::Text(hint)
+        };
+        let forking = self.destination.is_some();
+        let settings = if forking {
+            div()
+                .text_xs()
+                .text_color(theme::muted())
+                .child("Inherited session settings")
+        } else {
+            pickers(&self.choice)
+        };
+        let hint = if forking {
+            Hint::Text("Recorded context · shared files".into())
+        } else {
+            hint
+        };
+        metadata(&self.control, settings, hint)
+    }
+
     pub fn render(self, send: OnClick, window: &Window, cx: &gpui::App) -> AnyElement {
         let column = div()
             .debug_selector(|| "session-composer".into())
@@ -264,29 +297,16 @@ impl Composer<'_> {
                 .filter(|s| s.pick == crate::commands::Pick::Unavailable),
             _ => None,
         };
-        let hint = self.hint(cx);
-        let hint = if cfg!(target_os = "macos")
-            && self.empty
-            && self.voice.is_none()
-            && !self.dictating
-            && !matches!(self.chips, Chips::Commands { .. })
-        {
-            Hint::Dictation
-        } else {
-            Hint::Text(hint)
-        };
-        let footer = footer(
-            &self.control,
-            self.empty,
-            send,
-            pickers(&self.choice),
-            hint,
+        let forking = self.destination.is_some();
+        let footer = self.metadata(cx);
+        let actions = action_row(
             self.stop,
+            submit_button(&self.control, self.empty, send, self.submit_label),
         );
         let docked = self.context.is_some();
         let chips = chips(&self.chips, self.choice.view, cx);
         let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
-        let field = input_row(
+        let field = input_with_destination(
             self.editor,
             self.mode,
             if docked {
@@ -294,6 +314,7 @@ impl Composer<'_> {
             } else {
                 220.
             },
+            self.destination,
         );
         let column = column.children(waiting);
         let mut column = column.children(unavailable.map(unavailable_hint));
@@ -312,30 +333,34 @@ impl Composer<'_> {
                     .child(notice),
             );
         }
-        if let Some(context) = self.context {
-            return center(column.children(chips).child(dock_shell(
-                self.mode,
-                focused,
-                context,
-                self.attachments,
-                self.voice,
-                field,
-                footer,
-            )));
-        }
-        center(
-            column
-                .children(chips)
-                .child(
-                    self.mode
-                        .shell(focused)
-                        .debug_selector(|| "composer-field".into())
-                        .children(self.attachments)
-                        .children(self.voice)
-                        .child(field),
-                )
-                .child(footer),
-        )
+        let shell = self
+            .mode
+            .shell(focused)
+            .debug_selector(|| "composer-field".into())
+            .when(forking, |shell| {
+                shell.border_color(theme::fade(
+                    theme::accent(),
+                    if focused { 0.55 } else { 0.3 },
+                ))
+            });
+        let body = div()
+            .children(self.attachments)
+            .children(self.voice)
+            .child(field)
+            .children(self.destination_status)
+            .child(actions);
+        let shell = if let Some(context) = self.context {
+            shell
+                .debug_selector(|| "context-dock-shell".into())
+                .px_0()
+                .py_0()
+                .overflow_hidden()
+                .child(context)
+                .child(div().px_3().py_3().child(body))
+        } else {
+            shell.child(body)
+        };
+        center(column.children(chips).child(shell).child(footer))
     }
 }
 
@@ -364,33 +389,6 @@ fn planning_document(plan: &ev_protocol::PlanningState, view: &Entity<SessionVie
                 .hover(|s| s.text_color(theme::planning()))
                 .on_click(move |_, _, cx| view.update(cx, SessionView::open_plan))
                 .child(plan.path.clone()),
-        )
-}
-
-/// One shared outline joins the reference panel to the main session's input.
-fn dock_shell(
-    mode: Mode,
-    focused: bool,
-    context: AnyElement,
-    attachments: Option<AnyElement>,
-    voice: Option<AnyElement>,
-    field: gpui::Div,
-    footer: gpui::Div,
-) -> gpui::Div {
-    mode.shell(focused)
-        .debug_selector(|| "context-dock-shell".into())
-        .px_0()
-        .py_0()
-        .overflow_hidden()
-        .child(context)
-        .child(
-            div()
-                .px_3()
-                .py_3()
-                .children(attachments)
-                .children(voice)
-                .child(field)
-                .child(footer),
         )
 }
 
@@ -778,23 +776,22 @@ enum Hint {
     Dictation,
 }
 
-/// Who has control, the keys, and the send button.
-fn footer(
+fn submit_button(
     control: &Control,
     empty: bool,
     send: OnClick,
-    pickers: gpui::Div,
-    hint: Hint,
-    stop: Option<AnyElement>,
-) -> gpui::Div {
-    let status = control_status(control).map(SharedString::from);
+    label: Option<&'static str>,
+) -> gpui::Stateful<gpui::Div> {
     let taking = matches!(*control, Control::Other(_));
     let arrow = if empty {
         theme::faint()
     } else {
         theme::accent()
     };
-    let button = clickable("composer-send")
+    div()
+        .id("composer-send")
+        .tab_index(0)
+        .cursor_pointer()
         .debug_selector(|| "composer-send-button".into())
         .min_w_0()
         .max_w_full()
@@ -804,29 +801,85 @@ fn footer(
         .rounded_md()
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        // a plain send is a round arrow; taking control says so in words.
-        .when(taking, |b| {
+        // takeover and fork submission name their destination explicitly.
+        .when(label.is_some(), |b| {
+            b.min_h(px(30.))
+                .px_3()
+                .py_1()
+                .child(label.unwrap_or_default())
+        })
+        .when(label.is_none() && taking, |b| {
             b.min_h(px(28.))
                 .px_3()
                 .py_1()
                 .child("Take control and send")
         })
-        .when(!taking, |b| {
-            b.size(px(28.))
-                .child(icons::icon(Icon::ArrowUp, 15., arrow))
+        .when(label.is_none() && !taking, |b| {
+            b.min_h(px(30.))
+                .px_3()
+                .gap_1p5()
+                .bg(if empty {
+                    theme::hover()
+                } else {
+                    theme::accent()
+                })
+                .text_color(if empty {
+                    theme::faint()
+                } else {
+                    theme::raised()
+                })
+                .child("Send")
+                .child(icons::icon(
+                    Icon::ArrowUp,
+                    14.,
+                    if empty { arrow } else { theme::raised() },
+                ))
         })
-        .when(taking && empty, |b| {
+        .when((taking || label.is_some()) && empty, |b| {
             b.bg(theme::hover()).text_color(theme::faint())
         })
-        .when(taking && !empty, |b| {
+        .when((taking || label.is_some()) && !empty, |b| {
             b.bg(theme::accent())
                 .text_color(theme::raised())
                 .hover(|b| b.opacity(0.9))
         })
-        .when(!taking && !empty, |b| b.hover(|b| b.bg(theme::hover())))
-        .when(!empty, |b| b.on_click(send));
+        .when(label.is_none() && !taking && !empty, |b| {
+            b.hover(|b| b.opacity(0.9))
+        })
+        .on_key_down(|event, window, cx| {
+            if event.keystroke.key == "tab" {
+                if event.keystroke.modifiers.shift {
+                    window.focus_prev();
+                } else {
+                    window.focus_next();
+                }
+                cx.stop_propagation();
+            }
+        })
+        .when(!empty, |b| b.on_click(send))
+}
+
+fn action_row(stop: Option<AnyElement>, send: gpui::Stateful<gpui::Div>) -> gpui::Div {
+    div()
+        .debug_selector(|| "composer-actions".into())
+        .w_full()
+        .mt_2()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap_2()
+        .children(stop)
+        .child(send)
+}
+
+/// Model settings and context hints stay outside the input outline.
+fn metadata(control: &Control, pickers: gpui::Div, hint: Hint) -> gpui::Div {
+    let status = control_status(control).map(SharedString::from);
+    let taking = matches!(*control, Control::Other(_));
     div()
         .debug_selector(|| "composer-footer".into())
+        .min_h(px(28.))
         .w_full()
         .mt_2()
         .flex()
@@ -872,8 +925,20 @@ fn footer(
                 .child(icons::icon(Icon::Mic, 15., theme::faint()))
                 .into_any_element(),
         })
-        .children(stop)
-        .child(div().ml_auto().flex_none().max_w_full().child(button))
+}
+
+#[cfg(test)]
+fn footer(
+    control: &Control,
+    empty: bool,
+    send: OnClick,
+    pickers: gpui::Div,
+    hint: Hint,
+) -> gpui::Div {
+    div()
+        .w_full()
+        .child(action_row(None, submit_button(control, empty, send, None)))
+        .child(metadata(control, pickers, hint))
 }
 
 /// `top` above `below`, a line apart; either may be empty.
@@ -894,7 +959,27 @@ pub fn field(editor: &Entity<Editor>, window: &Window, cx: &gpui::App) -> gpui::
 }
 
 fn input_row(editor: &Entity<Editor>, mode: Mode, height: f32) -> gpui::Div {
-    mode.row().child(
+    input_with_destination(editor, mode, height, None)
+}
+
+fn input_with_destination(
+    editor: &Entity<Editor>,
+    mode: Mode,
+    height: f32,
+    destination: Option<AnyElement>,
+) -> gpui::Div {
+    let row = if let Some(destination) = destination {
+        div()
+            .debug_selector(|| "composer-input-row".into())
+            .flex()
+            .items_start()
+            .gap_3()
+            .min_w_0()
+            .child(destination)
+    } else {
+        mode.row()
+    };
+    row.child(
         div()
             .id("composer-text")
             .debug_selector(|| "composer-text".into())
@@ -1090,7 +1175,6 @@ mod tests {
                 Box::new(|_, _, _| {}),
                 div(),
                 Hint::Dictation,
-                None,
             )
         }
     }
@@ -1103,7 +1187,7 @@ mod tests {
         let mic = cx.debug_bounds("composer-dictation-hint").unwrap();
         let send = cx.debug_bounds("composer-send-button").unwrap();
         assert_eq!(mic.size.width, px(28.));
-        assert!(mic.right() <= send.left());
+        assert!(send.bottom() <= mic.top());
     }
 
     #[test]
@@ -1130,7 +1214,6 @@ mod tests {
                     .debug_selector(|| "composer-picker-actions".into())
                     .child("Model"),
                 Hint::Text("Ctrl+Enter".into()),
-                None,
             )
         }
     }
@@ -1198,7 +1281,6 @@ mod tests {
                     view: &self.view,
                 }),
                 Hint::Text("Enter to send, Cmd+Enter to queue".into()),
-                None,
             );
             if self.inset {
                 div().w_full().child(center(body)).into_any_element()
@@ -1263,7 +1345,7 @@ mod tests {
                     for selector in ["composer-picker-Model", "composer-picker-Effort"] {
                         let picker = cx.debug_bounds(selector).unwrap();
                         assert!(
-                            picker.right() <= button.left() || picker.bottom() <= button.top(),
+                            button.bottom() <= picker.top(),
                             "{control:?}, inset {inset}, width {width}: picker {picker:?}, send {button:?}"
                         );
                     }

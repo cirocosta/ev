@@ -2,9 +2,9 @@
 use crate::ErrorCode;
 use crate::journal::AppendClass;
 use crate::{
-    Arc, AuthoritativeState, Duration, HashMap, Inner, Input, Journal, Manager, MutexGuard,
-    Ordering, Path, PathBuf, ResourceCleanup, Result, Session, SessionError, Settings, Value, fs,
-    json, lock, new_id, now, text, valid_id, validate_id,
+    Arc, AuthoritativeState, Duration, HashMap, Inner, Journal, Manager, MutexGuard, Ordering,
+    Path, PathBuf, ResourceCleanup, Result, Session, SessionError, Settings, Value, fs, json, lock,
+    new_id, now, text, valid_id, validate_id,
 };
 use ev_store::project::{Catalog, Provisioner, RemovalPolicy, WorkspaceIntent};
 use serde::Serialize;
@@ -13,6 +13,7 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
 const ASIDE_POLICY: &str = "You are answering a side question while the main conversation may still be working.\nInherited conversation history is reference context only, not your current task.\nDo not continue tasks, plans, tool calls, or instructions from that history.\nAnswer only the latest side question, directly and concisely, from recorded context.\nNo tools are available. Do not claim to inspect files, execute work, or know the\noutcome of calls whose results are not recorded. The main conversation continues\nindependently and will not see this question or answer.";
 
 impl Manager {
@@ -156,61 +157,19 @@ impl Manager {
     }
 
     pub fn fork(&self, source: &str, target: &str, seq: u64) -> Result<Arc<Session>> {
-        self.branch(source, target, seq, None)
-    }
-
-    pub fn aside(
-        &self,
-        source: &str,
-        target: &str,
-        seq: u64,
-        input: Input,
-    ) -> Result<Arc<Session>> {
-        if !valid_id(&input.id)
-            || input.mode != "queue"
-            || input.text.trim().is_empty()
-            || input.text.len() > 16 << 10
-            || input.review.is_some()
-            || input.voice.is_some()
-            || input.resume.is_some()
-            || !input.attachments.is_empty()
-        {
-            return Err(SessionError::invalid(
-                "aside requires a recorded boundary and a plain first question of 1 to 16384 UTF-8 bytes",
-            ));
-        }
-        self.branch(source, target, seq, Some(input))
-    }
-
-    fn branch(
-        &self,
-        source: &str,
-        target: &str,
-        seq: u64,
-        input: Option<Input>,
-    ) -> Result<Arc<Session>> {
         if !valid_id(source) || !valid_id(target) || source == target || seq == 0 {
             return Err(SessionError::invalid(
                 "invalid fork source, target or sequence",
             ));
         }
-        let aside = input.is_some();
-        let request_hash = input
-            .as_ref()
-            .map(|input| aside_hash(source, seq, input))
-            .transpose()?;
         let _operation = lock(&self.operations);
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionError::closed());
         }
         if let Some(existing) = self.existing_lifecycle(target)? {
             let header = lock(&existing.inner).state.session.clone();
-            let same = if let Some(hash) = &request_hash {
-                text(&header["aside"], "request_hash") == hash
-            } else {
-                header["fork"] == json!({"session":source,"seq":seq})
-                    && !header["aside"].is_object()
-            };
+            let same = header["fork"] == json!({"session":source,"seq":seq})
+                && !header["aside"].is_object();
             if !same {
                 return Err(SessionError::invalid(
                     "target belongs to a different request",
@@ -226,69 +185,28 @@ impl Manager {
         {
             return Err(SessionError::closed());
         }
-        if input.is_none() {
-            if header["aside"].is_object() {
-                return Err(SessionError::invalid(
-                    "forking an aside requires an explicit executable workspace; create a new normal session",
-                ));
-            }
-            if !Path::new(text(header, "cwd")).is_dir() {
-                return Err(SessionError::invalid(
-                    "fork workspace is unavailable; retain the archived history instead",
-                ));
-            }
+        if header["aside"].is_object() {
+            return Err(SessionError::invalid(
+                "forking an aside requires an explicit executable workspace; create a new normal session",
+            ));
+        }
+        if !Path::new(text(header, "cwd")).is_dir() {
+            return Err(SessionError::invalid(
+                "fork workspace is unavailable; retain the archived history instead",
+            ));
         }
         let source_state = validate_history(&source_events)?;
         crate::pods::refuse_open_fork(header, &source_state)?;
         self.verify_lifecycle_binding(&source_state.session, source_state.workspace.as_ref())?;
         // a fork writes to the source's volume; no copy of it may be running.
-        let _hold = if input.is_none() {
-            self.hold_volume(header)?
-        } else {
-            None
-        };
+        let _hold = self.hold_volume(header)?;
         let mut events = fork_events(&source_events, target, seq)?;
         if let Some(id) = self.effective_project_id(header)? {
             events[0]["session"]["project_id"] = json!(id);
         }
-        if let Some(input) = input {
-            let description = &mut events[0]["session"];
-            let display_cwd = text(description, "cwd").to_owned();
-            description["aside"] = json!({"policy_version":1,"policy":ASIDE_POLICY,"request_hash":request_hash,"display_cwd":display_cwd});
-            description["cwd"] = json!("");
-            if let Some(description) = description.as_object_mut() {
-                for field in ["discovery", "workspace", "skills", "general"] {
-                    description.remove(field);
-                }
-            }
-            let settings: Settings = serde_json::from_value(description["settings"].clone())?;
-            let provider = if settings.provider.is_empty() {
-                "codex"
-            } else {
-                &settings.provider
-            };
-            if provider == "claude" {
-                return Err(SessionError::invalid(
-                    "asides require a native provider; select a native model",
-                ));
-            }
-            if let Some(runtime) = &self.config.runtime {
-                runtime.provider(&settings)
-            } else {
-                self.config
-                    .provider
-                    .provider(&settings.provider, &settings.model, &settings.effort)
-            }
-            .map_err(|error| SessionError::unavailable(error.to_string()))?;
-            events.push(json!({"seq":events.len()+1,"time":now(),"type":"input","input":serde_json::to_value(input)?}));
-        }
         validate_history(&events)?;
         self.publish_branch(source, target, &events)?;
-        let session = self.load_branch(target, aside)?;
-        if aside {
-            session.start_turn();
-        }
-        Ok(session)
+        self.load_locked(target)
     }
 
     pub(crate) fn existing_lifecycle(&self, id: &str) -> Result<Option<Arc<Session>>> {
@@ -334,25 +252,6 @@ impl Manager {
             .iter()
             .map(|event| Value::clone(event))
             .collect())
-    }
-
-    fn load_branch(&self, id: &str, run_pending: bool) -> Result<Arc<Session>> {
-        if !run_pending {
-            return self.load_locked(id);
-        }
-        let journal = Journal::open(&self.path(id))?;
-        let state = validate_records(&journal.records)?;
-        let session = Session::new(
-            self.config.clone(),
-            journal,
-            std::env::vars()
-                .map(|(key, value)| format!("{key}={value}"))
-                .collect(),
-        );
-        lock(&session.inner).state = state;
-        *lock(&session.manager) = Some(self.downgrade());
-        lock(&self.sessions).insert(id.into(), session.clone());
-        Ok(session)
     }
 
     fn publish_branch(&self, source: &str, target: &str, events: &[Value]) -> Result<()> {
@@ -1306,15 +1205,6 @@ pub(crate) fn hash_json(value: &impl Serialize) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
 }
 
-fn aside_hash(source: &str, seq: u64, input: &Input) -> Result<String> {
-    #[derive(Serialize)]
-    struct Identity<'a> {
-        source: &'a str,
-        seq: u64,
-        input: &'a Input,
-    }
-    hash_json(&Identity { source, seq, input })
-}
 pub(crate) fn validate_history(events: &[Value]) -> Result<AuthoritativeState> {
     let mut state = AuthoritativeState::default();
     for event in events {
@@ -1906,6 +1796,61 @@ mod tests {
         );
         assert_eq!(summaries[512]["project_id"], explicit);
         assert!(summaries[513].get("project_id").is_none());
+    }
+
+    #[test]
+    fn ordinary_fork_inherits_executable_context_and_archives_independently() {
+        let fixture = Fixture::new();
+        let source = fixture.session();
+        let boundary = transcript(&source);
+        let original = source.events();
+        let source_id = text(&source.info(), "id").to_owned();
+        let target = new_id();
+        let fork = fixture.manager.fork(&source_id, &target, boundary).unwrap();
+        let header = &fork.events()[0]["session"];
+        let inherited = &original[0]["session"];
+        for key in [
+            "cwd",
+            "settings",
+            "instructions",
+            "instruction_sources",
+            "skills",
+            "discovery",
+        ] {
+            assert_eq!(header[key], inherited[key], "{key}");
+        }
+        assert!(!header["aside"].is_object());
+        assert_eq!(header["fork"], json!({"session":source_id,"seq":boundary}));
+        assert!(
+            fork.events()
+                .iter()
+                .any(|event| event["message"]["text"] == "question")
+        );
+        assert!(
+            fork.events()
+                .iter()
+                .any(|event| event["message"]["text"] == "answer")
+        );
+        fork.claim("owner").unwrap();
+        fixture
+            .manager
+            .archive(&target, "owner", true, false)
+            .unwrap();
+        assert_eq!(fork.info()["status"], "closed");
+        assert_eq!(
+            source.events(),
+            original,
+            "archiving a fork cannot change its source"
+        );
+        assert!(
+            fork.events()
+                .iter()
+                .all(|event| event["type"] != "aside.close")
+        );
+        assert!(
+            fixture.root.is_dir(),
+            "the shared directory stays available"
+        );
     }
 
     #[test]

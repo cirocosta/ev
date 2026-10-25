@@ -1,4 +1,4 @@
-//! A bounded window onto a recorded aside, never another conversation fold.
+//! A bounded session preview, never another conversation fold.
 use std::cell::RefCell;
 
 use ev_protocol::{Entry, Item};
@@ -70,15 +70,15 @@ impl SessionView {
     ) -> Option<AnyElement> {
         let dock = self.context_dock.as_ref()?;
         let target = dock.target.upgrade()?;
-        let aside = target.read(cx);
-        let preview = aside.context_preview();
+        let session = target.read(cx);
+        let preview = session.context_preview();
         let mut parsed = dock.parsed.borrow_mut();
         if parsed.0 != preview.answer {
             parsed.1 = markdown::parse(&preview.answer);
             parsed.0.clone_from(&preview.answer);
         }
         let question = if preview.question.is_empty() {
-            "Side conversation"
+            "Fork conversation"
         } else {
             preview.question
         };
@@ -258,7 +258,7 @@ fn dock_header(owner: &Entity<SessionView>, status: &str, warning: bool) -> gpui
             div()
                 .text_xs()
                 .text_color(theme::muted())
-                .child("Side conversation"),
+                .child("Fork conversation"),
         )
         .child(
             div()
@@ -291,7 +291,7 @@ fn dock_header(owner: &Entity<SessionView>, status: &str, warning: bool) -> gpui
                         .into()
                 })
                 .hover(|button| button.bg(theme::hover()))
-                .child("Open")
+                .child("Open in pane")
                 .child(icons::icon(Icon::ArrowUpRight, 13., theme::muted()))
                 .on_click(move |_, _, cx| open.update(cx, |_, cx| cx.emit(OpenContextDock))),
         )
@@ -470,6 +470,33 @@ mod tests {
         assert!(shell.bottom() <= px(650.));
         assert!(cx.debug_bounds("context-dock-open").is_some());
         assert!(cx.debug_bounds("context-dock-hide").is_some());
+    }
+
+    #[gpui::test]
+    fn ordinary_fork_streaming_updates_the_same_preview(cx: &mut TestAppContext) {
+        let (owner, target, cx) = dock_fixture(cx);
+        target.update(cx, |view, _| {
+            view.transcript.state.session.aside = None;
+        });
+        let before = owner.read_with(cx, |view, cx| view.panes.composer_renders(cx));
+        target.update(cx, |view, cx| {
+            assert!(!view.is_recorded_aside());
+            apply(view, json!({"type":"text","text":{"offset":view.streamed.text.len(),"delta":"An ordinary fork reply"}}), cx);
+        });
+        draw(cx);
+        owner.read_with(cx, |view, cx| {
+            assert!(view.panes.composer_renders(cx) > before);
+            assert!(
+                view.context_dock
+                    .as_ref()
+                    .unwrap()
+                    .parsed
+                    .borrow()
+                    .0
+                    .contains("ordinary fork reply")
+            );
+            assert_eq!(view.box_text(cx), "Keep my draft\nand its second line");
+        });
     }
 
     #[gpui::test]

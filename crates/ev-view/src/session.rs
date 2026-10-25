@@ -217,9 +217,11 @@ pub struct SessionView {
     replacing_title: bool,
     /// The title or description being edited.
     naming: Option<naming::Naming>,
-    /// The side question asked with /btw and its answer, if any.
+    /// Unfinished legacy aside records, retained without creating new asides.
     aside: Option<aside::Aside>,
     aside_attempts: Vec<aside::Attempt>,
+    fork_composer: Option<fork_composer::Composer>,
+    fork_recoveries: Vec<fork_composer::Saved>,
     context_dock: Option<context_dock::Dock>,
     /// Whether the box takes the focus back at the next frame, as after a
     /// rename.
@@ -501,6 +503,8 @@ impl SessionView {
             refocus: naming::Refocus::Kept,
             aside: None,
             aside_attempts: Vec::new(),
+            fork_composer: None,
+            fork_recoveries: Vec::new(),
             context_dock: None,
             pending_naming: None,
             named: ev_protocol::Meta::default(),
@@ -758,6 +762,7 @@ mod files;
 #[cfg(any(test, feature = "perf"))]
 mod fixture;
 mod following;
+mod fork_composer;
 mod forking;
 mod judging;
 pub(crate) mod labelling;

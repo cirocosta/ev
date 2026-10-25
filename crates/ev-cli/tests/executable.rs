@@ -96,6 +96,10 @@ fn offline_help_version_and_invalid_host_flags_do_not_start_a_server() {
 }
 
 fn fixture_provider(root: &Path, answer: &str) -> std::thread::JoinHandle<()> {
+    fixture_provider_turns(root, answer, 1)
+}
+
+fn fixture_provider_turns(root: &Path, answer: &str, turns: usize) -> std::thread::JoinHandle<()> {
     let answer = answer.to_owned();
     let fixture = TcpListener::bind("127.0.0.1:0").unwrap();
     fixture.set_nonblocking(true).unwrap();
@@ -112,61 +116,65 @@ fn fixture_provider(root: &Path, answer: &str) -> std::thread::JoinHandle<()> {
         &json!({"source":"key","adapter":"chat","destination":url,"key":"fixture-secret"}),
     );
     std::thread::spawn(move || {
-        let until = Instant::now() + Duration::from_secs(30);
-        let (mut socket, _) = loop {
-            match fixture.accept() {
-                Ok(connection) => break connection,
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until =>
-                {
-                    std::thread::sleep(Duration::from_millis(20));
+        for _ in 0..turns {
+            let until = Instant::now() + Duration::from_secs(30);
+            let (mut socket, _) = loop {
+                match fixture.accept() {
+                    Ok(connection) => break connection,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < until =>
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(error) => panic!("fixture provider never received a request: {error}"),
                 }
-                Err(error) => panic!("fixture provider never received a request: {error}"),
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut headers = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                headers.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
             }
-        };
-        socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut reader = BufReader::new(socket.try_clone().unwrap());
-        let mut headers = String::new();
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            headers.push_str(&line);
-            if line == "\r\n" {
-                break;
-            }
-        }
-        assert!(headers.starts_with("POST /v1/chat/completions HTTP/1.1"));
-        assert!(
-            headers
-                .to_ascii_lowercase()
-                .contains("authorization: bearer fixture-secret")
-        );
-        let length = headers
-            .lines()
-            .find_map(|line| {
-                line.to_ascii_lowercase()
-                    .strip_prefix("content-length: ")
-                    .and_then(|value| value.parse::<usize>().ok())
-            })
-            .unwrap();
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["model"], "fixture-model");
-        assert!(
+            assert!(headers.starts_with("POST /v1/chat/completions HTTP/1.1"));
+            assert!(
+                headers
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer fixture-secret")
+            );
+            let length = headers
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length: ")
+                        .and_then(|value| value.parse::<usize>().ok())
+                })
+                .unwrap();
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["model"], "fixture-model");
+            assert!(
             body["messages"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|message| message["role"] == "user" && message["content"] == "test prompt")
         );
-        let first = json!({"choices":[{"index":0,"delta":{"role":"assistant","content":answer},"finish_reason":null}]});
-        let sse = format!(
-            "data: {first}\n\ndata: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
-        );
-        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{sse}", sse.len()).unwrap();
+            let first = json!({"choices":[{"index":0,"delta":{"role":"assistant","content":answer},"finish_reason":null}]});
+            let sse = format!(
+                "data: {first}\n\ndata: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
+            );
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{sse}", sse.len()).unwrap();
+        }
     })
 }
 
@@ -237,6 +245,120 @@ fn scratch_cli_starts_server_runs_streamed_turn_and_stops_without_losing_session
         assert!(!root.join("state/ev.sock").exists());
     }
 }
+#[test]
+#[allow(clippy::too_many_lines)] // keep the isolated server lifecycle and its assertions together.
+fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("home")).unwrap();
+    fs::create_dir(root.join("codex")).unwrap();
+    private_json(
+        &root.join("home/settings.json"),
+        &json!({"tailscale":false}),
+    );
+    let provider = fixture_provider_turns(root, "fixture answer", 2);
+    checked(bounded({
+        let mut c = command(root);
+        c.env("EV_ROUTINES", "off").args([
+            "ask",
+            "--provider",
+            "fixture",
+            "--model",
+            "fixture-model",
+            "test prompt",
+        ]);
+        c
+    }));
+    let client = Client::new(Endpoint::Socket(root.join("state/ev.sock")), "fork-test");
+    let _guard = ServerGuard(client.clone());
+    let source = client.list().unwrap().remove(0);
+    let path = root
+        .join("state/sessions")
+        .join(format!("{}.jsonl", source.id));
+    let original = fs::read(&path).unwrap();
+    let events: Vec<Value> = String::from_utf8(original.clone())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let boundary = events
+        .iter()
+        .rev()
+        .find(|event| event["type"] == "message" && event["message"]["role"] == "assistant")
+        .unwrap()["seq"]
+        .as_u64()
+        .unwrap();
+    let target = ev_client::new_input_id();
+    let fork = client.fork(&source.id, &target, boundary).unwrap();
+    assert!(fork.aside.is_none());
+    assert_eq!(fork.cwd, source.cwd);
+    assert_eq!(fork.status, "idle");
+    client.claim(&target).unwrap();
+    let input = ev_protocol::Input {
+        id: ev_client::new_input_id(),
+        text: "continue only in the fork".into(),
+        mode: "queue".into(),
+        ..Default::default()
+    };
+    client.submit(&target, &input).unwrap();
+    client.submit(&target, &input).unwrap();
+    provider.join().unwrap(); // both real provider requests included the inherited user message.
+    let fork_path = root.join("state/sessions").join(format!("{target}.jsonl"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let fork_events: Vec<Value> = loop {
+        let events: Vec<Value> = fs::read_to_string(&fork_path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let input_seq = events
+            .iter()
+            .find(|event| event["type"] == "input" && event["input"]["id"] == input.id)
+            .unwrap()["seq"]
+            .as_u64()
+            .unwrap();
+        if events
+            .iter()
+            .any(|event| event["type"] == "turn.end" && event["seq"].as_u64().unwrap() > input_seq)
+        {
+            break events;
+        }
+        assert!(Instant::now() < deadline, "fork turn did not complete");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(
+        fork_events
+            .iter()
+            .filter(|event| event["type"] == "input" && event["input"]["id"] == input.id)
+            .count(),
+        1
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+    for key in ["cwd", "settings", "instructions", "skills", "discovery"] {
+        assert_eq!(
+            fork_events[0]["session"][key], events[0]["session"][key],
+            "{key}"
+        );
+    }
+    client.close(&target).unwrap();
+    assert_eq!(
+        client
+            .list()
+            .unwrap()
+            .iter()
+            .find(|session| session.id == target)
+            .unwrap()
+            .status,
+        "closed"
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(
+        !fs::read_to_string(fork_path)
+            .unwrap()
+            .contains("aside.close")
+    );
+}
+
 #[test]
 fn desktop_sdk_roundtrips_files_memory_catalog_routines_and_session_metadata() {
     use ev_client::Create;

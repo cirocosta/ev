@@ -128,7 +128,7 @@ Enter `/help` for the command list.
 | `/resume` or `/resume ID` | List sessions or switch to one. |
 | `/provider NAME [MODEL]` | Select a provider connection and optional model. |
 | `/model ID`, `/effort LEVEL` | Change subsequent model work. |
-| `/btw QUESTION` | Ask an aside about the recorded conversation. |
+| `/fork [PROMPT]` | Fork recorded context and switch to the new session, optionally sending its first prompt. |
 | `/plan [on|off]` | Toggle planning mode. |
 | `/goal OBJECTIVE` | Set a goal; `pause`, `resume`, and `clear` change it. |
 | `/voice` | Start or move voice to this session. |

@@ -406,7 +406,6 @@ fn dispatch(
                 "archive-review",
                 "session-delete",
                 "session-fork",
-                "recorded-asides",
                 "side-questions",
                 "workspace-files",
                 "mcp",
@@ -779,14 +778,9 @@ fn session_route(
             session.set_meta_if_title(client, change, request.if_title.as_ref())?;
             Ok(done())
         }
-        ("POST", ["aside"]) => {
-            let request: Aside = decode(body, &["id", "seq", "input"])?;
-            Ok(json_response(
-                app.sessions
-                    .aside(id, &request.id, request.seq, request.input.into())?
-                    .info(),
-            ))
-        }
+        ("POST", ["aside"]) => Err(ServerError::not_found(
+            "aside creation is retired; use fork",
+        )),
         ("POST", ["aside-close"]) => {
             session.close_aside(client)?;
             Ok(json_response(session.info()))
@@ -1021,12 +1015,6 @@ struct Interrupt {
 struct Fork {
     id: String,
     seq: u64,
-}
-#[derive(Deserialize)]
-struct Aside {
-    id: String,
-    seq: u64,
-    input: InputRequest,
 }
 // persisted viewer inputs use lenient decoding; incoming requests must reject
 // malformed attachments and voice markers before any input is accepted.
@@ -1434,6 +1422,40 @@ mod tests {
         assert_eq!(frames[1]["live"]["controller"], "test");
         assert!(frames[1].get("seq").is_none());
     }
+    #[tokio::test]
+    async fn retired_aside_creation_is_not_advertised_and_has_no_effects() {
+        let (root, app) = fixture(true);
+        let id = "0123456789abcdef0123456789abcdef";
+        let body = json!({"id":id,"cwd":root.path(),"permissions":"ask"}).to_string();
+        assert_eq!(
+            request(app.clone(), "POST", "/v1/sessions", &body)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let before = app.sessions.get(id).unwrap().events();
+        let info = value(request(app.clone(), "GET", "/v1/info", "").await).await;
+        assert!(
+            !info["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("recorded-asides"))
+        );
+        let target = "fedcba9876543210fedcba9876543210";
+        let body = json!({"id":target,"seq":1,"input":{"id":target,"mode":"queue","text":"legacy question"}}).to_string();
+        let response = request(
+            app.clone(),
+            "POST",
+            &format!("/v1/sessions/{id}/aside"),
+            &body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(app.sessions.get(id).unwrap().events(), before);
+        assert!(app.sessions.get(target).is_err());
+        app.sessions.shutdown().unwrap();
+    }
+
     #[tokio::test]
     async fn peer_routes_read_and_mail_without_loading_the_session() {
         let root = tempfile::tempdir().unwrap();

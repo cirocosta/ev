@@ -72,8 +72,8 @@ Native macOS screenshots below use sample data in an isolated preview.
 ## Related conversations
 
 The sidebar shows a conversation below the conversation that started it. A
-subagent shows below the session that delegated it. A fork or a `/btw` aside
-shows below its source. A branch shows in the project of its first conversation.
+subagent shows below the session that delegated it. A fork shows below its source.
+A branch shows in the project of its first conversation.
 Each level is indented by a small step, with a faint guide at the left. After
 three levels, deeper conversations stay at the third level.
 
@@ -85,11 +85,45 @@ conversations in them that wait for you. When you open a conversation, the
 sidebar unfolds the conversations above it.
 
 These guides show only where work came from. Archiving a conversation archives
-its subagents, but not its forks or asides. Closing an aside archives it. An
-archived fork or aside shows at the top level with the archived conversations,
+its subagents, but not its forks. Existing tool-free aside sessions remain
+readable and retain their legacy close-to-archive behavior. New branches are
+ordinary forks. An archived fork or legacy aside shows with the archived conversations,
 not in the branch of its source. A fork or aside of an archived conversation
 also moves to the top level. A conversation whose source is not listed shows at
 the top level too. Each conversation shows once in each list.
+
+## Fork a conversation
+
+Use `/fork` to switch the existing composer to a **New fork** destination.
+`/fork PROMPT` seeds the same editor with an editable first prompt; the prompt is
+optional. Removing the chip keeps the text and returns to normal messaging.
+Choose **Create fork** to branch through the last recorded message. The source
+continues unchanged. A fork inherits
+the normal conversation context, tools, instructions, and settings. Files stay
+shared; a fork is not a separate workspace.
+
+The resulting session appears in a compact preview above the source composer.
+Choose **Open in pane** to read or continue it in its own pane, or hide the preview
+to keep working in the source. Per-message fork controls still open a pane directly.
+Closing a fork's tab only detaches the viewer. Use `/archive` for explicit archive
+review, just as with any other session.
+
+An interrupted creation retains its target, message boundary, and exact first
+prompt. **Retry saved fork** explicitly reconciles that target and resubmits the same
+input identity, taking control of the target if a prompt needs delivery. Restoring
+the viewer never sends it automatically. Conflicting recovered composers are kept
+separately; resume one explicitly without losing the other. The target link lets
+you inspect a fork that may already exist after a partial failure. Edited text is
+not part of a retry of the frozen prompt and remains unsent. Fork creation accepts
+a plain first prompt; remove attachments and review comments before creating it.
+Old unfinished aside creation records remain visible with their original IDs;
+they are not retried or converted.
+
+Native screenshots use synthetic local sessions:
+[composer](images/forks/composer.png), [preview](images/forks/preview.png),
+[separate panes](images/forks/panes.png),
+[Stop and Send](images/forks/actions.png), and
+[Stop source while composing a fork](images/forks/stop-source.png).
 
 ## Arrange the workspace
 
@@ -104,6 +138,12 @@ session beside another, move tabs between columns, and focus a neighboring pane.
 Cmd-W closes the current surface. An open file or message editor can receive that
 action before the session tab. Unsaved edits can require a decision before the
 surface closes.
+
+While work is running, **Stop** sits beside **Send** inside the composer. It does
+not send or clear the draft. If another client controls the session, the action is
+labeled **Take control and stop** and claims control before interrupting. With
+**New fork** selected,
+**Stop source** refers to the source session, not the fork being composed.
 
 Closing a tab removes it from the workspace. To finish a session and review its
 workspace cleanup, use `/archive`; read the review before confirming removal.

@@ -23,11 +23,10 @@ pub enum Command {
     Rename,
     Changes,
     Files,
-    Btw,
 }
 
 /// Every command, by name, with a line that says what it does.
-const COMMANDS: [(Command, &str, &str); 17] = [
+const COMMANDS: [(Command, &str, &str); 16] = [
     (Command::New, "/new", "Start a session in this directory"),
     (
         Command::Model,
@@ -55,14 +54,9 @@ const COMMANDS: [(Command, &str, &str); 17] = [
     (
         Command::Fork,
         "/fork",
-        "Fork a new session from the last message",
+        "Compose a fork from the last message; optionally add a prompt",
     ),
     (Command::Rename, "/rename", "Rename this session"),
-    (
-        Command::Btw,
-        "/btw",
-        "Ask aside from recorded context; the task goes on undisturbed",
-    ),
     (
         Command::Archive,
         "/archive",
@@ -86,10 +80,7 @@ impl Command {
 
     /// Whether the command takes a choice after its name.
     fn takes_choice(self) -> bool {
-        matches!(
-            self,
-            Command::Model | Command::Effort | Command::Goal | Command::Btw
-        )
+        matches!(self, Command::Model | Command::Effort | Command::Goal)
     }
 }
 
@@ -156,6 +147,15 @@ pub struct Choices<'a> {
 /// text is not a command.
 pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
     let rest = text.strip_prefix('/')?;
+    // fork prompts may span lines and must never fall through as source input.
+    if let Some(arg) = rest.strip_prefix("fork").and_then(|arg| {
+        arg.chars()
+            .next()
+            .filter(|c| c.is_whitespace())
+            .map(|_| arg.trim())
+    }) {
+        return Some(vec![fork_suggestion(arg)]);
+    }
     // goal objectives may span lines; they must never fall through as chat.
     if let Some(arg) = rest.strip_prefix("goal").and_then(|arg| {
         arg.chars()
@@ -180,9 +180,6 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
     }
     if !command.takes_choice() {
         return None;
-    }
-    if *command == Command::Btw {
-        return Some(vec![btw_suggestion(arg.trim())]);
     }
     let (options, current) = match command {
         Command::Model => (choices.models, choices.model),
@@ -306,20 +303,16 @@ fn goal_suggestions(arg: &str, stand: Option<Stand>) -> Vec<Suggestion> {
     out
 }
 
-/// What `/btw` offers: asking what was written, or writing it first.
-fn btw_suggestion(arg: &str) -> Suggestion {
-    if arg.is_empty() {
-        return Suggestion {
-            label: "Write the question".into(),
-            detail: "Answered from what the session recorded; it is not sent to the task".into(),
-            pick: Pick::Choose(Command::Btw),
-            current: false,
-        };
-    }
+/// Opens the custom composer; an initial prompt is optional and remains editable.
+fn fork_suggestion(arg: &str) -> Suggestion {
     Suggestion {
-        label: "Ask aside".into(),
-        detail: "The answer shows above the box; the session never sees it".into(),
-        pick: Pick::With(Command::Btw, arg.to_string()),
+        label: "Compose fork".into(),
+        detail: "Open the fork composer; conversation and files stay available".into(),
+        pick: if arg.is_empty() {
+            Pick::Run(Command::Fork)
+        } else {
+            Pick::With(Command::Fork, arg.to_string())
+        },
         current: false,
     }
 }
@@ -489,14 +482,18 @@ mod tests {
     }
 
     #[test]
-    fn btw_asks_what_was_written() {
-        let suggestions = suggest("/btw why the cache?", &choices(&[], &[])).unwrap();
-        assert_eq!(
-            suggestions[0].pick,
-            Pick::With(Command::Btw, "why the cache?".into())
-        );
-        let empty = suggest("/btw ", &choices(&[], &[])).unwrap();
-        assert_eq!(empty[0].pick, Pick::Choose(Command::Btw));
+    fn fork_opens_a_composer_with_an_optional_multiline_prompt() {
+        assert!(!catalog().any(|(name, _)| name == "/btw"));
+        assert!(suggest("/btw why?", &choices(&[], &[])).is_none());
+        for prompt in ["why the cache?", "why?\nExplain the tradeoff."] {
+            let suggestions = suggest(&format!("/fork {prompt}"), &choices(&[], &[])).unwrap();
+            assert_eq!(
+                suggestions[0].pick,
+                Pick::With(Command::Fork, prompt.into())
+            );
+        }
+        let empty = suggest("/fork ", &choices(&[], &[])).unwrap();
+        assert_eq!(empty[0].pick, Pick::Run(Command::Fork));
     }
 
     #[test]

@@ -685,8 +685,16 @@ mod tests {
                 root.composer_focus,
                 Some(root.retained[&key(6)].entity_id())
             );
-            root.close_tab(&key(6), cx);
+            let target = root.retained[&key(6)].clone();
+            root.close_tab_by_reader(&key(6), cx);
             assert_eq!(root.workbench.group(&key(5)).dock, None);
+            assert!(
+                root.workbench.pending_closes.is_empty(),
+                "ordinary forks never send aside close intent"
+            );
+            assert!(!target.read(cx).is_recorded_aside());
+            assert!(!root.closing_asides.contains(&key(6)));
+            assert!(root.closed_tabs.contains(&key(6)));
         });
     }
 

@@ -3,7 +3,7 @@
 
 use ev_client::Client;
 use ev_protocol::{Input, QUEUE, STEER};
-use gpui::{AnyElement, Context, Entity, IntoElement, Subscription};
+use gpui::{AnyElement, Context, Entity, Subscription};
 
 use super::SessionView;
 use super::steering::{Outcome, has_control};
@@ -65,7 +65,10 @@ impl SessionView {
     /// file or message draft (a failed send is back in the box), or a
     /// send still on its way.
     pub(crate) fn has_local_work(&self, cx: &gpui::App) -> bool {
-        !self.aside_attempts.is_empty()
+        self.fork_composer.is_some()
+            || !self.fork_recoveries.is_empty()
+            || self.aside.is_some()
+            || !self.aside_attempts.is_empty()
             || self.file_blocks_close(cx)
             || !self.editor.read(cx).text().trim().is_empty()
             || !self.attaching.pending.is_empty()
@@ -126,6 +129,12 @@ impl SessionView {
                 _ if view.dictation.is_some() => {}
                 EditorEvent::EditDraft => view.edit_draft(cx),
                 EditorEvent::Pasted => view.attach_pasted(cx),
+                EditorEvent::Send | EditorEvent::Queue if view.fork_composer.is_some() => {
+                    view.create_composed_fork(cx);
+                }
+                EditorEvent::Interrupt if view.fork_composer.is_some() => {
+                    view.cancel_fork_composer(cx);
+                }
                 _ if view.slash.items.is_some() => view.slash_key(*e, cx),
                 EditorEvent::Send => view.send(false, false, cx),
                 EditorEvent::Queue => view.send(true, false, cx),
@@ -148,7 +157,9 @@ impl SessionView {
 
     /// Says in the empty box what Enter does: steer while a turn runs.
     pub(super) fn sync_placeholder(&self, cx: &mut Context<Self>) {
-        let placeholder = if self.transcript.state.turn.is_some() {
+        let placeholder = if self.fork_composer.is_some() {
+            "Optional first prompt for the fork"
+        } else if self.transcript.state.turn.is_some() {
             "Steer the running turn"
         } else {
             PLACEHOLDER
@@ -167,6 +178,10 @@ impl SessionView {
             return;
         }
         if self.dictation.is_some() || self.composer_hidden() || self.submitting.is_some() {
+            return;
+        }
+        if self.fork_composer.is_some() {
+            self.create_composed_fork(cx);
             return;
         }
         if self.send_slash(take, cx) {
@@ -394,6 +409,12 @@ impl SessionView {
         if self.dictation.is_some() {
             return;
         }
+        if self.fork_composer.is_some() {
+            self.slash = Slash::default();
+            self.editor
+                .update(cx, |editor, _| editor.set_suggesting(false));
+            return;
+        }
         let text = self.editor.read(cx).text().to_string();
         let (model, effort) = self.picked();
         let choices = commands::Choices {
@@ -553,7 +574,7 @@ impl SessionView {
         // local UI commands consume the slash text immediately; requests do not.
         if !matches!(
             command,
-            Command::Goal | Command::Plan | Command::Stop | Command::Btw | Command::Voice
+            Command::Goal | Command::Plan | Command::Stop | Command::Voice | Command::Fork
         ) {
             self.finish_draft(draft, true, cx);
         }
@@ -574,12 +595,10 @@ impl SessionView {
             (Command::Unfold, _) => self.fold_all(false, cx),
             (Command::Timeline, _) => self.toggle_timeline(cx),
             (Command::Changes, _) => self.switch_changes(cx),
-            (Command::Btw, Some(question)) => self.ask_aside(question, draft, cx),
             (Command::Files, _) => self.show_files_tab(cx),
-            (Command::Fork, _) => match self.last_fork_seq() {
-                Some(seq) => self.fork_from(seq, cx),
-                None => self.notice = Some("Nothing to fork from yet".into()),
-            },
+            (Command::Fork, prompt) => {
+                self.open_fork_composer(prompt.unwrap_or_default(), cx);
+            }
             (Command::Rename, _) => {
                 self.start_naming(
                     crate::session::naming::Field::Title,
@@ -874,6 +893,64 @@ impl SessionView {
         }
     }
 
+    /// Stop always targets this session, independently of the draft's destination.
+    fn composer_stop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use gpui::{ParentElement as _, Styled as _, div, prelude::*, px};
+        if !self.transcript.state.can_stop() {
+            return None;
+        }
+        let label = match (
+            &self.steering.stopping,
+            self.takes(),
+            self.fork_composer.is_some(),
+        ) {
+            (Some(_), _, _) => "Stopping…",
+            (None, Some(_), true) => "Take control and stop source",
+            (None, Some(_), false) => "Take control and stop",
+            (None, None, true) => "Stop source",
+            (None, None, false) => "Stop",
+        };
+        let button = div()
+            .id("composer-stop")
+            .debug_selector(|| "composer-stop-button".into())
+            .tab_index(0)
+            .min_h(px(30.))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .rounded_md()
+            .text_xs()
+            .text_color(crate::theme::danger())
+            .child(crate::icons::icon(
+                crate::icons::Icon::Square,
+                12.,
+                crate::theme::danger(),
+            ))
+            .child(label)
+            .on_key_down(|event, window, cx| {
+                if event.keystroke.key == "tab" {
+                    if event.keystroke.modifiers.shift {
+                        window.focus_prev();
+                    } else {
+                        window.focus_next();
+                    }
+                    cx.stop_propagation();
+                }
+            });
+        Some(
+            if self.steering.stopping.is_some() {
+                button.opacity(0.45).cursor_default()
+            } else {
+                button
+                    .cursor_pointer()
+                    .hover(|button| button.bg(crate::theme::fade(crate::theme::danger(), 0.06)))
+                    .on_click(cx.listener(|view, _, _, cx| view.interrupt(cx)))
+            }
+            .into_any_element(),
+        )
+    }
+
     /// The box and what sits around it.
     pub(super) fn composer(
         &self,
@@ -929,12 +1006,11 @@ impl SessionView {
             planning: self.transcript.state.planning.as_ref(),
             attachments: self.attachment_row(view),
             voice,
-            control: self.control(),
-            stop: self
-                .transcript
-                .state
-                .can_stop()
-                .then(|| self.stop_button(cx).into_any_element()),
+            control: if self.fork_composer.is_some() {
+                crate::composer::Control::Mine
+            } else {
+                self.control()
+            },
             waiting: self.waiting(),
             notice: if self.submitting.is_some() {
                 Some("Submitting…".into())
@@ -942,10 +1018,15 @@ impl SessionView {
                 self.notice.clone()
             },
             aside: self.aside_card(view, cx),
+            destination: self.fork_destination(view),
+            destination_status: self.fork_status(view),
+            submit_label: self.fork_submit_label(),
+            stop: self.composer_stop(cx),
             context: self.context_dock(view, surface_height, cx),
             surface_height,
             closed: self.transcript.state.closed || self.transcript.state.aside_closing,
-            empty: empty
+            empty: (empty && self.fork_composer.is_none())
+                || self.fork_composer_pending()
                 || self.dictation.is_some()
                 || self.submitting.is_some()
                 || self

@@ -154,6 +154,7 @@ The Rust client provides `new_input_id()` for these request identities.
 | `GET /sessions` | Session summaries; supports `ETag` and `If-None-Match`. |
 | `POST /sessions` | `{"id":"...","cwd":"/absolute/server/path","permissions":"ask"}`; returns a summary. |
 | `GET /sessions/{id}/events?after=0` | Observe durable replay and live frames. Add `claim=1` to take control. |
+| `POST /sessions/{id}/fork` | `{"id":"...","seq":7}`; copy context through a persisted message into an ordinary session. |
 | `POST /sessions/{id}/claim` | Take control without a stream; no body. |
 | `POST /sessions/{id}/input` | `{"id":"...","text":"Explain this project","mode":"queue"}`. |
 | `POST /sessions/{id}/interrupt` | `{"turn":"..."}`; interrupt the named turn. |
@@ -162,6 +163,14 @@ The Rust client provides `new_input_id()` for these request identities.
 | `POST /sessions/{id}/answer` | `{"question":"...","answers":[{"text":"Use Rust"}]}`; one reply per query. |
 | `POST /sessions/{id}/settings` | Change `provider`, `model`, or `effort`. |
 | `POST /sessions/{id}/close` | Archive; `{"keep_workspace":true}` retains a managed workspace. |
+
+Forking uses the `session-fork` capability. Retry a fork with the same target ID
+and boundary; a different request with that ID fails. To send an optional first
+prompt, claim the resulting session and submit a queued input with a stable input
+ID and unchanged payload. These are separate operations: retain both identities
+across partial failures. Forks use ordinary archive behavior. New aside creation
+is retired; the old creation route returns not found. Existing aside journals and
+`POST /sessions/{id}/aside-close` remain supported without migration.
 
 Creation uses server defaults for omitted settings. An explicit `cwd` is a path
 on the server. See [projects](projects.md) for managed workspace creation.

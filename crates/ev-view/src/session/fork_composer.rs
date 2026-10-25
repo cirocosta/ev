@@ -1,0 +1,877 @@
+//! A fork is a destination of the existing composer, not a second editor.
+use super::{CompanionCreated, OpenSession, SessionView};
+use crate::{
+    icons::{self, Icon},
+    theme,
+};
+use gpui::{AnyElement, Context, Entity, IntoElement, ParentElement, Styled, div, prelude::*};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Saved {
+    pub seq: u64,
+    pub prompt: String,
+    pub identity: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
+}
+
+pub(super) struct Composer {
+    saved: Saved,
+    pending: bool,
+    error: Option<String>,
+}
+
+fn tab_navigation(event: &gpui::KeyDownEvent, window: &mut gpui::Window, cx: &mut gpui::App) {
+    if event.keystroke.key == "tab" {
+        if event.keystroke.modifiers.shift {
+            window.focus_prev();
+        } else {
+            window.focus_next();
+        }
+        cx.stop_propagation();
+    }
+}
+
+impl SessionView {
+    pub(super) fn open_fork_composer(&mut self, prompt: String, cx: &mut Context<Self>) -> bool {
+        if self.fork_composer.is_some() {
+            self.notice =
+                Some("Finish the current fork or remove its destination chip first.".into());
+            return false;
+        }
+        if !self.attaching.pending.is_empty() || self.draft_count() != 0 {
+            self.notice = Some("Remove attachments and review comments before forking. They remain with this session.".into());
+            return false;
+        }
+        let Some(seq) = self.last_fork_seq() else {
+            self.notice = Some("Nothing to fork from yet".into());
+            return false;
+        };
+        self.restore_fork_composer(
+            Saved {
+                seq,
+                prompt: prompt.clone(),
+                identity: None,
+                draft: Some(prompt),
+            },
+            cx,
+        );
+        let prompt = self.fork_composer.as_ref().unwrap().saved.prompt.clone();
+        self.set_box(&prompt, cx);
+        self.refocus = super::naming::Refocus::Box;
+        true
+    }
+
+    pub(crate) fn restore_fork_composer(&mut self, saved: Saved, cx: &mut Context<Self>) {
+        let error = saved.identity.as_ref().map(|_| "Creation was interrupted. Retry the saved fork explicitly; nothing is sent automatically.".into());
+        self.fork_composer = Some(Composer {
+            saved,
+            pending: false,
+            error,
+        });
+        self.slash = super::composing::Slash::default();
+        self.confirm = None;
+        self.sync_placeholder(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn capture_fork_composer(&self, cx: &gpui::App) -> Option<Saved> {
+        self.fork_composer.as_ref().map(|composer| {
+            let mut saved = composer.saved.clone();
+            let draft = self.editor.read(cx).text().to_string();
+            if saved.identity.is_none() {
+                saved.prompt.clone_from(&draft);
+            }
+            saved.draft = Some(draft);
+            saved
+        })
+    }
+
+    pub(super) fn cancel_fork_composer(&mut self, cx: &mut Context<Self>) {
+        if self.fork_composer_pending() {
+            return;
+        }
+        // removing the destination never discards an uncertain creation or the draft.
+        if let Some(saved) = self.capture_fork_composer(cx)
+            && saved.identity.is_some()
+            && !self.fork_recoveries.contains(&saved)
+        {
+            self.fork_recoveries.push(saved);
+        }
+        self.fork_composer = None;
+        self.suggest(cx);
+        self.sync_placeholder(cx);
+        self.refocus = super::naming::Refocus::Box;
+        cx.notify();
+    }
+
+    pub(super) fn create_composed_fork(&mut self, cx: &mut Context<Self>) {
+        if !self.attaching.pending.is_empty() || self.draft_count() != 0 {
+            self.notice = Some("Forks start with a plain prompt. Remove attachments and review comments first; they have not been sent.".into());
+            cx.notify();
+            return;
+        }
+        let Some(composer) = self
+            .fork_composer
+            .as_mut()
+            .filter(|composer| !composer.pending)
+        else {
+            return;
+        };
+        let retry = composer.saved.identity.is_some();
+        let Some((revision, text)) = self.editor.read(cx).draft_snapshot() else {
+            return;
+        };
+        if !retry {
+            composer.saved.prompt = text.trim().to_string();
+            composer.saved.identity = Some((ev_client::new_input_id(), ev_client::new_input_id()));
+        }
+        // edits made after an uncertain send remain a draft; retry only the frozen payload.
+        let accepted_revision = (text.trim() == composer.saved.prompt).then_some(revision);
+        composer.pending = true;
+        composer.error = None;
+        let saved = composer.saved.clone();
+        let durable = self.mutation_barrier(cx);
+        let (client, source) = (self.client.clone(), self.id.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if let Some(durable) = durable {
+                        durable
+                            .recv()
+                            .map_err(|_| CreationFailure::before("Workbench writer disconnected"))?
+                            .map_err(CreationFailure::before)?;
+                    }
+                    create(&client, &source, &saved)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(session) => {
+                        view.fork_composer = None;
+                        view.finish_draft(accepted_revision, true, cx);
+                        view.sync_placeholder(cx);
+                        view.suggest(cx);
+                        cx.emit(CompanionCreated {
+                            session: OpenSession {
+                                machine: view.machine.clone(),
+                                session,
+                            },
+                            dock: true,
+                        });
+                    }
+                    Err(error) => {
+                        if let Some(composer) = &mut view.fork_composer {
+                            composer.pending = false;
+                            if !retry && !error.uncertain {
+                                composer.saved.identity = None;
+                                composer.error = Some(error.message);
+                            } else {
+                                composer.error = Some(format!(
+                                    "{}. Retry sends the original prompt; edits remain unsent.",
+                                    error.message
+                                ));
+                            }
+                        }
+                    }
+                }
+                cx.emit(super::ForkSettled(None));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn fork_destination(&self, view: &Entity<Self>) -> Option<AnyElement> {
+        let composer = self.fork_composer.as_ref()?;
+        let cancel = view.clone();
+        Some(div().id("fork-destination").debug_selector(|| "fork-destination".into()).tab_index(0)
+            .flex_none().flex().items_center().gap_1p5().px_2().py_1().rounded_full()
+            .bg(theme::fade(theme::accent(), 0.10)).text_color(theme::accent()).text_xs()
+            .tooltip(|_, cx| cx.new(|_| crate::cards::Tip("New fork from the recorded message; files stay shared. Remove to return to this session.")).into())
+            .child(icons::icon(if composer.pending { Icon::Loader } else { Icon::GitFork }, 13., theme::accent()))
+            .child("New fork")
+            .when(!composer.pending, |chip| chip.cursor_pointer()
+                .child(icons::icon(Icon::X, 11., theme::accent()))
+                .on_click(move |_, _, cx| { cancel.update(cx, SessionView::cancel_fork_composer); }))
+            .on_key_down(|event, window, cx| {
+                if event.keystroke.key == "tab" { if event.keystroke.modifiers.shift { window.focus_prev(); } else { window.focus_next(); } cx.stop_propagation(); }
+            }).into_any_element())
+    }
+
+    pub(super) fn fork_status(&self, view: &Entity<Self>) -> Option<AnyElement> {
+        if self
+            .fork_composer
+            .as_ref()
+            .is_none_or(|composer| composer.error.is_none() && composer.saved.identity.is_none())
+            && self.fork_recoveries.is_empty()
+        {
+            return None;
+        }
+        let target = self
+            .fork_composer
+            .as_ref()
+            .and_then(|composer| composer.saved.identity.as_ref());
+        let open = view.clone();
+        Some(
+            div()
+                .min_w_0()
+                .text_xs()
+                .text_color(theme::muted())
+                .children(
+                    self.fork_composer
+                        .as_ref()
+                        .and_then(|composer| composer.error.clone())
+                        .map(|error| div().mb_1().text_color(theme::accent()).child(error)),
+                )
+                .children(target.map(|(target, _)| {
+                    let target = target.clone();
+                    div()
+                        .id("open-fork-target")
+                        .debug_selector(|| "open-fork-target".into())
+                        .tab_index(0)
+                        .on_key_down(tab_navigation)
+                        .cursor_pointer()
+                        .child("Open target session")
+                        .on_click(move |_, _, cx| {
+                            open.update(cx, |view, cx| {
+                                cx.emit(OpenSession {
+                                    machine: view.machine.clone(),
+                                    session: target.clone(),
+                                });
+                            });
+                        })
+                }))
+                .children(
+                    self.fork_recoveries
+                        .iter()
+                        .enumerate()
+                        .map(|(index, saved)| {
+                            let resume = view.clone();
+                            div()
+                                .id(crate::cards::hashed("saved-fork", index))
+                                .debug_selector(move || format!("saved-fork-{index}"))
+                                .tab_index(0)
+                                .on_key_down(tab_navigation)
+                                .truncate()
+                                .cursor_pointer()
+                                .child(format!(
+                                    "Resume saved fork: {}",
+                                    if saved.prompt.is_empty() {
+                                        "No first prompt"
+                                    } else {
+                                        &saved.prompt
+                                    }
+                                ))
+                                .on_click(move |_, _, cx| {
+                                    resume.update(cx, |view, cx| {
+                                        view.resume_fork_composer(index, cx);
+                                    });
+                                })
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub(crate) fn resume_fork_composer(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.fork_composer_pending() || index >= self.fork_recoveries.len() {
+            return;
+        }
+        let saved = self.fork_recoveries.remove(index);
+        if let Some(current) = self.capture_fork_composer(cx)
+            && current != saved
+            && !self.fork_recoveries.contains(&current)
+        {
+            self.fork_recoveries.push(current);
+        } else if self.fork_composer.is_none() && !self.editor.read(cx).text().is_empty() {
+            // a normal draft stays visible rather than being overwritten by recovery.
+            self.fork_recoveries.insert(index, saved);
+            self.notice =
+                Some("Clear or send the current draft before resuming the saved fork.".into());
+            cx.notify();
+            return;
+        }
+        let text = saved.draft.as_deref().unwrap_or(&saved.prompt).to_string();
+        self.restore_fork_composer(saved, cx);
+        self.set_box(&text, cx);
+        self.refocus = super::naming::Refocus::Box;
+    }
+
+    pub(super) fn fork_submit_label(&self) -> Option<&'static str> {
+        self.fork_composer.as_ref().map(|composer| {
+            if composer.pending {
+                "Creating fork…"
+            } else if composer.saved.identity.is_some() {
+                "Retry saved fork"
+            } else {
+                "Create fork"
+            }
+        })
+    }
+    pub(super) fn fork_composer_pending(&self) -> bool {
+        self.fork_composer
+            .as_ref()
+            .is_some_and(|composer| composer.pending)
+    }
+}
+
+#[derive(Debug)]
+struct CreationFailure {
+    message: String,
+    uncertain: bool,
+}
+impl CreationFailure {
+    fn before(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            uncertain: false,
+        }
+    }
+    fn uncertain(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            uncertain: true,
+        }
+    }
+}
+
+fn create(
+    client: &ev_client::Client,
+    source: &str,
+    saved: &Saved,
+) -> Result<String, CreationFailure> {
+    let (target, input) = saved
+        .identity
+        .as_ref()
+        .ok_or_else(|| CreationFailure::before("Missing fork identity"))?;
+    let info = client
+        .info()
+        .map_err(|error| CreationFailure::before(error.to_string()))?;
+    if !info.capabilities.iter().any(|cap| cap == "session-fork") {
+        return Err(CreationFailure::before(
+            "Update ev on this machine to fork conversations",
+        ));
+    }
+    let fork = client.fork(source, target, saved.seq).map_err(|error| {
+        if matches!(
+            error.code(),
+            Some("invalid" | "not_found" | "forbidden" | "closed")
+        ) {
+            CreationFailure::before(error.to_string())
+        } else {
+            CreationFailure::uncertain(error.to_string())
+        }
+    })?;
+    if fork.id != *target || fork.aside.is_some() {
+        return Err(CreationFailure::uncertain(
+            "Server returned a different session instead of the requested ordinary fork",
+        ));
+    }
+    if !saved.prompt.is_empty() {
+        client
+            .claim(target)
+            .map_err(|error| CreationFailure::uncertain(error.to_string()))?;
+        client
+            .submit(
+                target,
+                &ev_protocol::Input {
+                    id: input.clone(),
+                    text: saved.prompt.clone(),
+                    mode: ev_protocol::QUEUE.into(),
+                    ..Default::default()
+                },
+            )
+            .map_err(|error| CreationFailure::uncertain(error.to_string()))?;
+    }
+    Ok(target.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, px};
+    use serde_json::{Value, json};
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+
+    fn make_view(cx: &mut Context<SessionView>) -> SessionView {
+        let (_, rx) = async_channel::unbounded();
+        let mut view = SessionView::with_feed(
+            "m".into(),
+            "source".into(),
+            crate::bench_client(),
+            crate::subagent::Clients::default(),
+            rx,
+            cx,
+        );
+        view.transcript =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+        view
+    }
+    fn view(cx: &mut TestAppContext) -> Entity<SessionView> {
+        cx.new(make_view)
+    }
+
+    // each exchange is bounded, including a missing request after a regression.
+    fn server(
+        statuses: Vec<u16>,
+    ) -> (
+        ev_client::Client,
+        std::thread::JoinHandle<Vec<(String, Value)>>,
+    ) {
+        server_capability(statuses, true)
+    }
+    fn server_capability(
+        statuses: Vec<u16>,
+        capable: bool,
+    ) -> (
+        ev_client::Client,
+        std::thread::JoinHandle<Vec<(String, Value)>>,
+    ) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let client = ev_client::Client::new(
+            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "viewer",
+        );
+        let worker = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for status in statuses {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                && std::time::Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                        }
+                        Err(error) => panic!("missing request: {error}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                let input: Value = if bytes.is_empty() {
+                    Value::Null
+                } else {
+                    serde_json::from_slice(&bytes).unwrap()
+                };
+                let body = if status != 200 { json!({"error":"creation refused", "code":if status == 400 { "invalid" } else { "network" }}) }
+                    else if request.starts_with("GET /v1/info ") { json!({"api":6,"capabilities":if capable { vec!["session-fork"] } else { vec![] }}) }
+                    else if request.contains("/fork ") { json!({"id":input["id"],"cwd":"/tmp","status":"idle","updated":"2026-10-23T12:00:00Z"}) }
+                    else { json!({}) }.to_string();
+                requests.push((request, input));
+                write!(stream, "HTTP/1.1 {status} Result\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            requests
+        });
+        (client, worker)
+    }
+
+    #[gpui::test]
+    fn command_opens_editable_composer_and_freezes_the_boundary(cx: &mut TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            view.prefill("/fork explain this", cx);
+            view.command(
+                crate::commands::Command::Fork,
+                Some("explain this".into()),
+                cx,
+            );
+            assert_eq!(view.box_text(cx), "explain this");
+            let seq = view.last_fork_seq().unwrap();
+            let composer = view.fork_composer.as_ref().unwrap();
+            assert_eq!(composer.saved.seq, seq);
+            assert_eq!(view.editor.read(cx).text(), "explain this");
+            assert!(composer.saved.identity.is_none());
+            assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
+            view.editor
+                .update(cx, |editor, cx| editor.set_text("edited\nfirst prompt", cx));
+            let saved = view.capture_local(cx).0.fork_composer.unwrap();
+            assert_eq!(saved.prompt, "edited\nfirst prompt");
+            view.fork_from_for_test_advance();
+            assert_eq!(view.capture_fork_composer(cx).unwrap().seq, seq);
+            view.cancel_fork_composer(cx);
+            assert!(view.fork_composer.is_none());
+            view.open_fork_composer(String::new(), cx);
+            assert_eq!(view.capture_fork_composer(cx).unwrap().prompt, "");
+        });
+    }
+
+    #[test]
+    fn empty_fork_neither_claims_nor_submits() {
+        let (client, worker) = server(vec![200, 200]);
+        let saved = Saved {
+            seq: 7,
+            prompt: String::new(),
+            identity: Some(("target".into(), "input".into())),
+            draft: None,
+        };
+        assert_eq!(create(&client, "source", &saved).unwrap(), "target");
+        let requests = worker.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].1, json!({"id":"target","seq":7}));
+    }
+
+    #[test]
+    fn partial_success_retries_the_exact_fork_and_prompt_after_restore() {
+        // failure after publication, after claim, or after accepting the first input.
+        for failed_step in 1..=3 {
+            let mut statuses = vec![200; failed_step];
+            statuses.push(502);
+            statuses.extend([200; 4]);
+            let (client, worker) = server(statuses);
+            let saved = Saved {
+                seq: 7,
+                prompt: "original prompt".into(),
+                identity: Some(("target".into(), "input".into())),
+                draft: None,
+            };
+            assert!(create(&client, "source", &saved).is_err());
+            let restored: Saved =
+                serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+            assert_eq!(create(&client, "source", &restored).unwrap(), "target");
+            let requests = worker.join().unwrap();
+            let forks: Vec<_> = requests
+                .iter()
+                .filter(|(path, _)| path.contains("/fork "))
+                .collect();
+            assert_eq!(forks.len(), 2);
+            assert_eq!(forks[0], forks[1]);
+            let inputs: Vec<_> = requests
+                .iter()
+                .filter(|(path, _)| path.contains("/input "))
+                .collect();
+            assert_eq!(
+                inputs.last().unwrap().1,
+                json!({"id":"input","text":"original prompt","mode":"queue"})
+            );
+            if failed_step == 3 {
+                assert_eq!(inputs[0], inputs[1]);
+            }
+            assert!(
+                requests
+                    .iter()
+                    .all(|(path, _)| !path.contains("/source/claim")
+                        && !path.contains("/source/input")
+                        && !path.contains("/aside"))
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn failed_composer_keeps_immutable_payload_and_retry_identity(cx: &mut TestAppContext) {
+        let (client, worker) = server(vec![200, 200, 200, 502, 200, 200, 200, 200]);
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            view.set_fork_client(client);
+            view.prefill("source draft", cx);
+            view.open_fork_composer("original prompt".into(), cx);
+            view.create_composed_fork(cx);
+            view.create_composed_fork(cx);
+            assert!(view.has_fork_work());
+            assert!(view.has_local_work(cx));
+        });
+        cx.run_until_parked();
+        let saved = view.update(cx, |view, cx| {
+            let saved = view.capture_fork_composer(cx).unwrap();
+            assert!(saved.identity.is_some());
+            view.editor
+                .update(cx, |editor, cx| editor.set_text("unsent changed text", cx));
+            let edited = view.capture_fork_composer(cx).unwrap();
+            assert_eq!(edited.identity, saved.identity);
+            assert_eq!(edited.prompt, saved.prompt);
+            assert_eq!(edited.draft.as_deref(), Some("unsent changed text"));
+            view.restore_fork_composer(saved.clone(), cx);
+            assert!(!view.has_fork_work());
+            assert_eq!(view.box_text(cx), "unsent changed text");
+            saved
+        });
+        cx.run_until_parked();
+        let opened = cx.new(|cx| {
+            cx.subscribe(
+                &view,
+                |events: &mut Vec<OpenSession>, _, event: &CompanionCreated, _| {
+                    assert!(event.dock);
+                    events.push(event.session.clone());
+                },
+            )
+            .detach();
+            Vec::<OpenSession>::new()
+        });
+        view.update(cx, SessionView::create_composed_fork);
+        cx.run_until_parked();
+        let requests = worker.join().unwrap();
+        assert_eq!(requests[3], requests[7]);
+        assert_eq!(requests[1], requests[5]);
+        opened.read_with(cx, |events, _| {
+            assert_eq!(events[0].session, saved.identity.unwrap().0);
+        });
+        view.update(cx, |view, cx| {
+            assert!(view.fork_composer.is_none());
+            assert_eq!(view.box_text(cx), "unsent changed text");
+            view.open_fork_composer("another prompt".into(), cx);
+            assert!(
+                view.capture_fork_composer(cx).unwrap().identity.is_none(),
+                "an intentional new fork gets a new identity even at the same boundary"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn definitive_precreation_failure_leaves_composer_editable_and_cancelable(
+        cx: &mut TestAppContext,
+    ) {
+        for (statuses, capable) in [
+            (vec![200], false),
+            (vec![502], true),
+            (vec![200, 400], true),
+        ] {
+            let (client, worker) = server_capability(statuses, capable);
+            let view = view(cx);
+            view.update(cx, |view, cx| {
+                view.set_fork_client(client);
+                view.open_fork_composer("editable prompt".into(), cx);
+                view.create_composed_fork(cx);
+            });
+            cx.run_until_parked();
+            worker.join().unwrap();
+            view.update(cx, |view, cx| {
+                assert!(view.capture_fork_composer(cx).unwrap().identity.is_none());
+                assert_eq!(view.editor.read(cx).text(), "editable prompt");
+                view.cancel_fork_composer(cx);
+                assert!(view.fork_composer.is_none());
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn one_editor_routes_literal_commands_and_retry_once_per_key_release(cx: &mut TestAppContext) {
+        let (client, worker) = server(vec![200, 200, 502, 200, 200, 502]);
+        let (view, cx) = cx.add_window_view(|_, cx| make_view(cx));
+        cx.update(|_, cx| crate::shortcuts::init(cx));
+        cx.simulate_resize(gpui::size(px(800.), px(650.)));
+        view.update(cx, |view, cx| {
+            view.set_fork_client(client);
+            view.open_fork_composer("/stop".into(), cx);
+            assert!(
+                view.slash.items.is_none(),
+                "fork prompts are literal, never source commands"
+            );
+            view.create_composed_fork(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert!(cx.debug_bounds("fork-destination").is_some());
+        assert!(
+            cx.debug_bounds("fork-composer").is_none(),
+            "there is no second editor card"
+        );
+        let send = cx.debug_bounds("composer-send-button").unwrap();
+        let shell = cx.debug_bounds("composer-field").unwrap();
+        assert!(send.bottom() <= shell.bottom() && send.right() <= shell.right());
+        cx.update(|window, cx| {
+            gpui::Focusable::focus_handle(view.read(cx).editor.read(cx), cx).focus(window);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        worker.join().unwrap();
+        let before = view.read_with(cx, |view, _| {
+            view.fork_composer.as_ref().unwrap().error.clone()
+        });
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert!(!view.read_with(cx, |view, _| view.fork_composer_pending()));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.fork_composer.as_ref().unwrap().error, before);
+        });
+    }
+
+    #[gpui::test]
+    fn recovery_links_navigate_both_directions_and_activate_on_release(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| make_view(cx));
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|_, cx| {
+            let opened = opened.clone();
+            cx.subscribe(&view, move |_, _: &OpenSession, _| {
+                opened.set(opened.get() + 1);
+            })
+            .detach();
+        });
+        view.update(cx, |view, cx| {
+            view.open_fork_composer("active".into(), cx);
+            view.fork_composer.as_mut().unwrap().saved.identity =
+                Some(("active-target".into(), "active-input".into()));
+            view.fork_recoveries.push(Saved {
+                seq: 1,
+                prompt: "recovered".into(),
+                draft: None,
+                identity: Some(("saved-target".into(), "saved-input".into())),
+            });
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(650.)));
+        cx.run_until_parked();
+        let target_bounds = cx.debug_bounds("open-fork-target").unwrap();
+        cx.simulate_click(target_bounds.center(), gpui::Modifiers::default());
+        assert_eq!(opened.get(), 1);
+        let target = cx.update(|window, cx| window.focused(cx).unwrap());
+        cx.simulate_keystrokes("tab");
+        let saved = cx.update(|window, cx| window.focused(cx).unwrap());
+        assert_ne!(saved, target);
+        cx.simulate_keystrokes("tab");
+        assert_ne!(cx.update(|window, cx| window.focused(cx).unwrap()), saved);
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, cx| assert_eq!(window.focused(cx), Some(saved.clone())));
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, cx| assert_eq!(window.focused(cx), Some(target)));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(opened.get(), 1);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert_eq!(opened.get(), 2);
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |view, cx| assert_eq!(view.box_text(cx), "active"));
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        view.read_with(cx, |view, cx| assert_eq!(view.box_text(cx), "recovered"));
+    }
+
+    #[gpui::test]
+    fn removing_destination_keeps_text_and_uncertain_attempt(cx: &mut TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            view.open_fork_composer("fork draft".into(), cx);
+            view.fork_composer.as_mut().unwrap().saved.identity =
+                Some(("target".into(), "input".into()));
+            view.cancel_fork_composer(cx);
+            assert!(view.fork_composer.is_none());
+            assert_eq!(view.box_text(cx), "fork draft");
+            assert_eq!(
+                view.capture_local(cx).0.fork_recoveries[0].identity,
+                Some(("target".into(), "input".into()))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn stop_is_inside_composer_independent_of_fork_submit_and_preserves_draft(
+        cx: &mut TestAppContext,
+    ) {
+        let (client, worker) = server(vec![200, 200]);
+        let (view, cx) = cx.add_window_view(|_, cx| make_view(cx));
+        cx.update(|_, cx| crate::shortcuts::init(cx));
+        cx.simulate_resize(gpui::size(px(700.), px(650.)));
+        view.update(cx, |view, cx| {
+            view.set_fork_client(client);
+            view.transcript.state.turn = Some("live-turn".into());
+            view.steering.controller = "another-client".into();
+            view.open_fork_composer("Keep this fork draft".into(), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        let stop = cx.debug_bounds("composer-stop-button").unwrap();
+        let send = cx.debug_bounds("composer-send-button").unwrap();
+        let shell = cx.debug_bounds("composer-field").unwrap();
+        let metadata = cx.debug_bounds("composer-footer").unwrap();
+        assert!(stop.left() >= shell.left() && stop.bottom() <= shell.bottom());
+        assert!(
+            send.left() >= shell.left()
+                && send.right() <= shell.right()
+                && send.bottom() <= shell.bottom(),
+            "send {send:?}, stop {stop:?}, shell {shell:?}"
+        );
+        assert!(
+            send.left() >= stop.right() || send.top() >= stop.bottom(),
+            "actions overlap: send {send:?}, stop {stop:?}"
+        );
+        assert!(metadata.top() >= shell.bottom());
+        assert!(cx.debug_bounds("stop").is_none());
+        cx.simulate_click(stop.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let requests = worker.join().unwrap();
+        assert!(requests[0].0.starts_with("POST /v1/sessions/source/claim "));
+        assert!(
+            requests[1]
+                .0
+                .starts_with("POST /v1/sessions/source/interrupt ")
+        );
+        assert_eq!(requests[1].1, json!({"turn":"live-turn"}));
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.box_text(cx), "Keep this fork draft");
+            assert!(
+                view.fork_composer
+                    .as_ref()
+                    .unwrap()
+                    .saved
+                    .identity
+                    .is_none()
+            );
+            assert!(!view.fork_composer_pending());
+        });
+    }
+
+    #[gpui::test]
+    fn blank_fork_submit_is_enabled_and_source_stop_is_independent(cx: &mut TestAppContext) {
+        let (client, worker) = server(vec![200, 200]);
+        let (view, cx) = cx.add_window_view(|_, cx| make_view(cx));
+        view.update(cx, |view, cx| {
+            view.set_fork_client(client);
+            view.open_fork_composer(String::new(), cx);
+        });
+        cx.simulate_resize(gpui::size(px(600.), px(500.)));
+        cx.run_until_parked();
+        let send = cx.debug_bounds("composer-send-button").unwrap();
+        cx.simulate_click(send.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(worker.join().unwrap().len(), 2);
+        view.read_with(cx, |view, _| assert!(view.fork_composer.is_none()));
+    }
+
+    impl SessionView {
+        fn fork_from_for_test_advance(&mut self) {
+            let ev_protocol::Entry::Turn(turn) = self.transcript.entries.last_mut().unwrap() else {
+                panic!("turn")
+            };
+            turn.items.push(ev_protocol::Item::Assistant {
+                seq: 100,
+                text: "later".into(),
+                time: "2026-10-23T12:00:00Z".parse().unwrap(),
+                interrupted: false,
+                marks: Vec::new(),
+            });
+        }
+    }
+}

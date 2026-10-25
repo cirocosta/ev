@@ -489,7 +489,7 @@ impl Root {
         else {
             #[cfg(test)]
             let result = Ok(());
-            #[cfg(not(test))] let result = Err("Workbench restoration is unavailable; preserve the draft and reopen a primary viewer before creating an aside.".to_string());
+            #[cfg(not(test))] let result = Err("Workbench restoration is unavailable; preserve the draft and reopen a primary viewer before creating a fork.".to_string());
             let _ = send.send(result);
             return;
         };
@@ -844,6 +844,70 @@ mod tests {
             );
             assert!(matches!(root.persistence.status, Status::Ready));
             assert_eq!(root.persistence.conflicts.len(), 0);
+        });
+    }
+
+    #[test]
+    fn conflicting_uncertain_forks_are_both_retained_and_can_be_resumed() {
+        let mut cx = TestAppContext::single();
+        let root = cx.new(|cx| {
+            let (_, rx) = async_channel::bounded(1);
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+            root
+        });
+        let local = |prompt, identity| {
+            let mut value = serde_json::to_value(LocalState::default()).unwrap();
+            value["fork_composer"] =
+                serde_json::json!({"seq":3,"prompt":prompt,"identity":identity});
+            serde_json::from_value::<LocalState>(value).unwrap()
+        };
+        let current = local(
+            "current uncertain prompt",
+            serde_json::json!(["current-target", "current-input"]),
+        );
+        let recovered = local(
+            "original saved prompt",
+            serde_json::json!(["target", "input"]),
+        );
+        let key = ("mac".into(), format!("{:032x}", 5));
+        root.update(&mut cx, |root, cx| {
+            root.select_tab(&key, cx);
+            let view = root.session.clone().unwrap();
+            view.update(cx, |view, cx| {
+                view.restore_local(current.clone(), "new edits", cx);
+            });
+            root.persistence
+                .conflicts
+                .insert(key.clone(), (recovered.clone(), "old draft".into()));
+            root.persistence.status = Status::Unavailable;
+            root.recover_saved_draft(&key, cx);
+            assert!(root.persistence.conflicts.is_empty());
+            assert!(matches!(root.persistence.status, Status::Ready));
+            assert_eq!(
+                view.read(cx).capture_local(cx).0.fork_recoveries,
+                vec![recovered.fork_composer.clone().unwrap()]
+            );
+            let active = view.read(cx).capture_local(cx).0.fork_composer.unwrap();
+            assert_eq!(
+                active.identity,
+                current.fork_composer.as_ref().unwrap().identity
+            );
+            assert_eq!(view.read(cx).box_text(cx), "new edits\nold draft");
+            view.update(cx, |view, cx| view.resume_fork_composer(0, cx));
+            assert_eq!(
+                view.read(cx)
+                    .capture_local(cx)
+                    .0
+                    .fork_composer
+                    .unwrap()
+                    .identity,
+                recovered.fork_composer.as_ref().unwrap().identity
+            );
+            assert_eq!(
+                view.read(cx).capture_local(cx).0.fork_recoveries,
+                vec![active]
+            );
         });
     }
 

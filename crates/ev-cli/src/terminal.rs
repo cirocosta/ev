@@ -35,7 +35,7 @@ use ev_protocol::{
 
 use crate::{Error, Result, app::App, args::Args};
 
-const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears; Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nCommands: /new, /resume [ID], /close, /provider NAME [MODEL], /model ID, /effort LEVEL, /btw QUESTION, /plan [on|off], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help";
+const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears; Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nCommands: /new, /resume [ID], /close, /provider NAME [MODEL], /model ID, /effort LEVEL, /fork [PROMPT], /plan [on|off], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help";
 
 struct Raw;
 impl Raw {
@@ -195,6 +195,7 @@ struct Ui<'a> {
     settings: ev_protocol::Settings,
     streamed: ev_protocol::Streamed,
     last_message: u64,
+    fork_attempt: Option<ForkAttempt>,
     initial: Option<String>,
     live: bool,
     done: bool,
@@ -223,6 +224,14 @@ struct Ui<'a> {
     fallback_columns: std::cell::OnceCell<u16>,
     composer: std::cell::RefCell<Option<editor::Footprint>>,
     shell_output: feed::ShellOutput,
+}
+
+#[derive(Clone)]
+struct ForkAttempt {
+    source: String,
+    target: String,
+    seq: u64,
+    input: Input,
 }
 
 /// Where a session works: its directory, or for a pod session the pod,
@@ -328,6 +337,7 @@ impl<'a> Ui<'a> {
             settings: ev_protocol::Settings::default(),
             streamed: ev_protocol::Streamed::default(),
             last_message: 0,
+            fork_attempt: None,
             initial: (!prompt.trim().is_empty()).then_some(prompt),
             live: false,
             done: false,
@@ -660,6 +670,13 @@ impl<'a> Ui<'a> {
     }
 
     fn switch(&mut self, session: SessionInfo) -> Result<()> {
+        if self
+            .fork_attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.target == session.id)
+        {
+            self.fork_attempt = None;
+        }
         self.transition = false;
         self.retry_decision = None;
         self.retry_reply = None;
@@ -1125,18 +1142,18 @@ impl<'a> Ui<'a> {
         if !self.live {
             return self.print("ev: waiting for session replay; draft kept");
         }
+        if text.split_whitespace().next() == Some("/fork") {
+            self.command(&text)?;
+            self.draft.clear();
+            self.remember(&text);
+            return Ok(());
+        }
         if self.controller != self.client.id() {
             self.control(move |client, id| {
                 client.claim(&id)?;
                 Ok(None)
             });
             return self.print("ev: taking control; press Enter again to send the draft");
-        }
-        if text.split_whitespace().next() == Some("/btw") {
-            self.command(&text)?;
-            self.draft.clear();
-            self.remember(&text);
-            return Ok(());
         }
         if let Some(approval) = &self.approval {
             let Some(approved) = replies::approval(&text) else {
@@ -1333,6 +1350,52 @@ impl<'a> Ui<'a> {
         }
     }
 
+    fn fork(&mut self, text: &str) -> Result<()> {
+        if self.last_message == 0 {
+            return self.print("ev: wait for a recorded message before creating a fork");
+        }
+        let seq = self.last_message;
+        let text = text.trim_start_matches("/fork").trim().to_owned();
+        let attempt = if let Some(attempt) = &self.fork_attempt {
+            if attempt.source != self.session.id || attempt.input.text != text {
+                return self.print(&format!(
+                    "ev: unresolved fork {}: retry /fork with its original prompt from session {}",
+                    attempt.target, attempt.source
+                ));
+            }
+            attempt.clone()
+        } else {
+            ForkAttempt {
+                source: self.session.id.clone(),
+                target: ev_client::new_input_id(),
+                seq,
+                input: Input {
+                    id: ev_client::new_input_id(),
+                    text,
+                    mode: ev_protocol::QUEUE.into(),
+                    ..Default::default()
+                },
+            }
+        };
+        self.fork_attempt = Some(attempt.clone());
+        self.transition = true;
+        if self
+            .schedule(false, Failure::Transition, move |client, _| {
+                let fork = client.fork(&attempt.source, &attempt.target, attempt.seq)?;
+                if !attempt.input.text.is_empty() {
+                    client.claim(&fork.id)?;
+                    client.submit(&fork.id, &attempt.input)?;
+                }
+                Ok(Some(fork))
+            })
+            .is_err()
+        {
+            self.transition = false;
+            self.print("ev: request queue is full; fork identity retained for retry")?;
+        }
+        Ok(())
+    }
+
     fn command(&mut self, text: &str) -> Result<()> {
         let words = text.split_whitespace().collect::<Vec<_>>();
         match words.as_slice() {
@@ -1411,22 +1474,7 @@ impl<'a> Ui<'a> {
                     Ok(None)
                 });
             }
-            ["/btw", ..] if words.len() > 1 => {
-                if self.last_message == 0 {
-                    return self.print("ev: wait for a recorded message before creating an aside");
-                }
-                let seq = self.last_message;
-                let text = text.trim_start_matches("/btw").trim().to_owned();
-                self.action(move |client, id| {
-                    Ok(Some(client.aside(
-                        &id,
-                        &ev_client::new_input_id(),
-                        seq,
-                        &ev_client::new_input_id(),
-                        &text,
-                    )?))
-                });
-            }
+            ["/fork", ..] => self.fork(text)?,
             ["/goal", ..] if words.len() > 1 => self.change_goal(text),
             ["/voice"] | ["/voice", "status" | "mute" | "unmute" | "off" | "stop"] => {
                 self.voice(words.get(1).copied().unwrap_or("start"));
