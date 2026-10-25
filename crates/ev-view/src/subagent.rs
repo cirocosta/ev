@@ -295,12 +295,12 @@ mod tests {
         let mut fold = away
             .take_replay(batch.len())
             .expect("long enough to fold away");
-        assert!(away.transcript.entries.is_empty());
+        assert_eq!(away.transcript.entries.len(), 0);
         let away_reset = fold.apply(batch);
         away.put_fold(fold);
         assert_eq!(here_reset, away_reset);
-        assert!(here.transcript == away.transcript);
-        assert!(!here.transcript.entries.is_empty());
+        assert_eq!(here.transcript, away.transcript);
+        assert_ne!(here.transcript.entries.len(), 0);
         assert_eq!(here.state, away.state);
         assert_eq!(here.activity, away.activity);
     }
