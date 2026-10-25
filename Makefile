@@ -1,4 +1,4 @@
-.PHONY: workers build install test test-short test-install check check-modules docs-check fmt validate validate-install view view-run view-install view-check view-test view-perf view-perf-baseline server-perf mermaid mermaid-install macos-app macos-icon macos-test
+.PHONY: workers build install test test-short test-install check check-modules docs-check fmt validate validate-install view view-run view-install view-check view-test view-perf view-perf-baseline server-perf server-scale mermaid mermaid-install macos-app macos-icon macos-test
 
 INSTALL_WORKERS ?=
 BINDIR ?= $(HOME)/.cargo/bin
@@ -114,7 +114,12 @@ view-perf-baseline:
 # server hot paths on generated journals: append, load, stream open, live
 # fan-out, and listing. Compare runs on the same machine and profile.
 server-perf:
-	cargo test --release -p ev-session -p ev-server --features ev-session/perf,ev-server/perf --lib -- --ignored --nocapture --test-threads=1 bench_server_
+	cargo test --release -p ev-session -p ev-server --features ev-session/perf,ev-server/perf --lib -- --ignored --nocapture --test-threads=1 bench_server_ --skip bench_server_scale
+
+# many loaded sessions and concurrent subagent turns in one Manager; slower
+# (about 2 minutes) and disk bound, so separate from server-perf.
+server-scale:
+	cargo test --release -p ev-session --features perf --lib -- --ignored --nocapture --test-threads=1 bench_server_scale
 
 MACOS_VERSION ?= 0.1.0
 MACOS_BUILD ?= 1

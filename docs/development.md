@@ -149,7 +149,8 @@ To measure the server, run:
 make server-perf
 ```
 
-This runs the ignored `bench_server_` tests of `ev-session` and `ev-server` in
+This runs the ignored `bench_server_` tests of `ev-session` and `ev-server`, except
+the scale tests below, in
 release mode, on one test thread, with the `perf` features. They generate
 deterministic journals and print tables of minimum, median, and p90 times,
 per-record cost, throughput, and allocations. The cases cover journal appends
@@ -158,6 +159,24 @@ and 16 subscribers, and the session listing route for 100 and 1000 sessions.
 Requests go through the router in process, without sockets. The
 `EV_BENCH` lines carry the same rows as JSON. Set `EV_PERF_DIR` to put the
 scratch journals on a chosen disk; durable append results depend on that disk.
+
+To measure many sessions and subagents in one `Manager`, run:
+
+```sh
+make server-scale
+```
+
+This runs the ignored `bench_server_scale_` tests of `ev-session`. The first
+loads 100 and 1000 sessions of about 400 KB each, or creates new ones. It reports
+load or create latency and resident memory, live heap bytes, open descriptors,
+and threads added per loaded session. It also times the steps of one create.
+The second test starts S parent turns at once with a scripted provider.
+Each parent starts M children through the `subagent` tool. It reports wall time,
+turn and child launch latency, journal syncs, and waits for the manager's
+operation lock. It also reports peak threads, resident memory, and heap. While
+the turns run, two threads time `Manager::list` and stream opens. Counters exist
+only with the `perf` feature. Each case takes under a minute, and syncs dominate
+on macOS.
 
 ## Platform checks
 

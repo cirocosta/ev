@@ -183,7 +183,7 @@ impl Manager {
         )
     }
     pub fn create_raw(&self, description: Value, environment: Vec<String>) -> Result<Arc<Session>> {
-        let _operation = lock(&self.operations);
+        let _operation = self.operation();
         self.create_raw_locked(description, environment)
     }
     fn create_raw_locked(
@@ -296,11 +296,21 @@ impl Manager {
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
             return Ok(session);
         }
-        let _operation = lock(&self.operations);
+        let _operation = self.operation();
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
             return Ok(session);
         }
         self.load_locked(id)
+    }
+    /// The operation lock for create and load; the `perf` feature counts
+    /// how long callers wait for it.
+    fn operation(&self) -> MutexGuard<'_, ()> {
+        #[cfg(feature = "perf")]
+        let started = std::time::Instant::now();
+        let operation = lock(&self.operations);
+        #[cfg(feature = "perf")]
+        perf::counters::operation(started.elapsed());
+        operation
     }
     fn load_locked(&self, id: &str) -> Result<Arc<Session>> {
         if self.stopped.load(Ordering::Acquire) {
@@ -1308,6 +1318,8 @@ mod tests;
 #[global_allocator]
 static ALLOCATOR: perf::alloc::Counting<mimalloc::MiMalloc> =
     perf::alloc::Counting(mimalloc::MiMalloc);
+#[cfg(all(test, feature = "perf"))]
+mod scale_perf;
 #[cfg(all(test, feature = "perf"))]
 mod session_perf;
 

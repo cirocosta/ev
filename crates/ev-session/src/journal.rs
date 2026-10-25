@@ -49,6 +49,8 @@ impl Storage for File {
         Ok(())
     }
     fn sync(&mut self) -> std::io::Result<()> {
+        #[cfg(feature = "perf")]
+        crate::perf::counters::record_sync();
         self.sync_all()
     }
     fn read_range(&self, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
@@ -95,6 +97,8 @@ impl Journal {
             } else {
                 parent
             };
+            #[cfg(feature = "perf")]
+            crate::perf::counters::other_sync();
             File::open(parent)?.sync_all()?;
         }
         file.try_lock().map_err(|e| {
@@ -158,6 +162,8 @@ impl Journal {
         }
         // records a crashed writer completed but never synced become durable
         // before this owner acts on them.
+        #[cfg(feature = "perf")]
+        crate::perf::counters::other_sync();
         file.sync_all()?;
         Ok(Self {
             storage: Box::new(file),

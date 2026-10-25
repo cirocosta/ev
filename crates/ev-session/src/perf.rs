@@ -10,10 +10,14 @@ pub mod alloc {
     //! are process wide, so run the perf tests on one test thread.
     #![allow(unsafe_code)]
     use std::alloc::{GlobalAlloc, Layout};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
     static ALLOCS: AtomicU64 = AtomicU64::new(0);
     static BYTES: AtomicU64 = AtomicU64::new(0);
+    /// Bytes allocated and not yet freed, and the highest value since
+    /// the last `reset_peak`.
+    static LIVE: AtomicI64 = AtomicI64::new(0);
+    static PEAK: AtomicI64 = AtomicI64::new(0);
 
     /// Allocations (reallocations included) and the bytes they asked for.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,9 +33,29 @@ pub mod alloc {
         }
     }
 
+    /// Live heap bytes: what the program asked for and has not freed,
+    /// without the allocator's own overhead.
+    pub fn live() -> i64 {
+        LIVE.load(Ordering::Relaxed)
+    }
+
+    /// The highest `live` since the last reset.
+    pub fn peak() -> i64 {
+        PEAK.load(Ordering::Relaxed)
+    }
+
+    pub fn reset_peak() {
+        PEAK.store(live(), Ordering::Relaxed);
+    }
+
     fn count(size: usize) {
         ALLOCS.fetch_add(1, Ordering::Relaxed);
         BYTES.fetch_add(size as u64, Ordering::Relaxed);
+    }
+
+    fn grow(delta: isize) {
+        let now = LIVE.fetch_add(delta as i64, Ordering::Relaxed) + delta as i64;
+        PEAK.fetch_max(now, Ordering::Relaxed);
     }
 
     /// Install with `#[global_allocator]` around the allocator the server
@@ -40,25 +64,190 @@ pub mod alloc {
 
     // SAFETY: every call goes to the wrapped allocator unchanged.
     unsafe impl<A: GlobalAlloc> GlobalAlloc for Counting<A> {
+        #[expect(clippy::cast_possible_wrap, reason = "allocations fit in an isize")]
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             count(layout.size());
+            grow(layout.size() as isize);
             // SAFETY: the caller upholds `alloc`'s contract.
             unsafe { self.0.alloc(layout) }
         }
+        #[expect(clippy::cast_possible_wrap, reason = "allocations fit in an isize")]
         unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
             count(layout.size());
+            grow(layout.size() as isize);
             // SAFETY: the caller upholds `alloc_zeroed`'s contract.
             unsafe { self.0.alloc_zeroed(layout) }
         }
+        #[expect(clippy::cast_possible_wrap, reason = "allocations fit in an isize")]
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            grow(-(layout.size() as isize));
             // SAFETY: the caller upholds `dealloc`'s contract.
             unsafe { self.0.dealloc(ptr, layout) }
         }
+        #[expect(clippy::cast_possible_wrap, reason = "allocations fit in an isize")]
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             count(new_size);
+            grow(new_size as isize - layout.size() as isize);
             // SAFETY: the caller upholds `realloc`'s contract.
             unsafe { self.0.realloc(ptr, layout, new_size) }
         }
+    }
+}
+
+pub mod counters {
+    //! Process-wide counts the server code adds to only with the `perf`
+    //! feature: journal syncs and waits for `Manager`'s operation lock.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    static RECORD_SYNCS: AtomicU64 = AtomicU64::new(0);
+    static OTHER_SYNCS: AtomicU64 = AtomicU64::new(0);
+    static OPERATIONS: AtomicU64 = AtomicU64::new(0);
+    static OPERATION_WAIT: AtomicU64 = AtomicU64::new(0);
+    static OPERATION_WAIT_MAX: AtomicU64 = AtomicU64::new(0);
+
+    /// Counts since process start; subtract two snapshots.
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct Counts {
+        /// Journal `Storage::sync` calls: one per appended record.
+        pub record_syncs: u64,
+        /// Journal open and directory syncs.
+        pub other_syncs: u64,
+        /// Acquisitions of `Manager.operations` by create and get.
+        pub operations: u64,
+        /// Total and longest wait for those acquisitions, in nanoseconds.
+        pub operation_wait_ns: u64,
+        pub operation_wait_max_ns: u64,
+    }
+
+    pub fn counts() -> Counts {
+        Counts {
+            record_syncs: RECORD_SYNCS.load(Ordering::Relaxed),
+            other_syncs: OTHER_SYNCS.load(Ordering::Relaxed),
+            operations: OPERATIONS.load(Ordering::Relaxed),
+            operation_wait_ns: OPERATION_WAIT.load(Ordering::Relaxed),
+            operation_wait_max_ns: OPERATION_WAIT_MAX.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The counts after `before`; the longest wait is the one since the
+    /// last `reset_max`.
+    pub fn since(before: Counts) -> Counts {
+        let now = counts();
+        Counts {
+            record_syncs: now.record_syncs - before.record_syncs,
+            other_syncs: now.other_syncs - before.other_syncs,
+            operations: now.operations - before.operations,
+            operation_wait_ns: now.operation_wait_ns - before.operation_wait_ns,
+            operation_wait_max_ns: now.operation_wait_max_ns,
+        }
+    }
+
+    pub fn reset_max() {
+        OPERATION_WAIT_MAX.store(0, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_sync() {
+        RECORD_SYNCS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn other_sync() {
+        OTHER_SYNCS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn operation(waited: Duration) {
+        let nanos = u64::try_from(waited.as_nanos()).unwrap_or(u64::MAX);
+        OPERATIONS.fetch_add(1, Ordering::Relaxed);
+        OPERATION_WAIT.fetch_add(nanos, Ordering::Relaxed);
+        OPERATION_WAIT_MAX.fetch_max(nanos, Ordering::Relaxed);
+    }
+}
+
+pub mod process {
+    //! This process's resident memory, threads, and open descriptors.
+    #![allow(unsafe_code)]
+
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct Usage {
+        pub rss: u64,
+        pub threads: u64,
+        pub fds: u64,
+    }
+
+    pub fn usage() -> Usage {
+        let (rss, threads) = memory();
+        Usage {
+            rss,
+            threads,
+            fds: fds(),
+        }
+    }
+
+    /// Resident bytes and threads, cheap enough to sample every few ms.
+    #[cfg(target_os = "linux")]
+    pub fn memory() -> (u64, u64) {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let field = |name: &str| {
+            status
+                .lines()
+                .find_map(|line| line.strip_prefix(name))
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        (field("VmRSS:") * 1024, field("Threads:"))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn memory() -> (u64, u64) {
+        // SAFETY: proc_taskinfo is plain integers; all zeros is valid.
+        let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+        let size = i32::try_from(std::mem::size_of::<libc::proc_taskinfo>()).expect("small");
+        // SAFETY: the buffer is a proc_taskinfo of the size passed.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDTASKINFO,
+                0,
+                (&raw mut info).cast(),
+                size,
+            )
+        };
+        if written != size {
+            return (0, 0);
+        }
+        (
+            info.pti_resident_size,
+            u64::try_from(info.pti_threadnum).unwrap_or(0),
+        )
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub fn memory() -> (u64, u64) {
+        (0, 0)
+    }
+
+    /// Open descriptors, without the one that lists them.
+    pub fn fds() -> u64 {
+        let directory = if cfg!(target_os = "linux") {
+            "/proc/self/fd"
+        } else {
+            "/dev/fd"
+        };
+        std::fs::read_dir(directory).map_or(0, |entries| entries.count() as u64 - 1)
+    }
+
+    /// The soft open-file limit.
+    pub fn fd_limit() -> u64 {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes one rlimit.
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
+            return 0;
+        }
+        limit.rlim_cur
     }
 }
 
@@ -170,7 +359,7 @@ pub fn report(workload: &str, case: &str, events: u64, bytes: u64, samples: &[Sa
     );
 }
 
-fn duration(seconds: f64) -> String {
+pub fn duration(seconds: f64) -> String {
     match seconds {
         s if s < 1e-6 => format!("{:.0}ns", s * 1e9),
         s if s < 1e-3 => format!("{:.2}us", s * 1e6),
@@ -180,7 +369,7 @@ fn duration(seconds: f64) -> String {
 }
 
 #[expect(clippy::cast_precision_loss, reason = "a displayed size")]
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     match bytes {
         b if b < 10 << 10 => format!("{b}B"),
         b if b < 10 << 20 => format!("{:.1}K", b as f64 / 1024.0),
