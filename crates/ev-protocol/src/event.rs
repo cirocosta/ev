@@ -123,6 +123,12 @@ pub const CODEMODE_FORBIDDEN: &[&str] = &[
     "subagent",
     "memory",
     "report_bug",
+    "session_self",
+    "session_list",
+    "session_read",
+    "session_send",
+    "session_attention",
+    "session_context",
 ];
 /// A voice attachment started or ended, or a final line was spoken.
 pub const TYPE_VOICE: &str = "voice";
