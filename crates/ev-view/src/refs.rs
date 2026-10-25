@@ -36,16 +36,20 @@ pub fn targets(text: &str, marks: &[Mark]) -> HashMap<usize, String> {
         .collect()
 }
 
-/// Whether a mark's source is an `ev:` link of its kind, and names its
-/// ref.
+/// Whether a mark's source is a link whose destination is exactly its
+/// `ev:` ref, plain or in `<>`, before any title.
 fn matches_text(text: &str, mark: &Mark) -> bool {
-    let link = format!("](ev:{}", mark.kind);
-    text.get(mark.src[0]..mark.src[1]).is_some_and(|source| {
-        source.starts_with('[')
-            && source.ends_with(')')
-            && source.contains(&link)
-            && source.contains(mark.reference.as_str())
-    })
+    let tail = text
+        .get(mark.src[0]..mark.src[1])
+        .filter(|source| source.starts_with('['))
+        .and_then(|_| text.get(mark.text[1]..mark.src[1]))
+        .and_then(|tail| tail.strip_prefix("](")?.strip_suffix(')'))
+        .map(str::trim_start);
+    let destination = tail.and_then(|tail| match tail.strip_prefix('<') {
+        Some(rest) => rest.split_once('>').map(|(destination, _)| destination),
+        None => tail.split_whitespace().next(),
+    });
+    destination == Some(&format!("ev:{}/{}", mark.kind, mark.reference))
 }
 
 /// The call with `id`, by entry and item, searching from the end, since
@@ -213,6 +217,30 @@ mod tests {
         );
         wrong.src = [0, 5];
         assert!(tips(&t, "It [failed](ev:ref/sh1).", &[wrong]).is_empty());
+    }
+
+    #[test]
+    fn refs_match_their_exact_destination() {
+        let t = transcript(&[SESSION, START, CALL, RESULT]);
+        for link in [
+            "[ran](ev:ref/sh1)",
+            "[ran](ev:ref/sh1 \"a (title)\")",
+            "[ran](<ev:ref/sh1>)",
+            "[ran](<ev:ref/sh1> 'title')",
+        ] {
+            let text = format!("It {link}.");
+            let marks = [mark(&text, link, "sh1", &["c1"])];
+            assert_eq!(tips(&t, &text, &marks).len(), 1, "{link}");
+        }
+        for link in [
+            "[ran](ev:ref/sh12)",
+            "[sh1](ev:ref/sh2)",
+            "[ran](ev:ref/sh2 \"sh1\")",
+        ] {
+            let text = format!("It {link}.");
+            let marks = [mark(&text, link, "sh1", &["c1"])];
+            assert!(tips(&t, &text, &marks).is_empty(), "{link}");
+        }
     }
 
     #[test]
