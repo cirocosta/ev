@@ -13,6 +13,7 @@ use std::io::{self, BufReader, Read};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 /// The image a pod runs when neither the request nor settings name one: it
 /// has bash, git and common build tools.
@@ -39,8 +40,9 @@ pub trait Pods: Send + Sync {
     /// The UID of the pod while it can run tools; `None` once it is gone,
     /// stopped, or being deleted.
     fn uid(&self, pod: &Pod) -> std::result::Result<Option<String>, String>;
-    /// Whether any pod holds the name, running or not.
-    fn exists(&self, pod: &Pod) -> std::result::Result<bool, String>;
+    /// Wait up to `wait` for no pod, running or not, to hold the name;
+    /// whether it is free.
+    fn gone(&self, pod: &Pod, wait: Duration) -> std::result::Result<bool, String>;
     /// Stop the pod's shells and hand its workspace's tar stream to
     /// `consume`; fails unless both finish cleanly.
     fn pack(
@@ -120,8 +122,8 @@ impl Pods for Kube {
     fn delete(&self, pod: &Pod) -> std::result::Result<(), String> {
         self.kubectl.delete(pod).map_err(|e| e.0)
     }
-    fn exists(&self, pod: &Pod) -> std::result::Result<bool, String> {
-        self.kubectl.exists(pod).map_err(|e| e.0)
+    fn gone(&self, pod: &Pod, wait: Duration) -> std::result::Result<bool, String> {
+        self.kubectl.gone(pod, wait).map_err(|e| e.0)
     }
     fn check(&self, pod: &Pod) -> std::result::Result<(), String> {
         self.kubectl.check(pod, &self.worker).map_err(|e| e.0)
@@ -640,8 +642,12 @@ impl Manager {
         let pods = self.config.pods.clone();
         // whatever holds the name never ran this session's tools.
         pods.delete(pod).map_err(SessionError::unavailable)?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_mins(2);
-        while pods.exists(pod).map_err(SessionError::unavailable)? {
+        // short waits keep a close able to stop the restart.
+        let deadline = std::time::Instant::now() + Duration::from_mins(2);
+        while !pods
+            .gone(pod, Duration::from_secs(5))
+            .map_err(SessionError::unavailable)?
+        {
             if ending() {
                 return Err(SessionError::conflict("the session is closing"));
             }
@@ -650,7 +656,6 @@ impl Manager {
                     "the old pod is still being deleted",
                 ));
             }
-            std::thread::sleep(std::time::Duration::from_millis(500));
         }
         let uid = self.start_pod(pod, handle, &|step| session.activity(step), ending)?;
         let mut owner = lock(&session.inner);
