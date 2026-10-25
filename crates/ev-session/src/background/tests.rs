@@ -1180,7 +1180,8 @@ fn companion_request_omits_native_ciphertext_and_cites_later_outcome() {
             expected["message"]["replay"]["items"][0]
                 .as_object_mut()
                 .unwrap()
-                .remove("encrypted_content");
+                // retain keeps key order; remove swaps keys when preserve_order is on.
+                .retain(|key, _| key != "encrypted_content");
         }
         assert_eq!(
             serde_json::from_str::<Value>(source["content"].as_str().unwrap()).unwrap(),
@@ -1315,7 +1316,8 @@ fn companion_source_projection_preserves_unknown_and_malformed_data() {
             expected["message"]["replay"]["items"][index]
                 .as_object_mut()
                 .unwrap()
-                .remove("encrypted_content");
+                // retain keeps key order; remove swaps keys when preserve_order is on.
+                .retain(|key, _| key != "encrypted_content");
         }
         let before = serde_json::to_string(&original).unwrap();
         assert_eq!(
@@ -1346,12 +1348,16 @@ fn companion_request_keeps_utf8_clipping_after_native_projection() {
         session.append(&mut owner,"message","message",json!({"role":"assistant","replay":{"provider":"codex-output","model":"native","items":[{"type":"reasoning","encrypted_content":"opaque-native-sentinel".repeat(600),"summary":[{"text":"é界𐐀".repeat(1000)}]}]},"text":"readable but beyond clip"}),AppendClass::Normal).unwrap();
     }
     let original = session.events().last().unwrap().clone();
-    let mut expected = original;
+    let mut expected = original.clone();
     expected["message"]["replay"]["items"][0]
         .as_object_mut()
         .unwrap()
-        .remove("encrypted_content");
-    let bytes = serde_json::to_string(&expected).unwrap();
+        // retain keeps key order; remove swaps keys when preserve_order is on.
+        .retain(|key, _| key != "encrypted_content");
+    // key order depends on serde_json's preserve_order, which workspace builds
+    // enable; compare the projection as a value and clip its own bytes.
+    let bytes = companion_source_text(&original).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&bytes).unwrap(), expected);
     assert!(bytes.len() > 4096);
     let id = text(&session.info(), "id").to_owned();
     background.observe(&id, &AtomicBool::new(false)).unwrap();
