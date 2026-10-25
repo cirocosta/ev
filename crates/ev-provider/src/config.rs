@@ -363,24 +363,13 @@ impl Store {
                 "save an API key for this connection".into(),
             ));
         }
-        let old = read_auth(&self.home.join(format!("{}-auth.json", c.adapter)))?;
-        if old.source == "logged-out" {
-            return Err(Error::Credentials(
-                "provider is logged out; select credentials".into(),
-            ));
-        }
-        if old.source == "auto" {
-            let env = match c.adapter.as_str() {
-                "router" => "AI_MODEL_ROUTER_KEY",
-                "openrouter" => "OPENROUTER_API_KEY",
-                _ => "",
-            };
-            if let Some(key) = self.environment.get(env).filter(|v| !v.trim().is_empty()) {
-                return Ok(("environment".into(), key.clone()));
-            }
-        }
-        if !old.key.trim().is_empty() {
-            return Ok(("key".into(), old.key));
+        let env = match c.adapter.as_str() {
+            "router" => "AI_MODEL_ROUTER_KEY",
+            "openrouter" => "OPENROUTER_API_KEY",
+            _ => "",
+        };
+        if let Some(key) = self.environment.get(env).filter(|v| !v.trim().is_empty()) {
+            return Ok(("environment".into(), key.clone()));
         }
         Err(Error::Credentials(
             "configure an API key for this provider".into(),
@@ -780,6 +769,18 @@ mod tests {
         let codex = config.connections.iter().find(|c| c.id == "codex").unwrap();
         assert_eq!(codex.models, ["gpt-6.1-sol", "gpt-6-luna"]);
         assert!(!temp.0.join("providers.json").exists());
+    }
+    #[test]
+    fn adapter_auth_files_do_not_supply_built_in_keys() {
+        let temp = Scratch::new();
+        replace(
+            &temp.0.join("openrouter-auth.json"),
+            br#"{"source":"key","key":"old-secret"}"#,
+        )
+        .unwrap();
+        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let connection = store.connection("openrouter").unwrap();
+        assert!(store.key_for(&connection).is_err());
     }
     #[test]
     fn discovery_reports_only_local_auth_readiness_without_secrets_or_requests() {
