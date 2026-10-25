@@ -81,20 +81,41 @@ fn packing(socket: &str) -> std::path::PathBuf {
 /// a pack ends the pod with its code, so the session reports the pod gone
 /// instead of waiting on one that never answers.
 fn supervise(mut worker: std::process::Command, packing: &Path) -> Result<i32> {
-    let worker = worker.spawn()?;
-    let worker = rustix::process::Pid::from_child(&worker);
-    loop {
-        if let Some((pid, status)) = reap_child()?
-            && pid == worker
-            && !packing.exists()
-        {
-            return Ok(status.exit_status().unwrap_or(1));
-        }
-    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            // install before spawning so an early SIGTERM cannot be lost.
+            let mut terminate =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+            let worker = worker.spawn()?;
+            let worker = rustix::process::Pid::from_child(&worker);
+            let mut poll = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                tokio::select! {
+                    _ = terminate.recv() => {
+                        if !packing.exists() {
+                            let _ = rustix::process::kill_process(worker, rustix::process::Signal::TERM);
+                            return Ok(0);
+                        }
+                    }
+                    _ = poll.tick() => {
+                        if let Some((pid, status)) = reap_child(rustix::process::WaitOptions::NOHANG)?
+                            && pid == worker
+                            && !packing.exists()
+                        {
+                            return Ok(status.exit_status().unwrap_or(1));
+                        }
+                    }
+                }
+            }
+        })
 }
 
-fn reap_child() -> std::io::Result<Option<(rustix::process::Pid, rustix::process::WaitStatus)>> {
-    match rustix::process::waitpid(None, rustix::process::WaitOptions::empty()) {
+fn reap_child(
+    options: rustix::process::WaitOptions,
+) -> std::io::Result<Option<(rustix::process::Pid, rustix::process::WaitStatus)>> {
+    match rustix::process::waitpid(None, options) {
         Ok(reaped) => Ok(reaped),
         Err(rustix::io::Errno::INTR) => Ok(None),
         // packing kills the tool worker too. keep PID 1 alive until the pod
@@ -150,6 +171,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn supervisor_forwards_sigterm_except_while_packing() {
+        const CHILD: &str = "EV_TEST_WORKER_TERMINATE";
+        if let Some(directory) = std::env::var_os(CHILD) {
+            let directory = Path::new(&directory);
+            let mut worker = std::process::Command::new("sh");
+            worker
+                .args([
+                    "-c",
+                    "trap 'touch forwarded; exit 0' TERM; touch ready; while :; do sleep 0.02; done",
+                ])
+                .current_dir(directory);
+            std::process::exit(supervise(worker, &directory.join("packing")).unwrap());
+        }
+
+        for packing in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let marker = directory.path().join("packing");
+            if packing {
+                std::fs::write(&marker, b"").unwrap();
+            }
+            let mut supervisor = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "worker::tests::supervisor_forwards_sigterm_except_while_packing",
+                    "--nocapture",
+                ])
+                .env(CHILD, directory.path())
+                .spawn()
+                .unwrap();
+            let pid = rustix::process::Pid::from_child(&supervisor);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !directory.path().join("ready").exists() {
+                assert!(Instant::now() < deadline, "worker did not start");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+            if packing {
+                std::thread::sleep(Duration::from_millis(100));
+                assert!(supervisor.try_wait().unwrap().is_none());
+                assert!(!directory.path().join("forwarded").exists());
+                std::fs::remove_file(marker).unwrap();
+                rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+            }
+            while supervisor.try_wait().unwrap().is_none() {
+                if Instant::now() >= deadline {
+                    supervisor.kill().unwrap();
+                    supervisor.wait().unwrap();
+                    panic!("supervisor did not exit promptly");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(supervisor.wait().unwrap().success());
+            while !directory.path().join("forwarded").exists() {
+                assert!(Instant::now() < deadline, "SIGTERM was not forwarded");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    #[test]
     fn reaper_preserves_descendant_status() {
         const CHILD: &str = "EV_TEST_WORKER_REAPER";
         if std::env::var_os(CHILD).is_some() {
@@ -166,7 +247,7 @@ mod tests {
                 .arg(&marker)
                 .spawn()
                 .unwrap();
-            reap_child().unwrap();
+            reap_child(rustix::process::WaitOptions::empty()).unwrap();
             assert_eq!(std::fs::read_to_string(marker).unwrap(), "37");
             assert!(child.try_wait().is_err());
 
@@ -180,11 +261,11 @@ mod tests {
                     .unwrap();
                 assert!(output.status.success());
                 let pid = String::from_utf8(output.stdout).unwrap();
-                reap_child().unwrap();
+                reap_child(rustix::process::WaitOptions::empty()).unwrap();
                 assert!(!Path::new(&format!("/proc/{}", pid.trim())).exists());
             }
             // no children is normal after the pack sweep, not an exit.
-            reap_child().unwrap();
+            reap_child(rustix::process::WaitOptions::empty()).unwrap();
             // a worker that dies on its own ends the pod with its code.
             let mut worker = std::process::Command::new("sh");
             worker.args(["-c", "exit 7"]);
