@@ -43,7 +43,12 @@ pub(super) fn styled(text: &str, enabled: bool) -> String {
 }
 
 fn preview(text: &str, width: usize, lines: usize) -> String {
-    let plain = super::display_text(text).replace('\t', "    ");
+    // only the shown lines and the one that marks the clip are laid out.
+    let shown = text
+        .match_indices('\n')
+        .nth(lines)
+        .map_or(text, |(end, _)| &text[..=end]);
+    let plain = super::display_text(shown).replace('\t', "    ");
     let mut result = Vec::new();
     let mut clipped = false;
     for line in plain.lines() {
@@ -52,13 +57,18 @@ fn preview(text: &str, width: usize, lines: usize) -> String {
             break;
         }
         let mut row = String::new();
+        // escaped printable ASCII is one cell a byte, so an ASCII row
+        // need not be measured again for each character.
+        let mut ascii = true;
         for ch in line.chars() {
-            if row.width() + ch.width().unwrap_or(0) > width.saturating_sub(1) {
+            let used = if ascii { row.len() } else { row.width() };
+            if used + ch.width().unwrap_or(0) > width.saturating_sub(1) {
                 row.push('…');
                 clipped = true;
                 break;
             }
             row.push(ch);
+            ascii &= ch.is_ascii();
         }
         result.push(row);
     }
@@ -366,6 +376,69 @@ mod tests {
         assert!(text.lines().take(3).all(|line| line.width() <= 12));
         assert!(!text.contains('\x1b'));
         assert!(text.ends_with("… preview truncated"));
+    }
+
+    #[test]
+    fn previews_clip_at_the_same_cells_and_lines_as_a_full_measurement() {
+        // the layout before rows skipped measurement and text past the clip.
+        fn measured(text: &str, width: usize, lines: usize) -> String {
+            let plain = crate::terminal::display_text(text).replace('\t', "    ");
+            let mut result = Vec::new();
+            let mut clipped = false;
+            for line in plain.lines() {
+                if result.len() == lines {
+                    clipped = true;
+                    break;
+                }
+                let mut row = String::new();
+                for ch in line.chars() {
+                    if row.width() + ch.width().unwrap_or(0) > width.saturating_sub(1) {
+                        row.push('…');
+                        clipped = true;
+                        break;
+                    }
+                    row.push(ch);
+                }
+                result.push(row);
+            }
+            if clipped {
+                result.push("… preview truncated".into());
+            }
+            result.join("\n")
+        }
+        assert_eq!(preview("abcd", 5, 1), "abcd");
+        assert_eq!(preview("abcde", 5, 1), "abcd…\n… preview truncated");
+        assert_eq!(preview("ab界", 4, 1), "ab…\n… preview truncated");
+        assert_eq!(preview("a\nb\n", 4, 2), "a\nb");
+        assert_eq!(preview("a\nb\n\n", 4, 2), "a\nb\n… preview truncated");
+        let pieces = [
+            "a",
+            "界",
+            "\t",
+            "\n",
+            "\r\n",
+            "\x1b[2J",
+            "e\u{301}",
+            "👍🏽",
+            "❤\u{fe0f}",
+            "\u{200d}",
+            " ",
+        ];
+        let mut seed = 7_u64;
+        for _ in 0..2000 {
+            let mut text = String::new();
+            for _ in 0..seed % 40 {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                text.push_str(pieces[usize::try_from(seed >> 33).unwrap() % pieces.len()]);
+            }
+            let width = usize::try_from(seed % 13).unwrap();
+            let lines = usize::try_from(seed >> 60).unwrap() % 4;
+            assert_eq!(
+                preview(&text, width, lines),
+                measured(&text, width, lines),
+                "{text:?} {width} {lines}"
+            );
+        }
     }
 
     #[test]
