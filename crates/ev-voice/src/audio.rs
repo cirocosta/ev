@@ -14,12 +14,27 @@ pub fn parse_wav(data: &[u8]) -> Result<Vec<u8>, Error> {
     if data.len() < 12 || &data[..4] != b"RIFF" || &data[8..12] != b"WAVE" {
         return Err(WAV_FORMAT.into());
     }
+    // chunks start inside the RIFF container; 0 and u32::MAX are streaming
+    // writers' placeholders for an unknown size. Some writers leave a chunk
+    // out of the size, so a chunk may run past the declared end.
+    let declared = u32::from_le_bytes(data[4..8].try_into()?);
+    let container = if declared == 0 || declared == u32::MAX {
+        data.len()
+    } else {
+        (declared as usize).saturating_add(8).min(data.len())
+    };
     let mut valid = false;
     let mut pcm = None;
     let mut offset = 12;
-    while offset + 8 <= data.len() {
-        let size = u32::from_le_bytes(data[offset + 4..offset + 8].try_into()?) as usize;
+    while offset < container && offset + 8 <= data.len() {
+        let raw = u32::from_le_bytes(data[offset + 4..offset + 8].try_into()?);
         let start = offset + 8;
+        // a streamed data chunk runs to the end of the file.
+        let size = if &data[offset..offset + 4] == b"data" && (raw == 0 || raw == u32::MAX) {
+            data.len() - start
+        } else {
+            raw as usize
+        };
         let end = start
             .checked_add(size)
             .filter(|&end| end <= data.len())
@@ -96,6 +111,26 @@ mod tests {
         bytes[22] = 1;
         bytes[40..44].copy_from_slice(&3_u32.to_le_bytes());
         assert!(parse_wav(&bytes).is_err());
+    }
+    #[test]
+    fn wav_respects_its_container_and_streaming_placeholders() {
+        let mut bytes = wav_header(4).to_vec();
+        bytes.extend_from_slice(&[1, 2, 3, 4]);
+        // data past the RIFF container is not a chunk.
+        let mut trailing = bytes.clone();
+        trailing.extend_from_slice(b"junk\xff\xff\xff\x7f");
+        assert_eq!(parse_wav(&trailing).unwrap(), [1, 2, 3, 4]);
+        // a RIFF size that ends inside the data chunk still reads all of it.
+        let mut undercounted = bytes.clone();
+        undercounted[4..8].copy_from_slice(&30_u32.to_le_bytes());
+        assert_eq!(parse_wav(&undercounted).unwrap(), [1, 2, 3, 4]);
+        // streaming writers' placeholders mean "to the end".
+        for placeholder in [0, u32::MAX] {
+            let mut streamed = bytes.clone();
+            streamed[4..8].copy_from_slice(&placeholder.to_le_bytes());
+            streamed[40..44].copy_from_slice(&placeholder.to_le_bytes());
+            assert_eq!(parse_wav(&streamed).unwrap(), [1, 2, 3, 4], "{placeholder}");
+        }
     }
     #[test]
     fn rms_handles_empty_signed_extremes_and_odd_tail() {

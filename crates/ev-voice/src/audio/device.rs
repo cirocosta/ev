@@ -301,8 +301,13 @@ impl Device {
             let _ = process.kill();
             let _ = process.wait();
         }
+        // join every worker, even after one panicked, so none outlives stop.
+        let mut panicked = false;
         for worker in self.workers.drain(..) {
-            worker.join().map_err(|_| "voice audio worker failed")?;
+            panicked |= worker.join().is_err();
+        }
+        if panicked {
+            return Err("voice audio worker failed".into());
         }
         if let Some(error) = self.error() {
             return Err(error.into());
