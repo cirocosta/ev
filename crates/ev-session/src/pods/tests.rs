@@ -648,14 +648,17 @@ fn context_settings_mount_claims_and_set_variables() {
         .unwrap()
         .display()
         .to_string();
-    write(json!({"mounts": {state: "cache"}}));
-    let Err(refused) = fixture.create(&new_id(), "kind-test") else {
-        panic!("mounted over ev's state");
-    };
-    assert!(
-        refused.to_string().contains("pods.kind-test.mounts"),
-        "{refused}"
-    );
+    // ev's state, the worker, and unclean paths are refused with the key.
+    for path in [state.as_str(), "/ev/bin", "/cache/../ev", "/"] {
+        write(json!({"mounts": {path: "cache"}}));
+        let Err(refused) = fixture.create(&new_id(), "kind-test") else {
+            panic!("mounted at {path}");
+        };
+        assert!(
+            refused.to_string().contains("pods.kind-test.mounts"),
+            "{path}: {refused}"
+        );
+    }
 }
 
 #[test]

@@ -230,7 +230,7 @@ impl Manager {
             spec: settings.spec,
         };
         let at = |field: &str| format!("settings pods.{}.{field}", request.context);
-        if !dns_label(&pod.namespace) {
+        if !ev_protocol::dns_label(&pod.namespace) {
             return Err(SessionError::invalid(format!(
                 "{} must be a lowercase DNS label",
                 at("namespace")
@@ -327,12 +327,13 @@ impl Manager {
         pod: &ev_protocol::SessionPod,
         at: &dyn Fn(&str) -> String,
     ) -> Result<()> {
-        let state = self.state_directory()?.to_path_buf();
+        let state = self.state_directory()?.to_string_lossy().into_owned();
         for (path, claim) in &pod.mounts {
-            let path = Path::new(path);
-            // a mount over the workspace or the worker would hide them.
-            let hides = |other: &Path| path.starts_with(other) || other.starts_with(path);
-            if !dns_label(claim) || !path.is_absolute() || hides(&state) || hides(Path::new("/ev"))
+            // a mount over the worker or ev's state, where workspaces live,
+            // would hide them.
+            if !ev_protocol::dns_label(claim)
+                || !ev_protocol::pod_mount_path(path)
+                || ev_protocol::overlaps(path, &state)
             {
                 return Err(SessionError::invalid(format!(
                     "{} maps absolute paths outside /ev and ev's state to claim names",
@@ -771,16 +772,6 @@ pub(crate) fn session_pod(description: &Value) -> Option<Pod> {
 
 /// Whether `value` is a lowercase DNS label, as namespaces and claim names
 /// must be.
-fn dns_label(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 63
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-        && !value.starts_with('-')
-        && !value.ends_with('-')
-}
-
 /// The server account's Git identity, as commits made on the server get it,
 /// for the pod's commits: a fresh image has none, and `git commit` fails.
 /// It is Git configuration from the environment, so `git config user.name`

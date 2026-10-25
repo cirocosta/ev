@@ -1272,15 +1272,7 @@ fn check_pod(s: &Value) -> Result<()> {
             && value.len() <= limit
             && !value.chars().any(|c| c.is_whitespace() || c.is_control())
     };
-    let label = |value: &str| {
-        !value.is_empty()
-            && value.len() <= 63
-            && value
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-            && !value.starts_with('-')
-            && !value.ends_with('-')
-    };
+    let label = crate::event::dns_label;
     if !present(s, "volume")
         || !plain(text(p, "context"), 253)
         || !label(text(p, "namespace"))
@@ -1293,31 +1285,14 @@ fn check_pod(s: &Value) -> Result<()> {
         return Err("a pod runs a volume session and is named after it".into());
     }
     let entries = |key: &str| p[key].as_object().map_or(0, serde_json::Map::len);
-    let clean = |path: &str| {
-        path.len() <= 1024
-            && std::path::Path::new(path).is_absolute()
-            && path != "/"
-            && !path.ends_with('/')
-            && std::path::Path::new(path).components().all(|c| {
-                matches!(
-                    c,
-                    std::path::Component::RootDir | std::path::Component::Normal(_)
-                )
-            })
-    };
     let mounts = p["mounts"].as_object().into_iter().flatten();
     if !p["mounts"].is_null() && !p["mounts"].is_object()
         || entries("mounts") > MAX_POD_ENTRIES
         || mounts.clone().any(|(path, claim)| {
             // a mount over the worker or the workspace would hide them.
-            let hides = |other: &str| {
-                let (path, other) = (std::path::Path::new(path), std::path::Path::new(other));
-                path.starts_with(other) || other.starts_with(path)
-            };
-            !clean(path)
+            !crate::event::pod_mount_path(path)
                 || !label(claim.as_str().unwrap_or(""))
-                || hides("/ev")
-                || hides(text(s, "cwd"))
+                || crate::event::overlaps(path, text(s, "cwd"))
         })
     {
         return Err("a pod mounts claims, named as DNS labels, at clean absolute paths".into());

@@ -1627,6 +1627,37 @@ pub const POD_SPEC_FIELDS: &[&str] = &[
     "topologySpreadConstraints",
 ];
 
+/// Whether `value` is a DNS label, as Kubernetes names namespaces and claims.
+pub fn dns_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 63
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        && !value.starts_with('-')
+        && !value.ends_with('-')
+}
+
+/// Whether a pod may mount a claim at `path`: a clean absolute path, not
+/// `/`, that neither covers nor lies inside the worker's `/ev`.
+pub fn pod_mount_path(path: &str) -> bool {
+    use std::path::{Component, Path};
+    path.len() <= 1024
+        && Path::new(path).is_absolute()
+        && path != "/"
+        && !path.ends_with('/')
+        && Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+        && !overlaps(path, "/ev")
+}
+
+/// Whether one path contains the other, component by component.
+pub fn overlaps(a: &str, b: &str) -> bool {
+    let (a, b) = (std::path::Path::new(a), std::path::Path::new(b));
+    a.starts_with(b) || b.starts_with(a)
+}
+
 /// A request to run a session's tools in a pod on `context`, a kubeconfig
 /// context of the server, with an optional image.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
