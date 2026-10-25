@@ -225,7 +225,7 @@ impl Kubectl {
     ) -> Result<String> {
         // fail in seconds, not after an image pull, when no worker exists.
         worker.check()?;
-        if self.uid(pod)?.is_none() {
+        if !self.exists(pod)? {
             progress(&format!(
                 "Creating pod {}/{} on {}",
                 pod.namespace, pod.name, pod.context
@@ -437,7 +437,30 @@ impl Kubectl {
     }
 
     /// The pod's UID, or `None` when it does not exist.
+    /// The pod's UID while it can run tools; `None` when it is gone, has
+    /// stopped (as an evicted pod does, keeping its object), or is being
+    /// deleted.
     pub fn uid(&self, pod: &Pod) -> Result<Option<String>> {
+        let Some(value) = self.lookup(pod)? else {
+            return Ok(None);
+        };
+        let stopped = matches!(
+            value["status"]["phase"].as_str(),
+            Some("Failed" | "Succeeded")
+        );
+        if stopped || !value["metadata"]["deletionTimestamp"].is_null() {
+            return Ok(None);
+        }
+        Ok(value["metadata"]["uid"].as_str().map(str::to_owned))
+    }
+
+    /// Whether any pod holds the name, running or not.
+    pub fn exists(&self, pod: &Pod) -> Result<bool> {
+        Ok(self.lookup(pod)?.is_some())
+    }
+
+    /// The pod's object, refusing one of another session.
+    fn lookup(&self, pod: &Pod) -> Result<Option<Value>> {
         let out = self.run(
             pod,
             &[
@@ -460,11 +483,11 @@ impl Kubectl {
                 pod.name
             )));
         }
-        Ok(value["metadata"]["uid"].as_str().map(str::to_owned))
+        Ok(Some(value))
     }
 
     pub fn delete(&self, pod: &Pod) -> Result<()> {
-        if self.uid(pod)?.is_none() {
+        if !self.exists(pod)? {
             return Ok(());
         }
         self.run(
@@ -1066,5 +1089,15 @@ mod tests {
             }
             assert_eq!(arguments.lines().collect::<Vec<_>>(), expected);
         }
+    }
+
+    #[test]
+    fn an_evicted_pod_is_gone_but_still_holds_its_name() {
+        let evicted = json!({"metadata": {"uid": "u1", "labels": {"ev.session": "abc"}},
+            "status": {"phase": "Failed", "reason": "Evicted"}});
+        let (_dir, kubectl, mut pod) = streaming_kubectl(&format!("cat <<'JSON'\n{evicted}\nJSON"));
+        pod.session = "abc".into();
+        assert_eq!(kubectl.uid(&pod).unwrap(), None);
+        assert!(kubectl.exists(&pod).unwrap());
     }
 }

@@ -88,6 +88,9 @@ pub const TYPE_SESSION: &str = "session";
 pub const TYPE_WORKSPACE_BASE: &str = "workspace_base";
 pub const TYPE_WORKSPACE_READY: &str = "workspace_ready";
 pub const TYPE_WORKSPACE_ERROR: &str = "workspace_error";
+/// A pod session's pod was gone, and the server started another from the
+/// session volume; `pod_restart.uid` names the new pod.
+pub const TYPE_POD_RESTART: &str = "pod.restart";
 pub const TYPE_INPUT: &str = "input";
 pub const TYPE_DISCARD: &str = "discard";
 pub const TYPE_TURN_START: &str = "turn.start";

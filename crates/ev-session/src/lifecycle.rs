@@ -1293,6 +1293,7 @@ fn fork_events(source: &[Value], target: &str, seq: u64) -> Result<Vec<Value>> {
                 | "workspace_base"
                 | "workspace_ready"
                 | "workspace_error"
+                | "pod.restart"
                 | "close"
                 | "delete"
         ) {
