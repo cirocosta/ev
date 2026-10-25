@@ -386,6 +386,27 @@ mod tests {
     }
 
     #[test]
+    fn skipped_tree_in_refresh_is_not_deleted() {
+        let mut p = plan(vec![target("safe", None, "closed")]);
+        p.skipped.push("a / blocked: active subagent".into());
+        let fresh = vec![
+            p.targets[0].clone(),
+            target("blocked", None, "closed"),
+            target("active", Some("blocked"), "idle"),
+        ];
+        let out = run(
+            p.clone(),
+            vec![
+                info(),
+                listing(&fresh),
+                ("POST /v1/sessions/safe/delete", 200, Value::Null),
+            ],
+        );
+        assert_eq!(out.removed, vec![p.targets[0].key.clone()]);
+        assert!(out.failures.is_empty());
+    }
+
+    #[test]
     fn failed_child_keeps_ancestors_but_independent_tree_proceeds() {
         let p = plan(vec![
             target("child", Some("root"), "closed"),
