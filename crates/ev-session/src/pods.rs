@@ -103,7 +103,7 @@ pub trait Guests: Send + Sync {
         progress: &dyn Fn(&str),
         cancelled: &dyn Fn() -> bool,
     ) -> std::result::Result<String, String>;
-    fn unpacked(&self, guest: &Guest, id: &str) -> std::result::Result<bool, String>;
+    fn unpacked(&self, guest: &Guest) -> std::result::Result<bool, String>;
     fn unpack(
         &self,
         guest: &Guest,
@@ -184,7 +184,7 @@ impl Guests for Installed {
         }
         .map_err(|e| e.0)
     }
-    fn unpacked(&self, guest: &Guest, _: &str) -> std::result::Result<bool, String> {
+    fn unpacked(&self, guest: &Guest) -> std::result::Result<bool, String> {
         match guest {
             Guest::Pod(pod) => self.kubectl.unpacked(pod).map_err(|e| e.0),
             // every start makes a fresh container.
@@ -634,10 +634,7 @@ impl Manager {
         let id = guests
             .start(guest, progress, cancelled)
             .map_err(SessionError::unavailable)?;
-        if !guests
-            .unpacked(guest, &id)
-            .map_err(SessionError::unavailable)?
-        {
+        if !guests.unpacked(guest).map_err(SessionError::unavailable)? {
             progress(&format!(
                 "Copying the session's inputs into the {}",
                 guest.noun()
@@ -674,7 +671,7 @@ impl Manager {
             let owner = lock(&session.inner);
             (
                 owner.state.session.clone(),
-                guest_id(&owner.state.session, &owner.journal.records),
+                guest_id(&owner.state),
                 owner
                     .state
                     .workspace
@@ -759,10 +756,7 @@ impl Manager {
     pub(crate) fn hibernate_when_idle(&self, session: &std::sync::Arc<Session>) -> Result<()> {
         let (description, recorded) = {
             let owner = lock(&session.inner);
-            (
-                owner.state.session.clone(),
-                guest_id(&owner.state.session, &owner.journal.records),
-            )
+            (owner.state.session.clone(), guest_id(&owner.state))
         };
         let Some(guest) = session_guest(&description) else {
             return Ok(());
@@ -844,7 +838,7 @@ impl Manager {
             let owner = lock(&session.inner);
             (
                 owner.state.session.clone(),
-                guest_id(&owner.state.session, &owner.journal.records),
+                guest_id(&owner.state),
                 owner.state.closed,
             )
         };
@@ -983,10 +977,7 @@ impl Manager {
     pub(crate) fn delete_guest(&self, session: &Session) {
         let (guest, recorded) = {
             let owner = lock(&session.inner);
-            (
-                session_guest(&owner.state.session),
-                guest_id(&owner.state.session, &owner.journal.records),
-            )
+            (session_guest(&owner.state.session), guest_id(&owner.state))
         };
         if let Some(guest) = guest {
             let _ = self.config.guests.delete(&guest, recorded.as_deref());
@@ -1030,7 +1021,7 @@ impl Manager {
                 .ok_or_else(|| io::Error::other("the session has ended"))?;
             let recorded = {
                 let owner = lock(&session.inner);
-                guest_id(&owner.state.session, &owner.journal.records)
+                guest_id(&owner.state)
             }
             .ok_or_else(|| io::Error::other(format!("the session's {noun} is not ready")))?;
             match guests.state(&guest, &recorded).map_err(io::Error::other)? {
@@ -1064,7 +1055,7 @@ impl Manager {
             ));
             let recorded = {
                 let owner = lock(&session.inner);
-                guest_id(&owner.state.session, &owner.journal.records)
+                guest_id(&owner.state)
             }
             .ok_or_else(|| io::Error::other(format!("the session's {noun} is not ready")))?;
             guests.connect(&guest, &recorded)
@@ -1203,25 +1194,15 @@ fn quantity(value: &str) -> Option<u64> {
     number.checked_mul(scale)
 }
 
-/// The identity of the guest a session's header records, once it started.
-pub(crate) fn guest_id(description: &Value, records: &[std::sync::Arc<Value>]) -> Option<String> {
-    recorded_id(records, &session_guest(description)?)
-}
-
-/// The guest identity that `workspace_ready`, or the latest restart,
-/// recorded.
-pub(crate) fn recorded_id(records: &[std::sync::Arc<Value>], guest: &Guest) -> Option<String> {
-    let (restart, key, field) = guest.restart();
-    records
-        .iter()
-        .rev()
-        .find_map(|record| match text(record, "type") {
-            "workspace_ready" => Some(text(&record["workspace_ready"], guest.id_key())),
-            kind if kind == restart => Some(text(&record[key], field)),
-            _ => None,
-        })
-        .map(str::to_owned)
+/// The identity of the session's guest: the one it became ready with, or
+/// the latest one it restarted.
+pub(crate) fn guest_id(state: &ev_protocol::AuthoritativeState) -> Option<String> {
+    state
+        .workspace
+        .as_ref()
+        .and_then(|workspace| workspace["guest"].as_str())
         .filter(|id| !id.is_empty())
+        .map(str::to_owned)
 }
 
 /// A guest session's runner: the guest's worker, with a note on the first

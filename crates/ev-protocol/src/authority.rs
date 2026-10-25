@@ -826,6 +826,7 @@ impl AuthoritativeState {
                 w["error"] = Value::Null;
             }
             "workspace_ready" => {
+                self.retain_guest(e, raw);
                 let w = self.workspace.as_mut().expect("validated managed intent");
                 w["ready"] = json!(true);
                 w["error"] = Value::Null;
@@ -895,7 +896,25 @@ impl AuthoritativeState {
                 self.companion_grounding = text(&raw["companion_boundary"], "grounding").into();
             }
             "bug.report" => self.retain_bug(&raw["bug_report"], e.time),
+            "pod.restart" | "container.restart" => self.retain_guest(e, raw),
             _ => {}
+        }
+    }
+
+    /// The guest a guest session's tools run in: the one it became ready
+    /// with, then each one it restarted. Copying a workspace back trusts no
+    /// other.
+    fn retain_guest(&mut self, e: &Event, raw: &Value) {
+        let (key, fields): (&str, &[&str]) = match e.kind.as_str() {
+            "workspace_ready" => ("workspace_ready", &["pod_uid", "container_id"]),
+            "pod.restart" => ("pod_restart", &["uid"]),
+            _ => ("container_restart", &["id"]),
+        };
+        let w = self.workspace.as_mut().expect("validated guest session");
+        for field in fields {
+            if present(&raw[key], field) {
+                w["guest"] = raw[key][field].clone();
+            }
         }
     }
 
@@ -2188,6 +2207,37 @@ mod tests {
         assert_eq!(s.session["instructions"], "found");
     }
 
+    /// A ready guest session restarts only as its own kind, with a
+    /// well-formed identity, and its fold follows the new guest.
+    fn restarts_follow_the_guest(s: &mut AuthoritativeState, guest: &str, ready: &Value) {
+        let folded = |s: &AuthoritativeState| s.workspace.as_ref().unwrap()["guest"].clone();
+        assert_eq!(
+            &folded(s),
+            ready.as_object().unwrap().values().next().unwrap()
+        );
+        let pod = event(s, "pod.restart", "pod_restart", json!({"uid":"u2"}));
+        let container = event(
+            s,
+            "container.restart",
+            "container_restart",
+            json!({"id":"e".repeat(64)}),
+        );
+        let short = event(
+            s,
+            "container.restart",
+            "container_restart",
+            json!({"id":"short"}),
+        );
+        let (ours, theirs, id) = match guest {
+            "pod" => (pod, container, json!("u2")),
+            _ => (container, pod, json!("e".repeat(64))),
+        };
+        assert!(s.clone().apply(&theirs).is_err(), "{guest}");
+        assert!(s.clone().apply(&short).is_err(), "{guest}");
+        s.apply(&ours).unwrap();
+        assert_eq!(folded(s), id);
+    }
+
     #[test]
     fn guests_run_volume_sessions_and_are_ready_only_as_recorded() {
         let id = "a".repeat(32);
@@ -2246,36 +2296,14 @@ mod tests {
                 let event = event(&s, "workspace_ready", "workspace_ready", ready(bad));
                 assert!(s.apply(&event).is_err(), "{guest}");
             }
-            apply(&mut s, "workspace_ready", "workspace_ready", ready(good));
-            assert!(s.runnable());
-            // each guest restarts as its own kind, with a well-formed identity.
-            let restart = |kind: &str, key: &str, value: Value| event(&s, kind, key, value);
-            let (ours, theirs) = match guest {
-                "pod" => (
-                    restart("pod.restart", "pod_restart", json!({"uid":"u2"})),
-                    restart(
-                        "container.restart",
-                        "container_restart",
-                        json!({"id":"e".repeat(64)}),
-                    ),
-                ),
-                _ => (
-                    restart(
-                        "container.restart",
-                        "container_restart",
-                        json!({"id":"e".repeat(64)}),
-                    ),
-                    restart("pod.restart", "pod_restart", json!({"uid":"u2"})),
-                ),
-            };
-            assert!(s.clone().apply(&theirs).is_err(), "{guest}");
-            let short = restart(
-                "container.restart",
-                "container_restart",
-                json!({"id":"short"}),
+            apply(
+                &mut s,
+                "workspace_ready",
+                "workspace_ready",
+                ready(good.clone()),
             );
-            assert!(s.clone().apply(&short).is_err(), "{guest}");
-            s.apply(&ours).unwrap();
+            assert!(s.runnable());
+            restarts_follow_the_guest(&mut s, guest, &good);
         }
         // a plain volume session names no guest.
         let mut s = AuthoritativeState::default();

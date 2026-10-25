@@ -89,7 +89,7 @@ impl Guests for Fake {
         uids.insert(guest.name().into(), uid.clone());
         Ok(uid)
     }
-    fn unpacked(&self, guest: &Guest, _: &str) -> std::result::Result<bool, String> {
+    fn unpacked(&self, guest: &Guest) -> std::result::Result<bool, String> {
         Ok(self.guest_dir(guest).join("unpacked").exists())
     }
     fn unpack(
@@ -177,9 +177,17 @@ impl Guests for Fake {
     fn gone(&self, guest: &Guest, _: Duration) -> std::result::Result<bool, String> {
         Ok(!self.uids.lock().unwrap().contains_key(guest.name()))
     }
-    fn delete(&self, guest: &Guest, _: Option<&str>) -> std::result::Result<(), String> {
+    fn delete(&self, guest: &Guest, id: Option<&str>) -> std::result::Result<(), String> {
+        let mut uids = self.uids.lock().unwrap();
+        // kubectl deletes a pod by name; docker removes the recorded
+        // container only, never a newer one.
+        let named = matches!(guest, Guest::Pod(_)) || id.is_none();
+        if !named && id.is_some_and(|id| uids.get(guest.name()).is_none_or(|uid| uid != id)) {
+            return Ok(());
+        }
         // a deleted guest takes its workspace and worker with it.
-        self.uids.lock().unwrap().remove(guest.name());
+        uids.remove(guest.name());
+        drop(uids);
         self.stopped
             .lock()
             .unwrap()
@@ -192,7 +200,7 @@ impl Guests for Fake {
 struct Fixture {
     root: PathBuf,
     manager: Manager,
-    pods: Arc<Fake>,
+    guests: Arc<Fake>,
     checkout: PathBuf,
 }
 
@@ -210,11 +218,11 @@ impl Fixture {
             version: "test".into(),
             environment: BTreeMap::new(),
         });
-        let pods = Arc::new(Fake {
+        let guests = Arc::new(Fake {
             root: root.join("cluster"),
             ..Fake::default()
         });
-        config.guests = pods.clone();
+        config.guests = guests.clone();
         fs::create_dir_all(&config.config_directory).unwrap();
         let checkout = root.join("checkout");
         fs::create_dir_all(checkout.join("src")).unwrap();
@@ -222,7 +230,7 @@ impl Fixture {
         Self {
             manager: Manager::open(config).unwrap(),
             root,
-            pods,
+            guests,
             checkout,
         }
     }
@@ -275,7 +283,7 @@ fn cwd(session: &Session) -> PathBuf {
 /// The identity of the session's guest, as last recorded.
 fn recorded(session: &Session) -> Option<String> {
     let owner = lock(&session.inner);
-    guest_id(&owner.state.session, &owner.journal.records)
+    guest_id(&owner.state)
 }
 
 #[test]
@@ -308,7 +316,7 @@ fn a_pod_runs_the_tools_and_hands_its_workspace_back_on_close() {
     );
     assert!(shell.text.contains("lib.rs"), "{}", shell.text);
     // the files live in the pod until the session closes.
-    assert!(fixture.pods.workspace(&guest).join("notes.md").is_file());
+    assert!(fixture.guests.workspace(&guest).join("notes.md").is_file());
     assert!(!cwd(&session).join("notes.md").exists());
     assert!(!tools.specs().iter().any(|spec| spec.name == "subagent"));
 
@@ -334,7 +342,7 @@ fn a_pod_runs_the_tools_and_hands_its_workspace_back_on_close() {
         "from the pod\n"
     );
     assert!(cwd(&session).join("src/lib.rs").is_file());
-    assert_eq!(fixture.pods.uid(&guest), None);
+    assert_eq!(fixture.guests.uid(&guest), None);
     fixture
         .manager
         .export_volume(&volume, std::io::sink())
@@ -361,7 +369,7 @@ fn a_lost_pod_starts_again_from_the_last_copy() {
     write("turn.md");
     fixture.manager.checkpoint_guest(&session).unwrap();
     write("late.md");
-    fixture.pods.delete(&guest, None).unwrap();
+    fixture.guests.delete(&guest, None).unwrap();
     // a deleted pod's exec stream ends; the fake's own thread does not.
     tools.close();
 
@@ -383,7 +391,7 @@ fn a_lost_pod_starts_again_from_the_last_copy() {
 
     // a pod this session never used is replaced, not used.
     fixture
-        .pods
+        .guests
         .uids
         .lock()
         .unwrap()
@@ -403,13 +411,13 @@ fn a_lost_pod_starts_again_from_the_last_copy() {
 fn a_failed_start_is_resumed_by_the_same_request() {
     let fixture = Fixture::new();
     let id = new_id();
-    fixture.pods.fail_starts.store(1, Ordering::Relaxed);
+    fixture.guests.fail_starts.store(1, Ordering::Relaxed);
     let error = fixture.create(&id, "kind-ev").err().unwrap();
     assert!(error.to_string().contains("unreachable"), "{error}");
     assert!(fixture.manager.path(&id).exists());
     let session = fixture.create(&id, "kind-ev").unwrap();
     assert!(lock(&session.inner).state.runnable());
-    assert_eq!(fixture.pods.unpacks.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.guests.unpacks.load(Ordering::Relaxed), 1);
     // the pod is part of the request's identity.
     assert!(fixture.create(&id, "elsewhere").is_err());
 }
@@ -468,7 +476,7 @@ fn a_failed_pack_changes_nothing_and_closing_again_retries() {
         ),
         &never,
     );
-    fixture.pods.fail_pack.store(true, Ordering::Relaxed);
+    fixture.guests.fail_pack.store(true, Ordering::Relaxed);
     let error = fixture
         .manager
         .archive(&id, "client", false, false)
@@ -478,7 +486,7 @@ fn a_failed_pack_changes_nothing_and_closing_again_retries() {
         "{error}"
     );
     assert!(!cwd(&session).join("result.txt").exists());
-    assert!(fixture.pods.uid(&Fixture::guest(&session)).is_some());
+    assert!(fixture.guests.uid(&Fixture::guest(&session)).is_some());
     // each ev close is a new client; the retry must not need the first.
     session.claim("retry").unwrap();
     fixture.manager.archive(&id, "retry", false, false).unwrap();
@@ -495,7 +503,7 @@ fn discarding_or_never_starting_keeps_the_volume_as_it_is() {
     let pod = Fixture::pod(&session);
     let guest = Fixture::guest(&session);
     fixture
-        .pods
+        .guests
         .uids
         .lock()
         .unwrap()
@@ -504,12 +512,12 @@ fn discarding_or_never_starting_keeps_the_volume_as_it_is() {
         .manager
         .archive(&id, "client", false, false)
         .unwrap();
-    assert!(fixture.pods.uid(&guest).is_none());
+    assert!(fixture.guests.uid(&guest).is_none());
     assert!(cwd(&session).join("src/lib.rs").is_file());
 
     // a session whose pod never became ready closes without a copy back.
     let id = new_id();
-    fixture.pods.fail_starts.store(1, Ordering::Relaxed);
+    fixture.guests.fail_starts.store(1, Ordering::Relaxed);
     assert!(fixture.create(&id, "kind-ev").is_err());
     fixture
         .manager
@@ -650,7 +658,7 @@ fn pods_commit_as_the_server_account() {
     )
     .unwrap();
     fixture.create(&new_id(), "kind-test").unwrap();
-    let started = fixture.pods.last_pod();
+    let started = fixture.guests.last_pod();
     let environment = &started.environment;
     let configured = |key: &str| {
         let output = std::process::Command::new("git")
@@ -690,7 +698,7 @@ fn context_settings_mount_claims_and_set_variables() {
         "cargo-registry"
     );
     assert_eq!(header["env"]["CARGO_TARGET_DIR"], "/cache/target");
-    let started = fixture.pods.last_pod();
+    let started = fixture.guests.last_pod();
     assert_eq!(
         started.mounts["/usr/local/cargo/registry"],
         "cargo-registry"
@@ -757,7 +765,7 @@ fn checkpoints_bring_the_pods_work_home_between_turns() {
     write("turn two\n");
     // a replaced pod's files never reach the volume.
     fixture
-        .pods
+        .guests
         .uids
         .lock()
         .unwrap()
@@ -793,7 +801,7 @@ fn turns_that_ran_nothing_in_the_pod_copy_nothing() {
     let fixture = Fixture::new();
     let session = fixture.create(&new_id(), "kind-ev").unwrap();
     fixture.manager.checkpoint_guest(&session).unwrap();
-    assert_eq!(fixture.pods.snapshots.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.guests.snapshots.load(Ordering::Relaxed), 0);
     // reads change nothing to copy.
     let read = session.toolset().execute(
         &call("glob_files", json!({"pattern":"*"})),
@@ -801,23 +809,23 @@ fn turns_that_ran_nothing_in_the_pod_copy_nothing() {
     );
     assert!(!read.failed, "{}", read.text);
     fixture.manager.checkpoint_guest(&session).unwrap();
-    assert_eq!(fixture.pods.snapshots.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.guests.snapshots.load(Ordering::Relaxed), 0);
     let wrote = session.toolset().execute(
         &call("write_file", json!({"path":"a.md","content":"a\n"})),
         &AtomicBool::new(false),
     );
     assert!(!wrote.failed, "{}", wrote.text);
     // a failed copy stays pending and is tried again.
-    fixture.pods.fail_snapshot.store(true, Ordering::Relaxed);
+    fixture.guests.fail_snapshot.store(true, Ordering::Relaxed);
     assert!(fixture.manager.checkpoint_guest(&session).is_err());
     fixture.manager.checkpoint_guest(&session).unwrap();
     assert_eq!(
         fs::read_to_string(cwd(&session).join("a.md")).unwrap(),
         "a\n"
     );
-    let copies = fixture.pods.snapshots.load(Ordering::Relaxed);
+    let copies = fixture.guests.snapshots.load(Ordering::Relaxed);
     fixture.manager.checkpoint_guest(&session).unwrap();
-    assert_eq!(fixture.pods.snapshots.load(Ordering::Relaxed), copies);
+    assert_eq!(fixture.guests.snapshots.load(Ordering::Relaxed), copies);
 }
 
 #[test]
@@ -842,7 +850,7 @@ fn a_discarding_close_does_not_wait_for_a_checkpoint() {
 fn a_session_whose_pod_never_started_reports_provisioning() {
     let fixture = Fixture::new();
     let id = new_id();
-    fixture.pods.fail_starts.store(1, Ordering::Relaxed);
+    fixture.guests.fail_starts.store(1, Ordering::Relaxed);
     assert!(fixture.create(&id, "kind-ev").is_err());
     let info = fixture.manager.get(&id).unwrap().info();
     assert_eq!(info["status"], "provisioning", "{info}");
@@ -860,7 +868,7 @@ fn a_closed_session_that_restarted_its_pod_can_be_forked() {
     let guest = Fixture::guest(&session);
     let tools = session.toolset();
     let never = AtomicBool::new(false);
-    fixture.pods.delete(&guest, None).unwrap();
+    fixture.guests.delete(&guest, None).unwrap();
     tools.close();
     let read = tools.execute(&call("read_file", json!({"path":"src/lib.rs"})), &never);
     assert!(read.text.starts_with("note:"), "{}", read.text);
@@ -942,7 +950,7 @@ fn idle_pods_are_deleted_and_come_back_on_the_next_call() {
     session.submit("client", crate::tests::input("go")).unwrap();
     crate::tests::done(&session);
     std::thread::sleep(std::time::Duration::from_millis(1500));
-    assert!(fixture.pods.uid(&guest).is_some());
+    assert!(fixture.guests.uid(&guest).is_some());
 
     // once idle with nothing running, the pod goes, and returns on use.
     // the worker is asked, so a command that ended after the last call
@@ -951,7 +959,7 @@ fn idle_pods_are_deleted_and_come_back_on_the_next_call() {
     session
         .submit("client", crate::tests::input("again"))
         .unwrap();
-    crate::tests::wait(|| fixture.pods.uid(&guest).is_none());
+    crate::tests::wait(|| fixture.guests.uid(&guest).is_none());
     tools.close();
     let read = tools.execute(&call("read_file", json!({"path":"kept.md"})), &never);
     assert!(read.text.starts_with("note:"), "{}", read.text);
@@ -999,7 +1007,7 @@ fn a_container_runs_the_tools_and_hands_its_workspace_back_on_close() {
         fs::read_to_string(cwd(&session).join("out.txt")).unwrap(),
         "built\n"
     );
-    assert_eq!(fixture.pods.uid(&container), None);
+    assert_eq!(fixture.guests.uid(&container), None);
 }
 
 #[test]
@@ -1019,7 +1027,7 @@ fn a_stopped_container_is_started_again_by_tools_and_by_close() {
         // dropping the link makes the next call reconnect, as after a stop.
         tools.close();
         fixture
-            .pods
+            .guests
             .stopped
             .lock()
             .unwrap()
@@ -1041,7 +1049,7 @@ fn a_stopped_container_is_started_again_by_tools_and_by_close() {
         .manager
         .archive(&id, "client", false, false)
         .unwrap();
-    assert_eq!(fixture.pods.resumes.load(Ordering::Relaxed), 2);
+    assert_eq!(fixture.guests.resumes.load(Ordering::Relaxed), 2);
     assert!(cwd(&session).join("kept.txt").is_file());
 }
 
@@ -1060,7 +1068,7 @@ fn a_lost_container_starts_again_from_the_last_copy() {
     );
     assert!(!wrote.failed, "{}", wrote.text);
     fixture.manager.checkpoint_guest(&session).unwrap();
-    fixture.pods.delete(&container, None).unwrap();
+    fixture.guests.delete(&container, None).unwrap();
     tools.close();
     let read = tools.execute(&call("read_file", json!({"path":"turn.md"})), &never);
     assert!(
