@@ -7,6 +7,9 @@ use std::time::Duration;
 use tokio_stream::wrappers::ReceiverStream;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[cfg(all(test, feature = "perf"))]
+pub(crate) mod perf;
+
 pub(crate) enum Source {
     Session(ev_session::Subscription),
     Memory(ev_store::memory::Watcher),

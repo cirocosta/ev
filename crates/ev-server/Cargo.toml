@@ -34,6 +34,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "sync",
 tokio-stream = { version = "0.1", features = ["time"] }
 tokio-util = { version = "0.7", features = ["rt", "io", "io-util"] }
 url = "2"
+mimalloc = { version = "0.1", default-features = false, optional = true }
+
+[features]
+# timing and allocation counts for `make server-perf`.
+perf = ["ev-session/perf", "dep:mimalloc"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 sysctl = "0.7.1"

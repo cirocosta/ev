@@ -15,6 +15,9 @@ mod lifecycle;
 mod marks;
 mod memory;
 mod peers;
+#[cfg(feature = "perf")]
+#[doc(hidden)]
+pub mod perf;
 mod pods;
 mod prompts;
 mod questions;
@@ -1257,6 +1260,15 @@ fn managed(description: &Value) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+// manual performance tests count allocations in their own test executable,
+// around the allocator the ev binary installs.
+#[cfg(all(test, feature = "perf"))]
+#[global_allocator]
+static ALLOCATOR: perf::alloc::Counting<mimalloc::MiMalloc> =
+    perf::alloc::Counting(mimalloc::MiMalloc);
+#[cfg(all(test, feature = "perf"))]
+mod session_perf;
 
 fn summarize(
     state: &AuthoritativeState,

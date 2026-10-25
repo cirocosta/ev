@@ -557,6 +557,13 @@ fn setting(config: &Config, name: &str) -> Option<Value> {
         .cloned()
 }
 
+// manual performance tests count allocations in their own test executable,
+// around the allocator the ev binary installs.
+#[cfg(all(test, feature = "perf"))]
+#[global_allocator]
+static ALLOCATOR: ev_session::perf::alloc::Counting<mimalloc::MiMalloc> =
+    ev_session::perf::alloc::Counting(mimalloc::MiMalloc);
+
 #[cfg(test)]
 mod tests {
     use super::*;

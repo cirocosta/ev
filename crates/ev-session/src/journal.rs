@@ -367,6 +367,9 @@ fn scan_lines(
     Ok((ends, start as u64))
 }
 
+#[cfg(all(test, feature = "perf"))]
+mod perf;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,314 @@
+//! Session load, the full durable append, and live fan-out, measured on
+//! deterministic journals (`make server-perf`).
+use super::*;
+use crate::perf::{self, Mix, Timer};
+use std::hint::black_box;
+use std::time::Duration;
+
+fn config(root: &Path) -> Config {
+    let mut config = Config::new(root.join("sessions"));
+    config.config_directory = root.join("home");
+    config.user_home = root.to_path_buf();
+    config.provider = Arc::new(ev_provider::Factory {
+        home: config.config_directory.clone(),
+        codex_home: root.join("codex"),
+        environment: BTreeMap::new(),
+        version: "perf".into(),
+    });
+    config
+}
+
+fn create(manager: &Manager, root: &Path, n: u64) -> Arc<Session> {
+    let settings = Settings {
+        provider: "codex".into(),
+        model: "gpt-5.5".into(),
+        permissions: "full-access".into(),
+        ..Settings::default()
+    };
+    let cwd = root.to_str().unwrap();
+    manager
+        .create(&perf::id(n), cwd, Vec::new(), settings, None)
+        .unwrap()
+}
+
+/// Live events each fan-out sample publishes.
+const BATCH: usize = 64;
+
+/// ev-server's `stream::line`, which each subscriber's stream task runs on
+/// every live event.
+fn line(value: &Value) -> std::result::Result<Vec<u8>, serde_json::Error> {
+    let mut bytes = serde_json::to_vec(value)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// The payload key of a generated record: its one field besides the
+/// sequence, time, and type.
+fn payload(record: &Value) -> (&str, &str, Value) {
+    let (key, value) = record
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(key, _)| !matches!(key.as_str(), "seq" | "time" | "type"))
+        .unwrap();
+    (text(record, "type"), key, value.clone())
+}
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_session_load() {
+    perf::header("session load: Manager::get on a fresh manager (open, replay, recovery)");
+    let root = perf::scratch("load");
+    let directory = root.join("sessions");
+    fs::create_dir_all(&directory).unwrap();
+    for (n, (mix, events)) in [
+        (Mix::Real, 1000),
+        (Mix::Real, 10_000),
+        (Mix::Small, 10_000),
+        (Mix::Small, 100_000),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = perf::id(n as u64 + 1);
+        let records = perf::journal(&id, root.to_str().unwrap(), events, mix);
+        let bytes = perf::encode(&records);
+        perf::write(&directory, &id, &bytes);
+        let path = directory.join(format!("{id}.jsonl"));
+        let case = format!("{mix:?} {}", records.len());
+        let (count, size) = (records.len() as u64, bytes.len() as u64);
+        println!("-- {case}: {}", perf::describe(&records));
+        drop(records);
+        let budget = Duration::from_secs(2);
+
+        let samples = perf::repeat(1, 5, budget, || {
+            let manager = Manager::open(config(&root)).unwrap();
+            let timer = Timer::start();
+            let session = manager.get(&id).unwrap();
+            let sample = timer.stop();
+            assert_eq!(lock(&session.inner).journal.records.len() as u64, count);
+            drop(session);
+            drop(manager);
+            sample
+        });
+        perf::report(
+            "session.load",
+            &format!("{case} Manager::get"),
+            count,
+            size,
+            &samples,
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().len(),
+            size,
+            "load wrote records"
+        );
+
+        let samples = perf::repeat(1, 5, budget, || {
+            let timer = Timer::start();
+            let journal = Journal::open(&path).unwrap();
+            let sample = timer.stop();
+            drop(journal);
+            sample
+        });
+        perf::report(
+            "session.load",
+            &format!("{case} Journal::open"),
+            count,
+            size,
+            &samples,
+        );
+
+        let journal = Journal::open(&path).unwrap();
+        let samples = perf::repeat(1, 5, budget, || {
+            let timer = Timer::start();
+            let mut state = AuthoritativeState::default();
+            for event in &journal.records {
+                state.apply_shared(event).unwrap();
+            }
+            let sample = timer.stop();
+            drop(black_box(state));
+            sample
+        });
+        drop(journal);
+        perf::report(
+            "session.load",
+            &format!("{case} authority fold"),
+            count,
+            size,
+            &samples,
+        );
+
+        // what a listing does for a session without a cached summary.
+        let samples = perf::repeat(1, 5, budget, || {
+            let timer = Timer::start();
+            let mut state = AuthoritativeState::default();
+            Journal::fold(&path, |event| {
+                state
+                    .apply(&event)
+                    .map_err(|e| SessionError::invalid(e.to_string()))
+            })
+            .unwrap();
+            black_box(summarize(&state, "", 0, "", false));
+            timer.stop()
+        });
+        perf::report(
+            "session.describe",
+            &format!("{case} fold+summary"),
+            count,
+            size,
+            &samples,
+        );
+        fs::remove_file(path).unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_session_append() {
+    let root = perf::scratch("session-append");
+    let manager = Manager::open(config(&root)).unwrap();
+    let records = perf::journal(&perf::id(1), root.to_str().unwrap(), 420, Mix::Real);
+    perf::header(&format!(
+        "Session::append (admission, encode, write, sync_all, apply, publish to 0 subscribers): {}",
+        perf::describe(&records)
+    ));
+    let session = create(&manager, &root, 2);
+    let mut samples = Vec::new();
+    let mut size = 0;
+    for record in &records[1..] {
+        let (kind, key, value) = payload(record);
+        size += serde_json::to_vec(record).unwrap().len() as u64 + 1;
+        let mut owner = lock(&session.inner);
+        let timer = Timer::start();
+        session
+            .append(&mut owner, kind, key, value, AppendClass::Normal)
+            .unwrap();
+        samples.push(timer.stop());
+    }
+    let mean = size / (records.len() as u64 - 1);
+    perf::report(
+        "session.append",
+        "real mix, file + sync_all",
+        1,
+        mean,
+        &samples[16..],
+    );
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_live_fanout() {
+    let root = perf::scratch("fanout");
+    let manager = Manager::open(config(&root)).unwrap();
+    let session = create(&manager, &root, 3);
+    let records = perf::journal(&perf::id(1), "/work", 2000, Mix::Real);
+    let size = |event: &Value| serde_json::to_vec(event).unwrap().len();
+    let pick = |role: &str, low: usize, high: usize| {
+        records
+            .iter()
+            .find(|r| text(&r["message"], "role") == role && (low..high).contains(&size(r)))
+            .cloned()
+            .unwrap_or_else(|| panic!("fixture has a {role} message of {low}..{high} bytes"))
+    };
+    // a transient frame as the turn loop publishes model text; it has no seq.
+    let delta = frame(
+        "text",
+        "text",
+        json!({"turn": perf::id(9), "offset": 4096, "delta": "the journal keeps the bytes "}),
+    );
+    let cases = [
+        ("text delta", delta),
+        ("assistant call", pick("assistant", 2000, 5000)),
+        ("tool result", pick("tool", 5000, 8000)),
+        ("tool result large", pick("tool", 60_000, 80_000)),
+    ];
+    perf::header(
+        "live fan-out per event: broadcast to N subscribers, then each receives and encodes it \
+         (encoding as ev-server's stream `line` does)",
+    );
+    for (name, event) in cases {
+        fanout(&session, name, &Arc::new(event));
+    }
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Time broadcasting `event` to 1, 4 and 16 subscribers, and each
+/// subscriber receiving and encoding it, as each stream task does.
+fn fanout(session: &Arc<Session>, name: &str, event: &Arc<Value>) {
+    let bytes = serde_json::to_vec(&**event).unwrap().len() as u64 + 1;
+    let samples = perf::repeat(16, 200, Duration::from_millis(300), || {
+        let timer = Timer::start();
+        for _ in 0..BATCH {
+            black_box(line(black_box(event)).unwrap());
+        }
+        timer.stop()
+    });
+    perf::report(
+        "fanout.encode_once",
+        name,
+        BATCH as u64,
+        bytes * BATCH as u64,
+        &samples,
+    );
+    for subscribers in [1_usize, 4, 16] {
+        let subscriptions: Vec<_> = (0..subscribers)
+            .map(|_| {
+                let after = lock(&session.inner).journal.records.len() as u64;
+                session.subscribe(after, "").unwrap()
+            })
+            .collect();
+        let case = format!("{name} x{subscribers}");
+        let total = bytes * (BATCH * subscribers) as u64;
+        let broadcast = || {
+            let mut owner = lock(&session.inner);
+            session.broadcast(&mut owner, Arc::clone(event));
+        };
+        let samples = perf::repeat(16, 200, Duration::from_millis(300), || {
+            let timer = Timer::start();
+            for _ in 0..BATCH {
+                broadcast();
+            }
+            let sample = timer.stop();
+            for subscription in &subscriptions {
+                while subscription.receiver.try_recv().is_ok() {}
+            }
+            sample
+        });
+        perf::report("fanout.broadcast", &case, BATCH as u64, total, &samples);
+        let samples = perf::repeat(16, 200, Duration::from_millis(300), || {
+            for _ in 0..BATCH {
+                broadcast();
+            }
+            let timer = Timer::start();
+            for subscription in &subscriptions {
+                while let Ok(event) = subscription.receiver.try_recv() {
+                    black_box(line(&event).unwrap());
+                }
+            }
+            timer.stop()
+        });
+        perf::report("fanout.recv+encode", &case, BATCH as u64, total, &samples);
+        let samples = perf::repeat(16, 200, Duration::from_millis(300), || {
+            let timer = Timer::start();
+            for _ in 0..BATCH {
+                broadcast();
+                for subscription in &subscriptions {
+                    let event = subscription.receiver.try_recv().unwrap();
+                    black_box(line(&event).unwrap());
+                }
+            }
+            timer.stop()
+        });
+        perf::report("fanout.total", &case, BATCH as u64, total, &samples);
+        assert_eq!(lock(&session.inner).subscribers.len(), subscribers);
+    }
+}

@@ -1,4 +1,4 @@
-.PHONY: workers build install test test-short test-install check check-modules docs-check fmt validate validate-install view view-run view-install view-check view-test view-perf view-perf-baseline mermaid mermaid-install macos-app macos-icon macos-test
+.PHONY: workers build install test test-short test-install check check-modules docs-check fmt validate validate-install view view-run view-install view-check view-test view-perf view-perf-baseline server-perf mermaid mermaid-install macos-app macos-icon macos-test
 
 INSTALL_WORKERS ?=
 BINDIR ?= $(HOME)/.cargo/bin
@@ -110,6 +110,11 @@ view-perf:
 view-perf-baseline:
 	cargo build --release -p ev-view --features perf
 	"$(CARGO_TARGET_DIR)/release/ev-view" perf --write-baseline
+
+# server hot paths on generated journals: append, load, stream open, live
+# fan-out, and listing. Compare runs on the same machine and profile.
+server-perf:
+	cargo test --release -p ev-session -p ev-server --features ev-session/perf,ev-server/perf --lib -- --ignored --nocapture --test-threads=1 bench_server_
 
 MACOS_VERSION ?= 0.1.0
 MACOS_BUILD ?= 1

@@ -143,6 +143,22 @@ make view-perf-baseline
 
 Do not widen budgets to hide a regression.
 
+To measure the server, run:
+
+```sh
+make server-perf
+```
+
+This runs the ignored `bench_server_` tests of `ev-session` and `ev-server` in
+release mode, on one test thread, with the `perf` features. They generate
+deterministic journals and print tables of minimum, median, and p90 times,
+per-record cost, throughput, and allocations. The cases cover journal appends
+with and without `sync_all`, session load, stream open, live fan-out to 1, 4,
+and 16 subscribers, and the session listing route for 100 and 1000 sessions.
+Requests go through the router in process, without sockets. The
+`EV_BENCH` lines carry the same rows as JSON. Set `EV_PERF_DIR` to put the
+scratch journals on a chosen disk; durable append results depend on that disk.
+
 ## Platform checks
 
 | Check | Required environment |

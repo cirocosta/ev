@@ -72,6 +72,9 @@ pub(crate) fn verdict(
         .and_then(|time| Time::parse_from_rfc3339(time).ok())?;
     (now.signed_duration_since(time) <= chrono::Duration::minutes(10)).then(checking)
 }
+#[cfg(all(test, feature = "perf"))]
+mod perf;
+
 #[cfg(test)]
 mod tests {
     use super::*;
