@@ -499,3 +499,22 @@ fn facts_without_complete_json_identity_keep_output_unavailable() {
         assert!(o.truncated);
     }
 }
+
+#[test]
+fn partial_facts_leave_the_exit_code_to_the_observation() {
+    let mut log = start();
+    call(
+        &mut log,
+        "run",
+        "shell",
+        json!({"action":"run","command":"false"}),
+    );
+    push(
+        &mut log,
+        "message",
+        json!({"role":"tool","tool_call_id":"run","text":json!({"id":"p","output":"","running":false,"exit_code":3}).to_string(),"facts":{"shell":{"id":"p"}}}),
+    );
+    let transcript = replay(&log);
+    let process = transcript.shells.process((0, 0)).unwrap();
+    assert_eq!(process.observations.last().unwrap().exit_code, Some(3));
+}

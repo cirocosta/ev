@@ -1350,7 +1350,11 @@ impl Streamed {
     /// attach whose live text was ahead of the frames, is skipped.
     fn extend(&mut self, t: &Text) -> bool {
         let have = self.text.len();
-        let end = t.offset + t.delta.len();
+        // an offset near the end of usize marks frames that cannot fit.
+        let Some(end) = t.offset.checked_add(t.delta.len()) else {
+            self.gap = true;
+            return false;
+        };
         if self.gap || end <= have {
             return false;
         }
@@ -1673,7 +1677,7 @@ impl VolumeInput {
             ..Self::default()
         };
         if let Some(directory) = source.strip_prefix("dir:") {
-            if directory.is_empty() {
+            if input.name.is_empty() || directory.is_empty() {
                 return Err(format!("input {spec:?} is incomplete"));
             }
             directory.clone_into(&mut input.directory);
@@ -1973,6 +1977,15 @@ pub(crate) fn derived_id(parts: &[&[u8]]) -> String {
         id.push(char::from(HEX[usize::from(byte & 0x0f)]));
     }
     id
+}
+
+#[cfg(test)]
+mod input_tests {
+    #[test]
+    fn directory_inputs_need_a_name() {
+        assert!(super::VolumeInput::parse("=dir:/srv/app").is_err());
+        assert!(super::VolumeInput::parse("app=dir:/srv/app").is_ok());
+    }
 }
 
 #[cfg(test)]
