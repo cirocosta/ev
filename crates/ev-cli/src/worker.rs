@@ -14,7 +14,9 @@ pub fn run(input: &[String]) -> Result<()> {
     match words.as_slice() {
         ["serve", "--socket", socket, directory] => {
             if std::process::id() == 1 {
-                return supervise(input);
+                let mut worker = std::process::Command::new(std::env::current_exe()?);
+                worker.arg("worker").args(input);
+                std::process::exit(supervise(worker, &packing(socket))?);
             }
             // the pod's own environment, never the server's.
             let environment: BTreeMap<String, String> = std::env::vars().collect();
@@ -55,6 +57,7 @@ pub fn run(input: &[String]) -> Result<()> {
         ["pack", directory, socket] => {
             // nothing may write to the files while they are read: stop the
             // worker's shells, then anything they left running detached.
+            std::fs::write(packing(socket), b"")?;
             ev_tools::worker::stop(Path::new(socket))?;
             stop_everything_else();
             ev_store::volume::export_dir(Path::new(directory), std::io::stdout().lock())
@@ -64,24 +67,37 @@ pub fn run(input: &[String]) -> Result<()> {
     }
 }
 
-/// Keep all broad waits in a separate process from the shell manager.
-fn supervise(input: &[String]) -> Result<()> {
-    let mut command = std::process::Command::new(std::env::current_exe()?);
-    command.arg("worker").args(input);
-    let _worker = command.spawn()?;
+/// Marks a pack in progress, which ends the tool worker on purpose.
+fn packing(socket: &str) -> std::path::PathBuf {
+    format!("{socket}.packing").into()
+}
+
+/// Keep all broad waits in a separate process from the shell manager: run
+/// `worker` and reap every child until it exits. A worker that exits outside
+/// a pack ends the pod with its code, so the session reports the pod gone
+/// instead of waiting on one that never answers.
+fn supervise(mut worker: std::process::Command, packing: &Path) -> Result<i32> {
+    let worker = worker.spawn()?;
+    let worker = rustix::process::Pid::from_child(&worker);
     loop {
-        reap_child()?;
+        if let Some((pid, status)) = reap_child()?
+            && pid == worker
+            && !packing.exists()
+        {
+            return Ok(status.exit_status().unwrap_or(1));
+        }
     }
 }
 
-fn reap_child() -> std::io::Result<()> {
+fn reap_child() -> std::io::Result<Option<(rustix::process::Pid, rustix::process::WaitStatus)>> {
     match rustix::process::waitpid(None, rustix::process::WaitOptions::empty()) {
-        Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
+        Ok(reaped) => Ok(reaped),
+        Err(rustix::io::Errno::INTR) => Ok(None),
         // packing kills the tool worker too. keep PID 1 alive until the pod
         // is deleted, including when there are temporarily no children.
         Err(rustix::io::Errno::CHILD) => {
-            std::thread::sleep(Duration::from_millis(20));
-            Ok(())
+            std::thread::sleep(Duration::from_millis(200));
+            Ok(None)
         }
         Err(error) => Err(error.into()),
     }
@@ -165,6 +181,13 @@ mod tests {
             }
             // no children is normal after the pack sweep, not an exit.
             reap_child().unwrap();
+            // a worker that dies on its own ends the pod with its code.
+            let mut worker = std::process::Command::new("sh");
+            worker.args(["-c", "exit 7"]);
+            assert_eq!(
+                supervise(worker, &directory.path().join("absent")).unwrap(),
+                7
+            );
             return;
         }
         let status = std::process::Command::new(std::env::current_exe().unwrap())
