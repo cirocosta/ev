@@ -90,7 +90,8 @@ reconnects. The server trusts what the pod reports only about files in the
 workspace. When started as PID 1, `ev worker serve` keeps a dedicated
 reaper as PID 1 and starts the tool worker as its child. Detached commands
 orphaned by their parents are adopted and reaped by PID 1; shell exit
-statuses remain owned by the tool worker.
+statuses remain owned by the tool worker. If the tool worker dies outside a
+close, PID 1 exits too, and the session reports its pod gone.
 
 ## Close and outputs
 
