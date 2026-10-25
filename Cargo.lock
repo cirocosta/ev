@@ -3939,7 +3939,7 @@ dependencies = [
 [[package]]
 name = "nanogpui"
 version = "0.2.2"
-source = "git+https://github.com/cirocosta/nanogpui?rev=d9020debf6ee2339f58c479c4c7e4836753d5746#d9020debf6ee2339f58c479c4c7e4836753d5746"
+source = "git+https://github.com/cirocosta/nanogpui?rev=e8d5f5e971e4cdd4c4b083fe43e79dd943fa916e#e8d5f5e971e4cdd4c4b083fe43e79dd943fa916e"
 dependencies = [
  "anyhow",
  "async-task",
