@@ -146,10 +146,46 @@ impl Volumes {
         match self.stage(spec)? {
             Stage::Live(volume) => Ok(volume),
             Stage::Staged(staged) => {
-                unpack(archive, &staged.data())?;
+                unpack(archive, &staged.data(), false)?;
                 staged.publish()
             }
         }
+    }
+
+    /// Unpack a tar stream of at most `limit` bytes that will replace a
+    /// live volume's files, as when a session's pod hands its workspace
+    /// back. Nothing changes until [`Replacement::commit`], so a caller can
+    /// first confirm that the stream's producer succeeded. Links that would
+    /// resolve outside the volume are dropped, not refused, since a workspace
+    /// may hold them legitimately.
+    pub fn prepare_replace(
+        &self,
+        handle: &str,
+        archive: impl Read,
+        limit: u64,
+    ) -> Result<Replacement> {
+        if self.get(handle)?.is_none() {
+            return Err(Error::NotFound("volume not found".into()));
+        }
+        let Stage::Staged(next) = self.stage(&Spec {
+            handle: Self::new_handle()?,
+            labels: BTreeMap::new(),
+        })?
+        else {
+            return Err(invalid("a new handle is already live"));
+        };
+        let mut bounded = Bounded {
+            inner: archive,
+            left: limit,
+        };
+        let dropped = unpack(&mut bounded, &next.data(), true)?;
+        sync_all(&next.data())?;
+        Ok(Replacement {
+            store: self.clone(),
+            handle: handle.to_owned(),
+            next,
+            dropped,
+        })
     }
 
     /// Prepare an empty volume without publishing it.
@@ -206,20 +242,7 @@ impl Volumes {
     /// Write the volume's files as a tar stream that [`Volumes::import`]
     /// accepts. A failure never ends the stream with a valid trailer.
     pub fn export(&self, reader: &Reader, out: impl Write) -> Result<()> {
-        let failed = std::rc::Rc::new(std::cell::Cell::new(false));
-        let mut builder = tar::Builder::new(Fused {
-            inner: out,
-            failed: failed.clone(),
-        });
-        builder.follow_symlinks(false);
-        builder.mode(tar::HeaderMode::Deterministic);
-        if let Err(error) = append_tree(&mut builder, &reader.volume.path, Path::new("")) {
-            // dropping the builder writes a trailer; refuse it.
-            failed.set(true);
-            return Err(error);
-        }
-        builder.into_inner()?.flush()?;
-        Ok(())
+        export_dir(&reader.volume.path, out)
     }
 
     /// Remove a volume. A volume being read is in use; the caller retries
@@ -311,6 +334,38 @@ pub enum Stage {
     Staged(Staged),
 }
 
+/// Files ready to replace a live volume's; dropping it discards them.
+pub struct Replacement {
+    store: Volumes,
+    handle: String,
+    next: Staged,
+    /// Links dropped because they resolved outside the volume.
+    pub dropped: usize,
+}
+
+impl Replacement {
+    /// Swap the files in with one exchange of directories: readers see the
+    /// old files or the new.
+    pub fn commit(self) -> Result<usize> {
+        let Some(_lock) = self.store.try_lock(&self.handle)? else {
+            return Err(Error::Conflict(
+                "the volume is being copied or exported; retry".into(),
+            ));
+        };
+        rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            self.next.data(),
+            rustix::fs::CWD,
+            self.store.path(&self.handle),
+            rustix::fs::RenameFlags::EXCHANGE,
+        )
+        .map_err(io::Error::from)?;
+        fs::sync(&self.store.root.join("live").join(&self.handle))?;
+        // dropping the stage removes the old files, now in its place.
+        Ok(self.dropped)
+    }
+}
+
 /// A live volume under a shared lock.
 pub struct Reader {
     volume: Volume,
@@ -363,6 +418,21 @@ impl Staged {
         &self.volume
     }
 
+    /// Copy a host directory to `to` in this volume, as for an input taken
+    /// from the caller's checkout.
+    pub fn copy_dir(
+        &mut self,
+        source: &Path,
+        to: &Path,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        if !stdfs::symlink_metadata(source).is_ok_and(|m| m.is_dir()) {
+            return Err(invalid(format!("{} is not a directory", source.display())));
+        }
+        let destination = self.destination(to)?;
+        self.copier.tree(source, &destination, cancelled)
+    }
+
     /// Copy `from` of a held volume to `to` in this volume. An empty `to`
     /// fills the staged root, which must still be empty; otherwise `to` must
     /// not exist yet. Callers make sure nothing writes to the source; the copy
@@ -375,21 +445,25 @@ impl Staged {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
         let source = source.directory(from)?;
-        let destination = if to.as_os_str().is_empty() {
+        let destination = self.destination(to)?;
+        self.copier.tree(&source, &destination, cancelled)
+    }
+
+    /// Where a copy to `to` goes: the empty root, or a new entry below it.
+    fn destination(&self, to: &Path) -> Result<PathBuf> {
+        if to.as_os_str().is_empty() {
             let data = self.data();
             if stdfs::read_dir(&data)?.next().is_some() {
                 return Err(Error::Conflict("the volume root is not empty".into()));
             }
             stdfs::remove_dir(&data)?;
-            data
-        } else {
-            let destination = beneath(&self.data(), to)?;
-            if present(&destination)? {
-                return Err(Error::Conflict(format!("{} already exists", to.display())));
-            }
-            destination
-        };
-        self.copier.tree(&source, &destination, cancelled)
+            return Ok(data);
+        }
+        let destination = beneath(&self.data(), to)?;
+        if present(&destination)? {
+            return Err(Error::Conflict(format!("{} already exists", to.display())));
+        }
+        Ok(destination)
     }
 
     pub fn publish(mut self) -> Result<Volume> {
@@ -412,6 +486,39 @@ impl Drop for Staged {
     fn drop(&mut self) {
         let _ = remove_tree(&self.init);
     }
+}
+
+/// Write a directory's files as a tar stream, as a volume exports. A failure
+/// never ends the stream with a valid trailer.
+pub fn export_dir(directory: &Path, out: impl Write) -> Result<()> {
+    let failed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut builder = tar::Builder::new(Fused {
+        inner: out,
+        failed: failed.clone(),
+    });
+    builder.follow_symlinks(false);
+    // keep modification times: Git's index and build tools rely on them.
+    builder.mode(tar::HeaderMode::Complete);
+    if let Err(error) = append_tree(&mut builder, directory, Path::new("")) {
+        // dropping the builder writes a trailer; refuse it.
+        failed.set(true);
+        return Err(error);
+    }
+    let mut out = builder.into_inner()?;
+    out.write_all(END)?;
+    out.flush()?;
+    Ok(())
+}
+
+/// Follows a complete archive. A tar reader accepts a stream cut at a block
+/// boundary as finished; the marker tells a cut stream from a whole one.
+const END: &[u8] = b"ev-archive-end\n";
+
+/// Unpack a tar stream into an empty directory, with the checks of
+/// [`Volumes::import`]. With `drop_escaping`, links that leave the directory
+/// are removed instead of failing; their count is returned.
+pub fn import_dir(archive: impl Read, directory: &Path, drop_escaping: bool) -> Result<usize> {
+    unpack(archive, directory, drop_escaping)
 }
 
 /// Remove a tree even when its contents made directories read-only.
@@ -560,7 +667,8 @@ impl Copier {
             .read(true)
             .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
             .open(source)?;
-        let mode = from.metadata()?.mode() & 0o7777;
+        let metadata = from.metadata()?;
+        let mode = metadata.mode() & 0o7777;
         let mut to = stdfs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -570,16 +678,24 @@ impl Copier {
         if !self.no_reflink {
             if rustix::fs::ioctl_ficlone(&to, &from).is_ok() {
                 self.cloned = true;
-                to.set_permissions(stdfs::Permissions::from_mode(mode))?;
-                return Ok(());
+                return finish(&to, mode, &metadata);
             }
             self.no_reflink = true;
         }
         self.copied = true;
         io::copy(&mut from, &mut to)?;
-        to.set_permissions(stdfs::Permissions::from_mode(mode))?;
-        Ok(())
+        finish(&to, mode, &metadata)
     }
+}
+
+/// Give a copied file its source's mode and modification time: Git's index
+/// and build tools compare times, so a fresh time would look like a change.
+fn finish(to: &File, mode: u32, metadata: &stdfs::Metadata) -> Result<()> {
+    to.set_permissions(stdfs::Permissions::from_mode(mode))?;
+    if let Ok(modified) = metadata.modified() {
+        to.set_modified(modified)?;
+    }
+    Ok(())
 }
 
 fn append_tree<W: Write>(builder: &mut tar::Builder<W>, source: &Path, name: &Path) -> Result<()> {
@@ -592,11 +708,60 @@ fn append_tree<W: Write>(builder: &mut tar::Builder<W>, source: &Path, name: &Pa
         if kind.is_dir() {
             builder.append_dir(&path, &from)?;
             append_tree(builder, &from, &path)?;
-        } else if kind.is_file() || kind.is_symlink() {
+        } else if kind.is_symlink() {
             builder.append_path_with_name(&from, &path)?;
+        } else if kind.is_file() {
+            append_file(builder, &from, &path)?;
         }
     }
     Ok(())
+}
+
+/// Append a file with exactly the size its header records, so a file that
+/// grows or shrinks while it is read fails the export instead of misframing
+/// the archive.
+fn append_file<W: Write>(builder: &mut tar::Builder<W>, from: &Path, path: &Path) -> Result<()> {
+    let file = stdfs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+        .open(from)?;
+    let metadata = file.metadata()?;
+    let mut header = tar::Header::new_gnu();
+    header.set_metadata_in_mode(&metadata, tar::HeaderMode::Complete);
+    let size = metadata.len();
+    let mut exact = Exact {
+        inner: file.take(size),
+        left: size,
+    };
+    builder.append_data(&mut header, path, &mut exact)?;
+    let grew = exact.inner.into_inner().metadata()?.len() != size;
+    if exact.left != 0 || grew {
+        return Err(invalid(format!(
+            "{} changed while it was read",
+            from.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Counts what a reader still owes.
+struct Exact<R> {
+    inner: R,
+    left: u64,
+}
+
+impl<R: Read> Read for Exact<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        if count == 0 && self.left > 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "a file shrank while it was read",
+            ));
+        }
+        self.left -= count as u64;
+        Ok(count)
+    }
 }
 
 /// Refuses writes once the export failed, so a dropped builder cannot finish
@@ -622,10 +787,29 @@ impl<W: Write> Write for Fused<W> {
     }
 }
 
+/// A reader that fails once it has passed `left` bytes.
+struct Bounded<R> {
+    inner: R,
+    left: u64,
+}
+
+impl<R: Read> Read for Bounded<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        self.left = self
+            .left
+            .checked_sub(count as u64)
+            .ok_or_else(|| io::Error::other("the archive exceeds its size limit"))?;
+        Ok(count)
+    }
+}
+
 /// Unpack a tar stream into an empty directory. Only regular files,
-/// directories and links that resolve inside the volume are accepted;
-/// ownership, setuid bits and extended attributes are dropped.
-fn unpack(archive: impl Read, destination: &Path) -> Result<()> {
+/// directories and links that resolve inside the volume are accepted, and
+/// ownership, setuid bits and extended attributes are dropped. With
+/// `drop_escaping`, links that leave the volume are removed and counted
+/// instead of failing the import.
+fn unpack(archive: impl Read, destination: &Path, drop_escaping: bool) -> Result<usize> {
     let mut archive = tar::Archive::new(archive);
     archive.set_preserve_permissions(false);
     archive.set_preserve_ownerships(false);
@@ -642,26 +826,70 @@ fn unpack(archive: impl Read, destination: &Path) -> Result<()> {
                 "volume archives contain only files, directories and links",
             ));
         }
+        let directory = entry.header().entry_type() == tar::EntryType::Directory;
+        let path = destination.join(entry.path()?);
         if !entry.unpack_in(destination)? {
             return Err(invalid("volume archive entry escapes the volume"));
         }
+        // a read-only directory must still take its children.
+        if directory
+            && let Ok(metadata) = stdfs::symlink_metadata(&path)
+            && metadata.is_dir()
+            && metadata.mode() & 0o700 != 0o700
+        {
+            stdfs::set_permissions(
+                &path,
+                stdfs::Permissions::from_mode(metadata.mode() | 0o700),
+            )?;
+        }
     }
-    // a stream that fails after the trailer still fails the import.
-    io::copy(&mut archive.into_inner(), &mut io::sink())?;
-    check_links(destination, Path::new(""))
+    // what follows the tar trailer is padding and the end marker, nothing
+    // else; a stream that fails or ends early fails the import. Stop at the
+    // marker rather than wait for the stream to close.
+    let mut stream = archive.into_inner();
+    let mut rest = Vec::new();
+    let mut buffer = [0; 512];
+    while !rest.ends_with(END) && rest.len() < 64 << 10 {
+        let count = stream.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        rest.extend_from_slice(&buffer[..count]);
+    }
+    let complete = rest
+        .strip_suffix(END)
+        .is_some_and(|padding| padding.iter().all(|byte| *byte == 0));
+    if !complete {
+        return Err(invalid(
+            if !rest.is_empty() && rest.iter().all(|byte| *byte == 0) {
+                "the volume archive has no end marker; upgrade the ev server it came from"
+            } else {
+                "the volume archive ended early"
+            },
+        ));
+    }
+    let mut escaping = Vec::new();
+    check_links(destination, Path::new(""), &mut escaping)?;
+    if !drop_escaping && !escaping.is_empty() {
+        return Err(invalid("volume archive links must stay inside the volume"));
+    }
+    for link in &escaping {
+        stdfs::remove_file(destination.join(link))?;
+    }
+    Ok(escaping.len())
 }
 
-/// Every link below `directory` resolves inside `root`, whether or not its
-/// target exists yet.
-fn check_links(root: &Path, directory: &Path) -> Result<()> {
+/// Collect the links below `directory` that resolve outside `root`, whether
+/// or not their targets exist yet.
+fn check_links(root: &Path, directory: &Path, escaping: &mut Vec<PathBuf>) -> Result<()> {
     for entry in stdfs::read_dir(root.join(directory))? {
         let entry = entry?;
         let kind = entry.file_type()?;
         let relative = directory.join(entry.file_name());
         if kind.is_dir() {
-            check_links(root, &relative)?;
+            check_links(root, &relative, escaping)?;
         } else if kind.is_symlink() && !resolves_inside(root, &relative) {
-            return Err(invalid("volume archive links must stay inside the volume"));
+            escaping.push(relative);
         }
     }
     Ok(())
