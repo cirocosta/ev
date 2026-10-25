@@ -7,12 +7,12 @@ use std::{
     hash::{Hash, Hasher},
     ops::Range,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU32, Ordering},
     },
 };
 
-use super::LineWrapper;
+use super::{LineWrapper, WrapPoints};
 
 /// A laid out and styled line of text
 #[derive(Default, Debug)]
@@ -128,7 +128,7 @@ impl LineLayout {
         None
     }
 
-    fn compute_wrap_boundaries(
+    pub(crate) fn compute_wrap_boundaries(
         &self,
         text: &str,
         wrap_width: Pixels,
@@ -492,6 +492,8 @@ struct LineEntry {
     runs: SmallVec<[FontRun; 1]>,
     force_width: Option<Pixels>,
     layout: Arc<LineLayout>,
+    // built on the first wrap; None when wrapping needs the glyph walk.
+    wrap_points: OnceLock<Option<WrapPoints>>,
     bytes: usize,
     last_used: AtomicU32,
 }
@@ -523,6 +525,25 @@ impl LineEntry {
 
     fn touch(&self, frame: u32) {
         self.last_used.store(frame, Ordering::Relaxed);
+    }
+
+    fn wrap_points(&self) -> Option<&WrapPoints> {
+        self.wrap_points
+            .get_or_init(|| WrapPoints::new(&self.layout, &self.text))
+            .as_ref()
+    }
+
+    fn wrap_boundaries(
+        &self,
+        wrap_width: Pixels,
+        max_lines: Option<usize>,
+    ) -> SmallVec<[WrapBoundary; 1]> {
+        match self.wrap_points() {
+            Some(points) => points.boundaries(&self.layout, wrap_width, max_lines),
+            None => self
+                .layout
+                .compute_wrap_boundaries(&self.text, wrap_width, max_lines),
+        }
     }
 }
 
@@ -694,8 +715,7 @@ impl LineLayoutCache {
 
         let line = self.line_entry(text, line_hash, font_size, runs, None, frame);
         let wrap_boundaries = if let Some(wrap_width) = wrap_width {
-            line.layout
-                .compute_wrap_boundaries(&line.text, wrap_width, max_lines)
+            line.wrap_boundaries(wrap_width, max_lines)
         } else {
             SmallVec::new()
         };
@@ -803,7 +823,11 @@ impl LineLayoutCache {
             + layout
                 .runs
                 .iter()
-                .map(|run| size_of::<ShapedRun>() + run.glyphs.len() * size_of::<ShapedGlyph>())
+                .map(|run| {
+                    // the wrap points, if built, take a little per glyph too.
+                    let glyph = size_of::<ShapedGlyph>() + WrapPoints::GLYPH_BYTES;
+                    size_of::<ShapedRun>() + run.glyphs.len() * glyph
+                })
                 .sum::<usize>();
         let entry = Arc::new(LineEntry {
             hash,
@@ -812,6 +836,7 @@ impl LineLayoutCache {
             runs: SmallVec::from(runs),
             force_width,
             layout: Arc::new(layout),
+            wrap_points: OnceLock::new(),
             bytes,
             last_used: AtomicU32::new(frame),
         });
