@@ -219,6 +219,8 @@ struct Ui<'a> {
     color: bool,
     // held open so each paint measures the width without reopening it.
     window: Option<std::fs::File>,
+    // without a terminal crossterm asks tput, a process per question.
+    fallback_columns: std::cell::OnceCell<u16>,
     composer: std::cell::RefCell<Option<editor::Footprint>>,
     shell_output: feed::ShellOutput,
 }
@@ -352,7 +354,9 @@ impl<'a> Ui<'a> {
                 std::env::var_os("NO_COLOR").is_some(),
                 std::env::var("TERM").ok().as_deref(),
             ),
-            window: tty.then(|| std::fs::File::open("/dev/tty").ok()).flatten(),
+            // the controlling terminal answers even when stdout is redirected.
+            window: std::fs::File::open("/dev/tty").ok(),
+            fallback_columns: std::cell::OnceCell::new(),
             composer: std::cell::RefCell::new(None),
             shell_output: feed::ShellOutput::default(),
         }
@@ -368,7 +372,11 @@ impl<'a> Ui<'a> {
             .as_ref()
             .and_then(|window| rustix::termios::tcgetwinsize(window).ok())
             .map_or_else(
-                || crossterm::terminal::size().map_or(80, |(columns, _)| columns),
+                || {
+                    *self.fallback_columns.get_or_init(|| {
+                        crossterm::terminal::size().map_or(80, |(columns, _)| columns)
+                    })
+                },
                 |size| size.ws_col,
             )
     }
