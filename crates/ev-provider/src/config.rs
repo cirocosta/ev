@@ -592,13 +592,15 @@ pub fn safe_url(raw: &str) -> bool {
     {
         return false;
     }
+    // host_str keeps an IPv6 address's brackets; match the parsed host.
     url.scheme() == "https"
         || url.scheme() == "http"
-            && (url.host_str() == Some("localhost")
-                || url.host_str().is_some_and(|s| {
-                    s.parse::<std::net::IpAddr>()
-                        .is_ok_and(|ip| ip.is_loopback())
-                }))
+            && match url.host() {
+                Some(url::Host::Domain(domain)) => domain == "localhost",
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                None => false,
+            }
 }
 fn validate_connection(c: &Connection) -> Result<(), Error> {
     let id = c.id.as_bytes();
@@ -921,9 +923,11 @@ mod tests {
             "https://example.com/v1",
             "http://127.0.0.1:123/v1",
             "http://localhost/v1",
+            "http://[::1]:8080/v1",
         ] {
             assert!(safe_url(url));
         }
+        assert!(!safe_url("http://[2001:db8::1]/v1"));
         let mut c = seed();
         chat(&mut c, "https://example.com");
         c.defaults.work.connection = "custom".into();

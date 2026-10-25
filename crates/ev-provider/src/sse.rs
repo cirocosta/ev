@@ -3,6 +3,7 @@ use futures_util::StreamExt;
 use std::sync::atomic::AtomicBool;
 
 const LIMIT: usize = 8 << 20;
+const BOM: &[u8] = b"\xef\xbb\xbf";
 pub(crate) async fn read(
     response: reqwest::Response,
     cancel: &AtomicBool,
@@ -11,6 +12,10 @@ pub(crate) async fn read(
     let mut stream = response.bytes_stream();
     let mut pending = Vec::new();
     let mut event = Vec::new();
+    // a line may end in CRLF, LF, or a bare CR; after a CR at the end of a
+    // chunk, an LF that starts the next one belongs to the same line end.
+    let mut skip_lf = false;
+    let mut start_of_stream = true;
     loop {
         let chunk = tokio::select! {
             () = cancelled(cancel) => return Err(Error::Cancelled),
@@ -22,12 +27,33 @@ pub(crate) async fn read(
             ));
         };
         pending.extend_from_slice(&chunk?);
+        // the stream may begin with a byte order mark, possibly split.
+        if start_of_stream {
+            if pending.len() < BOM.len() && BOM.starts_with(&pending) {
+                continue;
+            }
+            if pending.starts_with(BOM) {
+                pending.drain(..BOM.len());
+            }
+            start_of_stream = false;
+        }
         let mut start = 0;
-        while let Some(relative) = pending[start..].iter().position(|b| *b == b'\n') {
+        if skip_lf && !pending.is_empty() {
+            if pending[0] == b'\n' {
+                start = 1;
+            }
+            skip_lf = false;
+        }
+        while let Some(relative) = pending[start..]
+            .iter()
+            .position(|b| matches!(b, b'\n' | b'\r'))
+        {
             let end = start + relative;
-            let line = pending[start..end]
-                .strip_suffix(b"\r")
-                .unwrap_or(&pending[start..end]);
+            let line = &pending[start..end];
+            // a complete line counts too, not only the unfinished rest.
+            if line.len() > LIMIT {
+                return Err(Error::Protocol("provider line exceeds byte limit".into()));
+            }
             if line.is_empty() {
                 if !event.is_empty() {
                     if consume(&event[..event.len() - 1])? {
@@ -44,6 +70,13 @@ pub(crate) async fn read(
                 return Err(Error::Protocol("provider event exceeds byte limit".into()));
             }
             start = end + 1;
+            if pending[end] == b'\r' {
+                if start == pending.len() {
+                    skip_lf = true;
+                } else if pending[start] == b'\n' {
+                    start += 1;
+                }
+            }
         }
         pending.drain(..start);
         if pending.len() > LIMIT {
