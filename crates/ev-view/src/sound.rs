@@ -351,7 +351,7 @@ mod service {
                 let state = self.generation << 1 | u64::from(recording);
                 if requests
                     .microphone
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                         (current >> 1 <= self.generation).then_some(state)
                     })
                     .is_ok()
