@@ -1,7 +1,7 @@
 //! Per-call native session coordination policy, independent of permission mode.
 use crate::{ErrorCode, Result, SessionError};
 use serde::Deserialize;
-use std::{fs::File, io::Read, path::Path};
+use std::{fs::OpenOptions, io::Read, path::Path};
 
 /// Bound the whole settings snapshot, including unrelated settings.
 const MAX_SETTINGS_BYTES: u64 = 1 << 20;
@@ -93,13 +93,28 @@ impl Sessions {
                 ),
             )
         };
-        let file = match File::open(&path) {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // bound opening too: a FIFO must not wait for a writer.
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let file = match options.open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Self::default());
             }
             Err(error) => return Err(invalid(error.to_string())),
         };
+        if !file
+            .metadata()
+            .map_err(|error| invalid(error.to_string()))?
+            .is_file()
+        {
+            return Err(invalid("settings must be a regular file".into()));
+        }
         let mut bytes = Vec::new();
         file.take(MAX_SETTINGS_BYTES + 1)
             .read_to_end(&mut bytes)
@@ -149,6 +164,48 @@ mod tests {
         ] {
             assert!(parse(input.as_bytes()).is_err(), "{input}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_settings_fail_without_waiting_for_a_writer() {
+        use std::{
+            io::Write, os::unix::fs::OpenOptionsExt, process::Command, sync::mpsc, thread,
+            time::Duration,
+        };
+
+        let root = std::env::temp_dir().join(format!("ev-policy-fifo-{}", crate::new_id()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("settings.json");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (send, receive) = mpsc::channel();
+        let directory = root.clone();
+        let worker = thread::spawn(move || send.send(Sessions::load(&directory)).unwrap());
+        let completed = receive.recv_timeout(Duration::from_secs(1));
+        if completed.is_err() {
+            // keep a reader alive so cleanup cannot wait for a delayed worker.
+            let _reader = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path)
+                .unwrap();
+            let mut writer = OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path)
+                .unwrap();
+            writer.write_all(b"{}").unwrap();
+        }
+        worker.join().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        let result = completed.expect("settings loader blocked on a FIFO");
+        assert!(result.unwrap_err().to_string().contains("regular file"));
     }
 
     #[test]
