@@ -366,3 +366,37 @@ fn forks_share_the_source_volume_and_keep_it_from_deletion() {
             .all(|v| !v.labels.contains_key("session"))
     );
 }
+
+#[test]
+fn directory_copies_leave_out_what_git_ignores() {
+    let fixture = Fixture::new();
+    let checkout = &std::env::temp_dir().join(format!("ev-ignored-{}", new_id()));
+    fs::create_dir(checkout).unwrap();
+    git(checkout, &["init", "-q", "-b", "main"]);
+    fs::write(checkout.join("README"), "one\n").unwrap();
+    git(checkout, &["add", "README"]);
+    git(checkout, &["commit", "-qm", "one"]);
+    fs::write(checkout.join(".gitignore"), "target/\n*.log\n").unwrap();
+    fs::create_dir_all(checkout.join("target/debug")).unwrap();
+    fs::write(checkout.join("target/debug/ev"), "build output").unwrap();
+    fs::write(checkout.join("trace.log"), "noise").unwrap();
+    fs::write(checkout.join("new.rs"), "untracked work").unwrap();
+    let session = fixture
+        .create(&new_id(), &json!([{"name":".","directory":checkout}]))
+        .unwrap();
+    let copy = cwd(&session);
+    assert!(copy.join(".git/HEAD").is_file());
+    assert!(copy.join(".gitignore").is_file());
+    assert_eq!(
+        fs::read_to_string(copy.join("new.rs")).unwrap(),
+        "untracked work"
+    );
+    assert!(!copy.join("target").exists());
+    assert!(!copy.join("trace.log").exists());
+    assert_eq!(
+        git(&copy, &["status", "--porcelain"]),
+        "?? .gitignore\n?? new.rs".trim()
+    );
+    fixture.close(&session);
+    fs::remove_dir_all(checkout).unwrap();
+}

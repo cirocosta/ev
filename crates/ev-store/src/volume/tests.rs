@@ -454,12 +454,20 @@ fn host_directories_copy_into_a_staged_volume() {
     stdfs::create_dir_all(checkout.join("src")).unwrap();
     stdfs::write(checkout.join("src/lib.rs"), "x").unwrap();
     let mut stage = staged(&volumes);
-    stage.copy_dir(&checkout, Path::new(""), &|| false).unwrap();
+    stdfs::create_dir_all(checkout.join("target/debug")).unwrap();
+    stdfs::write(checkout.join("target/debug/big"), "x").unwrap();
+    stdfs::write(checkout.join("src/notes.log"), "x").unwrap();
+    let skip = BTreeSet::from(["target".into(), "src/notes.log".into()]);
+    stage
+        .copy_dir(&checkout, Path::new(""), &skip, &|| false)
+        .unwrap();
     let volume = stage.publish().unwrap();
     assert_eq!(
         stdfs::read_to_string(volume.path.join("src/lib.rs")).unwrap(),
         "x"
     );
+    assert!(!volume.path.join("target").exists());
+    assert!(!volume.path.join("src/notes.log").exists());
 }
 
 #[test]
