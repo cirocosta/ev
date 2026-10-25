@@ -115,6 +115,16 @@ fn main() {
                 });
         }
         #[cfg(feature = "perf")]
+        [mode @ ("visibility-preview" | "machine-preview")] => {
+            let machine = *mode == "machine-preview";
+            Application::new()
+                .with_assets(icons::Assets)
+                .run(move |cx: &mut App| {
+                    setup(cx);
+                    session::exploring::preview::open(cx, machine);
+                });
+        }
+        #[cfg(feature = "perf")]
         ["feed-preview"] => {
             Application::new()
                 .with_assets(icons::Assets)

@@ -877,6 +877,53 @@ mod tests {
         assert!(!temp.0.join("providers.json").exists());
     }
     #[test]
+    fn discovery_reports_only_local_auth_readiness_without_secrets_or_requests() {
+        let temp = Scratch::new();
+        let store = Store::new(
+            temp.0.clone(),
+            temp.0.join("codex"),
+            BTreeMap::from([("OPENROUTER_API_KEY".into(), "environment-secret".into())]),
+        );
+        let (mut config, revision) = store.config().unwrap();
+        // an unreachable endpoint proves discovery does not need a live provider.
+        chat(&mut config, "http://127.0.0.1:1/v1");
+        let snapshot = store.save(&revision, config).unwrap();
+        let revision = snapshot["revision"].as_str().unwrap();
+        store
+            .set_auth(revision, "custom", "key", "saved-secret")
+            .unwrap();
+        let snapshot = store.read().unwrap();
+        let providers = snapshot["providers"].as_array().unwrap();
+        let custom = providers.iter().find(|p| p["id"] == "custom").unwrap();
+        assert_eq!(custom["auth_configured"], true);
+        assert_eq!(custom["auth_source"], "key");
+        assert_eq!(custom["problem"], "");
+        let router = providers.iter().find(|p| p["id"] == "openrouter").unwrap();
+        assert_eq!(router["auth_configured"], true);
+        assert_eq!(router["auth_source"], "environment");
+        let claude = providers.iter().find(|p| p["id"] == "claude").unwrap();
+        assert_eq!(claude["auth_configured"], false);
+        assert_eq!(claude["auth_source"], "cli");
+        let codex = providers.iter().find(|p| p["id"] == "codex").unwrap();
+        assert_eq!(codex["auth_configured"], false);
+        for secret in ["saved-secret", "environment-secret"] {
+            assert!(!snapshot.to_string().contains(secret));
+        }
+        store
+            .set_auth(revision, "custom", "logged-out", "")
+            .unwrap();
+        let snapshot = store.read().unwrap();
+        let custom = snapshot["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "custom")
+            .unwrap();
+        assert_eq!(custom["auth_configured"], false);
+        assert!(custom["problem"].as_str().unwrap().contains("logged out"));
+        assert!(!snapshot.to_string().contains("saved-secret"));
+    }
+    #[test]
     fn subscription_logged_out_selection_is_enforced_before_runtime_creation() {
         let temp = Scratch::new();
         let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());

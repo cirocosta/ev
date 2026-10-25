@@ -16,7 +16,7 @@ struct State {
     checkouts: Option<(Instant, Value)>,
 }
 impl Cache {
-    pub fn report(&self, cwd: &Path, infos: &[Value]) -> Value {
+    pub fn report(&self, cwd: &Path, state_dir: &Path, infos: &[Value]) -> Value {
         let mut state = self
             .0
             .lock()
@@ -27,10 +27,11 @@ impl Cache {
             .is_none_or(|(at, _)| at.elapsed() >= Duration::from_millis(500))
         {
             state.system.refresh_memory();
-            state.health = Some((
-                Instant::now(),
-                json!({"load1":System::load_average().one,"mem_total":state.system.total_memory(),"mem_available":available_memory(&state.system),"uptime":System::uptime()}),
-            ));
+            let mut health = json!({"load1":System::load_average().one,"mem_total":state.system.total_memory(),"mem_available":available_memory(&state.system),"uptime":System::uptime()});
+            if let Some(disk) = disk_capacity(state_dir) {
+                health["disk"] = json!(disk);
+            }
+            state.health = Some((Instant::now(), health));
         }
         if state
             .checkouts
@@ -66,6 +67,21 @@ impl Cache {
         report
     }
 }
+
+fn disk_capacity(path: &Path) -> Option<ev_protocol::machine::Disk> {
+    let stats = fs2::statvfs(path).ok()?;
+    capacity(path, stats.total_space(), stats.available_space())
+}
+
+fn capacity(path: &Path, total: u64, available: u64) -> Option<ev_protocol::machine::Disk> {
+    // unknown or inconsistent samples must not look like a full filesystem.
+    (total > 0 && available <= total).then(|| ev_protocol::machine::Disk {
+        path: path.to_string_lossy().into_owned(),
+        total,
+        available,
+    })
+}
+
 #[cfg(not(target_os = "macos"))]
 fn available_memory(system: &System) -> u64 {
     system.available_memory()
@@ -310,6 +326,7 @@ mod tests {
         let cache = Cache::default();
         let report = cache.report(
             root.path(),
+            root.path(),
             &[
                 json!({"status":"running","shells":2}),
                 json!({"status":"question"}),
@@ -329,6 +346,35 @@ mod tests {
             assert!(report["uptime"].as_u64().unwrap() > 0);
         }
         let _: ev_client::Host = serde_json::from_value(report).unwrap();
+    }
+    #[test]
+    fn disk_capacity_validates_samples_without_overflow() {
+        let path = Path::new("/server/state");
+        let full = capacity(path, 100, 0).unwrap();
+        assert_eq!(full.total - full.available, 100);
+        let empty = capacity(path, u64::MAX, u64::MAX).unwrap();
+        assert_eq!(empty.total - empty.available, 0);
+        assert_eq!(empty.path, "/server/state");
+        assert!(capacity(path, 0, 0).is_none());
+        assert!(capacity(path, 100, 101).is_none());
+    }
+    #[test]
+    fn disk_probe_failure_is_omitted_and_health_samples_are_cached() {
+        let cwd = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let state_path = state.path().to_owned();
+        let cache = Cache::default();
+        let first = cache.report(cwd.path(), &state_path, &[]);
+        assert_eq!(first["disk"]["path"], json!(state_path));
+        assert!(first["disk"]["total"].as_u64().unwrap() > 0);
+        drop(state);
+        let cached = cache.report(cwd.path(), &state_path, &[]);
+        assert_eq!(cached["disk"], first["disk"]);
+        cache.0.lock().unwrap().health = None;
+        let failed = cache.report(cwd.path(), &state_path, &[]);
+        assert!(failed.get("disk").is_none());
+        let host: ev_client::Host = serde_json::from_value(failed).unwrap();
+        assert!(host.disk.is_none());
     }
     #[test]
     fn memory_identity_uses_stable_short_lowercase_host_label() {

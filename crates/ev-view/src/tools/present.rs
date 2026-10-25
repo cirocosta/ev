@@ -232,6 +232,7 @@ mod tests {
 
     fn with_result(mut item: ToolCallItem, text: &str, failed: bool) -> ToolCallItem {
         item.result = Some(ToolResult {
+            seq: 0,
             time: item.time,
             text: text.into(),
             failed,

@@ -5,8 +5,10 @@
 //! log: the server, the terminal, and this viewer fold the same events.
 
 pub mod authority;
+pub mod machine;
 pub mod model;
 pub mod peer;
+pub mod provider_metrics;
 
 mod directory;
 mod event;

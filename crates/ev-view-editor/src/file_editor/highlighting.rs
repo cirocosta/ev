@@ -297,6 +297,7 @@ impl FileEditor {
     }
 
     pub(super) fn request_highlighting(&mut self, cx: &mut Context<Self>) {
+        self.request_changes(cx);
         if self
             .highlighting
             .redetect(self.buffer.text(), self.buffer.revision())

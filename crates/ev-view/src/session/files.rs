@@ -108,6 +108,8 @@ pub(super) struct Files {
     editor: Option<Entity<FileEditor>>,
     version: String,
     generation: u64,
+    head_refresh: Option<(u64, gpui::EntityId)>,
+    head_refresh_again: bool,
     operation: Operation,
     access: Access,
     focus: bool,
@@ -472,6 +474,54 @@ impl SessionView {
         cx.notify();
     }
 
+    /// Refresh only derived Git data; never replace a draft or its save token.
+    pub(super) fn refresh_file_git_head(&mut self, cx: &mut Context<Self>) {
+        let (Some(target), Some(editor)) = (self.files.target.clone(), self.files.editor.clone())
+        else {
+            return;
+        };
+        if self.files.head_refresh.is_some() {
+            self.files.head_refresh_again = true;
+            return;
+        }
+        let generation = self.files.generation;
+        let identity = (generation, editor.entity_id());
+        self.files.head_refresh = Some(identity);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    match &target.skill {
+                        Some(skill) => {
+                            target
+                                .client
+                                .skill_file(&target.session, skill, &target.path)
+                        }
+                        None => target.client.file(&target.session, &target.path),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.files.head_refresh != Some(identity) {
+                    return;
+                }
+                view.files.head_refresh = None;
+                if view.files.generation == generation
+                    && view.files.editor.as_ref() == Some(&editor)
+                {
+                    // a transport failure is not evidence of an empty HEAD.
+                    if let Ok(file) = result {
+                        editor.update(cx, |editor, cx| editor.set_git_head(file.git_head, cx));
+                    }
+                }
+                if std::mem::take(&mut view.files.head_refresh_again) {
+                    view.refresh_file_git_head(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn loaded_file(&mut self, file: FileContent, line: usize, cx: &mut Context<Self>) {
         let path = self
             .files
@@ -481,6 +531,7 @@ impl SessionView {
         let editor = cx.new(|cx| {
             let mut editor = FileEditor::new(file.content, line, cx);
             editor.set_path(path, cx);
+            editor.set_git_head(file.git_head, cx);
             editor
         });
         self.files.subscription = Some(cx.subscribe(&editor, |view, _, event, cx| match event {
@@ -639,6 +690,7 @@ impl SessionView {
         }
         let snapshot = editor.read(cx).text().to_owned();
         let file = FileContent {
+            git_head: None,
             path: target.path.clone(),
             content: snapshot.clone(),
             version: self.files.version.clone(),
@@ -1214,6 +1266,17 @@ fn file_icon(id: &'static str, icon: Icon, label: &'static str) -> Stateful<Div>
 impl SessionView {
     /// Shows `content` as the file at `path`, as if the server sent it.
     pub(super) fn show_file(&mut self, path: &str, content: String, cx: &mut Context<Self>) {
+        self.show_file_with_git_head(path, content, None, cx);
+    }
+
+    /// A deterministic screenshot fixture including the server's Git baseline.
+    pub(super) fn show_file_with_git_head(
+        &mut self,
+        path: &str,
+        content: String,
+        git_head: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.files.target = Some(Target {
             machine: self.machine.clone(),
             session: self.id.clone(),
@@ -1225,6 +1288,7 @@ impl SessionView {
         self.files.visible = true;
         self.loaded_file(
             FileContent {
+                git_head,
                 path: path.into(),
                 content,
                 version: "v1".into(),
@@ -1273,6 +1337,7 @@ mod tests {
             view.files.visible = true;
             view.loaded_file(
                 FileContent {
+                    git_head: None,
                     path: "a.rs".into(),
                     content: "draft".into(),
                     version: "v1".into(),
@@ -1297,6 +1362,70 @@ mod tests {
         let editor = view.read_with(cx, |v, _| v.files.editor.clone().unwrap());
         editor.update(cx, |_, cx| cx.emit(event));
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn head_refresh_preserves_dirty_draft_version_and_origin() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        let (client, worker) = server(&FileContent {
+            path: "a.rs".into(),
+            content: "external disk".into(),
+            version: "external-v".into(),
+            git_head: Some("new committed HEAD".into()),
+        });
+        view.update(&mut cx, |v, cx| {
+            let target = v.files.target.as_mut().unwrap();
+            target.client = client;
+            target.machine = "remote".into();
+            target.session = "origin".into();
+            v.exploring.files = false;
+            v.refresh_visible_explorer(cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            worker
+                .join()
+                .unwrap()
+                .starts_with("GET /v1/sessions/origin/file?path=a.rs")
+        );
+        view.read_with(&cx, |v, cx| {
+            let editor = v.files.editor.as_ref().unwrap().read(cx);
+            assert_eq!(editor.text(), "draft");
+            assert_eq!(editor.git_head(), Some("new committed HEAD"));
+            assert!(editor.dirty());
+            assert_eq!(v.files.version, "v1");
+        });
+    }
+
+    #[test]
+    fn stale_head_refresh_cannot_overwrite_a_new_origin_or_buffer() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        let (client, worker) = server(&FileContent {
+            path: "a.rs".into(),
+            content: "stale".into(),
+            version: "stale".into(),
+            git_head: Some("stale HEAD".into()),
+        });
+        view.update(&mut cx, |v, cx| {
+            v.files.target.as_mut().unwrap().client = client;
+            v.refresh_file_git_head(cx);
+            v.files.generation += 1;
+            v.files
+                .editor
+                .as_ref()
+                .unwrap()
+                .update(cx, |e, cx| e.set_git_head(Some("current HEAD".into()), cx));
+        });
+        cx.run_until_parked();
+        worker.join().unwrap();
+        view.read_with(&cx, |v, cx| {
+            let editor = v.files.editor.as_ref().unwrap().read(cx);
+            assert_eq!(editor.git_head(), Some("current HEAD"));
+            assert_eq!(editor.text(), "draft");
+            assert!(editor.dirty());
+        });
     }
 
     #[test]
@@ -1343,6 +1472,7 @@ mod tests {
             let mut cx = gpui::TestAppContext::single();
             let view = view(&mut cx);
             let (client, worker) = server(&FileContent {
+                git_head: None,
                 path: "a.rs".into(),
                 content: "draft".into(),
                 version: "v2".into(),
@@ -1378,6 +1508,7 @@ mod tests {
             assert!(v.files.notice.contains("save failed"));
         });
         let (client, worker) = server(&FileContent {
+            git_head: None,
             path: "a.rs".into(),
             content: "draft".into(),
             version: "v2".into(),
@@ -1401,6 +1532,7 @@ mod tests {
             view.files.target.as_mut().unwrap().path = "README.md".into();
             view.loaded_file(
                 FileContent {
+                    git_head: None,
                     path: "README.md".into(),
                     content: "one\ntwo\nthree\n".into(),
                     version: "v1".into(),
@@ -1487,6 +1619,7 @@ mod tests {
         let mut cx = gpui::TestAppContext::single();
         let view = view(&mut cx);
         let (client, worker) = server(&FileContent {
+            git_head: None,
             path: "a.rs".into(),
             content: "draft".into(),
             version: "old-endpoint-response".into(),
@@ -1587,6 +1720,7 @@ mod tests {
         let view = view(&mut cx);
         let location = "/installed/a skill/SKILL.md";
         let file = FileContent {
+            git_head: None,
             path: "docs/help.md".into(),
             content: "resource".into(),
             version: "skill-v".into(),
@@ -1636,6 +1770,7 @@ mod tests {
         let mut cx = gpui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
+            git_head: None,
             path: "resource.txt".into(),
             content: "retained".into(),
             version: "v2".into(),
@@ -1665,6 +1800,7 @@ mod tests {
     fn planning_document_chip_routes_click_to_workspace_editor(cx: &mut gpui::TestAppContext) {
         let path = ".ev.local/plans/session.md";
         let file = FileContent {
+            git_head: None,
             path: path.into(),
             content: "# Draft".into(),
             version: "v2".into(),
@@ -1710,6 +1846,7 @@ mod tests {
         let view = view(&mut cx);
         let path = ".ev.local/plans/session.md";
         let file = FileContent {
+            git_head: None,
             path: path.into(),
             content: "# Draft".into(),
             version: "v2".into(),
@@ -1769,6 +1906,7 @@ mod tests {
         let mut cx = gpui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
+            git_head: None,
             path: "/w/a b.rs".into(),
             content: "loaded".into(),
             version: "v2".into(),
@@ -1803,6 +1941,7 @@ mod tests {
         let mut cx = gpui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
+            git_head: Some("remote HEAD".into()),
             path: "/remote/a.rs".into(),
             content: "remote".into(),
             version: "remote-v".into(),
@@ -1830,7 +1969,9 @@ mod tests {
                 .unwrap()
                 .starts_with("GET /v1/sessions/child-session/file?path=a.rs HTTP/1.1")
         );
-        view.read_with(&cx, |v, _| {
+        view.read_with(&cx, |v, cx| {
+            let editor = v.files.editor.as_ref().unwrap().read(cx);
+            assert_eq!(editor.git_head(), Some("remote HEAD"));
             let target = v.files.target.as_ref().unwrap();
             assert_eq!(target.machine, "remote-machine");
             assert_eq!(target.session, "child-session");
@@ -1843,6 +1984,7 @@ mod tests {
         let mut cx = gpui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
+            git_head: None,
             path: "a.rs".into(),
             content: "draft".into(),
             version: "v2".into(),
@@ -2075,6 +2217,7 @@ mod tests {
         let mut cx = gpui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
+            git_head: None,
             path: "docs/change.md".into(),
             content: "# Remote\nsecond\nthird".into(),
             version: "child-v".into(),
@@ -2143,6 +2286,7 @@ mod tests {
         let mut cx = gpui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
+            git_head: None,
             path: "note.md".into(),
             content: "# Note".into(),
             version: "v2".into(),
@@ -2172,6 +2316,7 @@ mod tests {
             let mut cx = gpui::TestAppContext::single();
             let view = view(&mut cx);
             let file = FileContent {
+                git_head: None,
                 path: "note.md".into(),
                 content: "# Note".into(),
                 version: "v2".into(),
@@ -2210,6 +2355,7 @@ mod tests {
         let mut cx = gpui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
+            git_head: None,
             path: "other.md".into(),
             content: "# Other".into(),
             version: "v2".into(),

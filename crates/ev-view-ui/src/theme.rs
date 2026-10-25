@@ -18,6 +18,7 @@ struct Palette {
     faint: u32,
     accent: u32,
     link: u32,
+    reads: [u32; 3],
     model: u32,
     tool: u32,
     code: u32,
@@ -47,6 +48,7 @@ const LIGHT: Palette = Palette {
     faint: 0x00a3_a099,
     accent: 0x00b0_7426,
     link: 0x0035_67ad,
+    reads: [0x003f_6689, 0x0023_5e96, 0x0017_4f94],
     model: 0x00a9_b3c6,
     tool: 0x00dd_ab68,
     code: 0x0036_3430,
@@ -75,6 +77,7 @@ const DARK: Palette = Palette {
     faint: 0x006b_6862,
     accent: 0x00dc_a55c,
     link: 0x008a_b4f8,
+    reads: [0x0072_9ac3, 0x0087_b5e7, 0x00a8_cfff],
     model: 0x0055_6178,
     tool: 0x00c9_9350,
     code: 0x00e2_ddd0,
@@ -169,6 +172,16 @@ pub fn accent() -> Rgba {
 
 pub fn link() -> Rgba {
     pick(|p| p.link)
+}
+
+/// Stable filename shades for one, two to four, and five or more session reads.
+pub fn file_read(count: usize) -> Rgba {
+    match count {
+        0 => muted(),
+        1 => pick(|p| p.reads[0]),
+        2..=4 => pick(|p| p.reads[1]),
+        _ => pick(|p| p.reads[2]),
+    }
 }
 
 pub fn model() -> Rgba {
@@ -354,6 +367,39 @@ pub fn bytes(count: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_shades_are_distinct_and_readable_on_selected_rows() {
+        fn luminance(color: u32) -> f64 {
+            [16, 8, 0]
+                .into_iter()
+                .zip([0.2126, 0.7152, 0.0722])
+                .map(|(shift, weight)| {
+                    let channel = f64::from((color >> shift) & 255) / 255.;
+                    let linear = if channel <= 0.04045 {
+                        channel / 12.92
+                    } else {
+                        ((channel + 0.055) / 1.055).powf(2.4)
+                    };
+                    linear * weight
+                })
+                .sum()
+        }
+        for palette in [&LIGHT, &DARK] {
+            assert_ne!(palette.reads[0], palette.reads[1]);
+            assert_ne!(palette.reads[1], palette.reads[2]);
+            for background in [palette.panel, palette.hover, palette.selected] {
+                for read in palette.reads {
+                    let (a, b) = (luminance(read), luminance(background));
+                    let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(
+                        contrast >= 4.5,
+                        "read shade {read:x} on {background:x}: {contrast}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn short_numbers() {

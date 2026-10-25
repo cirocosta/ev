@@ -361,6 +361,8 @@ pub struct Health {
     /// The running server build; an empty answer means unknown.
     pub build: Result<String, String>,
     pub host: Result<Host, String>,
+    /// Configured providers, without live authentication probes.
+    pub providers: Result<Vec<ev_client::provider_settings::ProviderInfo>, String>,
     /// `Ok(None)` from a server without the machine report.
     pub report: Result<Option<MachineReport>, String>,
     /// What its sessions did in the last hour; `None` from a server
@@ -387,6 +389,10 @@ pub fn health(client: Client) -> Receiver<Health> {
                 .as_ref()
                 .map(|info| info.build.clone())
                 .map_err(ToString::to_string);
+            let providers = info
+                .as_ref()
+                .map(|info| info.service_providers.clone())
+                .map_err(ToString::to_string);
             let host = match info {
                 Ok(info) => info
                     .host
@@ -401,6 +407,7 @@ pub fn health(client: Client) -> Receiver<Health> {
             reports = !matches!(report, Ok(None));
             let update = Health {
                 build,
+                providers,
                 host,
                 report,
                 activity,
@@ -569,6 +576,48 @@ fn watch_memory(client: &Client, seq: u64, tx: &Sender<Watched>) {
         thread::sleep(delay);
         delay = (delay * 2).min(Duration::from_secs(30));
     }
+}
+
+/// A response carries its requested window so late responses cannot relabel data.
+pub(crate) struct ProviderMetricsUpdate {
+    pub window: &'static str,
+    pub result: Result<ev_client::provider_metrics::ProviderMetrics, Error>,
+}
+
+/// One bounded worker per panel; selection changes reuse it, and receiver drop
+/// ends polling after the current timeout-bounded client request.
+pub(crate) fn provider_metrics(
+    client: Client,
+    window: &'static str,
+) -> (
+    Receiver<ProviderMetricsUpdate>,
+    Arc<std::sync::Mutex<&'static str>>,
+) {
+    let (tx, rx) = async_channel::bounded(1);
+    let selection = Arc::new(std::sync::Mutex::new(window));
+    let selected = selection.clone();
+    thread::spawn(move || {
+        while !tx.is_closed() {
+            let window = *selected.lock().expect("metrics selection lock");
+            let result = client.provider_metrics(window);
+            if tx
+                .send_blocking(ProviderMetricsUpdate { window, result })
+                .is_err()
+            {
+                return;
+            }
+            for _ in 0..30 {
+                if tx.is_closed() {
+                    return;
+                }
+                if *selected.lock().expect("metrics selection lock") != window {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    });
+    (rx, selection)
 }
 
 /// Hands each message of a feed to the view, until the view or the

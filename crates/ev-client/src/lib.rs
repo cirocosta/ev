@@ -24,9 +24,12 @@ mod peers;
 pub use peers::PEERS_CAPABILITY;
 mod projects;
 mod volumes;
+pub use ev_protocol::machine::Disk;
 pub use ev_protocol::{VolumeInfo, VolumeInput};
 pub use volumes::{PodRequest, VolumeSessionCreate};
+pub mod provider_metrics;
 pub mod provider_settings;
+pub use provider_metrics::{ProviderMetricBucket, ProviderMetricRow, ProviderMetrics};
 mod raw_follow;
 pub use raw_follow::ConnectionStatus;
 mod routines;
@@ -163,6 +166,10 @@ pub struct Host {
     pub mem_total: u64,
     #[serde(default)]
     pub mem_available: u64,
+    /// Capacity of the filesystem containing server state; absent when unavailable
+    /// or when an older server does not report it.
+    #[serde(default)]
+    pub disk: Option<Disk>,
     /// Seconds since the machine booted; zero when unknown.
     #[serde(default)]
     pub uptime: u64,
@@ -1425,6 +1432,26 @@ fn discovery_machines(local: &Client, fresh: bool) -> Result<Vec<Machine>, Error
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_disk_is_optional_for_older_servers_and_decodes_byte_capacity() {
+        for body in [r#"{"api":7}"#, r#"{"api":7,"host":{}}"#] {
+            let info: Info = serde_json::from_str(body).unwrap();
+            assert!(info.host.and_then(|host| host.disk).is_none());
+        }
+        let info: Info = serde_json::from_str(
+            r#"{"api":7,"host":{"disk":{"path":"/server/state","total":1000,"available":250}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            info.host.unwrap().disk.unwrap(),
+            Disk {
+                path: "/server/state".into(),
+                total: 1000,
+                available: 250
+            }
+        );
+    }
 
     #[test]
     fn tailnet_urls_use_the_default_http_port() {

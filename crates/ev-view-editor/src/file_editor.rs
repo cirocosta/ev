@@ -4,6 +4,8 @@ mod buffer;
 #[cfg(test)]
 #[path = "file_editor/cache_tests.rs"]
 mod cache_tests;
+#[path = "file_editor/changes.rs"]
+mod changes;
 #[path = "file_editor/colors.rs"]
 pub mod colors;
 #[path = "file_editor/footer.rs"]
@@ -153,6 +155,7 @@ pub enum FileEditorEvent {
 pub struct FileEditor {
     search: search::Search,
     baseline: String,
+    changes: changes::Changes,
     insert_key: Option<&'static str>,
     insert_escape: Option<insert_escape::Candidate>,
     buffer: Buffer,
@@ -207,6 +210,7 @@ impl FileEditor {
         let mut editor = Self {
             search: search::Search::default(),
             baseline: String::new(),
+            changes: changes::Changes::default(),
             insert_key: None,
             insert_escape: None,
             buffer: Buffer::default(),
@@ -276,6 +280,7 @@ impl FileEditor {
     }
     pub fn saved(&mut self, content: String, cx: &mut Context<Self>) {
         self.baseline = content;
+        self.request_changes(cx);
         cx.notify();
     }
     pub fn focus(&self, window: &mut Window, cx: &App) {
@@ -289,6 +294,7 @@ impl FileEditor {
         self.search_reset();
         self.baseline.clone_from(&content);
         self.highlighting.reset();
+        self.set_git_head(None, cx);
         self.buffer = Buffer::new(content);
         self.buffer.goto(line);
         self.selected = self.buffer.cursor..self.buffer.cursor;
@@ -1307,6 +1313,9 @@ impl FileEditorElement {
         let focus = editor.focus.clone();
         let first = editor.first_line;
         let current_row = editor.buffer.row(editor.cursor());
+        let markers: Vec<_> = (first..first + editor.visible_rows + 1)
+            .map(|row| editor.changes.marker(row, editor.buffer.revision()))
+            .collect();
         window.handle_input(
             &focus,
             ElementInputHandler::new(bounds, self.editor.clone()),
@@ -1326,11 +1335,20 @@ impl FileEditorElement {
             let origin = shaped.bounds.origin + point(px(0.), line.top);
             let active = first + row == current_row;
             let number = (first + row + 1).to_string();
-            let color = if active {
-                theme::muted()
-            } else {
-                theme::faint()
+            let marker = markers.get(row).copied().unwrap_or_default();
+            let color = match marker.kind {
+                changes::Kind::Added => theme::added(),
+                changes::Kind::Modified => theme::accent(),
+                changes::Kind::Unchanged if active => theme::muted(),
+                changes::Kind::Unchanged => theme::faint(),
             };
+            if marker.deleted {
+                let at = bounds.origin + point(px(6.), line.top + height / 2.);
+                window.paint_quad(fill(
+                    Bounds::new(at, size(px(6.), px(2.))),
+                    theme::removed(),
+                ));
+            }
             if let Some(gutter) = shape(window, &number_style, number, color.into()) {
                 let width = gutter.unwrapped_layout.width;
                 let at = bounds.origin + point(GUTTER - px(8.) - width, line.top);

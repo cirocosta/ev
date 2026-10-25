@@ -430,6 +430,7 @@ mod tests {
             ..shell("")
         };
         let result = ToolResult {
+            seq: 0,
             time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
             text: "xps (this machine)\n  linux/amd64, 16 CPUs, load 0.0, 3.0 GiB free, 0 running sessions, dir /work\ntokyo\n  offline\n".into(),
             failed: false, interrupted: false, skipped: false, facts: None, run: None, attachments: None,
@@ -452,6 +453,7 @@ mod tests {
             ..shell("")
         };
         let mut result = ToolResult {
+            seq: 0,
             time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
             text: "xps (this machine)\n  linux/amd64, 16 CPUs, load 0.0, 3.0 GiB free, 0 running sessions, dir /work\ntokyo\n  offline\n".into(),
             failed: false, interrupted: false, skipped: false, facts: None, run: None, attachments: None,
@@ -479,6 +481,7 @@ mod tests {
             ..shell("")
         };
         let mut result = ToolResult {
+            seq: 0,
             time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
             text: "xps (this machine)\n  linux/amd64, 16 CPUs, load 0.0, 3.0 GiB free, 0 running sessions, dir /work\ntokyo\n  offline\n".into(),
             failed: false, interrupted: false, skipped: false, facts: None, run: None, attachments: None,
@@ -513,6 +516,7 @@ mod tests {
             ..shell("")
         };
         let mut result = ToolResult {
+            seq: 0,
             time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
             text: "xps\n  offline\n".repeat(16),
             failed: false,
@@ -543,6 +547,7 @@ mod tests {
         };
         let running = call.clone();
         call.result = Some(ToolResult {
+            seq: 0,
             time: call.time,
             text: String::new(),
             failed: false,

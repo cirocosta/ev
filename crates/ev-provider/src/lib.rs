@@ -7,6 +7,7 @@ pub mod claude;
 pub mod codex;
 pub mod config;
 mod images;
+pub mod metrics;
 mod sse;
 
 pub use ev_protocol::model::{Attachment, Message, Replay, ToolCall, ToolSpec, Usage};
@@ -241,15 +242,19 @@ impl Factory {
                 model
             };
             let budget = catalog::budget(&self.home, &captured.id, &captured.adapter, selected);
-            return Ok(Box::new(
-                codex::Codex::new(codex::Config {
-                    model: selected.into(),
-                    effort: effort.into(),
-                    home: self.home.clone(),
-                    codex_home: self.codex_home.clone(),
-                    version: self.version.clone(),
-                })?
-                .with_context_budget(budget),
+            return Ok(metrics::wrap(
+                Box::new(
+                    codex::Codex::new(codex::Config {
+                        model: selected.into(),
+                        effort: effort.into(),
+                        home: self.home.clone(),
+                        codex_home: self.codex_home.clone(),
+                        version: self.version.clone(),
+                    })?
+                    .with_context_budget(budget),
+                ),
+                &captured.id,
+                effort,
             ));
         }
         if captured.adapter == "claude" {
@@ -258,6 +263,7 @@ impl Factory {
             ));
         }
         self.chat_provider(&store, &captured, model, cancel)
+            .map(|provider| metrics::wrap(provider, &captured.id, effort))
     }
     fn chat_provider(
         &self,

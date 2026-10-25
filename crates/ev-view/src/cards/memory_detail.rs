@@ -149,6 +149,7 @@ mod tests {
             child: None,
             mcp: None,
             result: Some(ev_protocol::ToolResult {
+                seq: 0,
                 time,
                 text: result["text"].as_str().unwrap().into(),
                 failed: false,

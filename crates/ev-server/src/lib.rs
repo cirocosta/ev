@@ -125,6 +125,7 @@ where
     F: FnOnce(Arc<ev_remote::tailnet::Daemon>) -> B + Send + 'static,
     B: Future<Output = std::io::Result<ev_remote::discovery::Listener>> + Send,
 {
+    ev_provider::metrics::initialize();
     let _lock = prepare_state(&config.state_dir)?;
     let socket = config.state_dir.join("ev.sock");
     remove_stale_socket(&socket)?;
@@ -354,6 +355,7 @@ fn make_app(
     let _ = targets.host.set(Arc::new(move || {
         host_owner.report(
             &host_config.cwd,
+            &host_config.state_dir,
             &loaded
                 .upgrade()
                 .map_or_else(Vec::new, |sessions| sessions.loaded_infos()),
