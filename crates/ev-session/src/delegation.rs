@@ -20,6 +20,7 @@ pub(crate) struct ManagerLink {
     operations: Weak<Mutex<()>>,
     stopped: Weak<AtomicBool>,
     peeks: Weak<Mutex<HashMap<String, (String, Value)>>>,
+    listing: Weak<Mutex<()>>,
 }
 impl ManagerLink {
     fn upgrade(&self) -> Option<Manager> {
@@ -29,6 +30,7 @@ impl ManagerLink {
             operations: self.operations.upgrade()?,
             stopped: self.stopped.upgrade()?,
             peeks: self.peeks.upgrade()?,
+            listing: self.listing.upgrade()?,
         })
     }
 }
@@ -40,6 +42,7 @@ impl Manager {
             operations: Arc::downgrade(&self.operations),
             stopped: Arc::downgrade(&self.stopped),
             peeks: Arc::downgrade(&self.peeks),
+            listing: Arc::downgrade(&self.listing),
         }
     }
 }

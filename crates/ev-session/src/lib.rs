@@ -127,6 +127,10 @@ pub struct Manager {
     operations: Arc<Mutex<()>>,
     stopped: Arc<AtomicBool>,
     peeks: Arc<Mutex<HashMap<String, (String, Value)>>>,
+    /// One listing at a time fills `peeks`; a concurrent one, such as the
+    /// background tick at startup, then reads them instead of decoding the
+    /// same journals again.
+    listing: Arc<Mutex<()>>,
 }
 impl Manager {
     pub fn open(mut config: Config) -> Result<Self> {
@@ -145,6 +149,7 @@ impl Manager {
             operations: Arc::new(Mutex::new(())),
             stopped: Arc::new(AtomicBool::new(false)),
             peeks: Arc::default(),
+            listing: Arc::default(),
         };
         manager.recover_lifecycle()?;
         // finish volume creations and removals a crash interrupted; later
@@ -409,8 +414,11 @@ impl Manager {
             })
             .collect();
         ids.sort();
+        let listing = lock(&self.listing);
+        let described = self.describe_all(&ids);
+        drop(listing);
         let mut list = Vec::new();
-        for described in self.describe_all(&ids) {
+        for described in described {
             match described {
                 Ok(summary) => list.push(summary),
                 Err(e) if e.code == ErrorCode::NotFound || e.code == ErrorCode::Closed => {}
