@@ -18,6 +18,24 @@ nearest surviving line for deletions. Reads never color editor lines. The Git
 baseline refreshes on load, save, and live turn completion without replacing an
 unsaved draft. Non-Git files or unavailable baselines have no change markers.
 
+## Programs in the transcript
+
+Code-mode programs show a compact returned-value preview on one activity line.
+Choose **(…)** to inspect source, or open the row to inspect its returned value.
+**Source** and **Value** replace the same body rather than stacking two blocks.
+JSON strings read as text; other JSON values retain their structure when opened.
+Failed, interrupted, and skipped programs retain their normal status.
+
+The source preview folds long strings and deeply nested forms without executing
+or interpreting them. **Full source** restores their original text, within the
+normal output display cap. **Copy source** and **Copy value** copy the exact
+originals, independent of folding and display limits. If source delimiters cannot
+be matched conservatively, the viewer shows original source with a notice; this
+is not a judgment about whether the evaluator accepted the program.
+
+`ev-view program-demo` opens an offline synthetic feed for native visual review.
+It does not execute its example programs or connect to a session server.
+
 ## Machine health and running commands
 
 Open a machine from the sidebar or command palette to inspect its sessions and

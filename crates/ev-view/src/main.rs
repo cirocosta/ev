@@ -80,7 +80,7 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 actions!(ev_view, [Quit]);
 
-const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | memory-demo | terminal-demo [--feed] | timeline-demo | activity-demo]";
+const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | memory-demo | terminal-demo [--feed] | timeline-demo | activity-demo | program-demo]";
 
 fn main() {
     perf::started();
@@ -106,6 +106,7 @@ fn main() {
         ["terminal-demo"] | ["terminal-demo", "--feed"] => terminal_demo::open(false),
         ["timeline-demo"] => terminal_demo::open(true),
         ["activity-demo"] => terminal_demo::open_activity(),
+        ["program-demo"] => terminal_demo::open_programs(),
         ["dump", rest @ ..] => dump_command(rest),
         #[cfg(feature = "perf")]
         [mode @ ("composer-preview" | "question-preview")] => {

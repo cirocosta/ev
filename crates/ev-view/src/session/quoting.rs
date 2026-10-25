@@ -118,6 +118,7 @@ impl SessionView {
                 } else {
                     match tools::body(&tool.call, None) {
                         tools::Body::Command { command, .. } => command,
+                        tools::Body::Program(program) => program.source.clone(),
                         _ => tools::exact_hint(&tool.call),
                     }
                 };
@@ -381,6 +382,35 @@ mod tests {
             .unwrap();
         turn.items[1] = Item::Tool(completed_tool());
         Key::top(entry, 1)
+    }
+
+    #[gpui::test]
+    fn program_whole_quote_uses_source_not_the_folded_preview(cx: &mut gpui::TestAppContext) {
+        let view = quoting_view(cx);
+        view.update(cx, |view, _| {
+            let key = install_tool(view);
+            let source = "\n (let rows [1 2 3]\n  ; retain this comment\n  (len rows)) \n";
+            let Entry::Turn(turn) = &mut view.transcript.entries[key.entry] else {
+                panic!("turn")
+            };
+            let Item::Tool(tool) = &mut turn.items[key.item] else {
+                panic!("tool")
+            };
+            tool.call.name = "codemode".into();
+            tool.call.arguments = serde_json::json!({"source":source});
+            let quote = view
+                .describe(
+                    Spot {
+                        entry: key.entry,
+                        item: key.item,
+                        part: Part::Whole,
+                    },
+                    None,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(quote.quote, review::short(source, 2000));
+        });
     }
 
     #[gpui::test]

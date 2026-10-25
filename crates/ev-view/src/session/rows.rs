@@ -119,7 +119,8 @@ pub(crate) struct Folds {
     pub(super) preview: rustc_hash::FxHashSet<Key>,
     #[serde(skip)]
     pub(super) auto_full: rustc_hash::FxHashSet<Key>,
-    /// Structured results shown as raw output, independently of the text cap.
+    /// Structured results shown as raw output, or programs shown as source,
+    /// independently of the text cap.
     pub(super) raw: rustc_hash::FxHashSet<Key>,
     /// Process origins explicitly opened as their original tool observations.
     #[serde(default)]
@@ -422,6 +423,7 @@ fn joins_runs(
     _failed: impl FnOnce(&ev_protocol::ToolCallItem) -> bool,
 ) -> bool {
     matches!(item, Item::Tool(tool) if tool.child.is_none() && tool.call.name != ASK
+        && tool.call.name != "codemode"
         && (!matches!(tool.call.name.as_str(), "shell" | "experiment") || shell_safe)
         && tool.result.as_ref().is_none_or(|r| r.attachments.is_none()
             && !r.interrupted && (!r.failed || r.skipped)))
@@ -1753,6 +1755,40 @@ mod tests {
                 serde_json::json!({"id":"shell","exit_code":code,"output":"out"}).to_string();
             assert_eq!(ToolCache::default().failed(Key::top(0, 1), &tool), expected);
         }
+    }
+
+    #[test]
+    fn program_results_replace_pending_cache_and_keep_individual_rows() {
+        let events: Vec<Event> = include_str!("../terminal_demo/programs.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let mut transcript = Transcript::from_events(&events[..5]);
+        let Item::Tool(pending) = transcript.turns().next().unwrap().items[2].clone() else {
+            panic!("program");
+        };
+        let cache = ToolCache::default();
+        let key = Key::top(0, 2);
+        let before = tool_view_with(&cache, key, &pending, false);
+        assert_eq!(before.status, tools::Status::Running);
+        transcript.push(&events[5]);
+        let Item::Tool(done) = &transcript.turns().next().unwrap().items[2] else {
+            panic!("program")
+        };
+        let after = tool_view_with(&cache, key, done, false);
+        assert!(!Rc::ptr_eq(&before, &after));
+        assert_eq!(after.status, tools::Status::Done);
+        assert!(matches!(&after.body, tools::Body::Program(p) if !p.inline.is_empty()));
+        assert!(Rc::ptr_eq(
+            &after,
+            &tool_view_with(&cache, key, done, false)
+        ));
+        let mut turn = transcript.turns().next().unwrap().clone();
+        turn.items = vec![Item::Tool(done.clone()); 8];
+        assert!(
+            runs(&turn).is_empty(),
+            "program returns remain visible individually"
+        );
     }
 
     #[test]

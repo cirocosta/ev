@@ -904,6 +904,9 @@ fn tool_listing<'a>(
     raw: bool,
     tool: &ev_protocol::ToolCallItem,
 ) -> Option<cards::Listing<'a>> {
+    if matches!(shown.body, tools::Body::Program(_)) {
+        return Some(cards::Listing::Program { source: raw });
+    }
     shown
         .machines
         .as_deref()
