@@ -113,6 +113,15 @@ struct Ui<'a> {
     shell_output: feed::ShellOutput,
 }
 
+/// Where a session works: its directory, or for a pod session the pod,
+/// since the directory there is a copy only the pod changes.
+fn place(session: &SessionInfo) -> String {
+    session.pod.as_ref().map_or_else(
+        || session.cwd.clone(),
+        |pod| format!("pod {}/{} on {}", pod.namespace, pod.name, pod.context),
+    )
+}
+
 pub fn run(
     app: &App,
     client: Client,
@@ -126,7 +135,8 @@ pub fn run(
     let mut ui = Ui::new(app, client, session, args, prompt, sender);
     ui.print(&format!(
         "ev session {} | {}\n/help lists commands; Ctrl-D detaches",
-        ui.session.id, ui.session.cwd
+        ui.session.id,
+        place(&ui.session)
     ))?;
     ui.follow();
     if app.local_client(&ui.client) {
@@ -495,7 +505,8 @@ impl<'a> Ui<'a> {
         self.live = false;
         self.print(&format!(
             "ev session {} | {}",
-            self.session.id, self.session.cwd
+            self.session.id,
+            place(&self.session)
         ))?;
         self.follow();
         Ok(())
