@@ -399,6 +399,14 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         let focused = self.feed_focus.contains_focused(window, cx)
+            || (self.answering()
+                && (self.asking.focus.contains_focused(window, cx)
+                    || self
+                        .asking
+                        .editor
+                        .read(cx)
+                        .focus_handle(cx)
+                        .contains_focused(window, cx)))
             || self
                 .editor
                 .read(cx)
