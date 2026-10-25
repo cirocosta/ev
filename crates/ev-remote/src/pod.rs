@@ -931,4 +931,112 @@ mod tests {
         assert!(error.to_string().contains("create the claim"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
     }
+
+    fn streaming_kubectl(script: &str) -> (tempfile::TempDir, Kubectl, Pod) {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("kubectl");
+        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let pod = Pod {
+            context: "kind-ev".into(),
+            namespace: "ev".into(),
+            name: "ev-abc".into(),
+            image: "rust:1".into(),
+            session: "abc".into(),
+            workspace: "/work with spaces".into(),
+            limits: Limits::default(),
+            environment: BTreeMap::new(),
+            mounts: BTreeMap::new(),
+        };
+        (dir, Kubectl::new(program), pod)
+    }
+
+    #[test]
+    fn a_stream_succeeds_when_consumer_and_command_succeed() {
+        let (_dir, kubectl, pod) = streaming_kubectl("printf 'workspace archive'; exit 0");
+        let mut bytes = Vec::new();
+        kubectl
+            .stream(&pod, &["snapshot", "/work"], &mut |reader| {
+                reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(bytes, b"workspace archive");
+    }
+
+    #[test]
+    fn a_stream_reports_command_failure_after_consuming_output() {
+        let (_dir, kubectl, pod) = streaming_kubectl(
+            "printf 'partial archive'; echo 'archive command failed' >&2; exit 7",
+        );
+        let mut bytes = Vec::new();
+        let error = kubectl
+            .stream(&pod, &["snapshot", "/work"], &mut |reader| {
+                reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(bytes, b"partial archive");
+        assert!(
+            error.to_string().contains("archive command failed"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_failed_stream_consumer_does_not_wait_for_the_command() {
+        // exec keeps the sleeper as the child, with no orphan holding stderr.
+        let (_dir, kubectl, pod) = streaming_kubectl("printf x; exec sleep 30");
+        let started = Instant::now();
+        let error = kubectl
+            .stream(&pod, &["snapshot", "/work"], &mut |reader| {
+                let mut byte = [0];
+                reader.read_exact(&mut byte).map_err(|e| e.to_string())?;
+                Err("consumer rejected archive".into())
+            })
+            .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(
+            error.to_string().contains("consumer rejected archive"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn pack_and_snapshot_run_their_worker_commands() {
+        let (_dir, kubectl, pod) = streaming_kubectl("printf '%s\\n' \"$@\"");
+        for operation in ["pack", "snapshot"] {
+            let mut arguments = String::new();
+            let mut consume = |reader: &mut dyn Read| {
+                reader
+                    .read_to_string(&mut arguments)
+                    .map_err(|e| e.to_string())?;
+                Ok(())
+            };
+            match operation {
+                "pack" => kubectl.pack(&pod, &mut consume),
+                _ => kubectl.snapshot(&pod, &mut consume),
+            }
+            .unwrap();
+            let mut expected = vec![
+                "--context",
+                "kind-ev",
+                "--namespace",
+                "ev",
+                "exec",
+                "ev-abc",
+                "--container",
+                "work",
+                "--",
+                "/ev/ev",
+                "worker",
+                operation,
+                "/work with spaces",
+            ];
+            if operation == "pack" {
+                expected.push("/ev/sock");
+            }
+            assert_eq!(arguments.lines().collect::<Vec<_>>(), expected);
+        }
+    }
 }
