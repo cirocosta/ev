@@ -961,6 +961,9 @@ impl SessionView {
         if let Some(search) = self.search_composer(view, cx) {
             return search;
         }
+        if let Some(question) = self.question_composer(view, window, cx) {
+            return question;
+        }
         let (model, effort) = self.picked();
         let empty = self.editor.read(cx).text().trim().is_empty()
             && self.draft_count() == 0
@@ -1017,7 +1020,9 @@ impl SessionView {
             } else {
                 self.notice.clone()
             },
-            aside: self.aside_card(view, cx),
+            aside: self
+                .aside_card(view, cx)
+                .or_else(|| self.resume_question(view)),
             destination: self.fork_destination(view),
             destination_status: self.fork_status(view),
             submit_label: self.fork_submit_label(),

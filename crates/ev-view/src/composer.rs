@@ -19,6 +19,7 @@ use crate::theme;
 pub enum Mode {
     Compose,
     Search,
+    Answer,
     Goal,
     Plan,
 }
@@ -42,6 +43,7 @@ impl Mode {
         match self {
             Self::Compose => "Message",
             Self::Search => "Search this chat",
+            Self::Answer => "Answering question",
             Self::Goal => "Goal",
             Self::Plan => "Plan",
         }
@@ -51,6 +53,7 @@ impl Mode {
         match self {
             Self::Compose => Icon::ChevronRight,
             Self::Search => Icon::Search,
+            Self::Answer => Icon::MessageQuestion,
             Self::Goal => Icon::Target,
             Self::Plan => Icon::ListChecks,
         }
@@ -59,7 +62,7 @@ impl Mode {
     fn color(self) -> gpui::Rgba {
         match self {
             Self::Compose => theme::muted(),
-            Self::Search => theme::link(),
+            Self::Search | Self::Answer => theme::link(),
             Self::Goal => theme::accent(),
             Self::Plan => theme::planning(),
         }
@@ -958,7 +961,7 @@ pub fn field(editor: &Entity<Editor>, window: &Window, cx: &gpui::App) -> gpui::
         .child(input_row(editor, Mode::Compose, 220.))
 }
 
-fn input_row(editor: &Entity<Editor>, mode: Mode, height: f32) -> gpui::Div {
+pub(crate) fn input_row(editor: &Entity<Editor>, mode: Mode, height: f32) -> gpui::Div {
     input_with_destination(editor, mode, height, None)
 }
 

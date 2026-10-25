@@ -18,6 +18,10 @@ mod fixture;
 mod composers;
 pub use composers::open as open_composers;
 
+#[path = "question_preview.rs"]
+mod questions;
+pub use questions::open as open_questions;
+
 /// Opens a real native window, without connecting to a session server.
 pub fn open(cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(1120.), px(860.)), cx);

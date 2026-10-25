@@ -70,15 +70,6 @@ impl Draft {
             })
             .collect()
     }
-
-    /// What changes the height of the form: the question on screen, the
-    /// lines of its text, and whether it sends.
-    pub fn shape(&self) -> u64 {
-        let text = &self.texts[self.step];
-        (self.step as u64) << 40
-            | (text.lines().count() as u64 + text.len() as u64 / 60) << 1
-            | u64::from(self.sending)
-    }
 }
 
 /// The answer to the question that waits, as the reader writes it.
@@ -90,15 +81,20 @@ pub struct Asking {
     pub focus: FocusHandle,
     /// The form takes the keys at the next frame.
     pub take_focus: bool,
+    /// the question uses the bottom composer; message text stays in its own buffer.
+    pub active: bool,
 }
 
 impl Asking {
     pub fn new<T>(cx: &mut gpui::Context<T>) -> Self {
         Self {
             draft: None,
-            editor: cx.new(|cx| Editor::new("Describe another answer", cx)),
+            editor: cx.new(|cx| {
+                Editor::new("Write an answer or add detail to your choice", cx).composer()
+            }),
             focus: cx.focus_handle(),
             take_focus: false,
+            active: false,
         }
     }
 
@@ -127,92 +123,186 @@ pub struct Form<'a> {
     pub focus: &'a FocusHandle,
     /// Who has control, when answering takes it from another client.
     pub takes: Option<&'static str>,
+    pub notice: Option<&'a str>,
 }
 
 /// A waiting question. Without a form, as in a child's transcript or a
 /// closed session, it only says that it waits.
-pub fn waiting(question: &Question, form: Option<Form>, view: &Entity<SessionView>) -> AnyElement {
-    let Some(form) = form else {
-        return line(question, "Waiting for an answer", theme::accent()).into_any_element();
-    };
+pub fn waiting(question: &Question, can_answer: bool, view: &Entity<SessionView>) -> AnyElement {
+    if !can_answer {
+        return line(question, "Waiting for an answer", theme::link()).into_any_element();
+    }
+    let view = view.clone();
+    clickable(ElementId::Name(
+        format!("answer-question-{}", question.id).into(),
+    ))
+    .on_click(move |_, _, cx| view.update(cx, |view, cx| view.answer_mode(true, cx)))
+    .child(line(question, "Answer in composer", theme::link()))
+    .into_any_element()
+}
+
+/// The same input shell as message, search and plan, with question context above it.
+pub fn composer(
+    question: &Question,
+    form: &Form,
+    view: &Entity<SessionView>,
+    message_saved: bool,
+    height: f32,
+    window: &gpui::Window,
+    cx: &gpui::App,
+) -> AnyElement {
+    use crate::composer::{Mode, center, input_row};
+    use gpui::Focusable as _;
     let draft = form.draft;
-    let step = draft.step.min(question.questions.len().saturating_sub(1));
-    let Some(query) = question.questions.get(step) else {
+    let Some(query) = question.questions.get(draft.step) else {
         return div().into_any_element();
     };
     let keys = view.clone();
     let focus = form.focus.clone();
-    let mut card = div()
-        .track_focus(form.focus)
-        .on_key_down(move |e: &KeyDownEvent, window, cx| {
-            if focus.is_focused(window) {
-                keys.update(cx, |v, cx| v.question_key(e, cx));
-            }
-        })
+    let message = view.clone();
+    let header = div()
         .flex()
-        .flex_col()
-        .p_4()
-        .rounded(px(10.))
-        .border_1()
-        .border_color(theme::border())
-        .child(div().text_xs().text_color(theme::faint()).child(format!(
-            "Question {} of {}",
-            step + 1,
+        .flex_wrap()
+        .gap_2()
+        .items_center()
+        .justify_between()
+        .child(div().text_xs().text_color(theme::link()).child(format!(
+            "Answering question · {} of {}",
+            draft.step + 1,
             question.questions.len()
         )))
         .child(
-            div()
-                .mt_1()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme::text())
-                .child(query.question.trim().to_string()),
+            clickable("question-message-mode")
+                .text_xs()
+                .text_color(theme::muted())
+                .hover(|s| s.text_color(theme::text()))
+                .on_click(move |_, _, cx| {
+                    message.update(cx, |view, cx| view.answer_mode(false, cx));
+                })
+                .child("Message mode"),
         );
-    // the form has room: its hint and descriptions stay in view, unlike
-    // the compact surfaces' Context disclosure.
-    if !query.hint.trim().is_empty() {
-        card = card.child(
-            div()
-                .mt_0p5()
-                .text_sm()
-                .text_color(theme::faint())
-                .child(query.hint.trim().to_string()),
-        );
-    }
-    card = card.child(
-        div()
-            .mt_2()
-            .text_xs()
-            .text_color(theme::muted())
-            .child(if query.multiple {
-                "Choose any"
-            } else {
-                "Choose one"
-            }),
-    );
-    let picks = &draft.picks[step];
-    let mut options = div().mt_1().flex().flex_col().gap_1();
-    for (i, option) in query.options.iter().enumerate() {
-        options = options.child(option_row(
-            (&draft.id, step, i),
-            option,
-            picks.contains(&i),
-            view,
-        ));
-    }
-    card.child(options)
+    let context = composer_context(query, draft, view, height);
+    let focused =
+        form.editor.read(cx).focus_handle(cx).is_focused(window) || form.focus.is_focused(window);
+    let shell = Mode::Answer
+        .shell(focused)
+        .debug_selector(|| "question-composer".into())
+        .track_focus(form.focus)
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if focus.is_focused(window) {
+                keys.update(cx, |view, cx| view.question_key(event, cx));
+            }
+        })
+        .child(header)
+        .child(context)
         .child(
             div()
-                .mt_1()
-                .px_3()
-                .py_2()
-                .rounded(px(8.))
-                .border_1()
+                .mt_3()
+                .pt_3()
+                .border_t_1()
                 .border_color(theme::border())
-                .text_sm()
-                .child(form.editor.clone()),
+                .child(input_row(
+                    form.editor,
+                    Mode::Answer,
+                    (height * 0.18).clamp(66., 160.),
+                )),
         )
-        .child(actions(question, &form, view))
-        .into_any_element()
+        .children(form.notice.map(|notice| {
+            div()
+                .mt_2()
+                .text_sm()
+                .text_color(theme::danger())
+                .child(notice.to_owned())
+        }))
+        .child(actions(question, form, view));
+    center(
+        div()
+            .w_full()
+            .max_w(px(theme::READING_MEASURE))
+            .flex()
+            .flex_col()
+            .child(shell)
+            .child(
+                div()
+                    .mt_2()
+                    .flex()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child(if message_saved {
+                        "Message draft preserved"
+                    } else {
+                        "Answering question"
+                    })
+                    .child(
+                        crate::shortcuts::hints::key("composer.send", cx).map_or_else(
+                            || "Click the button to continue".to_owned(),
+                            |key| {
+                                let escape = crate::shortcuts::hints::key("composer.interrupt", cx)
+                                    .map(|escape| format!(" · {escape} for option shortcuts"))
+                                    .unwrap_or_default();
+                                format!("{key} to continue{escape}")
+                            },
+                        ),
+                    ),
+            ),
+    )
+}
+
+fn composer_context(
+    query: &ev_protocol::Query,
+    draft: &Draft,
+    view: &Entity<SessionView>,
+    height: f32,
+) -> impl IntoElement {
+    let options =
+        div()
+            .mt_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(query.options.iter().enumerate().map(|(index, option)| {
+                option_row(
+                    (&draft.id, draft.step, index),
+                    option,
+                    draft.picks[draft.step].contains(&index),
+                    view,
+                )
+            }));
+    div()
+        .id("question-context")
+        .debug_selector(|| "question-context".into())
+        .w_full()
+        .min_w_0()
+        .max_h(px((height * 0.32).clamp(100., 260.)))
+        .overflow_y_scroll()
+        .child(
+            div()
+                .mt_2()
+                .font_weight(FontWeight::MEDIUM)
+                .child(query.question.trim().to_owned()),
+        )
+        .children((!query.hint.trim().is_empty()).then(|| {
+            div()
+                .mt_1()
+                .text_sm()
+                .text_color(theme::muted())
+                .child(query.hint.trim().to_owned())
+        }))
+        .children((!query.options.is_empty()).then(|| {
+            div()
+                .mt_2()
+                .text_xs()
+                .text_color(theme::muted())
+                .child(if query.multiple {
+                    "Choose any, or write your own answer"
+                } else {
+                    "Choose one, or write your own answer"
+                })
+        }))
+        .child(options)
 }
 
 fn option_row(
@@ -222,25 +312,17 @@ fn option_row(
     view: &Entity<SessionView>,
 ) -> impl IntoElement {
     let view = view.clone();
-    let title = div()
+    let title = if option.recommended {
+        format!("{} · Suggested", option.title.trim())
+    } else {
+        option.title.trim().to_owned()
+    };
+    let mut text = div()
+        .flex_1()
+        .min_w_0()
         .flex()
-        .items_baseline()
-        .gap_2()
-        .child(
-            div()
-                .min_w_0()
-                .text_sm()
-                .text_color(theme::text())
-                .child(option.title.trim().to_string()),
-        )
-        .children(option.recommended.then(|| {
-            div()
-                .flex_none()
-                .text_xs()
-                .text_color(theme::accent())
-                .child("Suggested")
-        }));
-    let mut text = div().flex_1().min_w_0().flex().flex_col().child(title);
+        .flex_col()
+        .child(div().text_sm().text_color(theme::text()).child(title));
     if !option.description.trim().is_empty() {
         text = text.child(
             div()
@@ -258,9 +340,7 @@ fn option_row(
         .justify_center()
         .rounded(px(4.))
         .text_size(px(11.))
-        .when(picked, |k| {
-            k.bg(theme::accent()).text_color(theme::raised())
-        })
+        .when(picked, |k| k.bg(theme::link()).text_color(theme::raised()))
         .when(!picked, |k| {
             k.border_1()
                 .border_color(theme::border())
@@ -270,12 +350,16 @@ fn option_row(
     clickable(ElementId::Name(
         format!("option-{id}-{step}-{index}").into(),
     ))
+    .debug_selector(move || format!("question-option-{index}"))
+    .flex_shrink_0()
+    .w_full()
+    .min_w_0()
     .flex()
     .items_center()
     .px_3()
     .py_1p5()
     .rounded(px(8.))
-    .when(picked, |row| row.bg(theme::selected()))
+    .when(picked, |row| row.bg(theme::fade(theme::link(), 0.08)))
     .when(!picked, |row| row.hover(|row| row.bg(theme::hover())))
     .on_click(move |_, _, cx| {
         view.update(cx, |v, cx| v.pick_option(index, cx));
@@ -295,9 +379,7 @@ fn actions(question: &Question, form: &Form, view: &Entity<SessionView>) -> Div 
             .rounded_md()
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
-            .when(primary, |b| {
-                b.bg(theme::accent()).text_color(theme::raised())
-            })
+            .when(primary, |b| b.bg(theme::link()).text_color(theme::raised()))
             .when(!primary, |b| {
                 b.text_color(theme::muted())
                     .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
@@ -315,19 +397,36 @@ fn actions(question: &Question, form: &Form, view: &Entity<SessionView>) -> Div 
         form.takes
             .map(|who| format!("Answering takes control from {who}"))
     };
-    let mut row = div().mt_3().flex().items_center().child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .text_xs()
-            .text_color(theme::faint())
-            .children(note),
-    );
+    let mut row = div()
+        .debug_selector(|| "question-actions".into())
+        .mt_3()
+        .flex()
+        .flex_wrap()
+        .gap_1()
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(theme::faint())
+                .children(note),
+        );
     if draft.step > 0 {
         row = row.child(div().mr_1().child(button("Back", -1, false)));
     }
-    row.child(button(if last { "Send" } else { "Next" }, 1, true))
+    row.child(button(
+        if draft.sending {
+            "Sending…"
+        } else if last {
+            "Send answers"
+        } else {
+            "Next question"
+        },
+        1,
+        true,
+    ))
 }
 
 /// The line of a question: its mark, how many it asked, and a state.

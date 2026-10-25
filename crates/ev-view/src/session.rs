@@ -336,6 +336,7 @@ impl SessionView {
             || self.attaching.markup.is_some()
             || self.prompt_inspector.is_some()
             || self.diagram_preview.is_some()
+            || self.answering()
     }
 
     /// Puts the cursor in the message box, for a session just started.
@@ -366,6 +367,8 @@ impl SessionView {
             } else {
                 self.feed_focus.focus(window);
             }
+        } else if self.answering() {
+            gpui::Focusable::focus_handle(self.asking.editor.read(cx), cx).focus(window);
         } else {
             gpui::Focusable::focus_handle(self.editor.read(cx), cx).focus(window);
         }
@@ -637,7 +640,7 @@ impl SessionView {
             && self.prompt_inspector.is_none()
             && self.diagram_preview.is_none()
         {
-            if conversation && self.draft.is_none() {
+            if conversation && self.draft.is_none() && self.answering() {
                 self.asking.focus_now(window);
             }
             self.focus_naming(window, cx);
