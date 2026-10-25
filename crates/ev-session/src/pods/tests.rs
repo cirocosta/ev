@@ -1208,13 +1208,14 @@ fn docker_memory_sizes() {
     for value in ["512m", "8g", "4G", "1024"] {
         assert!(docker_memory(value), "should accept {value:?}");
     }
-    for value in ["4Gi", "1.5g", "", "-1g", "g"] {
+    for value in ["4Gi", "1.5g", "", "-1g", "g", "0", "0g"] {
         assert!(!docker_memory(value), "should reject {value:?}");
     }
 }
 
-/// Container sessions on a real Docker daemon. Needs Docker, a local
-/// `debian:bookworm-slim`, and a static worker in `EV_POD_WORKER`.
+/// Container sessions on a real Docker daemon. Needs Docker, which pulls
+/// `debian:bookworm-slim` when it is missing, and a static worker in
+/// `EV_POD_WORKER`.
 #[test]
 #[ignore = "needs Docker and a static worker"]
 fn live_containers_survive_restarts_and_interrupted_closes() {
