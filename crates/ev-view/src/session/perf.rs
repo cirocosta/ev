@@ -36,6 +36,7 @@ pub const CASES: &[Case] = &[
     // a reader arrives to, and the window's first frame after it.
     Case::new("session.replayed", 150_000, session_replayed),
     Case::new("session.prefold", 150_000, session_prefold),
+    Case::new("subagent.fold", 150_000, subagent_fold),
     Case::new("session.first_frame", 50_000, session_first_frame),
     // half a frame at 120 Hz, leaving the rest to layout and paint.
     Case::new("model.update.live", 4_000, |_| updates(Mode::Live)),
@@ -252,6 +253,25 @@ fn session_open(cx: &mut App) -> Vec<Sample> {
                 view
             });
             drop(view);
+            took
+        })
+        .collect()
+}
+
+/// Folds a long child's first replay, which runs away from the drawing
+/// thread when a parent opens it.
+fn subagent_fold(_: &mut App) -> Vec<Sample> {
+    let events = long();
+    (0..5)
+        .map(|_| {
+            let mut child = crate::subagent::Child::new("perf".into(), "child".into());
+            let batch = replay(&events);
+            let mut fold = child.take_replay(batch.len()).unwrap();
+            let start = Timer::start();
+            black_box(fold.apply(batch));
+            let took = start.stop();
+            child.put_fold(fold);
+            drop(child);
             took
         })
         .collect()

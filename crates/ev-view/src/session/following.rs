@@ -633,8 +633,41 @@ impl SessionView {
         let Some(child) = self.children.get_mut(&call) else {
             return;
         };
-        self.strip.drop_model();
         let reset = child.apply(batch);
+        self.child_applied(call, reset, cx);
+    }
+
+    /// Takes what a child's long first replay folds into, to fold it away
+    /// from the drawing thread.
+    pub fn take_child_replay(
+        &mut self,
+        call: (usize, usize),
+        messages: usize,
+    ) -> Option<crate::subagent::Fold> {
+        self.children.get_mut(&call)?.take_replay(messages)
+    }
+
+    /// Hands a child back what its replay folded into away from the
+    /// drawing thread.
+    pub fn child_folded(
+        &mut self,
+        call: (usize, usize),
+        fold: crate::subagent::Fold,
+        reset: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(child) = self.children.get_mut(&call) else {
+            return;
+        };
+        child.put_fold(fold);
+        self.child_applied(call, reset, cx);
+    }
+
+    fn child_applied(&mut self, call: (usize, usize), reset: bool, cx: &mut Context<Self>) {
+        let Some(child) = self.children.get(&call) else {
+            return;
+        };
+        self.strip.drop_model();
         if child.missing() {
             // its server did not know the child yet: follow it again soon,
             // even if nothing else happens in the meantime.

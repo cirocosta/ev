@@ -45,6 +45,53 @@ pub struct Child {
     retry_at: Option<Instant>,
 }
 
+/// What applying a child's batch writes; it can fold a long first replay
+/// away from the drawing thread.
+pub struct Fold {
+    transcript: Transcript,
+    activity: String,
+    state: State,
+    retry_at: Option<Instant>,
+}
+
+impl Fold {
+    /// Applies what the follow reported; true when the transcript was
+    /// replaced from the start.
+    pub fn apply(&mut self, batch: Vec<Followed>) -> bool {
+        let mut reset = false;
+        for message in batch {
+            match message {
+                Followed::Signal(Signal::Connected) => self.state = State::Live,
+                Followed::Signal(Signal::Lost(why)) => self.state = State::Lost(why),
+                Followed::Signal(Signal::Reset) => {
+                    self.transcript = Transcript::default();
+                    reset = true;
+                }
+                Followed::Signal(Signal::Unreadable(seq, why)) => {
+                    self.transcript.unreadable(seq, why);
+                }
+                // the feed keeps keep-alives to itself.
+                Followed::Signal(Signal::KeepAlive) => {}
+                Followed::Signal(Signal::Event(e)) => match e.kind.as_str() {
+                    TYPE_STATUS => self.activity = e.status.map(|s| s.activity).unwrap_or_default(),
+                    TYPE_LIVE => self.activity = e.live.unwrap_or_default().status.activity,
+                    _ => self.transcript.push_owned(e),
+                },
+                Followed::Ended(Some(why)) if why.ends_with("(404)") => {
+                    self.retry_at = Some(Instant::now() + RETRY_AFTER);
+                    self.state = State::Missing;
+                }
+                Followed::Ended(why) => self.state = State::Ended(why),
+            }
+        }
+        reset
+    }
+}
+
+/// How many messages a child's first replay needs to fold away from the
+/// drawing thread, as a session's does.
+const PREFOLD_FROM: usize = 512;
+
 /// How long a follow that found no session waits before trying again.
 pub const RETRY_AFTER: Duration = Duration::from_secs(5);
 
@@ -104,10 +151,27 @@ impl Child {
                 while let Ok(next) = rx.try_recv() {
                     batch.push(next);
                 }
-                if this
-                    .update(cx, |view, cx| view.child_changed(call, batch, cx))
-                    .is_err()
-                {
+                let Ok(taken) =
+                    this.update(cx, |view, _| view.take_child_replay(call, batch.len()))
+                else {
+                    return;
+                };
+                // a long first replay folds away from the drawing thread;
+                // the next batch waits for it here.
+                let applied = match taken {
+                    Some(mut fold) => {
+                        let (fold, reset) = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let reset = fold.apply(batch);
+                                (fold, reset)
+                            })
+                            .await;
+                        this.update(cx, |view, cx| view.child_folded(call, fold, reset, cx))
+                    }
+                    None => this.update(cx, |view, cx| view.child_changed(call, batch, cx)),
+                };
+                if applied.is_err() {
                     return;
                 }
             }
@@ -117,33 +181,33 @@ impl Child {
     /// Applies what the follow reported; true when the transcript was
     /// replaced from the start.
     pub fn apply(&mut self, batch: Vec<Followed>) -> bool {
-        let mut reset = false;
-        for message in batch {
-            match message {
-                Followed::Signal(Signal::Connected) => self.state = State::Live,
-                Followed::Signal(Signal::Lost(why)) => self.state = State::Lost(why),
-                Followed::Signal(Signal::Reset) => {
-                    self.transcript = Transcript::default();
-                    reset = true;
-                }
-                Followed::Signal(Signal::Unreadable(seq, why)) => {
-                    self.transcript.unreadable(seq, why);
-                }
-                // the feed keeps keep-alives to itself.
-                Followed::Signal(Signal::KeepAlive) => {}
-                Followed::Signal(Signal::Event(e)) => match e.kind.as_str() {
-                    TYPE_STATUS => self.activity = e.status.map(|s| s.activity).unwrap_or_default(),
-                    TYPE_LIVE => self.activity = e.live.unwrap_or_default().status.activity,
-                    _ => self.transcript.push_owned(e),
-                },
-                Followed::Ended(Some(why)) if why.ends_with("(404)") => {
-                    self.retry_at = Some(Instant::now() + RETRY_AFTER);
-                    self.state = State::Missing;
-                }
-                Followed::Ended(why) => self.state = State::Ended(why),
-            }
-        }
+        let mut fold = self.take_fold();
+        let reset = fold.apply(batch);
+        self.put_fold(fold);
         reset
+    }
+
+    /// What applying a batch writes, for a long first replay to fold away
+    /// from the drawing thread; `None` once anything reached the transcript.
+    pub fn take_replay(&mut self, messages: usize) -> Option<Fold> {
+        let unfolded = self.transcript.state.last_seq == 0 && self.transcript.entries.is_empty();
+        (unfolded && messages >= PREFOLD_FROM).then(|| self.take_fold())
+    }
+
+    fn take_fold(&mut self) -> Fold {
+        Fold {
+            transcript: std::mem::take(&mut self.transcript),
+            activity: std::mem::take(&mut self.activity),
+            state: self.state.clone(),
+            retry_at: self.retry_at,
+        }
+    }
+
+    pub fn put_fold(&mut self, fold: Fold) {
+        self.transcript = fold.transcript;
+        self.activity = fold.activity;
+        self.state = fold.state;
+        self.retry_at = fold.retry_at;
     }
 
     /// What the child is doing, in a few words, while it runs: the call
@@ -189,6 +253,57 @@ fn running_call(t: &Transcript) -> Option<&ToolCallItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn replay(copies: usize) -> Vec<Followed> {
+        let path = format!(
+            "{}/../ev-protocol/tests/fixtures/subagent.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let recorded: Vec<ev_protocol::Event> = std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let mut batch = vec![Followed::Signal(Signal::Connected)];
+        let mut seq = 0;
+        for _ in 0..copies {
+            for e in &recorded {
+                seq += 1;
+                let mut copy = e.clone();
+                copy.seq = seq;
+                batch.push(Followed::Signal(Signal::Event(Box::new(copy))));
+            }
+        }
+        batch
+    }
+
+    #[test]
+    fn only_a_long_first_replay_folds_away() {
+        let mut child = Child::new("xps".into(), "abc".into());
+        assert!(child.take_replay(PREFOLD_FROM - 1).is_none());
+        child.apply(replay(1));
+        assert!(child.take_replay(PREFOLD_FROM).is_none(), "folded already");
+    }
+
+    #[test]
+    fn a_replay_folded_away_ends_as_one_applied_here() {
+        let copies = PREFOLD_FROM / 10 + 1;
+        let mut here = Child::new("xps".into(), "abc".into());
+        let here_reset = here.apply(replay(copies));
+        let mut away = Child::new("xps".into(), "abc".into());
+        let batch = replay(copies);
+        let mut fold = away
+            .take_replay(batch.len())
+            .expect("long enough to fold away");
+        assert!(away.transcript.entries.is_empty());
+        let away_reset = fold.apply(batch);
+        away.put_fold(fold);
+        assert_eq!(here_reset, away_reset);
+        assert!(here.transcript == away.transcript);
+        assert!(!here.transcript.entries.is_empty());
+        assert_eq!(here.state, away.state);
+        assert_eq!(here.activity, away.activity);
+    }
 
     #[test]
     fn a_child_not_made_yet_is_followed_again() {
