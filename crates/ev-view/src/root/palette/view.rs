@@ -1,5 +1,20 @@
 use super::*;
 
+impl Identity {
+    fn element_id(&self) -> gpui::ElementId {
+        let name = match self {
+            Self::Session((machine, id)) => {
+                format!("palette-session:{}:{machine}{id}", machine.len())
+            }
+            Self::Command(name) => format!("palette-command:{name}"),
+            Self::File(path) => format!("palette-file:{path}"),
+            Self::Action(name) => format!("palette-action:{name}"),
+            Self::Machine(name) => format!("palette-machine:{name}"),
+        };
+        gpui::ElementId::Name(name.into())
+    }
+}
+
 impl Palette {
     fn marked(&self, text: SharedString) -> gpui::StyledText {
         let style = gpui::HighlightStyle {
@@ -15,8 +30,10 @@ impl Palette {
 
     fn row(&self, row: usize, cx: &Context<Self>) -> AnyElement {
         let item = &self.items[self.shown[row]];
+        let identity = item.identity();
         div()
-            .id(("palette-row", row))
+            // pointer press state must follow the target, not its changing rank.
+            .id(identity.element_id())
             .debug_selector(move || format!("palette-row-{row}"))
             .w_full()
             .h(px(ROW_HEIGHT))
@@ -28,8 +45,7 @@ impl Palette {
             .when(self.selected == Some(row), |r| r.bg(theme::selected()))
             .hover(|r| r.bg(theme::hover()))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected = Some(row);
-                this.run(cx);
+                this.pick(&identity, cx);
             }))
             .child(
                 div()
@@ -244,5 +260,22 @@ impl Render for Palette {
                 }),
             )
             .child(panel.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_ids_include_target_kind_and_unambiguous_session_keys() {
+        assert_ne!(
+            Identity::Session(("a".into(), "bc".into())).element_id(),
+            Identity::Session(("ab".into(), "c".into())).element_id()
+        );
+        assert_ne!(
+            Identity::File("same".into()).element_id(),
+            Identity::Machine("same".into()).element_id()
+        );
     }
 }

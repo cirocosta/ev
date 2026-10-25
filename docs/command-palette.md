@@ -33,8 +33,9 @@ abbreviations with gaps. Compact abbreviations win ties before navigation order.
 There is no semantic search or spelling correction.
 
 Matching text is highlighted. In taller windows, the selected result's detail
-area shows its full context and how Enter will act. Long details can be scrolled. Use Up and Down to
-move through all results, not only the visible rows; the count shows your place.
+area shows its full context and how Enter will act. Long details can be scrolled.
+Use Up and Down to move through all results, not only the visible rows; the count
+shows your place.
 Escape or a click outside the palette closes it.
 
 Selecting a session, machine, or file opens it. Selecting an action runs that
@@ -51,6 +52,8 @@ open-tab history, not a durable record of every session you have visited.
 
 When a machine listing changes, the palette refreshes names and context while
 keeping the selected target. If that target disappears, Enter is disarmed until
-you select another result or edit the query. File-list arrival also preserves an
-existing selection. Changing the underlying session context closes the palette,
+you select another result or edit the query. A click held across replacement or
+reordering cannot activate the item that takes the pressed row's place. File-list
+arrival also preserves an existing selection. Changing the underlying session
+context closes the palette,
 so an old file result cannot be opened in a different session.
