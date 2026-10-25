@@ -142,6 +142,8 @@ pub struct PodSettings {
     pub mounts: BTreeMap<String, String>,
     /// Environment variables for the pod, such as where a cache lives.
     pub env: BTreeMap<String, String>,
+    /// Pod spec fields that place the pod, such as `runtimeClassName`.
+    pub spec: serde_json::Map<String, Value>,
 }
 
 impl Manager {
@@ -188,18 +190,10 @@ impl Manager {
             disk: settings.disk.unwrap_or(limits.disk),
             mounts: settings.mounts,
             env: settings.env,
+            spec: settings.spec,
         };
         let at = |field: &str| format!("settings pods.{}.{field}", request.context);
-        let label = |value: &str| {
-            !value.is_empty()
-                && value.len() <= 63
-                && value
-                    .bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-                && !value.starts_with('-')
-                && !value.ends_with('-')
-        };
-        if !label(&pod.namespace) {
+        if !dns_label(&pod.namespace) {
             return Err(SessionError::invalid(format!(
                 "{} must be a lowercase DNS label",
                 at("namespace")
@@ -225,18 +219,7 @@ impl Manager {
                 "the pod image must be one image reference",
             ));
         }
-        let state = self.state_directory()?.to_path_buf();
-        for (path, claim) in &pod.mounts {
-            let path = Path::new(path);
-            // a mount over the workspace or the worker would hide them.
-            let hides = |other: &Path| path.starts_with(other) || other.starts_with(path);
-            if !label(claim) || !path.is_absolute() || hides(&state) || hides(Path::new("/ev")) {
-                return Err(SessionError::invalid(format!(
-                    "{} maps absolute paths outside /ev and ev's state to claim names",
-                    at("mounts")
-                )));
-            }
-        }
+        self.check_additions(&pod, &at)?;
         let target = Pod {
             context: pod.context.clone(),
             namespace: pod.namespace.clone(),
@@ -246,6 +229,7 @@ impl Manager {
             workspace: PathBuf::new(),
             environment: BTreeMap::new(),
             mounts: BTreeMap::new(),
+            spec: pod.spec.clone(),
             limits: Limits {
                 cpu: pod.cpu.clone(),
                 memory: pod.memory.clone(),
@@ -291,6 +275,40 @@ impl Manager {
             if path.starts_with(other) || copied(other) {
                 return refuse(format!("{what} in {}", other.display()));
             }
+        }
+        Ok(())
+    }
+
+    /// Check what a context's settings add to its pods: mounts that hide
+    /// neither the worker nor ev's state, and placement fields only.
+    fn check_additions(
+        &self,
+        pod: &ev_protocol::SessionPod,
+        at: &dyn Fn(&str) -> String,
+    ) -> Result<()> {
+        let state = self.state_directory()?.to_path_buf();
+        for (path, claim) in &pod.mounts {
+            let path = Path::new(path);
+            // a mount over the workspace or the worker would hide them.
+            let hides = |other: &Path| path.starts_with(other) || other.starts_with(path);
+            if !dns_label(claim) || !path.is_absolute() || hides(&state) || hides(Path::new("/ev"))
+            {
+                return Err(SessionError::invalid(format!(
+                    "{} maps absolute paths outside /ev and ev's state to claim names",
+                    at("mounts")
+                )));
+            }
+        }
+        if let Some(field) = pod
+            .spec
+            .keys()
+            .find(|field| !ev_protocol::POD_SPEC_FIELDS.contains(&field.as_str()))
+        {
+            return Err(SessionError::invalid(format!(
+                "{} cannot set {field}; it may set {}",
+                at("spec"),
+                ev_protocol::POD_SPEC_FIELDS.join(", ")
+            )));
         }
         Ok(())
     }
@@ -557,12 +575,25 @@ pub(crate) fn session_pod(description: &Value) -> Option<Pod> {
             .flatten()
             .map(|(path, claim)| (path.clone(), claim.as_str().unwrap_or("").to_owned()))
             .collect(),
+        spec: header["spec"].as_object().cloned().unwrap_or_default(),
         limits: Limits {
             cpu: text(header, "cpu").into(),
             memory: text(header, "memory").into(),
             disk: text(header, "disk").into(),
         },
     })
+}
+
+/// Whether `value` is a lowercase DNS label, as namespaces and claim names
+/// must be.
+fn dns_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 63
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        && !value.starts_with('-')
+        && !value.ends_with('-')
 }
 
 /// The server account's Git identity, as commits made on the server get it,

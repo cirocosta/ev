@@ -565,6 +565,7 @@ fn context_settings_mount_claims_and_set_variables() {
     write(json!({
         "mounts": {"/usr/local/cargo/registry": "cargo-registry"},
         "env": {"CARGO_TARGET_DIR": "/cache/target"},
+        "spec": {"runtimeClassName": "gvisor", "nodeSelector": {"pool": "agents"}},
     }));
     let session = fixture.create(&new_id(), "kind-test").unwrap();
     let header = lock(&session.inner).state.session["pod"].clone();
@@ -580,6 +581,21 @@ fn context_settings_mount_claims_and_set_variables() {
     );
     assert_eq!(started.environment["CARGO_TARGET_DIR"], "/cache/target");
     assert_eq!(Fixture::pod(&session).mounts, started.mounts);
+    assert_eq!(header["spec"]["runtimeClassName"], "gvisor");
+    assert_eq!(started.spec["nodeSelector"]["pool"], "agents");
+    assert_eq!(Fixture::pod(&session).spec, started.spec);
+
+    // ev's own containers and hardening are not the settings' to change.
+    write(json!({"spec": {"containers": []}}));
+    let Err(refused) = fixture.create(&new_id(), "kind-test") else {
+        panic!("replaced the containers");
+    };
+    assert!(
+        refused
+            .to_string()
+            .contains("pods.kind-test.spec cannot set containers"),
+        "{refused}"
+    );
 
     let state = fixture
         .manager

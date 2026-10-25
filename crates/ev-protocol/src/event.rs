@@ -1601,7 +1601,24 @@ pub struct SessionPod {
     pub mounts: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// Pod spec fields that place the pod, such as `nodeSelector` or
+    /// `runtimeClassName`; see [`POD_SPEC_FIELDS`].
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub spec: serde_json::Map<String, serde_json::Value>,
 }
+
+/// The pod spec fields a context's settings may set: where and how the pod
+/// runs, never what ev runs in it or how it is hardened.
+pub const POD_SPEC_FIELDS: &[&str] = &[
+    "affinity",
+    "imagePullSecrets",
+    "nodeSelector",
+    "priorityClassName",
+    "runtimeClassName",
+    "schedulerName",
+    "tolerations",
+    "topologySpreadConstraints",
+];
 
 /// A request to run a session's tools in a pod on `context`, a kubeconfig
 /// context of the server, with an optional image.

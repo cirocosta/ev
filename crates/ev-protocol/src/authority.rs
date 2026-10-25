@@ -1320,6 +1320,20 @@ fn check_pod(s: &Value) -> Result<()> {
     {
         return Err("a pod's environment maps variable names to plain text".into());
     }
+    if !p["spec"].is_null()
+        && (!p["spec"].is_object()
+            || p["spec"].to_string().len() > 64 << 10
+            || p["spec"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .any(|(key, _)| !crate::event::POD_SPEC_FIELDS.contains(&key.as_str())))
+    {
+        return Err(format!(
+            "a pod's spec may only set {}",
+            crate::event::POD_SPEC_FIELDS.join(", ")
+        ));
+    }
     Ok(())
 }
 
@@ -2014,7 +2028,8 @@ mod tests {
             "session",
             header(
                 json!({"mounts":{"/usr/local/cargo/registry":"cargo-registry"},
-                "env":{"CARGO_TARGET_DIR":"/cache/target"}}),
+                "env":{"CARGO_TARGET_DIR":"/cache/target"},
+                "spec":{"runtimeClassName":"gvisor"}}),
             ),
         );
         for bad in [
@@ -2027,6 +2042,8 @@ mod tests {
             json!({"env":{"1BAD":"x"}}),
             json!({"env":{"GOOD":"line\nbreak"}}),
             json!({"env":{"GOOD":7}}),
+            json!({"spec":{"hostNetwork":true}}),
+            json!({"spec":["runtimeClassName"]}),
         ] {
             let mut s = AuthoritativeState::default();
             assert!(
