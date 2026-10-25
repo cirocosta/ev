@@ -5,6 +5,7 @@
 
 pub mod bundle;
 pub mod discovery;
+pub mod docker;
 mod exec;
 mod http;
 pub mod pod;

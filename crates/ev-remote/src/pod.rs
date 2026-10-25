@@ -51,8 +51,8 @@ impl Default for Limits {
 }
 
 pub use crate::Error;
+use crate::exec::Bounds;
 pub use crate::exec::spawn;
-use crate::exec::{Touching, Watchdog, failure, wait_for};
 pub use crate::worker::Worker;
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -124,7 +124,7 @@ impl Kubectl {
             command.arg("--request-timeout=60s");
         }
         command.args(args);
-        crate::exec::run(command, input, COMMAND_LIMIT, true)
+        crate::exec::run(command, input, &Bounds::within(COMMAND_LIMIT))
     }
 
     /// Create the pod if it is missing, wait for it to run, and place the
@@ -275,38 +275,7 @@ impl Kubectl {
             .args(["exec", &pod.name, "--container", "work", "--"])
             .args(["/ev/ev", "worker"])
             .args(args);
-        let mut child = spawn(&mut command)?;
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| Error("no output pipe".into()))?;
-        let mut stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| Error("no error pipe".into()))?;
-        let errors = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = (&mut stderr).take(64 << 10).read_to_end(&mut bytes);
-            bytes
-        });
-        let watchdog = Watchdog::start(child.id(), true);
-        let consumed = consume(&mut Touching {
-            inner: &mut stdout,
-            activity: watchdog.activity.clone(),
-        });
-        drop(watchdog);
-        if consumed.is_err() {
-            // whatever the pod still sends is not wanted.
-            let _ = child.kill();
-        }
-        drop(stdout);
-        let status = wait_for(&mut child, Duration::from_secs(30))?;
-        let errors = errors.join().unwrap_or_default();
-        consumed.map_err(|error| Error(format!("reading the workspace failed: {error}")))?;
-        if !status.success() {
-            return Err(Error(failure(&errors)));
-        }
-        Ok(())
+        crate::exec::stream(command, consume)
     }
 
     /// Whether `worker` is installed and the pod's context answers, before a

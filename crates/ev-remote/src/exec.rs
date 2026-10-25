@@ -12,14 +12,30 @@ const OUTPUT_LIMIT: u64 = 1 << 20;
 /// node stops answering without closing the connection.
 const IDLE: Duration = Duration::from_mins(5);
 
+/// How a command may run: how long at most, whether it is killed when it
+/// reads and prints nothing for a while, and when its caller gave up.
+pub(crate) struct Bounds<'a> {
+    pub(crate) limit: Duration,
+    pub(crate) idle: bool,
+    pub(crate) cancelled: &'a dyn Fn() -> bool,
+}
+
+impl Bounds<'_> {
+    pub(crate) fn within(limit: Duration) -> Self {
+        Bounds {
+            limit,
+            idle: true,
+            cancelled: &|| false,
+        }
+    }
+}
+
 /// Run `command` with `input` streamed to it from another thread, so a
-/// large archive never sits in memory. The command is killed after `limit`,
-/// or when `idle` is set and it reads and prints nothing for that long.
+/// large archive never sits in memory, and kill it outside `bounds`.
 pub(crate) fn run(
     mut command: Command,
     input: Option<&mut dyn Read>,
-    limit: Duration,
-    idle: bool,
+    bounds: &Bounds<'_>,
 ) -> Result<Vec<u8>, Error> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     command.stdin(if input.is_some() {
@@ -41,7 +57,7 @@ pub(crate) fn run(
         .stderr
         .take()
         .ok_or_else(|| Error("no error pipe".into()))?;
-    let watchdog = Watchdog::start(child.id(), idle);
+    let watchdog = Watchdog::start(child.id(), bounds.idle);
     let activity = watchdog.activity.clone();
     let name = program.as_str();
     let (output, errors, written, status) = std::thread::scope(|scope| {
@@ -84,11 +100,14 @@ pub(crate) fn run(
             _ => Ok(()),
         };
         // a command that stops making progress must not hold the server.
-        let status = wait_for(&mut child, limit);
+        let status = wait_for(&mut child, bounds.limit, bounds.cancelled);
         (output.join(), errors.join(), written, status)
     });
     drop(watchdog);
     let status = status?;
+    if (bounds.cancelled)() {
+        return Err(Error("cancelled".into()));
+    }
     let errors = errors.unwrap_or_default();
     if !status.success() {
         return Err(Error(failure(&errors)));
@@ -97,6 +116,51 @@ pub(crate) fn run(
     output
         .map_err(|_| Error(format!("{program} output reader failed")))?
         .map_err(Error::from)
+}
+
+/// Run `command`, such as a guest's `worker pack`, and hand its output to
+/// `consume`. Fails if `consume` fails or the command does not finish
+/// cleanly, so a caller commits what it read only on success.
+pub(crate) fn stream(
+    mut command: Command,
+    consume: &mut dyn FnMut(&mut dyn Read) -> Result<(), String>,
+) -> Result<(), Error> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = spawn(&mut command)?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| Error("no output pipe".into()))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| Error("no error pipe".into()))?;
+    let errors = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = (&mut stderr).take(64 << 10).read_to_end(&mut bytes);
+        bytes
+    });
+    let watchdog = Watchdog::start(child.id(), true);
+    let consumed = consume(&mut Touching {
+        inner: &mut stdout,
+        activity: watchdog.activity.clone(),
+    });
+    drop(watchdog);
+    if consumed.is_err() {
+        // whatever the guest still sends is not wanted.
+        let _ = child.kill();
+    }
+    drop(stdout);
+    let status = wait_for(&mut child, Duration::from_secs(30), &|| false)?;
+    let errors = errors.join().unwrap_or_default();
+    consumed.map_err(|error| Error(format!("reading the workspace failed: {error}")))?;
+    if !status.success() {
+        return Err(Error(failure(&errors)));
+    }
+    Ok(())
 }
 
 /// Start `command`, retrying briefly while its executable is busy: a file
@@ -117,13 +181,13 @@ pub fn spawn(command: &mut Command) -> io::Result<Child> {
 
 /// Kills a process that makes no progress for [`IDLE`]; dropping it stops
 /// watching.
-pub(crate) struct Watchdog {
-    pub(crate) activity: std::sync::Arc<Activity>,
+struct Watchdog {
+    activity: std::sync::Arc<Activity>,
     done: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// When a watched stream last moved, in milliseconds since it started.
-pub(crate) struct Activity {
+struct Activity {
     start: Instant,
     last: std::sync::atomic::AtomicU64,
 }
@@ -143,7 +207,7 @@ impl Activity {
 
 impl Watchdog {
     /// Watch `pid`; without `armed`, only record activity.
-    pub(crate) fn start(pid: u32, armed: bool) -> Self {
+    fn start(pid: u32, armed: bool) -> Self {
         use std::sync::atomic::Ordering;
         let activity = std::sync::Arc::new(Activity {
             start: Instant::now(),
@@ -178,9 +242,9 @@ impl Drop for Watchdog {
 }
 
 /// Records progress on every read.
-pub(crate) struct Touching<R> {
-    pub(crate) inner: R,
-    pub(crate) activity: std::sync::Arc<Activity>,
+struct Touching<R> {
+    inner: R,
+    activity: std::sync::Arc<Activity>,
 }
 
 impl<R: Read> Read for Touching<R> {
@@ -191,14 +255,18 @@ impl<R: Read> Read for Touching<R> {
     }
 }
 
-/// Wait for `child`, killing it after `limit`.
-pub(crate) fn wait_for(child: &mut Child, limit: Duration) -> io::Result<std::process::ExitStatus> {
+/// Wait for `child`, killing it after `limit` or once `cancelled`.
+fn wait_for(
+    child: &mut Child,
+    limit: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<std::process::ExitStatus> {
     let deadline = Instant::now() + limit;
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        if Instant::now() > deadline {
+        if Instant::now() > deadline || cancelled() {
             let _ = child.kill();
             return child.wait();
         }
