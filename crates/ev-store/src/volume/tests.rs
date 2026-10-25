@@ -657,3 +657,91 @@ fn checkouts_from_elsewhere_drop_links_that_leave_them() {
         "code"
     );
 }
+
+#[test]
+fn archives_round_trip_awkward_trees() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let long = "d".repeat(120);
+    let deep = work.join(&long).join("e".repeat(60));
+    stdfs::create_dir_all(&deep).unwrap();
+    stdfs::create_dir_all(work.join("empty")).unwrap();
+    let wide = "n".repeat(110);
+    let odd = ["with space", "line\nbreak", "-leading-dash", wide.as_str()];
+    for name in odd {
+        stdfs::write(work.join(name), name).unwrap();
+    }
+    let raw = std::ffi::OsStr::from_bytes(b"bytes-\xff");
+    stdfs::write(work.join(raw), "raw").unwrap();
+    stdfs::write(deep.join("f"), [b'x'; 512]).unwrap();
+    stdfs::write(work.join("big"), vec![b'y'; 512 * 3 + 1]).unwrap();
+    stdfs::write(work.join("zero"), "").unwrap();
+    let tool = work.join("tool");
+    stdfs::write(&tool, "#!/bin/sh\n").unwrap();
+    stdfs::set_permissions(&tool, stdfs::Permissions::from_mode(0o755)).unwrap();
+    let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    stdfs::File::options()
+        .write(true)
+        .open(&tool)
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+    stdfs::hard_link(work.join("zero"), work.join("zero-link")).unwrap();
+    symlink("with space", work.join("relative")).unwrap();
+    symlink(
+        work.canonicalize().unwrap().join("big"),
+        work.join("absolute"),
+    )
+    .unwrap();
+    let mut archive = Vec::new();
+    export_dir(&work, &BTreeSet::new(), &mut archive).unwrap();
+
+    let back = dir.path().join("back");
+    stdfs::create_dir(&back).unwrap();
+    import_dir(archive.as_slice(), &back, false).unwrap();
+    for name in odd {
+        assert_eq!(stdfs::read_to_string(back.join(name)).unwrap(), name);
+    }
+    assert_eq!(stdfs::read_to_string(back.join(raw)).unwrap(), "raw");
+    let deep_back = back.join(&long).join("e".repeat(60)).join("f");
+    assert_eq!(stdfs::read(deep_back).unwrap().len(), 512);
+    assert_eq!(stdfs::read(back.join("big")).unwrap().len(), 512 * 3 + 1);
+    assert!(back.join("empty").is_dir());
+    let meta = stdfs::metadata(back.join("tool")).unwrap();
+    assert_eq!(meta.mode() & 0o777, 0o755);
+    assert_eq!(meta.modified().unwrap(), past);
+    // hard links come back as independent files.
+    assert_ne!(
+        stdfs::metadata(back.join("zero")).unwrap().ino(),
+        stdfs::metadata(back.join("zero-link")).unwrap().ino()
+    );
+    assert_eq!(
+        stdfs::read_to_string(back.join("relative")).unwrap(),
+        "with space"
+    );
+    // an absolute link into the tree still resolves after relocation.
+    assert_eq!(
+        stdfs::read_link(back.join("absolute")).unwrap(),
+        Path::new("big")
+    );
+    assert_eq!(
+        stdfs::read(back.join("absolute")).unwrap().len(),
+        512 * 3 + 1
+    );
+
+    // every cut at a block boundary is refused.
+    let tiny = dir.path().join("tiny");
+    stdfs::create_dir(&tiny).unwrap();
+    stdfs::write(tiny.join("a"), "a").unwrap();
+    let mut small = Vec::new();
+    export_dir(&tiny, &BTreeSet::new(), &mut small).unwrap();
+    for cut in (0..small.len()).step_by(512) {
+        let target = dir.path().join(format!("cut-{cut}"));
+        stdfs::create_dir(&target).unwrap();
+        assert!(
+            import_dir(&small[..cut], &target, false).is_err(),
+            "cut at {cut}"
+        );
+    }
+}
