@@ -844,6 +844,10 @@ pub struct Window {
     pub(crate) platform_window: Box<dyn PlatformWindow>,
     display_id: Option<DisplayId>,
     sprite_atlas: Arc<dyn PlatformAtlas>,
+    /// Glyphs this window has drawn: where each one's pixels lie and its
+    /// atlas tile, so drawing a glyph again is one lookup, without the
+    /// text system's lock or the atlas's. Glyph tiles stay in the atlas.
+    glyph_tiles: FxHashMap<RenderGlyphParams, Option<(Bounds<DevicePixels>, crate::AtlasTile)>>,
     text_system: Arc<WindowTextSystem>,
     rem_size: Pixels,
     /// The stack of override values for the window's rem size.
@@ -1241,6 +1245,7 @@ impl Window {
             platform_window,
             display_id,
             sprite_atlas,
+            glyph_tiles: FxHashMap::default(),
             text_system,
             rem_size: px(16.),
             rem_size_override_stack: SmallVec::new(),
@@ -3021,15 +3026,27 @@ impl Window {
             is_emoji: false,
         };
 
-        let raster_bounds = self.text_system().raster_bounds(&params)?;
-        if !raster_bounds.is_zero() {
-            let tile = self
-                .sprite_atlas
-                .get_or_insert_with(&params.clone().into(), &mut || {
-                    let (size, bytes) = self.text_system().rasterize_glyph(&params)?;
-                    Ok(Some((size, Cow::Owned(bytes))))
-                })?
-                .expect("Callback above only errors or returns Some");
+        let glyph = match self.glyph_tiles.get(&params) {
+            Some(glyph) => glyph.clone(),
+            None => {
+                let raster_bounds = self.text_system().raster_bounds(&params)?;
+                let glyph = if raster_bounds.is_zero() {
+                    None
+                } else {
+                    let tile = self
+                        .sprite_atlas
+                        .get_or_insert_with(&params.clone().into(), &mut || {
+                            let (size, bytes) = self.text_system().rasterize_glyph(&params)?;
+                            Ok(Some((size, Cow::Owned(bytes))))
+                        })?
+                        .expect("Callback above only errors or returns Some");
+                    Some((raster_bounds, tile))
+                };
+                self.glyph_tiles.insert(params, glyph.clone());
+                glyph
+            }
+        };
+        if let Some((raster_bounds, tile)) = glyph {
             let bounds = Bounds {
                 origin: glyph_origin.map(|px| px.floor()) + raster_bounds.origin.map(Into::into),
                 size: tile.bounds.size.map(Into::into),
