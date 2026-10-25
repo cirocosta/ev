@@ -158,6 +158,12 @@ fn exit_on_error(result: Result<(), String>) {
 /// Loads what every window draws with.
 fn setup(cx: &mut App) {
     perf::startup("app");
+    // ev has tabs of its own. AppKit's window tabbing would set up a tab
+    // group for every window that opens, which a window's first frame
+    // waits for.
+    if let Some(mtm) = objc2::MainThreadMarker::new() {
+        objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
+    }
     let fonts = theme::FONTS
         .iter()
         .map(|font| std::borrow::Cow::Borrowed(*font))

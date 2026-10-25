@@ -56,3 +56,8 @@ image-webp = { opt-level = 3 }
 inherits = "release"
 lto = "fat"
 codegen-units = 1
+
+# gpui as published, plus ev's patches: one commit each on top of the
+# 0.2.2 import, at https://github.com/cirocosta/gpui.
+[patch.crates-io]
+gpui = { git = "https://github.com/cirocosta/gpui", rev = "a1eb20ed1729620f71051e8a6b7c0247a3fe80ed" }

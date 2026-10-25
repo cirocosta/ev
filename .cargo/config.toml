@@ -1,0 +1,4 @@
+# fetch git dependencies with the system git, so private repositories
+# use the same credentials as cloning this one.
+[net]
+git-fetch-with-cli = true
