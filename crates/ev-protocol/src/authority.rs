@@ -1000,7 +1000,9 @@ impl AuthoritativeState {
             return Err("mail delivery must be a generated user message".into());
         }
         match self.inbox.iter().find(|inbound| inbound.mail.id == id) {
-            Some(inbound) if !inbound.delivered && text(m, "text") == inbound.mail.context() => {
+            Some(inbound)
+                if !inbound.delivered && inbound.mail.matches_context(text(m, "text")) =>
+            {
                 Ok(())
             }
             // a fork keeps delivered history without inheriting the source inbox.

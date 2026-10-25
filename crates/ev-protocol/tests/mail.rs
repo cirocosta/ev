@@ -308,3 +308,15 @@ fn sender_text_cannot_imitate_the_evidence_block() {
     assert!(body.lines().all(|line| line.starts_with("> ")), "{context}");
     assert_eq!(context.matches("\nEvidence the sender cites").count(), 0);
 }
+
+#[test]
+fn carriage_returns_start_quoted_lines() {
+    let message = mail("cr", "a\rb\r\nc");
+    let context = message.context();
+    assert!(context.contains("> a\n> b\n> c"), "{context}");
+    assert!(message.matches_context(&context));
+    // a delivery journaled before lines split at a carriage return.
+    let legacy = context.replace("> a\n> b\n> c", "> a\rb\r\n> c");
+    assert!(message.matches_context(&legacy));
+    assert!(!message.matches_context("other"));
+}

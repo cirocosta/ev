@@ -226,7 +226,11 @@ fn decode(
             }
         })
         .or_else(|| json.as_ref().and_then(|j| j.running));
-    let exit_code = facts.map_or_else(|| json.as_ref().and_then(|j| j.exit_code), |f| f.exit_code);
+    // old or partial facts with neither field say nothing of the exit.
+    let exit_code = match facts {
+        Some(f) if f.background || f.exit_code.is_some() => f.exit_code,
+        _ => json.as_ref().and_then(|j| j.exit_code),
+    };
     let truncated = facts.is_some_and(|f| f.truncated) || json.as_ref().is_none_or(|j| j.truncated);
     Some((
         id,

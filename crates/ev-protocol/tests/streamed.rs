@@ -31,3 +31,13 @@ fn streamed_text_follows_frames_until_the_message() {
     assert!(s.apply(&message));
     assert_eq!(s, Streamed::default());
 }
+
+#[test]
+fn offsets_past_usize_mark_a_gap() {
+    let mut s = Streamed::default();
+    let far = frame(
+        r#"{"time":"2026-10-18T10:00:00Z","type":"text","text":{"turn":"t","offset":18446744073709551615,"delta":"x"}}"#,
+    );
+    assert!(!s.apply(&far));
+    assert!(s.gap);
+}

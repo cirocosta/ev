@@ -315,6 +315,24 @@ impl Mail {
     /// The exact attributed text a recipient's model receives. Admission
     /// restricts every header field, so the body cannot extend the header.
     pub fn context(&self) -> String {
+        self.render(true)
+    }
+
+    /// Whether `text` is this mail's delivery, as this version renders it or
+    /// as versions that did not split lines at a carriage return did.
+    pub fn matches_context(&self, text: &str) -> bool {
+        text == self.context() || text == self.render(false)
+    }
+
+    fn render(&self, carriage: bool) -> String {
+        let quote = |out: &mut String, body: &str, prefix: &str| {
+            if carriage {
+                // a bare carriage return starts a line in a terminal, too.
+                quote(out, &body.replace("\r\n", "\n").replace('\r', "\n"), prefix);
+            } else {
+                quote(out, body, prefix);
+            }
+        };
         let machine = if self.from.machine.is_empty() {
             "this machine"
         } else {
