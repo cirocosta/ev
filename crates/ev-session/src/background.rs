@@ -484,7 +484,7 @@ impl Background {
         let companion = self.companion(id)?;
         let mut companion = self.acquire(&companion, cancel)?;
         if companion.broken {
-            let recovered = companion.journal.retry()?.ok_or_else(|| {
+            let (recovered, _) = companion.journal.retry()?.ok_or_else(|| {
                 SessionError::unavailable("companion storage failed; restart before retrying")
             })?;
             companion

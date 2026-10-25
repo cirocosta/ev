@@ -390,13 +390,29 @@ fn live_subscribers_share_frames_and_disconnect_without_changing_replay() {
         .receiver
         .recv_timeout(Duration::from_secs(1))
         .unwrap();
-    assert!(Arc::ptr_eq(&a, &b));
+    assert!(Arc::ptr_eq(&a.event, &b.event));
+    // one encoding, the journal's, shared by every subscriber.
+    assert_eq!(a.line.as_ptr(), b.line.as_ptr());
     let recorded = session.events();
-    assert_eq!(a.as_ref(), &recorded[1]);
-    assert_eq!(
-        serde_json::to_vec(a.as_ref()).unwrap(),
-        serde_json::to_vec(&recorded[1]).unwrap()
-    );
+    assert_eq!(&*a.event, &recorded[1]);
+    let mut encoded = serde_json::to_vec(&recorded[1]).unwrap();
+    encoded.push(b'\n');
+    assert_eq!(a.line, encoded);
+    let id = text(&session.info(), "id").to_owned();
+    let journal = fs::read(root.join("sessions").join(format!("{id}.jsonl"))).unwrap();
+    assert!(journal.ends_with(&a.line));
+    // a transient frame is encoded once at publication, for both.
+    session.claim("observer").unwrap();
+    let a = first.receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+    let b = second
+        .receiver
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(a["type"], "control");
+    assert_eq!(a.line.as_ptr(), b.line.as_ptr());
+    let mut encoded = serde_json::to_vec(&*a.event).unwrap();
+    encoded.push(b'\n');
+    assert_eq!(a.line, encoded);
     drop(first);
     {
         let mut owner = lock(&session.inner);
@@ -417,7 +433,6 @@ fn live_subscribers_share_frames_and_disconnect_without_changing_replay() {
         .unwrap();
     assert_eq!(next["seq"], 3);
     assert_eq!(next["future"]["continued"], true);
-    assert_eq!(a["seq"], 2);
     let mut resumed = session.subscribe(1, "").unwrap();
     assert_eq!(resumed.take_replay().unwrap(), session.events()[1..]);
     drop(resumed);

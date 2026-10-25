@@ -352,7 +352,7 @@ fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error
                 Ok(event) => {
                     let sequence = event["seq"].as_u64().unwrap_or_default();
                     let closed = sequence > 0 && event["type"] == "close";
-                    if !send_local(&sender, event, &stopped) {
+                    if !send_local(&sender, event.event, &stopped) {
                         return;
                     }
                     after = after.max(sequence);

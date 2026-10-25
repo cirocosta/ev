@@ -198,7 +198,9 @@ impl Journal {
         }
         Ok(())
     }
-    pub fn append_encoded(&mut self, record: EncodedRecord<'_>) -> Result<()> {
+    /// Write and sync `record`, then hand back the bytes written: one JSON
+    /// line that subscribers can forward without encoding it again.
+    pub fn append_encoded(&mut self, record: EncodedRecord<'_>) -> Result<Vec<u8>> {
         self.check_pending()?;
         self.check_capacity(record.bytes.len(), record.class)?;
         self.commit(Arc::clone(record.event), record.bytes)
@@ -207,16 +209,18 @@ impl Journal {
         self.check_pending()?;
         let bytes = encode(&event)?;
         self.check_capacity(bytes.len(), class)?;
-        self.commit(Arc::new(event), bytes)
+        self.commit(Arc::new(event), bytes).map(drop)
     }
-    fn commit(&mut self, event: Arc<Value>, bytes: Vec<u8>) -> Result<()> {
+    fn commit(&mut self, event: Arc<Value>, bytes: Vec<u8>) -> Result<Vec<u8>> {
         self.pending = Some(bytes);
-        self.write_pending()?;
+        let written = self.write_pending()?;
         self.records.push(event);
         self.ends.push(self.size);
-        Ok(())
+        Ok(written)
     }
-    fn write_pending(&mut self) -> Result<()> {
+    /// Write and sync the pending bytes; they leave `pending` only once
+    /// durable.
+    fn write_pending(&mut self) -> Result<Vec<u8>> {
         let bytes = self.pending.as_ref().expect("pending record");
         self.storage.write_all(bytes)?;
         // every admitted command is durable before execution or publication.
@@ -226,8 +230,7 @@ impl Journal {
         }
         self.storage.sync()?;
         self.size += bytes.len() as u64;
-        self.pending = None;
-        Ok(())
+        Ok(self.pending.take().expect("pending record"))
     }
     #[cfg(test)]
     pub fn fail_next_sync(&mut self) {
@@ -236,16 +239,18 @@ impl Journal {
     pub fn pending(&self) -> bool {
         self.pending.is_some()
     }
-    pub fn retry(&mut self) -> Result<Option<Arc<Value>>> {
+    /// Replace an uncertain write with the exact pending bytes; returns the
+    /// record and the bytes now durable.
+    pub fn retry(&mut self) -> Result<Option<(Arc<Value>, Vec<u8>)>> {
         let Some(bytes) = self.pending.as_ref() else {
             return Ok(None);
         };
         let event = Arc::new(serde_json::from_slice::<Value>(bytes)?);
         self.storage.truncate(self.size)?;
-        self.write_pending()?;
+        let written = self.write_pending()?;
         self.records.push(Arc::clone(&event));
         self.ends.push(self.size);
-        Ok(Some(event))
+        Ok(Some((event, written)))
     }
     /// The journaled lines of the records from index `after` on, byte for
     /// byte as they were written.
@@ -263,7 +268,7 @@ impl Journal {
     }
 }
 
-fn encode(event: &Value) -> Result<Vec<u8>> {
+pub(crate) fn encode(event: &Value) -> Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec(event)?;
     bytes.push(b'\n');
     Ok(bytes)
@@ -572,7 +577,10 @@ mod tests {
             assert_eq!(journal.records.len(), 0);
             assert_eq!(journal.pending.as_ref().unwrap(), &encoded_bytes);
             Arc::make_mut(&mut event)["text"] = serde_json::json!("changed after failed write");
-            assert_eq!(journal.retry().unwrap().as_deref(), Some(&expected));
+            let (retried, written) = journal.retry().unwrap().unwrap();
+            assert_eq!(*retried, expected);
+            // the retried bytes, not a new encoding of the changed value.
+            assert_eq!(written, encoded_bytes);
             assert_eq!(*bytes.lock().unwrap(), encoded_bytes);
             assert_eq!(journal.records.len(), 1);
             assert_eq!(*journal.records[0], expected);
@@ -621,7 +629,9 @@ mod tests {
                 .append(Value::clone(&event), AppendClass::Normal)
                 .is_err()
         );
-        assert_eq!(journal.retry().unwrap(), Some(event));
+        let (retried, written) = journal.retry().unwrap().unwrap();
+        assert_eq!(retried, event);
+        assert_eq!(written, encode(&event).unwrap());
         assert_eq!(
             bytes
                 .lock()

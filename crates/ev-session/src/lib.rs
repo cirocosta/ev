@@ -537,7 +537,7 @@ struct Inner {
     state: AuthoritativeState,
     journal: Journal,
     controller: String,
-    subscribers: HashMap<u64, SyncSender<Arc<Value>>>,
+    subscribers: HashMap<u64, SyncSender<Published>>,
     next_subscriber: u64,
     cancel: Option<Arc<AtomicBool>>,
     side_cancel: Option<Arc<AtomicBool>>,
@@ -580,13 +580,31 @@ pub struct Session {
     /// A child's verified task tree for one turn.
     peer_tree: Mutex<Option<(String, peers::Tree)>>,
 }
+/// A durable record or live frame as subscribers receive it.
+#[derive(Debug, Clone)]
+pub struct Published {
+    /// Shared with the journal's retained record and every subscriber.
+    pub event: Arc<Value>,
+    /// `event` as one NDJSON line, encoded once for all subscribers. For a
+    /// durable record these are the journal's own bytes, so live and
+    /// replayed copies of a record are the same bytes.
+    pub line: bytes::Bytes,
+}
+impl std::ops::Deref for Published {
+    type Target = Value;
+    fn deref(&self) -> &Value {
+        &self.event
+    }
+}
+
 pub struct Subscription {
     /// Durable records after the cursor as journaled, one JSON line each.
     /// Streams forward these bytes without decoding them.
     pub replay: Vec<u8>,
     pub live: Value,
-    /// Live frames cross independent queues without copying their JSON payloads.
-    pub receiver: Receiver<Arc<Value>>,
+    /// Live frames cross independent queues without copying their JSON
+    /// payloads or encoding them again.
+    pub receiver: Receiver<Published>,
     id: u64,
     session: std::sync::Weak<Session>,
 }
@@ -1111,20 +1129,23 @@ impl Session {
             .state
             .prepare_shared(&event)
             .map_err(|e| SessionError::invalid(e.to_string()))?;
-        if let Err(error) = owner.journal.append_encoded(encoded) {
-            if owner.journal.pending() {
-                owner.broken = Some(error.clone());
-                if let Some(cancel) = &owner.cancel {
-                    cancel.store(true, Ordering::Release);
+        let line = match owner.journal.append_encoded(encoded) {
+            Ok(line) => line,
+            Err(error) => {
+                if owner.journal.pending() {
+                    owner.broken = Some(error.clone());
+                    if let Some(cancel) = &owner.cancel {
+                        cancel.store(true, Ordering::Release);
+                    }
                 }
+                return Err(error);
             }
-            return Err(error);
-        }
+        };
         owner
             .state
             .apply_prepared(prepared)
             .map_err(|e| SessionError::invalid(e.to_string()))?;
-        self.broadcast(owner, event);
+        self.publish(owner, event, line);
         self.changed.notify_all();
         if let Some(callback) = &self.config.changed {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1133,19 +1154,36 @@ impl Session {
         }
         Ok(())
     }
+    /// Publish a transient frame, encoded once for every subscriber.
+    fn broadcast(&self, owner: &mut Inner, frame: Value) {
+        if owner.subscribers.is_empty() {
+            return;
+        }
+        // a JSON value always encodes: its keys are strings and its numbers
+        // finite.
+        let Ok(line) = journal::encode(&frame) else {
+            return;
+        };
+        self.publish(owner, Arc::new(frame), line);
+    }
+    /// Hand `event` and its encoded `line` to every subscriber. A durable
+    /// record is only published after its append succeeded.
     #[expect(
         clippy::unused_self,
         reason = "publication remains on the session owning subscriber lifetimes"
     )]
-    fn broadcast(&self, owner: &mut Inner, event: impl Into<Arc<Value>>) {
+    fn publish(&self, owner: &mut Inner, event: Arc<Value>, line: Vec<u8>) {
         if owner.subscribers.is_empty() {
             return;
         }
-        let event = event.into();
-        let persisted = event["seq"].as_u64().unwrap_or(0) > 0;
+        let published = Published {
+            event,
+            line: line.into(),
+        };
+        let persisted = published["seq"].as_u64().unwrap_or(0) > 0;
         owner
             .subscribers
-            .retain(|_, sender| match sender.try_send(Arc::clone(&event)) {
+            .retain(|_, sender| match sender.try_send(published.clone()) {
                 Ok(()) => true,
                 Err(flume::TrySendError::Full(_)) => !persisted,
                 Err(flume::TrySendError::Disconnected(_)) => false,
@@ -1159,7 +1197,7 @@ impl Session {
         }
         let cause = owner.broken.clone();
         let interrupted_turn = owner.state.turn.is_some();
-        if let Some(event) = owner.journal.retry()? {
+        if let Some((event, line)) = owner.journal.retry()? {
             owner
                 .state
                 .apply_shared(&event)
@@ -1167,7 +1205,7 @@ impl Session {
             if text(&event, "type") == "message" && text(&event["message"], "role") == "assistant" {
                 owner.partial.clear();
             }
-            self.broadcast(owner, event);
+            self.publish(owner, event, line);
         }
         owner.broken = None;
         let usage = std::mem::take(&mut owner.recovery_usage);

@@ -229,8 +229,9 @@ fn bench_server_live_fanout() {
         ("tool result large", pick("tool", 60_000, 80_000)),
     ];
     perf::header(
-        "live fan-out per event: broadcast to N subscribers, then each receives and encodes it \
-         (encoding as ev-server's stream `line` does)",
+        "live fan-out per event: publish to N subscribers (a live frame is encoded once there; \
+         a durable record carries the journal's bytes), then each receives the line it streams \
+         (rows keep their names across the encode-once change)",
     );
     for (name, event) in cases {
         fanout(&session, name, &Arc::new(event));
@@ -241,10 +242,13 @@ fn bench_server_live_fanout() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// Time broadcasting `event` to 1, 4 and 16 subscribers, and each
-/// subscriber receiving and encoding it, as each stream task does.
+/// Time publishing `event` to 1, 4 and 16 subscribers, and each
+/// subscriber receiving the line its stream task writes.
 fn fanout(session: &Arc<Session>, name: &str, event: &Arc<Value>) {
     let bytes = serde_json::to_vec(&**event).unwrap().len() as u64 + 1;
+    let durable = event["seq"].as_u64().unwrap_or(0) > 0;
+    // the journal encoded a durable record when it appended it.
+    let journaled = line(event).unwrap();
     let samples = perf::repeat(16, 200, Duration::from_millis(300), || {
         let timer = Timer::start();
         for _ in 0..BATCH {
@@ -268,14 +272,28 @@ fn fanout(session: &Arc<Session>, name: &str, event: &Arc<Value>) {
             .collect();
         let case = format!("{name} x{subscribers}");
         let total = bytes * (BATCH * subscribers) as u64;
-        let broadcast = || {
+        // the turn loop builds each live frame, and the journal hands over
+        // each record's written line, anyway; prepare copies untimed.
+        let frames = || -> (Vec<Value>, Vec<Vec<u8>>) {
+            if durable {
+                (Vec::new(), vec![journaled.clone(); BATCH])
+            } else {
+                (vec![Value::clone(event); BATCH], Vec::new())
+            }
+        };
+        let broadcast = |(frames, lines): &mut (Vec<Value>, Vec<Vec<u8>>)| {
             let mut owner = lock(&session.inner);
-            session.broadcast(&mut owner, Arc::clone(event));
+            if durable {
+                session.publish(&mut owner, Arc::clone(event), lines.pop().unwrap());
+            } else {
+                session.broadcast(&mut owner, frames.pop().unwrap());
+            }
         };
         let samples = perf::repeat(16, 200, Duration::from_millis(300), || {
+            let mut frames = frames();
             let timer = Timer::start();
             for _ in 0..BATCH {
-                broadcast();
+                broadcast(&mut frames);
             }
             let sample = timer.stop();
             for subscription in &subscriptions {
@@ -285,25 +303,27 @@ fn fanout(session: &Arc<Session>, name: &str, event: &Arc<Value>) {
         });
         perf::report("fanout.broadcast", &case, BATCH as u64, total, &samples);
         let samples = perf::repeat(16, 200, Duration::from_millis(300), || {
+            let mut frames = frames();
             for _ in 0..BATCH {
-                broadcast();
+                broadcast(&mut frames);
             }
             let timer = Timer::start();
             for subscription in &subscriptions {
                 while let Ok(event) = subscription.receiver.try_recv() {
-                    black_box(line(&event).unwrap());
+                    black_box(event.line);
                 }
             }
             timer.stop()
         });
         perf::report("fanout.recv+encode", &case, BATCH as u64, total, &samples);
         let samples = perf::repeat(16, 200, Duration::from_millis(300), || {
+            let mut frames = frames();
             let timer = Timer::start();
             for _ in 0..BATCH {
-                broadcast();
+                broadcast(&mut frames);
                 for subscription in &subscriptions {
                     let event = subscription.receiver.try_recv().unwrap();
-                    black_box(line(&event).unwrap());
+                    black_box(event.line);
                 }
             }
             timer.stop()

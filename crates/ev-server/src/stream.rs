@@ -9,6 +9,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[cfg(all(test, feature = "perf"))]
 pub(crate) mod perf;
+#[cfg(test)]
+mod tests;
 
 pub(crate) enum Source {
     Session(ev_session::Subscription),
@@ -16,23 +18,26 @@ pub(crate) enum Source {
     Notifications(ev_store::notify::Subscription),
 }
 impl Source {
-    async fn next_line(&mut self) -> Result<Vec<u8>, ()> {
+    async fn next_line(&mut self) -> Result<Bytes, ()> {
         match self {
-            Self::Session(subscription) => {
-                let event = subscription.receiver.recv_async().await.map_err(|_| ())?;
-                line(event.as_ref()).map_err(|_| ())
-            }
+            // the session encoded each frame once for all its subscribers.
+            Self::Session(subscription) => subscription
+                .receiver
+                .recv_async()
+                .await
+                .map(|published| published.line)
+                .map_err(|_| ()),
             Self::Memory(watcher) => {
                 let event =
                     serde_json::to_value(watcher.receiver.recv_async().await.map_err(|_| ())?)
                         .map_err(|_| ())?;
-                line(&event).map_err(|_| ())
+                line(&event).map(Bytes::from).map_err(|_| ())
             }
             Self::Notifications(subscription) => {
                 let event =
                     serde_json::to_value(subscription.receiver.recv_async().await.map_err(|_| ())?)
                         .map_err(|_| ())?;
-                line(&event).map_err(|_| ())
+                line(&event).map(Bytes::from).map_err(|_| ())
             }
         }
     }
@@ -128,10 +133,10 @@ pub(crate) fn values(
             let bytes = tokio::select! {
                 ()=sender.closed()=>return,
                 _=shutdown.changed()=>return,
-                _=heartbeat.tick()=>match line(&ping) {Ok(bytes)=>bytes,Err(_)=>return},
+                _=heartbeat.tick()=>match line(&ping) {Ok(bytes)=>Bytes::from(bytes),Err(_)=>return},
                 frame=source.next_line()=>match frame {Ok(bytes)=>bytes,Err(())=>return},
             };
-            if !send(&sender, bytes).await {
+            if !send_bytes(&sender, bytes).await {
                 return;
             }
         }
