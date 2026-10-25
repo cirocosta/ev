@@ -6,8 +6,8 @@ CARGO_TARGET_DIR ?= target
 INSTALL_VIEW ?= view-install
 INSTALL_VALIDATE ?=
 # include component unit tests; Cargo does not run dependency tests.
-VIEW_PACKAGES := -p ev-view -p ev-view-ui -p ev-view-editor
-VIEW_EXCLUDES := --exclude ev-view --exclude ev-view-ui --exclude ev-view-editor
+VIEW_PACKAGES := -p ev-view -p ev-view-ui -p ev-view-editor -p ev-view-document
+VIEW_EXCLUDES := --exclude ev-view --exclude ev-view-ui --exclude ev-view-editor --exclude ev-view-document
 # release rebuilds the viewer in about 30s; dist trades minutes per build
 # for slightly faster frames, so packaging opts into it, for ev as well.
 VIEW_PROFILE ?= release

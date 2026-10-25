@@ -18,15 +18,15 @@ use std::fmt::Write as _;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, App, AppContext as _, Entity, Render, Window};
+use gpui::{App, AppContext as _, Render, Window};
 use serde::{Deserialize, Serialize};
 
 use crate::perf::cpu;
 
+pub use ev_view_document::bench::{Case, Sample, Timer, WINDOW, close, draw, first_frames, window};
 #[cfg(test)]
 pub(crate) use ev_view_ui::bench::headless;
 pub(crate) use ev_view_ui::bench::sites;
-pub use ev_view_ui::bench::{Case, Sample, Timer, WINDOW, close, window};
 
 #[global_allocator]
 static COUNTING: ev_view_ui::bench::alloc::Counting = ev_view_ui::bench::alloc::Counting;
@@ -759,34 +759,6 @@ fn machine_note() -> String {
         load().unwrap_or(0.0),
         sh("git", &["describe", "--always", "--dirty"]),
     )
-}
-
-/// Draws a frame after pending diagram layers have settled.
-pub fn draw(cx: &mut App, window: impl Into<AnyWindowHandle>) -> Sample {
-    crate::diagram::settle(cx);
-    ev_view_ui::bench::draw(cx, window)
-}
-
-/// The first frame of `n` windows whose root views `build` makes, then
-/// closes them. macOS draws a window's first frame as it opens, so each
-/// sample times opening the hidden window, about 6 ms (`window.open`),
-/// and drawing it until it is ready.
-pub fn first_frames<V: Render + 'static>(
-    cx: &mut App,
-    n: usize,
-    mut build: impl FnMut(&mut App) -> Entity<V>,
-) -> Vec<Sample> {
-    (0..n)
-        .map(|_| {
-            let view = build(cx);
-            let start = Timer::start();
-            let window = window(cx, |_, _| view);
-            draw(cx, window);
-            let took = start.stop();
-            close(cx, window);
-            took
-        })
-        .collect()
 }
 
 /// What opening a hidden window costs, with an empty view.

@@ -146,6 +146,7 @@ thread_local! {
 
 /// A diagram, as wide as its column and as tall as its scene at the scale
 /// it shares with the other diagrams of its message.
+#[must_use]
 pub struct Canvas {
     hash: u64,
     /// The diagrams of the same message, by hash, this one among them.

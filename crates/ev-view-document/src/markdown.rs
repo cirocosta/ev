@@ -82,6 +82,7 @@ pub enum Block {
 
 /// Text with styled ranges.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[must_use]
 pub struct Inline {
     /// Shared, so each frame hands it to its text element without a copy.
     pub text: SharedString,
@@ -219,7 +220,7 @@ pub fn render_text(inline: &Inline) -> AnyElement {
     render_inline(inline, &Diagrams::default())
 }
 
-pub(crate) fn render_text_selected(inline: &Inline, selection: Selection) -> AnyElement {
+pub fn render_text_selected(inline: &Inline, selection: Selection) -> AnyElement {
     render_inline(inline, &Diagrams::default().selectable(selection))
 }
 
@@ -785,6 +786,7 @@ pub type PreviewImages = Rc<HashMap<String, Result<Arc<gpui::RenderImage>, Strin
 /// What a reader may do with a message's diagrams: see one as source,
 /// by its hash, and switch between the two.
 #[derive(Clone, Default)]
+#[must_use]
 pub struct Diagrams {
     pub sources: Rc<HashSet<u64>>,
     pub preview_width: Option<f32>,

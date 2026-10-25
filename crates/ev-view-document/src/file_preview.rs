@@ -19,7 +19,7 @@ mod prepared;
 mod resources;
 mod syntax;
 mod web;
-pub(crate) use resources::Origin;
+pub use resources::Origin;
 #[cfg(test)]
 mod tests;
 

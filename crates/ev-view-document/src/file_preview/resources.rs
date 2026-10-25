@@ -15,7 +15,7 @@ const MAX_BYTES: usize = 8 << 20;
 pub(super) const MAX_TOTAL: usize = 32 << 20;
 
 #[derive(Clone)]
-pub(crate) struct Origin {
+pub struct Origin {
     pub client: Client,
     pub session: String,
     pub skill: Option<String>,

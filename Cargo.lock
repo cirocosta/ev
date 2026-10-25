@@ -2483,22 +2483,38 @@ dependencies = [
  "ev-client",
  "ev-mermaid",
  "ev-protocol",
+ "ev-view-document",
+ "ev-view-editor",
+ "ev-view-ui",
+ "gpui",
+ "image",
+ "mimalloc",
+ "objc2",
+ "objc2-app-kit",
+ "resvg",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "unicode-segmentation",
+ "zed-reqwest",
+]
+
+[[package]]
+name = "ev-view-document"
+version = "0.1.0"
+dependencies = [
+ "ev-client",
+ "ev-mermaid",
  "ev-validate",
  "ev-view-editor",
  "ev-view-ui",
  "ev-visuals",
  "gpui",
  "image",
- "mimalloc",
- "objc2",
- "objc2-app-kit",
  "pulldown-cmark",
  "resvg",
- "rustc-hash 2.1.3",
  "serde",
  "serde-saphyr",
- "serde_json",
- "unicode-segmentation",
  "zed-reqwest",
 ]
 

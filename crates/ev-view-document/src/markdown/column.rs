@@ -21,6 +21,7 @@ use gpui::{
 use crate::selection::Selection;
 
 /// The blocks of an answer, one above the other.
+#[must_use]
 pub struct Column {
     id: ElementId,
     blocks: Blocks,
@@ -727,7 +728,7 @@ impl Element for Column {
             // once: the view that holds the column draws again.
             let view = window.current_view();
             window.on_next_frame(move |_, cx| cx.notify(view));
-            #[cfg(any(test, feature = "perf"))]
+            #[cfg(any(test, feature = "perf", feature = "test-support"))]
             ASKED.set(true);
         }
         (paint, alone)
@@ -756,14 +757,14 @@ impl Element for Column {
     }
 }
 
-#[cfg(any(test, feature = "perf"))]
+#[cfg(any(test, feature = "perf", feature = "test-support"))]
 thread_local! {
     static ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether a column asked for another frame since the last call, for
 /// perf cases, whose hidden windows draw only when told.
-#[cfg(any(test, feature = "perf"))]
+#[cfg(any(test, feature = "perf", feature = "test-support"))]
 pub fn asked() -> bool {
     ASKED.replace(false)
 }

@@ -1,0 +1,33 @@
+[package]
+name = "ev-view-document"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ev-client.workspace = true
+ev-mermaid.workspace = true
+ev-validate = { path = "../ev-validate" }
+ev-visuals = { path = "../ev-visuals" }
+ev-view-editor = { path = "../ev-view-editor" }
+ev-view-ui = { path = "../ev-view-ui" }
+gpui.workspace = true
+image = "0.25"
+pulldown-cmark.workspace = true
+# use gpui's HTTP stack for bounded resource workers.
+reqwest = { package = "zed-reqwest", version = "0.12.15-zed", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
+resvg = { version = "0.45.1", default-features = false, features = ["text"] }
+serde.workspace = true
+# real YAML semantics with parser and alias budgets; no includes or properties.
+serde-saphyr = { version = "2", default-features = false, features = ["deserialize"] }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+ev-view-ui = { path = "../ev-view-ui", features = ["test-support"] }
+
+[features]
+perf = ["ev-view-ui/perf", "ev-view-editor/perf"]
+test-support = []
+
+[lints]
+workspace = true

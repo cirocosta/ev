@@ -20,7 +20,7 @@ mod tests;
 
 /// How many visuals have finished, so a transcript can follow its tail as
 /// one replaces its placeholder.
-pub(crate) fn revision(cx: &App) -> u64 {
+pub fn revision(cx: &App) -> u64 {
     cx.try_global::<cache::Cache>()
         .map_or(0, |cache| cache.revision)
 }
@@ -129,6 +129,7 @@ fn frame(width: f32, height: f32) -> Div {
 }
 
 #[derive(IntoElement)]
+#[must_use]
 pub struct Visual {
     source: Arc<str>,
     hash: u64,
