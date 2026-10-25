@@ -103,7 +103,8 @@ Structured data over 2 MiB becomes `{"error": ..., "truncated": true}`; it is
 never cut into invalid JSON.
 
 A program can call only tools offered in the same model request. It cannot call
-`codemode`, `plan`, `ask`, `subagent`, `memory`, or `report_bug`. A failed or
+`codemode`, `plan`, `ask`, `subagent`, `memory`, `report_bug`, or the `session_*`
+coordination tools. A failed or
 denied call stops the program. The outer result then reports how many nested
 calls started and completed and which tool stopped, but never the outputs of
 successful nested calls. Effects are not rolled back; do not rerun a program with

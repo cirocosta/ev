@@ -2278,6 +2278,10 @@ mod admission_tests {
             ),
             (nested(5, "outer", "n1", "plan"), "cannot call plan"),
             (nested(5, "outer", "n1", "codemode"), "cannot call codemode"),
+            (
+                nested(5, "outer", "n1", "session_send"),
+                "cannot call session_send",
+            ),
             (nested(5, "outer", "plain", "read_file"), "duplicate"),
             (nested(5, "outer", "outer", "read_file"), "duplicate"),
             (nested(5, "outer", "", "read_file"), "needs an id"),

@@ -624,3 +624,11 @@ fn json_literals_read_as_data() {
     assert!(err("[1 2)").contains("mismatched"));
     assert_eq!(ok(r#"{"a": [1, 2"#), r#"{"a":[1,2]}"#);
 }
+
+#[test]
+fn programs_cannot_reach_session_coordination_tools() {
+    // they run in the session, not the tool set, and reach other sessions.
+    for tool in crate::sessions::definitions() {
+        assert!(FORBIDDEN.contains(&tool.name.as_str()), "{}", tool.name);
+    }
+}
