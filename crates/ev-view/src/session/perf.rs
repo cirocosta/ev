@@ -1961,7 +1961,9 @@ fn long_log(repeats: usize) -> String {
 }
 
 /// Makes the ids of inputs, turns and tool calls unique to one
-/// copy of the recorded turns.
+/// copy of the recorded turns. A shell result names its process in
+/// its text as well as in its facts; both change together, or every
+/// observation would be refused as a mismatch.
 fn suffix_ids(v: &mut Value, copy: usize) {
     match v {
         Value::Object(map) => {
@@ -1969,6 +1971,14 @@ fn suffix_ids(v: &mut Value, copy: usize) {
                 match (key.as_str(), value) {
                     ("id" | "input" | "tool_call_id", Value::String(id)) => {
                         *id = format!("{id}-{copy}");
+                    }
+                    ("text", Value::String(text)) => {
+                        if let Ok(mut result @ Value::Object(_)) = serde_json::from_str(text)
+                            && result["id"].is_string()
+                        {
+                            suffix_ids(&mut result, copy);
+                            *text = result.to_string();
+                        }
                     }
                     (_, value) => suffix_ids(value, copy),
                 }
@@ -2310,4 +2320,28 @@ fn terminal_append(cx: &mut App) -> Vec<Sample> {
     }).collect();
     bench::close(cx, window);
     frames
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn long_session_folds_every_shell_result() {
+        let events = super::long();
+        let results = events
+            .iter()
+            .filter(|e| {
+                e.message
+                    .as_ref()
+                    .is_some_and(|m| m.facts.as_ref().is_some_and(|f| f.shell.is_some()))
+            })
+            .count();
+        let transcript = ev_protocol::Transcript::from_events(events.iter());
+        let observed: usize = (0..transcript.entries.len())
+            .flat_map(|entry| (0..64).map(move |item| (entry, item)))
+            .filter_map(|at| transcript.shells.process(at).filter(|p| p.origin == at))
+            .map(|p| p.observations.len())
+            .sum();
+        assert!(results > 0);
+        assert_eq!(observed, results);
+    }
 }
