@@ -1,6 +1,6 @@
 //! `ev pod`: a shell in a pod session's pod, to look at what the agent does.
 use std::ffi::OsStr;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 
 use ev_client::SessionInfo;
 
@@ -28,9 +28,8 @@ fn shell(session: &SessionInfo, remote: bool, kubectl: &OsStr) -> Result<()> {
         .as_ref()
         .ok_or_else(|| Error::Message(format!("session {} has no pod", session.id)))?;
     if remote {
-        let contexts = Command::new(kubectl)
-            .args(["config", "get-contexts", "-o", "name"])
-            .output_retrying()?;
+        let contexts =
+            output(Command::new(kubectl).args(["config", "get-contexts", "-o", "name"]))?;
         if !contexts.status.success()
             || !String::from_utf8_lossy(&contexts.stdout)
                 .lines()
@@ -43,43 +42,43 @@ fn shell(session: &SessionInfo, remote: bool, kubectl: &OsStr) -> Result<()> {
         }
     }
     // an idle session's pod is deleted until its next tool call.
-    let found = Command::new(kubectl)
-        .args(["--context", &pod.context, "--namespace", &pod.namespace])
-        .args([
-            "get",
-            "pod",
-            &pod.name,
-            "--ignore-not-found",
-            "--output",
-            "name",
-        ])
-        .output_retrying()?;
+    let found = output(
+        Command::new(kubectl)
+            .args(["--context", &pod.context, "--namespace", &pod.namespace])
+            .args([
+                "get",
+                "pod",
+                &pod.name,
+                "--ignore-not-found",
+                "--output",
+                "name",
+            ]),
+    )?;
     if found.status.success() && found.stdout.iter().all(u8::is_ascii_whitespace) {
         return Err(Error::Message(format!(
             "session {} has no pod now; its next tool call starts one",
             session.id
         )));
     }
-    let status = Command::new(kubectl)
-        .args([
-            "--context",
-            &pod.context,
-            "--namespace",
-            &pod.namespace,
-            "exec",
-            "-it",
-            &pod.name,
-            "--container",
-            "work",
-            "--",
-            "sh",
-            "-c",
-            // a failed exec ends sh, so pick the shell before exec.
-            "cd \"$1\" && if command -v bash >/dev/null; then exec bash -l; else exec sh; fi",
-            "sh",
-            &session.cwd,
-        ])
-        .status_retrying()?;
+    let status = ev_remote::pod::spawn(Command::new(kubectl).args([
+        "--context",
+        &pod.context,
+        "--namespace",
+        &pod.namespace,
+        "exec",
+        "-it",
+        &pod.name,
+        "--container",
+        "work",
+        "--",
+        "sh",
+        "-c",
+        // a failed exec ends sh, so pick the shell before exec.
+        "cd \"$1\" && if command -v bash >/dev/null; then exec bash -l; else exec sh; fi",
+        "sh",
+        &session.cwd,
+    ]))?
+    .wait()?;
     if status.success() {
         Ok(())
     } else {
@@ -87,33 +86,11 @@ fn shell(session: &SessionInfo, remote: bool, kubectl: &OsStr) -> Result<()> {
     }
 }
 
-/// Spawning retried briefly while the executable is busy: kubectl being
-/// replaced, or a script just written, can be open for writing in another
-/// process's fork for a moment.
-trait Retrying {
-    fn output_retrying(&mut self) -> std::io::Result<std::process::Output>;
-    fn status_retrying(&mut self) -> std::io::Result<std::process::ExitStatus>;
-}
-
-impl Retrying for Command {
-    fn output_retrying(&mut self) -> std::io::Result<std::process::Output> {
-        retry(|| self.output())
-    }
-    fn status_retrying(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        retry(|| self.status())
-    }
-}
-
-fn retry<T>(mut spawn: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
-    for _ in 0..20 {
-        match spawn() {
-            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            spawned => return spawned,
-        }
-    }
-    spawn()
+/// kubectl's output; the spawn retries while its file is busy, as when
+/// kubectl is being replaced.
+fn output(command: &mut Command) -> std::io::Result<Output> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    ev_remote::pod::spawn(command)?.wait_with_output()
 }
 
 #[cfg(test)]

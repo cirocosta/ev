@@ -2235,6 +2235,7 @@ dependencies = [
  "ev-mcp",
  "ev-protocol",
  "ev-provider",
+ "ev-remote",
  "ev-server",
  "ev-store",
  "ev-tools",

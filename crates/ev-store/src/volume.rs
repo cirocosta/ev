@@ -916,10 +916,17 @@ impl<W: Write> Write for Fused<W> {
     }
 }
 
-/// A reader that fails once it has passed `left` bytes.
-struct Bounded<R> {
+/// A reader that fails once it has passed `left` bytes, where `take` would
+/// end quietly and pass a truncated archive.
+pub struct Bounded<R> {
     inner: R,
     left: u64,
+}
+
+impl<R> Bounded<R> {
+    pub fn new(inner: R, limit: u64) -> Self {
+        Self { inner, left: limit }
+    }
 }
 
 impl<R: Read> Read for Bounded<R> {

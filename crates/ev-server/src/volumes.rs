@@ -94,33 +94,14 @@ pub(crate) async fn upload(app: App, handle: String, body: Body) -> Result<Respo
     let reader = tokio_util::io::StreamReader::new(Box::pin(stream));
     let manager = app.sessions.clone();
     let volume = tokio::task::spawn_blocking(move || {
-        let archive = Limited {
-            inner: tokio_util::io::SyncIoBridge::new(reader),
-            left: UPLOAD_LIMIT,
-        };
+        let archive =
+            ev_store::volume::Bounded::new(tokio_util::io::SyncIoBridge::new(reader), UPLOAD_LIMIT);
         let labels = std::collections::BTreeMap::from([("origin".into(), "upload".into())]);
         manager.upload_volume(&handle, labels, archive)
     })
     .await
     .map_err(|e| ServerError::internal(e.to_string()))??;
     Ok(json_response(json!(describe(&volume))))
-}
-
-/// Fails a read past `left` bytes.
-struct Limited<R> {
-    inner: R,
-    left: u64,
-}
-
-impl<R: io::Read> io::Read for Limited<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let count = self.inner.read(buffer)?;
-        self.left = self
-            .left
-            .checked_sub(count as u64)
-            .ok_or_else(|| io::Error::other("the upload is larger than a volume may be"))?;
-        Ok(count)
-    }
 }
 
 /// Copy a volume from another of the owner's machines, streaming it from that

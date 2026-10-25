@@ -21,6 +21,7 @@ ev-mcp = { path = "../ev-mcp" }
 ev-provider = { path = "../ev-provider" }
 ev-store = { path = "../ev-store" }
 ev-tools = { path = "../ev-tools" }
+ev-remote = { path = "../ev-remote" }
 unicode-width = "0.2"
 unicode-segmentation.workspace = true
 tokio-util = { version = "0.7", features = ["rt"] }
