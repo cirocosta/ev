@@ -445,8 +445,10 @@ impl Transcripts {
             .collect::<Vec<_>>()
             .join(" ")
     }
+    /// Whether every utterance with a segment, even an empty one, has its
+    /// final; one that only started speech is silence.
     pub fn complete(&self) -> bool {
-        self.text().is_empty() || self.states.values().all(|v| v.final_)
+        self.states.values().all(|v| v.final_ || v.revision < 0)
     }
 }
 
@@ -512,6 +514,25 @@ mod tests {
                 .apply(&event("transcript.segment", 3, "", 0, "bad"))
                 .is_err()
         );
+    }
+    #[test]
+    fn segments_need_finals_and_silence_does_not() {
+        let mut state = Transcripts::default();
+        state
+            .apply(&event("transcript.segment", 1, "empty", 0, ""))
+            .unwrap();
+        assert!(!state.complete(), "an empty segment awaits its final");
+        state
+            .apply(&event("transcript.final", 2, "empty", 1, ""))
+            .unwrap();
+        assert!(state.complete());
+        state
+            .apply(&event("transcript.final", 3, "speech", 0, "hello"))
+            .unwrap();
+        state
+            .apply(&event("speech.started", 4, "silent", 0, ""))
+            .unwrap();
+        assert!(state.complete(), "silence beside finalized speech");
     }
     #[test]
     fn endpoint_and_audio_validation() {
