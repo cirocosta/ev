@@ -7,6 +7,7 @@
 //! static `ev` that serves the tools on a Unix socket. The pod's command waits
 //! for that binary, so any image with a shell works and nothing is published.
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -23,6 +24,8 @@ pub struct Pod {
     /// The workspace path, the same inside the pod as on the server.
     pub workspace: PathBuf,
     pub limits: Limits,
+    /// Environment variables of the pod's container, set when it is created.
+    pub environment: BTreeMap<String, String>,
 }
 
 /// Resource bounds of a pod; the defaults suit one agent's builds.
@@ -597,6 +600,9 @@ pub fn manifest(pod: &Pod) -> Value {
                 "name": "work",
                 "image": pod.image,
                 "workingDir": workspace,
+                "env": pod.environment.iter()
+                    .map(|(name, value)| json!({"name": name, "value": value}))
+                    .collect::<Vec<_>>(),
                 "command": ["sh", "-c",
                     "until [ -x /ev/ev ]; do sleep 1; done; exec /ev/ev worker serve --socket /ev/sock \"$0\"",
                     workspace],
@@ -749,9 +755,14 @@ mod tests {
             session: "abc".into(),
             workspace: "/state/volumes/live/h/data".into(),
             limits: Limits::default(),
+            environment: BTreeMap::from([("GIT_AUTHOR_NAME".into(), "Ada".into())]),
         };
         let value = manifest(&pod);
         let spec = &value["spec"];
+        assert_eq!(
+            spec["containers"][0]["env"],
+            json!([{"name": "GIT_AUTHOR_NAME", "value": "Ada"}])
+        );
         assert_eq!(spec["automountServiceAccountToken"], false);
         assert_eq!(spec["enableServiceLinks"], false);
         assert_eq!(spec["restartPolicy"], "Never");
