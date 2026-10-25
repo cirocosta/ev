@@ -124,6 +124,10 @@ pub struct PodSettings {
     pub cpu: Option<String>,
     pub memory: Option<String>,
     pub disk: Option<String>,
+    /// Existing persistent volume claims to mount, by path in the pod.
+    pub mounts: BTreeMap<String, String>,
+    /// Environment variables for the pod, such as where a cache lives.
+    pub env: BTreeMap<String, String>,
 }
 
 impl Manager {
@@ -168,6 +172,8 @@ impl Manager {
             cpu: settings.cpu.unwrap_or(limits.cpu),
             memory: settings.memory.unwrap_or(limits.memory),
             disk: settings.disk.unwrap_or(limits.disk),
+            mounts: settings.mounts,
+            env: settings.env,
         };
         let at = |field: &str| format!("settings pods.{}.{field}", request.context);
         let label = |value: &str| {
@@ -205,6 +211,18 @@ impl Manager {
                 "the pod image must be one image reference",
             ));
         }
+        let state = self.state_directory()?.to_path_buf();
+        for (path, claim) in &pod.mounts {
+            let path = Path::new(path);
+            // a mount over the workspace or the worker would hide them.
+            let hides = |other: &Path| path.starts_with(other) || other.starts_with(path);
+            if !label(claim) || !path.is_absolute() || hides(&state) || hides(Path::new("/ev")) {
+                return Err(SessionError::invalid(format!(
+                    "{} maps absolute paths outside /ev and ev's state to claim names",
+                    at("mounts")
+                )));
+            }
+        }
         let target = Pod {
             context: pod.context.clone(),
             namespace: pod.namespace.clone(),
@@ -213,6 +231,7 @@ impl Manager {
             session: id.into(),
             workspace: PathBuf::new(),
             environment: BTreeMap::new(),
+            mounts: BTreeMap::new(),
             limits: Limits {
                 cpu: pod.cpu.clone(),
                 memory: pod.memory.clone(),
@@ -272,7 +291,10 @@ impl Manager {
     ) -> Result<String> {
         let pods = self.config.pods.clone();
         let mut pod = pod.clone();
-        pod.environment = git_identity(&self.config.user_home);
+        // the context's own variables win over the server's identity.
+        let mut environment = git_identity(&self.config.user_home);
+        environment.append(&mut pod.environment);
+        pod.environment = environment;
         let pod = &pod;
         let uid = pods
             .start(pod, progress, cancelled)
@@ -434,7 +456,18 @@ pub(crate) fn session_pod(description: &Value) -> Option<Pod> {
         image: text(header, "image").into(),
         session: text(description, "id").into(),
         workspace: PathBuf::from(text(description, "cwd")),
-        environment: BTreeMap::new(),
+        environment: header["env"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| (name.clone(), value.as_str().unwrap_or("").to_owned()))
+            .collect(),
+        mounts: header["mounts"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(path, claim)| (path.clone(), claim.as_str().unwrap_or("").to_owned()))
+            .collect(),
         limits: Limits {
             cpu: text(header, "cpu").into(),
             memory: text(header, "memory").into(),

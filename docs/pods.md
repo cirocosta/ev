@@ -152,6 +152,38 @@ These are the defaults. The namespace is created when it is missing. A
 session records its namespace, image, and limits when it starts. Going over
 the workspace limit evicts the pod.
 
+### Share caches between pods
+
+Each pod starts empty, so every session downloads and builds dependencies
+again. To keep them, create a persistent volume claim once and mount it with
+`mounts` (a path in the pod to a claim in the namespace). `env` sets
+variables, such as where a tool keeps its cache:
+
+```sh
+kubectl --context kind-ev --namespace ev apply -f - <<'YAML'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: cargo}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 30Gi}}
+YAML
+```
+
+```json
+"kind-ev": {
+  "image": "rust:1.90",
+  "mounts": {"/cache": "cargo"},
+  "env": {"CARGO_HOME": "/cache/home", "CARGO_TARGET_DIR": "/cache/target"}
+}
+```
+
+Sessions record their mounts and variables when they start. Pods that share
+a claim share its files, and concurrent builds wait for each other's locks.
+A `ReadWriteOnce` claim mounts on one node at a time; to share one across
+the nodes of a larger cluster, use storage that offers `ReadWriteMany`. A
+claim that does not exist leaves the pod pending, and creation reports why.
+
 Requests over the local socket may name any context of the server's
 kubeconfig. Requests over a network listener may only name contexts listed
 under `pods`, and cannot use `dir:` inputs; an empty entry, such as

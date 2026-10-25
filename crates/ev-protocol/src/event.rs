@@ -1,5 +1,6 @@
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// A point in time as the server writes it: RFC 3339 with an offset.
 pub type Time = DateTime<FixedOffset>;
@@ -1583,8 +1584,9 @@ pub struct SessionVolume {
 }
 
 /// The pod a session's tools run in: a Kubernetes context of the server,
-/// the pod's namespace, name and image, and its CPU, memory and workspace
-/// limits as Kubernetes quantities.
+/// the pod's namespace, name and image, its CPU, memory and workspace
+/// limits as Kubernetes quantities, and what the context's settings add:
+/// claims mounted at paths, such as caches, and environment variables.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct SessionPod {
@@ -1595,6 +1597,10 @@ pub struct SessionPod {
     pub cpu: String,
     pub memory: String,
     pub disk: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub mounts: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
 }
 
 /// A request to run a session's tools in a pod on `context`, a kubeconfig
