@@ -12,17 +12,20 @@ pub(super) fn parse(query: &Query, text: &str) -> Result<Reply, String> {
     if text.chars().take(4001).count() > 4000 {
         return Err("reply text must contain at most 4000 characters".into());
     }
-    let mut options = Vec::new();
-    for field in text
+    // only a reply made wholly of numbers picks options; "3 apples" is text.
+    let Ok(numbers) = text
         .split(|character: char| character == ',' || character.is_whitespace())
         .filter(|field| !field.is_empty())
-    {
-        let Ok(number) = field.parse::<isize>() else {
-            return Ok(Reply {
-                text: text.into(),
-                ..Reply::default()
-            });
-        };
+        .map(str::parse::<isize>)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return Ok(Reply {
+            text: text.into(),
+            ..Reply::default()
+        });
+    };
+    let mut options = Vec::new();
+    for number in numbers {
         let index = usize::try_from(number)
             .ok()
             .and_then(|number| number.checked_sub(1))
@@ -66,5 +69,14 @@ mod tests {
         }
         assert!(parse(&query(false), "1 2").is_err());
         assert!(parse(&query(false), &"é".repeat(4001)).is_err());
+    }
+
+    #[test]
+    fn numbers_inside_free_text_stay_text() {
+        for text in ["3 apples", "2 more days", "1 2 3 go"] {
+            let reply = parse(&query(false), text).unwrap();
+            assert_eq!(reply.text, text);
+            assert_eq!(reply.options, Vec::<usize>::new());
+        }
     }
 }
