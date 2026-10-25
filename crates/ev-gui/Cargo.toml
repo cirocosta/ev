@@ -65,6 +65,7 @@ uuid = { version = "1.1.2", features = ["v4", "v5", "v7", "serde"] }
 waker-fn = { version = "1.2.0" }
 
 [dev-dependencies]
+backtrace = { version = "0.3" }
 collections = { path = "../ev-gui-collections", package = "ev-gui-collections", features = ["test-support"] }
 env_logger = { version = "0.11" }
 http_client = { path = "../ev-gui-http-client", package = "ev-gui-http-client", features = ["test-support"] }
