@@ -321,7 +321,7 @@ impl Session {
         outcome
     }
     pub fn changes(&self) -> Result<Value> {
-        let events = self.events();
+        let events = self.records();
         // a pod reports its own edits; never read a server file it names.
         let confined = {
             let owner = lock(&self.inner);

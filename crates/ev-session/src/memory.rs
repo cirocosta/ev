@@ -21,7 +21,7 @@ impl Session {
             .collect()
     }
     pub fn memory_history(&self, id: &str) -> Vec<Version> {
-        self.events()
+        self.records()
             .iter()
             .filter(|e| text(e, "type") == "memory" && text(&e["memory"], "id") == id)
             .filter_map(|e| serde_json::from_value(e["memory"].clone()).ok())

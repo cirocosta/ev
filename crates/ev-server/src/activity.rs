@@ -116,7 +116,7 @@ fn track(file: File) -> Result<Vec<Span>, ServerError> {
     Ok(track_events(events?))
 }
 #[allow(clippy::too_many_lines)] // one ordered event state machine
-fn track_events(events: impl IntoIterator<Item = Value>) -> Vec<Span> {
+fn track_events(events: impl IntoIterator<Item = impl std::borrow::Borrow<Value>>) -> Vec<Span> {
     let mut spans = Vec::<Span>::new();
     let mut turn = None;
     let mut approval = None;
@@ -124,6 +124,7 @@ fn track_events(events: impl IntoIterator<Item = Value>) -> Vec<Span> {
     let mut last = None;
     let mut restarted = false;
     for event in events {
+        let event = event.borrow();
         let Some(time) = event
             .get("time")
             .and_then(Value::as_str)
@@ -131,7 +132,7 @@ fn track_events(events: impl IntoIterator<Item = Value>) -> Vec<Span> {
         else {
             continue;
         };
-        let kind = text(&event, "type");
+        let kind = text(event, "type");
         let recovery = kind == "message"
             && event["message"]["failed"].as_bool().unwrap_or(false)
             && text(&event["message"], "text").starts_with("the server restarted");

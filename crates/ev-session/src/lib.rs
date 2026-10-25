@@ -394,12 +394,17 @@ impl Manager {
         lock(&self.peeks).insert(id.to_owned(), (stamp, summary.clone()));
         Ok(summary)
     }
-    pub fn raw_events(&self, id: &str) -> Result<Vec<Value>> {
+    /// A session's durable records, shared with a loaded session rather
+    /// than copied.
+    pub fn raw_events(&self, id: &str) -> Result<Vec<Arc<Value>>> {
         validate_id(id)?;
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
-            return Ok(session.events());
+            return Ok(session.records());
         }
-        Journal::snapshot(&self.path(id))
+        Ok(Journal::snapshot(&self.path(id))?
+            .into_iter()
+            .map(Arc::new)
+            .collect())
     }
     pub fn list(&self) -> Result<Vec<Value>> {
         let mut ids: Vec<_> = fs::read_dir(&self.config.directory)?
@@ -622,8 +627,14 @@ impl Session {
         text(&lock(&self.inner).state.session, "cwd").to_owned()
     }
     pub fn events(&self) -> Vec<Value> {
-        let records = lock(&self.inner).journal.records.clone();
-        records.iter().map(|event| Value::clone(event)).collect()
+        self.records()
+            .iter()
+            .map(|event| Value::clone(event))
+            .collect()
+    }
+    /// The durable records, sharing their values with the journal.
+    pub fn records(&self) -> Vec<Arc<Value>> {
+        lock(&self.inner).journal.records.clone()
     }
     pub fn shells(&self) -> Vec<ev_tools::shell::Info> {
         let tools = self.tools.get().cloned();
