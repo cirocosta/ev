@@ -42,10 +42,9 @@ Choose **Automatic** for the Claude connection.
 The built-in Claude choices are `claude-sonnet-5-5`, `claude-opus-5-5`, and
 `claude-haiku-5-5`. Select a full, versioned model ID and an explicit effort
 (`low`, `medium`, or `high` in provider settings). ev always passes both to the
-CLI; it does not use the CLI's default model or effort. Existing picker aliases
-are replaced with the versioned choices when loading configuration. Saved
-assignments and historical sessions are not reinterpreted: select an exact model
-and effort before running work that previously used an alias or empty effort.
+CLI; it does not use the CLI's default model or effort. Provider settings reject
+the CLI picker aliases `default`, `opus`, `sonnet`, `haiku`, and `fable` as
+Claude models.
 
 Claude sessions use the Claude CLI's native tool loop. ev supplies a permission
 bridge and disables the CLI's background tasks and inherited MCP servers.

@@ -90,25 +90,9 @@ impl Store {
         }
     }
     fn parse(bytes: &[u8]) -> Result<(Config, String), Error> {
-        let mut config: Config = serde_json::from_slice(bytes).map_err(|_| {
+        let config: Config = serde_json::from_slice(bytes).map_err(|_| {
             Error::Protocol("invalid provider settings JSON; repair or remove the file".into())
         })?;
-        // replace legacy picker aliases without guessing the model of saved assignments.
-        for connection in &mut config.connections {
-            if connection.adapter == "claude"
-                && connection
-                    .models
-                    .iter()
-                    .any(|id| crate::claude::is_alias(id))
-            {
-                connection.models.retain(|id| !crate::claude::is_alias(id));
-                for id in default_models("claude") {
-                    if !connection.models.contains(&id) {
-                        connection.models.push(id);
-                    }
-                }
-            }
-        }
         validate(&config)?;
         Ok((config, format!("{:x}", Sha256::digest(bytes))))
     }
@@ -169,11 +153,7 @@ impl Store {
             .filter(|c| supports(&c.adapter, "session"))
             .map(|c| {
                 let mut models = Vec::new();
-                if c.id == config.defaults.work.connection
-                    && !config.defaults.work.model.is_empty()
-                    && !(c.adapter == "claude"
-                        && crate::claude::is_alias(&config.defaults.work.model))
-                {
+                if c.id == config.defaults.work.connection && !config.defaults.work.model.is_empty() {
                     models.push(config.defaults.work.model.clone());
                 }
                 for id in if c.models.is_empty() {
@@ -599,7 +579,13 @@ fn validate_connection(c: &Connection) -> Result<(), Error> {
     {
         return Err(Error::Protocol("invalid model ID".into()));
     }
+    if c.adapter == "claude" && c.models.iter().any(|m| crate::claude::is_alias(m)) {
+        return Err(claude_alias());
+    }
     Ok(())
+}
+fn claude_alias() -> Error {
+    Error::Protocol("select an exact Claude model ID, such as claude-sonnet-5-5".into())
 }
 pub fn validate(config: &Config) -> Result<(), Error> {
     let mut seen = HashSet::new();
@@ -653,6 +639,9 @@ pub fn validate(config: &Config) -> Result<(), Error> {
                 "{role}: connection does not support this role"
             )));
         }
+        if c.adapter == "claude" && crate::claude::is_alias(&a.model) {
+            return Err(claude_alias());
+        }
         if c.adapter == "chat" && a.model.trim().is_empty() {
             return Err(Error::Protocol("chat requires a model".into()));
         }
@@ -699,51 +688,29 @@ mod tests {
         }
     }
     #[test]
-    fn claude_catalog_replaces_legacy_picker_aliases_but_preserves_saved_assignment() {
+    fn claude_picker_aliases_are_rejected() {
         let temp = Scratch::new();
         let mut config = seed();
-        let expected = vec!["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"];
         let claude = config
             .connections
             .iter_mut()
             .find(|c| c.adapter == "claude")
             .unwrap();
-        assert_eq!(claude.models, expected);
-        claude.models = ["default", "opus", "sonnet", "fable", "claude-custom-1"]
-            .map(str::to_owned)
-            .to_vec();
-        config.defaults.work.connection = "claude".into();
-        config.defaults.work.model = "sonnet".into();
-        let path = temp.0.join("providers.json");
-        fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
-        let (loaded, _) = store.config().unwrap();
-        assert_eq!(loaded.defaults.work.model, "sonnet");
-        let catalog = store.catalog().unwrap();
-        let claude = catalog["providers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["name"] == "claude")
-            .unwrap();
-        assert_eq!(claude["efforts"], json!(["low", "medium", "high"]));
-        let models = catalog["providers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["name"] == "claude")
-            .unwrap()["models"]
-            .clone();
         assert_eq!(
-            models,
-            json!([
-                "claude-custom-1",
-                "claude-sonnet-5-5",
-                "claude-opus-5-5",
-                "claude-haiku-5-5"
-            ])
+            claude.models,
+            ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"]
         );
+        claude.models.push("sonnet".into());
+        let path = temp.0.join("providers.json");
+        replace(&path, &serde_json::to_vec(&config).unwrap()).unwrap();
+        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        assert!(store.config().is_err());
+        let mut config = seed();
+        config.defaults.work.connection = "claude".into();
+        config.defaults.work.model = "opus".into();
+        assert!(validate(&config).is_err());
+        config.defaults.work.model = "claude-opus-5-5".into();
+        validate(&config).unwrap();
     }
     fn chat(c: &mut Config, url: &str) {
         c.connections.push(Connection {
