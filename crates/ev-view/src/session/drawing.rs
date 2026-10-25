@@ -265,6 +265,7 @@ impl SessionView {
 
     /// One item, of this session or of a child; a child's messages are
     /// muted and its approvals cannot be answered from here.
+    #[allow(clippy::too_many_lines)] // one match over every kind of item.
     fn item_card(
         &self,
         ix: usize,
