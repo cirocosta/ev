@@ -26,8 +26,48 @@ scope, type a name or context words, use the arrow keys to select a result, and
 press Enter. Escape closes the palette. See [Command palette](command-palette.md)
 for ranking, scope shortcuts, suggestions, and live updates.
 
-Cmd-N starts a new session. Cmd-Shift-N opens the directory-session workflow.
-Use [Projects](projects.md) when work needs a managed project workspace.
+Cmd-N opens a retained new-session prompt. Nothing is created until **Send**.
+Cmd-Shift-N keeps the explicit directory-session workflow.
+
+## Start with a prompt
+
+Write what you want to do, then optionally type `@` to choose context from the
+executing server. The highlighted inline tokens carry catalog identities; typing
+or pasting the same words alone does not attach anything. Editing inside a token
+removes its attachment. The small **+** opens the same picker.
+
+- **Project** organizes the session. At most one can be selected; it does not
+  implicitly select a repository.
+- **Repository** copies a configured Git resource into the new workspace.
+- **Choose folder** uses the native directory picker and is offered only over a
+  local Unix socket. The directory is copied, never used as the session's cwd.
+- **Previous work** copies a volume from a closed session. The server must also
+  confirm the source is settled before allowing the copy.
+
+Multiple different inputs get separate, safely named destination directories.
+Repeating the same source mention does not copy it again. Without inputs, Send
+starts a general session. The initial message and creation identity are frozen
+before provisioning; retries retain them. The server checks a repository's
+selected endpoint and base branch against its catalog before resolving the input.
+Changed definitions are rejected; retries of accepted sessions keep their recorded
+sources even if the catalog changes later.
+
+While suggestions are open, arrows select and Enter accepts a result. Otherwise
+Enter sends. Shift-Enter inserts a newline. Tab from this prompt focuses the
+actual **Send** button, even with suggestions open; Enter or Space activates it.
+Escape closes suggestions without leaving the draft. Normal session composers
+keep their existing shortcuts.
+
+**Manage projects** creates and edits a name and optional description, with no
+repository field. Its **Repositories** page manages the compatibility Git
+resources used as inputs. Project names appear in the sidebar, including empty
+projects; a project's **New session** action inserts only its project mention.
+See [Projects](projects.md) for the existing CLI and managed-workspace workflows.
+
+Native macOS screenshots below use sample data in an isolated preview.
+
+![Inline project and repository mentions](images/ev-view-session-mentions.png)
+![Project and input picker](images/ev-view-context-picker.png)
 
 ## Related conversations
 

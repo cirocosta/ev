@@ -288,7 +288,7 @@ impl ProjectManager {
     fn conflict_notice(&self, cx: &mut Context<Self>) -> Div {
         if self.conflict != Some(Conflict::Review) {
             return faint(
-                "The catalog changed. Reload projects to see the latest definition; your \
+                "The catalog changed. Reload repositories to see the latest definition; your \
                  repository and branch stay here.",
             );
         }
@@ -368,14 +368,13 @@ impl ProjectManager {
 
     fn catalog_notice(&self) -> Div {
         match self.catalog {
-            Catalog::Loading => {
-                projects::note("Loading projects...").debug_selector(|| "catalog-loading".into())
-            }
+            Catalog::Loading => projects::note("Loading repositories...")
+                .debug_selector(|| "catalog-loading".into()),
             Catalog::Failed => {
                 let message = if self.projects.is_empty() {
-                    "Could not load projects. Check the server connection, then reload."
+                    "Could not load repositories. Check the server connection, then reload."
                 } else {
-                    "Could not reload projects. These are previously loaded projects, not the \
+                    "Could not reload repositories. These are previously loaded repositories, not the \
                      current catalog. Check the server connection, then reload."
                 };
                 projects::note(message)
@@ -389,13 +388,13 @@ impl ProjectManager {
                     })
             }
             Catalog::Unsupported => faint(
-                "This server does not support project management. To add or edit projects, \
+                "This server does not support repository management. To add or edit repositories, \
                  update ev on this machine, then reload.",
             )
             .debug_selector(|| "catalog-unsupported".into()),
             Catalog::Ready if self.projects.is_empty() => projects::note(
-                "No projects on this machine yet. Add a repository and base branch once; \
-                 each new session starts in a fresh workspace of that project.",
+                "No repositories on this machine yet. Add a repository and base branch, \
+                 then mention it as an input in a new session prompt.",
             )
             .debug_selector(|| "catalog-empty".into()),
             Catalog::Ready => div(),
@@ -404,9 +403,9 @@ impl ProjectManager {
 
     fn form(&self, cx: &mut Context<Self>) -> Div {
         let title = if self.original.is_some() {
-            "Edit project"
+            "Edit repository"
         } else {
-            "New project"
+            "New repository"
         };
         let mut body = div()
             .capture_action(cx.listener(|this, _: &crate::editor::Send, _, cx| {
@@ -445,7 +444,7 @@ impl ProjectManager {
                     .child(if self.pending {
                         "Saving"
                     } else {
-                        "Save project"
+                        "Save repository"
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.save(false, cx))),
             )
@@ -555,7 +554,7 @@ impl Render for ProjectManager {
         if self.places.is_empty() {
             return page(
                 ["projects-bar", "projects-page"],
-                "Manage projects",
+                "Repositories",
                 body.child(projects::note(
                     "No ev server is reachable. Connect a machine over SSH, or start ev serve locally.",
                 )).child(Self::connection_controls(cx)),
@@ -578,7 +577,7 @@ impl Render for ProjectManager {
             .child(faint(if locked {
                 "Save or cancel the draft before changing machines."
             } else {
-                "Each machine keeps its own projects; new sessions there start in fresh \
+                "Each machine keeps its own repositories; selected inputs become copied \
                  workspaces of them."
             }));
         if let Some(error) = &self.error {
@@ -597,7 +596,7 @@ impl Render for ProjectManager {
             .flex()
             .flex_col()
             .gap_4()
-            .child(projects::heading("Projects", String::new()))
+            .child(projects::heading("Repositories", String::new()))
             .child(self.catalog_notice());
         if self.catalog != Catalog::Loading && !self.projects.is_empty() {
             list = list.child(self.table(locked, cx));
@@ -608,7 +607,7 @@ impl Render for ProjectManager {
                 button("new-project", true)
                     .debug_selector(|| "catalog-create".into())
                     .child(icons::icon(Icon::Plus, 13., theme::ground()))
-                    .child("New project")
+                    .child("New repository")
                     .on_click(cx.listener(|this, _, _, cx| this.edit(None, cx))),
             );
         }
@@ -625,7 +624,7 @@ impl Render for ProjectManager {
         }
         page(
             ["projects-bar", "projects-page"],
-            "Manage projects",
+            "Repositories",
             body.child(list.child(actions)),
             cx,
         )

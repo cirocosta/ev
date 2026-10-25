@@ -120,7 +120,7 @@ impl Editor {
         cx.notify();
     }
 
-    pub(super) fn provisional_range(&self) -> Option<&Range<usize>> {
+    pub(crate) fn provisional_range(&self) -> Option<&Range<usize>> {
         self.dictation
             .as_ref()
             .map(|t| &t.provisional)

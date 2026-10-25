@@ -12,6 +12,8 @@ use crate::crumbs::{Crumb, Trail};
 use crate::feed::MachineSessions;
 use crate::session::short;
 
+pub(crate) const PROJECT_PREFIX: &str = "\0project:";
+
 pub(crate) const GENERAL_KEY: &str = "\0general";
 
 /// A session and the name of the machine that lists it.
@@ -106,6 +108,7 @@ pub fn machine_projects<'a>(
     machine: &'a str,
     sessions: &'a [SessionInfo],
     page: &[&'a SessionInfo],
+    projects: &[ev_client::WorkProject],
 ) -> Vec<(String, Vec<&'a SessionInfo>)> {
     let all: Vec<Entry> = sessions.iter().map(|s| (machine, s)).collect();
     let keys = Keys::new(&all);
@@ -114,7 +117,9 @@ pub fn machine_projects<'a>(
         .into_iter()
         .map(|(key, members)| {
             (
-                project_name(&key),
+                key.strip_prefix(PROJECT_PREFIX)
+                    .and_then(|id| projects.iter().find(|p| p.id == id))
+                    .map_or_else(|| project_name(&key), |p| p.name.clone()),
                 members.into_iter().map(|(_, s)| s).collect(),
             )
         })
@@ -209,10 +214,17 @@ pub(super) fn configured_groups<'a>(
         .iter()
         .filter(|m| machine.is_none_or(|name| name == m.server.machine))
         .flat_map(|m| {
-            m.projects
+            m.work_projects
                 .iter()
                 .flatten()
-                .map(|p| p.repository_key.clone())
+                .map(|p| format!("{PROJECT_PREFIX}{}", p.id))
+                .chain(
+                    m.projects
+                        .iter()
+                        .flatten()
+                        .filter(|_| m.work_projects.is_err())
+                        .map(|p| p.repository_key.clone()),
+                )
         })
         .collect();
     let missing: Vec<_> = configured
@@ -268,6 +280,9 @@ impl Keys {
 
     /// The project of `s`, borrowed when the session names it.
     fn key<'a>(&'a self, s: &'a SessionInfo) -> Cow<'a, str> {
+        if let Some(id) = &s.project_id {
+            return Cow::Owned(format!("{PROJECT_PREFIX}{id}"));
+        }
         if s.general {
             return Cow::Borrowed(GENERAL_KEY);
         }
@@ -391,6 +406,9 @@ pub(super) fn path_key(cwd: &str) -> String {
 
 /// A project by the last two parts of its key, such as `cirocosta/ev`.
 pub fn project_name(key: &str) -> String {
+    if key.starts_with(PROJECT_PREFIX) {
+        return "Project unavailable".into();
+    }
     if key == GENERAL_KEY {
         return "General".into();
     }
@@ -408,6 +426,7 @@ mod tests {
 
     fn session(id: &str, cwd: &str, repo: &str, parent: Option<(&str, &str)>) -> SessionInfo {
         SessionInfo {
+            project_id: None,
             general: false,
             fork: None,
             aside: None,
@@ -460,6 +479,31 @@ mod tests {
         assert_eq!(keys.of(&ordinary), "/work/General");
         assert_eq!(project_name("\0general"), "General");
         assert_eq!(by_project(&all, &keys).len(), 2);
+    }
+
+    #[test]
+    fn organizational_project_wins_over_general_and_repository() {
+        let mut general = session("g", "/work", "host/repo", None);
+        general.general = true;
+        general.project_id = Some("stable-id".into());
+        let all = [("mac", &general)];
+        assert_eq!(Keys::new(&all).of(&general), "\0project:stable-id");
+    }
+
+    #[test]
+    fn empty_organizational_projects_have_stable_sidebar_slots() {
+        let mut machines = crate::root::fixture::listing(std::iter::empty());
+        machines[0].work_projects = Ok(vec![ev_client::WorkProject {
+            id: "stable".into(),
+            name: "Research".into(),
+            description: None,
+        }]);
+        let keys = Keys::new(&[]);
+        let (groups, registered) = configured_groups(&[], &keys, &machines, None);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, "\0project:stable");
+        assert_eq!(groups[0].1, []);
+        assert!(registered.contains("\0project:stable"));
     }
 
     #[test]

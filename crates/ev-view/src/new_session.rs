@@ -1,0 +1,1006 @@
+//! A retained prompt draft. Merely opening it never provisions server state.
+use std::collections::{HashMap, HashSet};
+
+use ev_client::{Client, ConfiguredProject, Create, WorkProject};
+use ev_protocol::{Input, VolumeInput};
+use gpui::{
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Window, div,
+    prelude::*, px,
+};
+
+use crate::{
+    editor::{Editor, EditorEvent},
+    project_manager::Place,
+    theme,
+};
+
+#[derive(Clone)]
+pub enum Reference {
+    Project(WorkProject),
+    Repository(ConfiguredProject),
+    Folder(String),
+    Previous { handle: String, name: String },
+}
+impl Reference {
+    fn label(&self) -> &str {
+        match self {
+            Self::Project(p) => &p.name,
+            Self::Repository(p) => &p.alias,
+            Self::Folder(path) => path.rsplit('/').next().unwrap_or(path),
+            Self::Previous { name, .. } => name,
+        }
+    }
+    fn detail(&self) -> &str {
+        match self {
+            Self::Project(p) => p
+                .description
+                .as_deref()
+                .unwrap_or("Organizes sessions; no repository implied"),
+            Self::Repository(p) => &p.repository,
+            Self::Folder(path) => path,
+            Self::Previous { handle, .. } => handle,
+        }
+    }
+    fn token(&self) -> String {
+        let kind = match self {
+            Self::Project(_) => "project",
+            Self::Repository(_) => "repo",
+            Self::Folder(_) => "folder",
+            Self::Previous { .. } => "output",
+        };
+        format!("{kind}:{}", self.label())
+    }
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Project(_) => "Projects",
+            Self::Repository(_) => "Repositories (copies)",
+            Self::Folder(_) => "Folders (copies)",
+            Self::Previous { .. } => "Previous work (closed sessions only)",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Submit {
+    pub machine: String,
+    pub client: Client,
+    pub create: Create,
+    pub inputs: Vec<VolumeInput>,
+    pub first: Input,
+}
+
+enum Focus {
+    None,
+    Prompt,
+    Send,
+    Folder,
+}
+
+pub struct NewSession {
+    places: Vec<Place>,
+    selected: usize,
+    unavailable: Option<String>,
+    editor: Entity<Editor>,
+    send: FocusHandle,
+    prompt_scroll: gpui::ScrollHandle,
+    catalog: Vec<Reference>,
+    references: HashMap<String, Reference>,
+    generation: u64,
+    next_key: u64,
+    highlighted: usize,
+    dismissed: bool,
+    loading: bool,
+    error: Option<String>,
+    focus: Focus,
+    pending: bool,
+    _events: Vec<Subscription>,
+}
+impl EventEmitter<Submit> for NewSession {}
+
+impl NewSession {
+    pub fn new(places: Vec<Place>, cx: &mut Context<Self>) -> Self {
+        let editor = cx.new(|cx| {
+            Editor::new("What would you like to do? Type @ to add context", cx).new_session()
+        });
+        let events = vec![
+            cx.observe(&editor, |this: &mut Self, _, cx| {
+                this.dismissed = false;
+                this.highlighted = 0;
+                let suggesting = this.editor.read(cx).mention_query().is_some();
+                this.editor
+                    .update(cx, |editor, _| editor.set_suggesting(suggesting));
+                cx.notify();
+            }),
+            cx.subscribe(&editor, |this: &mut Self, _, event, cx| match event {
+                EditorEvent::Send | EditorEvent::Queue => {
+                    if this.picking(cx) && this.choice_count(cx) > 0 {
+                        this.choose(cx);
+                    } else {
+                        this.submit(cx);
+                    }
+                }
+                EditorEvent::Move(delta) if this.picking(cx) => {
+                    let count = this.choice_count(cx);
+                    if count > 0 {
+                        this.highlighted = if *delta < 0 {
+                            (this.highlighted + count - 1) % count
+                        } else {
+                            (this.highlighted + 1) % count
+                        };
+                    }
+                    cx.notify();
+                }
+                EditorEvent::Complete => {
+                    this.focus = Focus::Send;
+                    cx.notify();
+                }
+                EditorEvent::Interrupt => {
+                    this.dismissed = true;
+                    this.editor
+                        .update(cx, |editor, _| editor.set_suggesting(false));
+                    cx.notify();
+                }
+                _ => {}
+            }),
+        ];
+        let selected = places.iter().position(|p| p.local).unwrap_or(0);
+        let mut this = Self {
+            places,
+            selected,
+            unavailable: None,
+            editor,
+            send: cx.focus_handle(),
+            prompt_scroll: gpui::ScrollHandle::new(),
+            catalog: Vec::new(),
+            references: HashMap::new(),
+            generation: 0,
+            next_key: 0,
+            highlighted: 0,
+            dismissed: false,
+            loading: false,
+            error: None,
+            focus: Focus::Prompt,
+            pending: false,
+            _events: events,
+        };
+        this.load(cx);
+        this
+    }
+
+    pub fn select_machine(&mut self, machine: &str, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        if machine.is_empty() {
+            return;
+        }
+        let has_references = !self.editor.read(cx).mentions().is_empty();
+        if let Some(index) = self.places.iter().position(|p| p.machine == machine) {
+            if index == self.selected {
+                self.unavailable = None;
+            } else if !has_references {
+                self.selected = index;
+                self.unavailable = None;
+                self.catalog.clear();
+                self.load(cx);
+            } else {
+                self.error = Some("Context is pinned to its executing server. Remove the marked mentions before changing server; your prompt is retained.".into());
+            }
+        } else {
+            self.unavailable = Some(machine.to_owned());
+            self.error = Some(format!(
+                "{machine} is not reachable; this draft will not be rerouted."
+            ));
+        }
+        cx.notify();
+    }
+
+    pub fn seed_project(&mut self, machine: &str, project: WorkProject, cx: &mut Context<Self>) {
+        if self.has_draft(cx) {
+            return;
+        }
+        if let Some(index) = self.places.iter().position(|p| p.machine == machine) {
+            if self.selected != index {
+                self.selected = index;
+                self.catalog.clear();
+                self.load(cx);
+            }
+            self.editor
+                .update(cx, |editor, cx| editor.set_text("@", cx));
+            self.insert(Reference::Project(project), cx);
+        }
+    }
+
+    pub fn has_draft(&self, cx: &App) -> bool {
+        !self.editor.read(cx).text().trim().is_empty()
+    }
+    pub fn focus_prompt(&mut self, cx: &mut Context<Self>) {
+        self.load(cx);
+        self.focus = Focus::Prompt;
+        cx.notify();
+    }
+
+    pub fn refresh_places(&mut self, places: Vec<Place>, cx: &mut Context<Self>) {
+        // retain a disconnected selected endpoint: never silently reroute a draft.
+        if let Some(selected) = self.places.get(self.selected).cloned() {
+            let mut places = places;
+            self.selected = places
+                .iter()
+                .position(|p| {
+                    p.machine == selected.machine
+                        && p.client.endpoint() == selected.client.endpoint()
+                })
+                .unwrap_or_else(|| {
+                    places.push(selected);
+                    places.len() - 1
+                });
+            self.places = places;
+        } else {
+            self.places = places;
+            self.selected = self.places.iter().position(|p| p.local).unwrap_or(0);
+            self.load(cx);
+        }
+        cx.notify();
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
+        let Some(place) = self.places.get(self.selected).cloned() else {
+            return;
+        };
+        self.loading = true;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let info = place.client.info().map_err(|e| e.to_string())?;
+                    let projects = if info.capabilities.iter().any(|c| c == "project-catalog") {
+                        place.client.work_projects().map_err(|e| e.to_string())?
+                    } else {
+                        Vec::new()
+                    };
+                    let repositories = place.client.projects().map_err(|e| e.to_string())?;
+                    let sessions = place.client.list().map_err(|e| e.to_string())?;
+                    let mut catalog: Vec<_> = projects
+                        .into_iter()
+                        .map(Reference::Project)
+                        .chain(repositories.into_iter().map(Reference::Repository))
+                        .collect();
+                    catalog.extend(
+                        sessions
+                            .into_iter()
+                            .filter(|s| s.status == ev_client::SESSION_CLOSED)
+                            .filter_map(|s| {
+                                Some(Reference::Previous {
+                                    handle: s.volume?.handle,
+                                    name: if s.title.is_empty() { s.id } else { s.title },
+                                })
+                            }),
+                    );
+                    Ok::<_, String>(catalog)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if generation != this.generation {
+                    return;
+                }
+                this.loading = false;
+                match result {
+                    Ok(catalog) => {
+                        this.catalog = catalog;
+                        this.error = None;
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn picking(&self, cx: &App) -> bool {
+        !self.dismissed && self.editor.read(cx).mention_query().is_some()
+    }
+    fn results(&self, cx: &App) -> Vec<Reference> {
+        let query = self
+            .editor
+            .read(cx)
+            .mention_query()
+            .map(|(_, query)| query.to_lowercase())
+            .unwrap_or_default();
+        self.catalog
+            .iter()
+            .filter(|r| r.token().to_lowercase().contains(&query))
+            .take(24)
+            .cloned()
+            .collect()
+    }
+
+    fn folder_offered(&self, cx: &App) -> bool {
+        let query = self
+            .editor
+            .read(cx)
+            .mention_query()
+            .map(|(_, q)| q.to_lowercase())
+            .unwrap_or_default();
+        self.places
+            .get(self.selected)
+            .is_some_and(|p| matches!(p.client.endpoint(), ev_client::Endpoint::Socket(_)))
+            && (query.is_empty() || "folder".contains(&query) || query == "folder:")
+    }
+
+    fn choice_count(&self, cx: &App) -> usize {
+        self.results(cx).len() + usize::from(self.folder_offered(cx))
+    }
+
+    fn choose(&mut self, cx: &mut Context<Self>) {
+        if let Some(reference) = self.results(cx).get(self.highlighted).cloned() {
+            self.insert(reference, cx);
+        } else if self.folder_offered(cx) {
+            self.focus = Focus::Folder;
+            cx.notify();
+        }
+    }
+
+    fn insert(&mut self, reference: Reference, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        if matches!(reference, Reference::Project(_))
+            && self
+                .editor
+                .read(cx)
+                .mentions()
+                .iter()
+                .any(|m| matches!(self.references.get(&m.key), Some(Reference::Project(_))))
+        {
+            self.error = Some("Only one project can organize a session. Remove the existing project mention first.".into());
+            cx.notify();
+            return;
+        }
+        let Some((range, _)) = self.editor.read(cx).mention_query() else {
+            return;
+        };
+        self.next_key += 1;
+        let key = self.next_key.to_string();
+        let token = reference.token();
+        self.references.insert(key.clone(), reference);
+        self.editor.update(cx, |editor, cx| {
+            editor.insert_mention(range, &token, key, cx);
+        });
+        self.error = None;
+        self.dismissed = true;
+        cx.notify();
+    }
+
+    fn folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .places
+            .get(self.selected)
+            .is_some_and(|p| matches!(p.client.endpoint(), ev_client::Endpoint::Socket(_)))
+        {
+            return;
+        }
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Copy folder into new session".into()),
+        });
+        let _ = window;
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await
+                && let Some(path) = paths.first()
+            {
+                let reference = Reference::Folder(path.to_string_lossy().into_owned());
+                let _ = this.update(cx, |this, cx| {
+                    if generation == this.generation {
+                        this.insert(reference, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        if self.unavailable.is_some() {
+            return;
+        }
+        let text = self.editor.read(cx).text().trim().to_owned();
+        if text.is_empty() || self.editor.read(cx).provisional_range().is_some() {
+            return;
+        }
+        let Some(place) = self.places.get(self.selected) else {
+            self.error = Some("No executing server is reachable. Start ev serve locally.".into());
+            cx.notify();
+            return;
+        };
+        let live: Vec<_> = self
+            .editor
+            .read(cx)
+            .mentions()
+            .iter()
+            .filter_map(|m| self.references.get(&m.key))
+            .collect();
+        let (project_id, inputs) = freeze(&live);
+        let submit = Submit {
+            machine: place.machine.clone(),
+            client: place.client.clone(),
+            create: Create {
+                id: ev_client::new_input_id(),
+                general: true,
+                project_id,
+                ..Create::default()
+            },
+            inputs,
+            first: Input {
+                id: ev_client::new_input_id(),
+                text,
+                mode: ev_protocol::QUEUE.into(),
+                ..Input::default()
+            },
+        };
+        self.pending = true;
+        self.editor
+            .update(cx, |editor, cx| editor.set_enabled(false, cx));
+        cx.emit(submit);
+    }
+
+    pub fn rejected(&mut self, cx: &mut Context<Self>) {
+        self.pending = false;
+        self.editor
+            .update(cx, |editor, cx| editor.set_enabled(true, cx));
+    }
+
+    pub fn accepted(&mut self, cx: &mut Context<Self>) {
+        self.rejected(cx);
+        self.editor.update(cx, |editor, cx| editor.set_text("", cx));
+        self.references.clear();
+        cx.notify();
+    }
+}
+
+fn freeze(references: &[&Reference]) -> (Option<String>, Vec<VolumeInput>) {
+    let mut project = None;
+    let mut inputs: Vec<VolumeInput> = Vec::new();
+    let mut seen = HashSet::new();
+    for reference in references {
+        if let Reference::Project(p) = reference {
+            project = Some(p.id.clone());
+            continue;
+        }
+        let identity = match reference {
+            Reference::Repository(p) => format!("repo:{}", p.alias),
+            Reference::Folder(path) => format!("folder:{path}"),
+            Reference::Previous { handle, .. } => format!("volume:{handle}"),
+            Reference::Project(_) => unreachable!(),
+        };
+        if !seen.insert(identity) {
+            continue;
+        }
+        let base: String = reference
+            .label()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .take(48)
+            .collect();
+        let base = if base.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+            base
+        } else {
+            format!("input-{base}")
+        };
+        let mut name = base.clone();
+        let mut suffix = 2;
+        while inputs.iter().any(|input| input.name == name) {
+            name = format!("{base}-{suffix}");
+            suffix += 1;
+        }
+        let mut input = VolumeInput {
+            name,
+            ..VolumeInput::default()
+        };
+        match reference {
+            Reference::Repository(p) => {
+                input.resource.clone_from(&p.alias);
+                input.endpoint.clone_from(&p.repository);
+                input.branch.clone_from(&p.base_branch);
+            }
+            Reference::Folder(path) => input.directory.clone_from(path),
+            Reference::Previous { handle, .. } => input.volume.clone_from(handle),
+            Reference::Project(_) => unreachable!(),
+        }
+        inputs.push(input);
+    }
+    (project, inputs)
+}
+
+impl NewSession {
+    fn context_picker(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut picker = div().flex().flex_col().gap_1();
+        if self.picking(cx) {
+            let mut group = "";
+            for (index, reference) in self.results(cx).into_iter().enumerate() {
+                if reference.kind() != group {
+                    group = reference.kind();
+                    picker = picker.child(div().text_xs().text_color(theme::faint()).child(group));
+                }
+                picker = picker.child(
+                    div()
+                        .id(("mention", index))
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .when(index == self.highlighted, |d| d.bg(theme::selected()))
+                        .hover(|d| d.bg(theme::hover()))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(reference.label().to_owned())
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::faint())
+                                        .truncate()
+                                        .child(reference.detail().to_owned()),
+                                ),
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| this.insert(reference.clone(), cx)),
+                        ),
+                );
+            }
+            if self.folder_offered(cx) {
+                picker = picker
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::faint())
+                            .child("Folders (copies)"),
+                    )
+                    .child(
+                        button("mention-folder", "Choose folder...")
+                            .when(self.highlighted == self.results(cx).len(), |d| {
+                                d.bg(theme::selected())
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| this.folder(window, cx))),
+                    );
+            }
+            if self.loading {
+                picker = picker.child("Loading context...");
+            }
+        }
+        picker
+    }
+
+    fn machine_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut machines = div().flex().gap_2();
+        for (index, place) in self.places.iter().enumerate() {
+            machines = machines.child(
+                button(("draft-machine", index), place.machine.clone())
+                    .when(index == self.selected, |d| d.bg(theme::selected()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(place) = this.places.get(index) {
+                            let machine = place.machine.clone();
+                            this.select_machine(&machine, cx);
+                        }
+                    })),
+            );
+        }
+        machines
+    }
+
+    #[allow(clippy::too_many_lines)] // keep the viewport, footer, and popup in one surface.
+    fn prompt_surface(
+        &self,
+        picker: gpui::Div,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let scroll = self.prompt_scroll.clone();
+        let view = cx.entity().downgrade();
+        div()
+            .id("new-session-prompt")
+            .relative()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .border_1()
+            .border_color(theme::border())
+            .rounded_lg()
+            .bg(theme::raised())
+            .p_4()
+            .child(
+                div()
+                    .on_children_prepainted(move |_, window, cx| {
+                        let Some(caret) = window.take_autoscroll() else {
+                            return;
+                        };
+                        let bounds = scroll.bounds();
+                        let delta = if caret.bottom() > bounds.bottom() {
+                            bounds.bottom() - caret.bottom()
+                        } else if caret.top() < bounds.top() {
+                            bounds.top() - caret.top()
+                        } else {
+                            px(0.)
+                        };
+                        let mut offset = scroll.offset();
+                        let y = (offset.y + delta).clamp(-scroll.max_offset().height, px(0.));
+                        if y != offset.y {
+                            offset.y = y;
+                            scroll.set_offset(offset);
+                            let _ = view.update(cx, |_, cx| cx.notify());
+                        }
+                    })
+                    .id("new-session-text")
+                    .debug_selector(|| "new-session-text".into())
+                    .min_h(px(72.))
+                    .max_h(px(height))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.prompt_scroll)
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "tab" {
+                            this.send.focus(window);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(self.editor.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        crate::cards::link_button("draft-plus")
+                            .px_2()
+                            .child("+")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.pending {
+                                    return;
+                                }
+                                this.editor.update(cx, Editor::open_mentions);
+                                this.editor.read(cx).focus_handle(cx).focus(window);
+                            })),
+                    )
+                    .child(
+                        crate::cards::button("draft-send", true)
+                            .debug_selector(|| "draft-send".into())
+                            .child("Send")
+                            .track_focus(&self.send)
+                            .focus(|d| d.border_2().border_color(theme::attention()))
+                            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    this.submit(cx);
+                                }
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                    ),
+            )
+            .when(self.picking(cx), |d| {
+                d.child(gpui::deferred(
+                    div()
+                        .id("context-picker")
+                        .absolute()
+                        .occlude()
+                        .left_0()
+                        .top(gpui::relative(1.))
+                        .w_full()
+                        .max_h(px(240.))
+                        .overflow_y_scroll()
+                        .p_2()
+                        .mt_2()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(theme::border())
+                        .bg(theme::raised())
+                        .shadow_md()
+                        .child(picker),
+                ))
+            })
+    }
+}
+
+impl Render for NewSession {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.focus {
+            Focus::Prompt => self.editor.read(cx).focus_handle(cx).focus(window),
+            Focus::Send => self.send.focus(window),
+            Focus::None => {}
+            Focus::Folder => self.folder(window, cx),
+        }
+        self.focus = Focus::None;
+        let picker = self.context_picker(cx);
+        let machines = self.machine_controls(cx);
+        let height = (f32::from(window.viewport_size().height) * 0.3).clamp(72., 220.);
+        let prompt = self.prompt_surface(picker, height, cx);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .bg(theme::ground())
+            .text_color(theme::text())
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(760.))
+                    .p_8()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(div().text_2xl().child("What would you like to do?"))
+                    .child(prompt)
+                    .children(self.error.as_ref().map(|error| {
+                        div()
+                            .text_sm()
+                            .text_color(theme::danger())
+                            .child(error.clone())
+                    }))
+                    .when(self.places.len() > 1, |d| d.child(machines))
+                    .when(self.places.len() == 1, |d| {
+                        d.child(div().text_xs().text_color(theme::faint()).child(format!(
+                            "Runs on {} · @ adds a project or working copies",
+                            self.places[0].machine
+                        )))
+                    }),
+            )
+    }
+}
+
+fn button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    crate::cards::button(id, false).child(label.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn project(name: &str) -> Reference {
+        Reference::Project(WorkProject {
+            id: ev_client::new_input_id(),
+            name: name.into(),
+            description: None,
+        })
+    }
+
+    #[gpui::test]
+    fn project_seeding_clears_context_from_previous_server(cx: &mut gpui::TestAppContext) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        draft.update(cx, |draft, cx| {
+            draft.places = ["a", "b"]
+                .into_iter()
+                .map(|machine| Place {
+                    machine: machine.into(),
+                    local: false,
+                    client: Client::new(
+                        ev_client::Endpoint::Socket(format!("/nonexistent/{machine}.sock").into()),
+                        "test",
+                    ),
+                })
+                .collect();
+            draft.catalog = vec![project("Only on A")];
+            let Reference::Project(selected) = project("Only on B") else {
+                unreachable!()
+            };
+            draft.seed_project("b", selected, cx);
+            assert_eq!(draft.selected, 1);
+            assert!(draft.catalog.is_empty());
+        });
+        cx.run_until_parked();
+        draft.update(cx, |draft, _| {
+            assert!(
+                draft.catalog.is_empty(),
+                "a failed load must not restore A's catalog"
+            );
+            assert!(draft.error.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn long_prompt_keeps_footer_visible_and_escape_retains_draft(cx: &mut gpui::TestAppContext) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        draft.update(cx, |draft, cx| {
+            draft.editor.update(cx, |e, cx| {
+                e.set_text(&format!("{}@", "A long prompt line\n".repeat(200)), cx);
+            });
+            draft.focus = Focus::Prompt;
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+        });
+        let text = cx.debug_bounds("new-session-text").unwrap();
+        let send = cx.debug_bounds("draft-send").unwrap();
+        assert!(text.size.height <= px(220.));
+        cx.update(|window, _| assert!(send.bottom() <= window.viewport_size().height));
+        cx.simulate_keystrokes("escape");
+        draft.update(cx, |draft, cx| {
+            assert!(!draft.picking(cx));
+            assert!(draft.has_draft(cx));
+        });
+        draft.update(cx, |draft, _| {
+            assert!(draft.prompt_scroll.offset().y < px(0.));
+        });
+        cx.simulate_keystrokes("cmd-up");
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+        });
+        draft.update(cx, |draft, _| {
+            assert_eq!(draft.prompt_scroll.offset().y, px(0.));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            assert!(draft.read(cx).send.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn tab_focuses_actual_send_with_or_without_suggestions(cx: &mut gpui::TestAppContext) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        for text in ["Prompt", "Prompt @"] {
+            draft.update(cx, |draft, cx| {
+                draft.editor.update(cx, |e, cx| e.set_text(text, cx));
+                draft.focus_prompt(cx);
+            });
+            cx.update(|window, cx| {
+                window.draw(cx).clear();
+                window.draw(cx).clear();
+            });
+            cx.simulate_keystrokes("tab");
+            cx.update(|window, cx| {
+                window.draw(cx).clear();
+                window.draw(cx).clear();
+                assert!(draft.read(cx).send.is_focused(window));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn enter_accepts_typed_suggestion_and_second_project_is_rejected(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        draft.update(cx, |draft, cx| {
+            draft.catalog = vec![project("Research")];
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Investigate @", cx));
+            draft.focus_prompt(cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            window.draw(cx).clear();
+        });
+        cx.simulate_keystrokes("enter");
+        draft.update(cx, |draft, cx| {
+            assert_eq!(draft.editor.read(cx).mentions().len(), 1);
+            assert!(draft.editor.read(cx).text().contains("@project:Research"));
+            draft.editor.update(cx, Editor::open_mentions);
+            draft.insert(project("Other"), cx);
+            assert_eq!(draft.editor.read(cx).mentions().len(), 1);
+            assert!(draft.error.as_ref().unwrap().contains("Only one project"));
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Investigate @project:Research", cx));
+            let live: Vec<_> = draft
+                .editor
+                .read(cx)
+                .mentions()
+                .iter()
+                .filter_map(|m| draft.references.get(&m.key))
+                .collect();
+            assert_eq!(freeze(&live).0, None);
+        });
+    }
+
+    #[test]
+    fn repository_mentions_carry_selected_definition_preconditions() {
+        let repository = ConfiguredProject {
+            alias: "api".into(),
+            repository: "https://example.invalid/api.git".into(),
+            base_branch: "main".into(),
+            repository_key: "example.invalid/api".into(),
+            endpoint_hash: "selected".into(),
+        };
+        let (_, inputs) = freeze(&[&Reference::Repository(repository.clone())]);
+        assert_eq!(inputs[0].resource, repository.alias);
+        assert_eq!(inputs[0].endpoint, repository.repository);
+        assert_eq!(inputs[0].branch, repository.base_branch);
+    }
+
+    #[gpui::test]
+    fn rejected_handoff_retains_prompt_until_explicit_acceptance(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
+        draft.update(cx, |draft, cx| {
+            draft.places = vec![Place {
+                machine: "local".into(),
+                client: Client::new(
+                    ev_client::Endpoint::Socket("/nonexistent/ev-draft-test".into()),
+                    "test",
+                ),
+                local: true,
+            }];
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Keep this exact prompt", cx));
+            draft.submit(cx);
+            assert!(draft.pending);
+            assert!(draft.has_draft(cx), "emitting Submit is not acceptance");
+            draft.rejected(cx);
+            assert!(!draft.pending);
+            assert_eq!(draft.editor.read(cx).text(), "Keep this exact prompt");
+            draft.submit(cx);
+            draft.accepted(cx);
+            assert!(!draft.pending);
+            assert!(!draft.has_draft(cx));
+        });
+    }
+
+    #[test]
+    fn freezing_project_and_multiple_copies_uses_unique_safe_names() {
+        let project = Reference::Project(WorkProject {
+            id: "project".into(),
+            name: "Organization".into(),
+            description: None,
+        });
+        let folder = Reference::Folder("/tmp/répo".into());
+        let previous = Reference::Previous {
+            handle: "volume-id".into(),
+            name: "répo".into(),
+        };
+        let (id, inputs) = freeze(&[&project, &folder, &previous, &folder, &previous]);
+        assert_eq!(id.as_deref(), Some("project"));
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(inputs[0].name, "r-po");
+        assert_eq!(inputs[1].name, "r-po-2");
+        assert!(
+            inputs
+                .iter()
+                .all(|input| ev_protocol::valid_input_name(&input.name, false))
+        );
+        assert_eq!(inputs[0].directory, "/tmp/répo");
+        assert_eq!(inputs[1].volume, "volume-id");
+    }
+    #[gpui::test]
+    fn opening_and_editing_draft_only_retains_local_state(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
+        draft.update(cx, |draft, cx| {
+            assert!(!draft.has_draft(cx));
+            draft.editor.update(cx, |editor, cx| {
+                editor.set_text("Please inspect @repository", cx);
+            });
+            assert!(draft.has_draft(cx));
+            assert_eq!(draft.editor.read(cx).mentions(), []);
+            draft.submit(cx);
+            assert!(
+                draft.has_draft(cx),
+                "unreachable server must not erase the prompt"
+            );
+        });
+    }
+}

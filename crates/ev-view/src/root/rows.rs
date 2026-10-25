@@ -9,7 +9,7 @@ use gpui::{
 
 use super::ancestry::STEP;
 use super::card::{self, Hover};
-use super::listing::{Entry, activity, archived, project_name};
+use super::listing::{Entry, activity, archived};
 use super::sidebar::{
     Archive, At, Group, MINOR_ROW_HEIGHT, ROW_HEIGHT, SIDE_PAD, Side, SideRow, toggle,
 };
@@ -175,7 +175,7 @@ impl Root {
                 toggle(&mut root.opened, toggled.clone());
                 cx.notify();
             }))
-            .child(div().min_w_0().truncate().child(project_name(key)))
+            .child(div().min_w_0().truncate().child(self.project_label(key)))
             .child(
                 div()
                     .ml_1p5()
@@ -215,8 +215,10 @@ impl Root {
     ) -> AnyElement {
         let (machine, cwd) = new_target(group, entry, auto);
         let key = group.key.clone();
-        let project = (group.machine.is_none() && group.key != super::listing::GENERAL_KEY)
-            .then(|| group.key.clone());
+        let project = (group.machine.is_none()
+            && group.key != super::listing::GENERAL_KEY
+            && !group.key.starts_with(super::listing::PROJECT_PREFIX))
+        .then(|| group.key.clone());
         let target = project.as_ref().map(|_| machine.clone());
         let (clicked, pressed) = (project.clone(), project.clone());
         let id = format!("new/{group}");
@@ -406,13 +408,13 @@ impl Root {
                 .on_click(cx.listener(|root, _, _, cx| root.show_archive(None, cx)))
                 .into_any_element(),
             Side::NewGeneral => dashed_row("new-general".into(), "Start without a project")
-                .on_click(cx.listener(|root, _, _, cx| root.start_general(None, cx)))
+                .on_click(cx.listener(|root, _, _, cx| root.show_new_session(cx)))
                 .into_any_element(),
             Side::NewDirectory => dashed_row("new-directory".into(), "New directory session")
                 .on_click(cx.listener(|root, _, _, cx| root.show_directory(cx)))
                 .into_any_element(),
             Side::ManageProjects => dashed_row("manage-projects".into(), "Manage projects")
-                .on_click(cx.listener(|root, _, _, cx| root.show_projects(cx)))
+                .on_click(cx.listener(|root, _, _, cx| root.show_work_projects(cx)))
                 .into_any_element(),
             Side::Routine { mi, ri, open } => self.routine_row(*mi, *ri, *open, cx),
             Side::MachineError(mi) => div()

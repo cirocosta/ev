@@ -178,7 +178,7 @@ impl Root {
             directory
                 .debug_selector(|| "empty-directory".into())
                 .child("New directory session")
-                .on_click(cx.listener(|root, _, _, cx| root.show_directory(cx))),
+                .on_click(cx.listener(|root, _, _, cx| root.show_new_session(cx))),
         );
         actions = actions.child(
             clickable("empty-general")

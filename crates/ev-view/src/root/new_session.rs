@@ -1,0 +1,129 @@
+use super::{Page, Root, starting::Plan};
+use gpui::{AppContext as _, Context};
+
+impl Root {
+    pub(super) fn project_label(&self, key: &str) -> String {
+        if let Some(id) = key.strip_prefix(super::listing::PROJECT_PREFIX) {
+            return self
+                .machines
+                .as_ref()
+                .ok()
+                .into_iter()
+                .flatten()
+                .flat_map(|m| m.work_projects.iter().flatten())
+                .find(|p| p.id == id)
+                .map_or_else(|| "Project unavailable".into(), |p| p.name.clone());
+        }
+        super::project_name(key)
+    }
+
+    pub(super) fn show_work_projects(&mut self, cx: &mut Context<Self>) {
+        let places = self.directory_places();
+        let page = self
+            .work_project_manager
+            .clone()
+            .filter(|page| page.read(cx).has_draft(cx))
+            .unwrap_or_else(|| cx.new(|cx| crate::work_project_manager::Manager::new(places, cx)));
+        self.work_project_manager = Some(page.clone());
+        let events = vec![
+            cx.subscribe(
+                &page,
+                |root, _, changed: &crate::work_project_manager::Changed, cx| {
+                    if let Ok(machines) = &mut root.machines
+                        && let Some(m) = machines
+                            .iter_mut()
+                            .find(|m| m.server.machine == changed.machine)
+                    {
+                        m.work_projects = Ok(changed.projects.clone());
+                    }
+                    root.replace();
+                    cx.notify();
+                },
+            ),
+            cx.subscribe(
+                &page,
+                |root, _, _: &crate::work_project_manager::Repositories, cx| root.show_projects(cx),
+            ),
+        ];
+        self.show_page(Page::WorkProjects(page), events, cx);
+    }
+
+    pub(super) fn draft_for_project(
+        &mut self,
+        key: &str,
+        machine: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let project = key
+            .strip_prefix(super::listing::PROJECT_PREFIX)
+            .and_then(|id| {
+                self.machines
+                    .as_ref()
+                    .ok()?
+                    .iter()
+                    .filter(|m| {
+                        machine.is_none_or(|name| name.is_empty() || m.server.machine == name)
+                    })
+                    .find_map(|m| {
+                        Some((
+                            m.server.machine.clone(),
+                            m.work_projects
+                                .as_ref()
+                                .ok()?
+                                .iter()
+                                .find(|p| p.id == id)?
+                                .clone(),
+                        ))
+                    })
+            });
+        self.show_new_session(cx);
+        if let Some(machine) = machine
+            && let Some(page) = &self.new_session
+        {
+            page.update(cx, |page, cx| page.select_machine(machine, cx));
+        }
+        if let Some((machine, project)) = project
+            && let Some(page) = &self.new_session
+        {
+            page.update(cx, |page, cx| page.seed_project(&machine, project, cx));
+        }
+    }
+
+    pub(super) fn show_new_session(&mut self, cx: &mut Context<Self>) {
+        let places = self.directory_places();
+        let page = self.new_session.clone().unwrap_or_else(|| {
+            cx.new(|cx| crate::new_session::NewSession::new(places.clone(), cx))
+        });
+        page.update(cx, |page, cx| {
+            page.refresh_places(places, cx);
+            page.focus_prompt(cx);
+        });
+        self.new_session = Some(page.clone());
+        let events = vec![cx.subscribe(
+            &page,
+            |root, draft, submit: &crate::new_session::Submit, cx| {
+                let plan = if submit.inputs.is_empty() {
+                    Plan::Plain(submit.create.clone())
+                } else {
+                    Plan::Volume {
+                        create: submit.create.clone(),
+                        inputs: submit.inputs.clone(),
+                        request: None,
+                    }
+                };
+                if root.start_setup_with_input(
+                    submit.machine.clone(),
+                    submit.client.clone(),
+                    plan,
+                    Some(submit.first.clone()),
+                    cx,
+                ) {
+                    draft.update(cx, crate::new_session::NewSession::accepted);
+                } else {
+                    draft.update(cx, crate::new_session::NewSession::rejected);
+                }
+            },
+        )];
+        self.show_page(Page::NewSession(page), events, cx);
+    }
+}

@@ -117,6 +117,25 @@ pub enum EditorEvent {
     EditDraft,
 }
 
+/// An opaque owner-defined identity attached to a byte range, never parsed from text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mention {
+    pub range: Range<usize>,
+    pub key: String,
+}
+
+fn edit_mentions(mentions: &mut Vec<Mention>, range: &Range<usize>, len: usize) {
+    mentions.retain_mut(|mention| {
+        if range.end <= mention.range.start {
+            mention.range =
+                (mention.range.start - range.len() + len)..(mention.range.end - range.len() + len);
+            true
+        } else {
+            range.start >= mention.range.end
+        }
+    });
+}
+
 enum Lines {
     Single,
     Multiple,
@@ -138,6 +157,8 @@ pub struct Editor {
     editing: Editing,
     focus: FocusHandle,
     text: String,
+    mentions: Vec<Mention>,
+    revealed: Option<(u64, usize)>,
     placeholder: SharedString,
     selected: Range<usize>,
     reversed: bool,
@@ -175,6 +196,8 @@ impl Editor {
             editing: Editing::Enabled,
             focus: cx.focus_handle(),
             text: String::new(),
+            mentions: Vec::new(),
+            revealed: None,
             placeholder: placeholder.into(),
             selected: 0..0,
             reversed: false,
@@ -296,10 +319,88 @@ impl Editor {
         self.placeholder = placeholder.into();
     }
 
+    /// Draft-only key context; normal composer shortcuts remain unchanged.
+    pub fn new_session(mut self) -> Self {
+        self.key_context = "Editor NewSessionDraft";
+        self
+    }
+
+    pub fn open_mentions(&mut self, cx: &mut Context<Self>) {
+        if self.provisional_range().is_some() {
+            return;
+        }
+        let range = self.selected.clone();
+        let text = " @";
+        edit_mentions(&mut self.mentions, &range, text.len());
+        self.text.replace_range(range.clone(), text);
+        let end = range.start + text.len();
+        self.selected = end..end;
+        self.reversed = false;
+        self.revision += 1;
+        cx.notify();
+    }
+
+    pub fn mentions(&self) -> &[Mention] {
+        &self.mentions
+    }
+
+    /// The unmarked @ query immediately before an unselected caret.
+    pub fn mention_query(&self) -> Option<(Range<usize>, &str)> {
+        if !self.selected.is_empty() || self.provisional_range().is_some() {
+            return None;
+        }
+        let cursor = self.cursor();
+        if self
+            .mentions
+            .iter()
+            .any(|m| m.range.start < cursor && cursor <= m.range.end)
+        {
+            return None;
+        }
+        let before = &self.text[..cursor];
+        let start = before.rfind('@')?;
+        if start > 0 && !before[..start].ends_with(char::is_whitespace) {
+            return None;
+        }
+        let query = &before[start + 1..];
+        (!query.contains(char::is_whitespace)).then_some((start..cursor, query))
+    }
+
+    /// Only accepting a typed catalog entry creates an identity-bearing token.
+    pub fn insert_mention(
+        &mut self,
+        range: Range<usize>,
+        label: &str,
+        key: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.provisional_range().is_some()
+            || range.start > range.end
+            || range.end > self.text.len()
+            || !self.text.is_char_boundary(range.start)
+            || !self.text.is_char_boundary(range.end)
+        {
+            return;
+        }
+        let token = format!("@{label}");
+        edit_mentions(&mut self.mentions, &range, token.len() + 1);
+        self.text.replace_range(range.clone(), &format!("{token} "));
+        self.mentions.push(Mention {
+            range: range.start..range.start + token.len(),
+            key,
+        });
+        self.mentions.sort_by_key(|m| m.range.start);
+        self.selected = range.start + token.len() + 1..range.start + token.len() + 1;
+        self.reversed = false;
+        self.revision += 1;
+        cx.notify();
+    }
+
     /// Replaces the text, such as with a draft that failed to send.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.cancel_dictation(cx);
         self.text = text.to_string();
+        self.mentions.clear();
         self.revision += 1;
         self.selected = self.text.len()..self.text.len();
         self.reversed = false;
@@ -750,6 +851,7 @@ impl EntityInputHandler for Editor {
             return;
         }
         let range = self.replaced_range(range.as_ref());
+        edit_mentions(&mut self.mentions, &range, text.len());
         self.text.replace_range(range.clone(), text);
         self.revision += 1;
         let end = range.start + text.len();
@@ -775,6 +877,7 @@ impl EntityInputHandler for Editor {
             return;
         }
         let range = self.replaced_range(range.as_ref());
+        edit_mentions(&mut self.mentions, &range, text.len());
         self.text.replace_range(range.clone(), text);
         self.revision += 1;
         self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
@@ -1034,34 +1137,41 @@ impl EditorElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = match editor
-            .provisional_range()
-            .filter(|_| !editor.text.is_empty())
-        {
-            Some(marked) => [
+        let provisional = editor.provisional_range();
+        let mut boundaries = vec![0, text.len()];
+        if !editor.text.is_empty() {
+            for mention in &editor.mentions {
+                boundaries.extend([mention.range.start, mention.range.end]);
+            }
+            if let Some(marked) = &provisional {
+                boundaries.extend([marked.start, marked.end]);
+            }
+        }
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        let runs = boundaries
+            .windows(2)
+            .map(|bounds| {
+                let start = bounds[0];
                 TextRun {
-                    len: marked.start,
+                    len: bounds[1] - start,
+                    background_color: editor
+                        .mentions
+                        .iter()
+                        .any(|m| m.range.contains(&start))
+                        .then(|| theme::hover().into()),
+                    underline: provisional
+                        .as_ref()
+                        .filter(|m| m.contains(&start))
+                        .map(|_| UnderlineStyle {
+                            color: Some(run.color),
+                            thickness: px(1.),
+                            wavy: false,
+                        }),
                     ..run.clone()
-                },
-                TextRun {
-                    len: marked.end - marked.start,
-                    underline: Some(UnderlineStyle {
-                        color: Some(run.color),
-                        thickness: px(1.),
-                        wavy: false,
-                    }),
-                    ..run.clone()
-                },
-                TextRun {
-                    len: text.len() - marked.end,
-                    ..run
-                },
-            ]
-            .into_iter()
-            .filter(|run| run.len > 0)
-            .collect(),
-            None => vec![run],
-        };
+                }
+            })
+            .collect();
         Prepared {
             text,
             runs,
@@ -1158,6 +1268,16 @@ impl Element for EditorElement {
                 .collect();
             (None, rects)
         };
+        let reveal = (editor.revision, editor.cursor());
+        if editor.key_context == "Editor NewSessionDraft"
+            && editor.focus.is_focused(window)
+            && editor.revealed != Some(reveal)
+        {
+            let at = shaped.position(editor.cursor());
+            window.request_autoscroll(Bounds::new(bounds.origin + at, size(px(2.), line_height)));
+            self.editor
+                .update(cx, |editor, _| editor.revealed = Some(reveal));
+        }
         Painted {
             shaped: Some(shaped),
             cursor,
@@ -1181,12 +1301,23 @@ impl Element for EditorElement {
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
-        for quad in painted.selection.drain(..) {
-            window.paint_quad(quad);
-        }
         let Some(shaped) = painted.shaped.take() else {
             return;
         };
+        for (_, top, line) in &shaped.lines {
+            let origin = bounds.origin + point(px(0.), *top);
+            let _ = line.paint_background(
+                origin,
+                shaped.line_height,
+                TextAlign::Left,
+                Some(bounds),
+                window,
+                cx,
+            );
+        }
+        for quad in painted.selection.drain(..) {
+            window.paint_quad(quad);
+        }
         for (_, top, line) in &shaped.lines {
             let origin = bounds.origin + point(px(0.), *top);
             let _ = line.paint(
@@ -1244,7 +1375,7 @@ impl Render for Editor {
                 cx.emit(EditorEvent::Interrupt);
             }))
             .on_action(cx.listener(|editor, _: &Complete, _, cx| {
-                if editor.suggesting {
+                if editor.suggesting || editor.key_context == "Editor NewSessionDraft" {
                     cx.emit(EditorEvent::Complete);
                 }
             }))

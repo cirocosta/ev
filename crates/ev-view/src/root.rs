@@ -28,6 +28,7 @@ mod frame;
 mod idle;
 mod listing;
 mod machine_card;
+mod new_session;
 mod open;
 mod palette;
 #[cfg(feature = "perf")]
@@ -125,6 +126,8 @@ pub struct Root {
     /// The project catalog page, kept while it holds a draft.
     project_manager: Option<Entity<crate::project_manager::ProjectManager>>,
     directory_session: Option<Entity<crate::directory_session::DirectorySession>>,
+    new_session: Option<Entity<crate::new_session::NewSession>>,
+    work_project_manager: Option<Entity<crate::work_project_manager::Manager>>,
     archive_library: Option<Entity<crate::archives::Library>>,
     archive_review: Option<Entity<crate::archive_review::Review>>,
     archive_review_key: Option<Key>,
@@ -330,6 +333,17 @@ impl Root {
         self.rebind_workbench(cx);
         self.reconcile_aside_closes(cx);
         self.refresh_palette(cx);
+        if self.new_session.is_none()
+            && self.page.is_none()
+            && self.selected.is_none()
+            && self.open.is_none()
+            && self.tabs.is_empty()
+            && self.retained.is_empty()
+            && !self.settings.visible
+            && !self.directory_places().is_empty()
+        {
+            self.show_new_session(cx);
+        }
         cx.notify();
     }
 
@@ -425,6 +439,8 @@ impl Root {
             composer_focus: None,
             project_manager: None,
             directory_session: None,
+            new_session: None,
+            work_project_manager: None,
             archive_library: None,
             archive_review: None,
             archive_review_key: None,
@@ -565,6 +581,20 @@ impl Root {
         {
             self.show_projects(cx);
             "Save or cancel the project draft before quitting"
+        } else if self
+            .work_project_manager
+            .as_ref()
+            .is_some_and(|page| page.read(cx).has_draft(cx))
+        {
+            self.show_work_projects(cx);
+            "Save or cancel the project draft before quitting"
+        } else if self
+            .new_session
+            .as_ref()
+            .is_some_and(|p| p.read(cx).has_draft(cx))
+        {
+            self.show_new_session(cx);
+            "Send or clear the new session prompt before quitting"
         } else if self
             .directory_session
             .as_ref()
@@ -793,7 +823,10 @@ impl Root {
             let listed = listing::listed(machines, key);
             let label = listed.and_then(|s| s.label.clone());
             let verdict = listed.and_then(|s| s.jev.clone());
-            let trail = trail(&all, &Keys::new(&all), (&key.0, &key.1), local);
+            let mut trail = trail(&all, &Keys::new(&all), (&key.0, &key.1), local);
+            if let Some((key, label)) = &mut trail.project {
+                *label = self.project_label(key);
+            }
             view.update(cx, |view, cx| {
                 view.set_label(label, titles.clone(), cx);
                 view.set_trail(trail, cx);

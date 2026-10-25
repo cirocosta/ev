@@ -10,7 +10,7 @@ use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, 
 
 use super::Root;
 use super::card::{META, beside_row};
-use super::listing::{Entry, open_shells, project_name, shells_noun};
+use super::listing::{Entry, open_shells, shells_noun};
 use crate::attention;
 use crate::cards::clickable;
 use crate::feed::MachineSessions;
@@ -49,7 +49,7 @@ impl Root {
         let names: Vec<String> = keys
             .iter()
             .take(PROJECTS)
-            .map(|(k, _)| project_name(k))
+            .map(|(k, _)| self.project_label(k))
             .collect();
         let more = keys.len().saturating_sub(PROJECTS);
         let noun = if keys.len() == 1 {
@@ -75,7 +75,7 @@ impl Root {
             .map_or((None, String::new()), |(key, cwd)| (Some(key), cwd.clone()));
         let key = project.cloned();
         let label: SharedString = match project {
-            Some(key) => format!("New session in {}", project_name(key)).into(),
+            Some(key) => format!("New session in {}", self.project_label(key)).into(),
             None => "New session".into(),
         };
         let (page, here) = (machine.to_string(), machine.to_string());
@@ -107,7 +107,7 @@ impl Root {
                         if let Some(key) = &key {
                             root.start_project(key, Some(&here), cwd.clone(), cx);
                         } else {
-                            root.new_session(here.clone(), cwd.clone(), cx);
+                            root.draft_for_project(super::listing::GENERAL_KEY, Some(&here), cx);
                         }
                     }),
                 ),

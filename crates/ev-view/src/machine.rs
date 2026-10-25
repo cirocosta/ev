@@ -85,6 +85,7 @@ pub struct MachineView {
     history: History,
     pub(crate) commands: processes::Expanded,
     sessions: Result<Vec<SessionInfo>, String>,
+    work_projects: Vec<ev_client::WorkProject>,
     session_page: usize,
     scroll: gpui::ScrollHandle,
     sessions_anchor: gpui::ScrollAnchor,
@@ -136,6 +137,7 @@ impl MachineView {
             history: History::default(),
             commands: processes::Expanded::default(),
             sessions,
+            work_projects: Vec::new(),
             session_page: 0,
             activity: None,
             report: None,
@@ -176,6 +178,7 @@ impl MachineView {
             history: History::default(),
             commands: processes::Expanded::default(),
             sessions: Ok(Vec::new()),
+            work_projects: Vec::new(),
             session_page: 0,
             activity: None,
             report: None,
@@ -277,6 +280,10 @@ impl MachineView {
             self.session_page = self.session_page.min(last_session_page(sessions.len()));
         }
         self.sessions = sessions;
+    }
+
+    pub fn set_work_projects(&mut self, projects: Vec<ev_client::WorkProject>) {
+        self.work_projects = projects;
     }
 
     fn build_label(&self) -> String {
@@ -444,7 +451,8 @@ impl MachineView {
         let now = chrono::Utc::now().fixed_offset();
         let page = session_page(sessions, self.session_page);
         let mut list = list.children(self.session_pager(sessions.len(), "top", cx));
-        for (name, members) in machine_projects(&self.machine, sessions, &page) {
+        for (name, members) in machine_projects(&self.machine, sessions, &page, &self.work_projects)
+        {
             list = list.child(
                 div()
                     .mt_2()
@@ -1108,6 +1116,29 @@ mod tests {
     }
 
     #[test]
+    fn machine_session_groups_resolve_organizational_names() {
+        let projects: Vec<_> = ["Research", "Planning"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| ev_client::WorkProject {
+                id: format!("{i:032x}"),
+                name: name.into(),
+                description: None,
+            })
+            .collect();
+        let mut sessions = conversations(2);
+        for (session, project) in sessions.iter_mut().zip(&projects) {
+            session.project_id = Some(project.id.clone());
+            session.general = true;
+        }
+        let page = session_page(&sessions, 0);
+        let groups = machine_projects("local", &sessions, &page, &projects);
+        assert_eq!(groups.len(), 2);
+        assert!(groups.iter().any(|(name, _)| name == "Research"));
+        assert!(groups.iter().any(|(name, _)| name == "Planning"));
+    }
+
+    #[test]
     fn conversation_page_keeps_project_metadata_from_other_pages() {
         let mut sessions = conversations(26);
         for session in &mut sessions {
@@ -1115,7 +1146,7 @@ mod tests {
         }
         sessions[25].repo = "github.com/owner/repository".into();
         let page = session_page(&sessions, 0);
-        let groups = machine_projects("local", &sessions, &page);
+        let groups = machine_projects("local", &sessions, &page, &[]);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].0, "owner/repository");
         assert_eq!(groups[0].1.len(), 25);
@@ -1129,7 +1160,7 @@ mod tests {
         assert_eq!(page[0].id, "025");
         assert_eq!(page.len(), 25);
         assert!(!page.iter().any(|s| s.id == "024"));
-        let groups = machine_projects("local", &sessions, &page);
+        let groups = machine_projects("local", &sessions, &page, &[]);
         assert_eq!(groups.len(), 3);
         assert_eq!(
             groups
