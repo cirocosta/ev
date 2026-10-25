@@ -1546,6 +1546,7 @@ impl Window {
     /// [`Window::refresh`], it does not repaint every view.
     pub(crate) fn repaint_view(&mut self, view: EntityId) {
         if self.invalidator.not_drawing() {
+            self.notified_entities.insert(view);
             self.mark_view_dirty(view);
             self.invalidator.set_dirty(true);
         }
@@ -2179,7 +2180,7 @@ impl Window {
         let mut views = self.invalidator.take_views();
         // every entity notified since the last frame, views or not: what a
         // retained list row read may be any of them.
-        self.notified_entities.clone_from(&views);
+        self.notified_entities.extend(views.iter().copied());
         for entity in views.drain() {
             self.mark_view_dirty(entity);
         }

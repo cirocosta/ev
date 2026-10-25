@@ -716,9 +716,12 @@ impl StateInner {
             && !window.refresh_requested
             && !focused
             && !under_mouse
-            && !row.accessed.iter().any(|entity| {
-                window.notified_entities.contains(entity) || window.dirty_views.contains(entity)
-            })
+            // what was notified, not every view marked dirty: a view is also
+            // marked dirty for a notified view inside it.
+            && !row
+                .accessed
+                .iter()
+                .any(|entity| window.notified_entities.contains(entity))
     }
 
     fn layout_items(
@@ -1743,16 +1746,22 @@ mod test {
 
         /// A list of colored rows inside a cached view, as a transcript
         /// sits in its pane.
+        /// Its rows read the view the pane is in, as transcript rows read
+        /// their session view.
         struct Pane {
             state: ListState,
             rendered: Rc<RefCell<Vec<usize>>>,
+            host: Rc<RefCell<Option<Entity<Host>>>>,
         }
 
         impl Render for Pane {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                let rendered = self.rendered.clone();
-                list(self.state.clone(), move |ix, _, _| {
+                let (rendered, host) = (self.rendered.clone(), self.host.clone());
+                list(self.state.clone(), move |ix, _, cx| {
                     rendered.borrow_mut().push(ix);
+                    if let Some(host) = &*host.borrow() {
+                        host.read(cx);
+                    }
                     div().h(px(10.)).w_full().bg(crate::red()).into_any()
                 })
                 .row_keys(|ix, _| Some(ix as u64))
@@ -1777,14 +1786,17 @@ mod test {
         #[gpui::test]
         fn reused_rows_still_draw_inside_a_repainted_view(cx: &mut TestAppContext) {
             let rendered = Rc::new(RefCell::new(Vec::new()));
+            let host = Rc::new(RefCell::new(None));
             let pane = cx.new(|_| Pane {
                 state: ListState::new(5, ListAlignment::Top, px(0.)),
                 rendered: rendered.clone(),
+                host: host.clone(),
             });
-            let (_, cx) = cx.add_window_view({
+            let (root, cx) = cx.add_window_view({
                 let pane = pane.clone();
                 move |_, _| Host(pane)
             });
+            *host.borrow_mut() = Some(root);
             cx.simulate_mouse_move(point(px(500.), px(500.)), None, crate::Modifiers::none());
             let quads = |cx: &mut VisualTestContext| {
                 cx.update(|window, cx| {
@@ -1792,10 +1804,13 @@ mod test {
                     window.rendered_frame.scene.quads.len()
                 })
             };
+            // the rows render again, now reading the host.
+            cx.update(|window, _| window.refresh());
             let drawn = quads(cx);
             assert!(drawn >= 5, "{drawn} quads for five rows");
             rendered.borrow_mut().clear();
-            // the pane renders again, and reuses all five rows.
+            // the pane renders again, and reuses all five rows: notifying it
+            // marks the view it is in dirty too, which the rows read.
             pane.update(cx, |_, cx| cx.notify());
             assert_eq!(quads(cx), drawn);
             assert!(rendered.borrow().is_empty(), "{:?}", rendered.borrow());
