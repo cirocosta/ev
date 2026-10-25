@@ -56,10 +56,17 @@ pub fn run(input: &[String]) -> Result<()> {
         ["pack", directory, socket] => {
             // nothing may write to the files while they are read: stop the
             // worker's shells, then anything they left running detached.
+            // an earlier pack that failed after stopping everything left
+            // its marker and no worker; packing again goes on without one.
+            let again = packing(socket).exists();
             std::fs::write(packing(socket), b"")?;
             // a container just started again places its worker afresh.
             wait_for(Path::new(socket));
-            ev_tools::worker::stop(Path::new(socket))?;
+            if let Err(error) = ev_tools::worker::stop(Path::new(socket))
+                && !again
+            {
+                return Err(error.into());
+            }
             stop_everything_else();
             // what Git ignores, such as build output, stayed out of the pod
             // when it was filled; keep it out of the copy back too.
