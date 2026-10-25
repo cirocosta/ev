@@ -610,8 +610,41 @@ fn activity_label(
     cwd: &str,
     outcome: Option<&Outcome>,
     (color, expanded): (gpui::Rgba, bool),
+    machine: &str,
     view: &Entity<SessionView>,
 ) -> AnyElement {
+    if let Some(child) = &tool.child {
+        let machine = if child.machine.is_empty() {
+            machine.to_string()
+        } else {
+            child.machine.clone()
+        };
+        let name = titled(tools::display_hint_in(tool, cwd), outcome);
+        return div()
+            .flex()
+            .items_center()
+            .flex_1()
+            .min_w_0()
+            .debug_selector(|| "activity-title".into())
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(color)
+                    .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
+            )
+            .child(child_link(
+                key,
+                view,
+                machine,
+                child.session.clone(),
+                if name.is_empty() {
+                    child.session.clone()
+                } else {
+                    name
+                },
+            ))
+            .into_any_element();
+    }
     let text = if expanded && memory_detail::forgotten_text(tool).is_some() {
         call_text("memory", "Removed memory", String::new(), color)
     } else {
@@ -826,6 +859,7 @@ pub fn tool(
             cwd,
             outcome,
             (color, expanded),
+            machine,
             view,
         ))
         .children(details(match outcome {
@@ -848,7 +882,6 @@ pub fn tool(
         );
     }
     line = line.children(timing(tools::timing::completed(result)));
-    line = tool_child_link(line, row, tool, machine, view);
     if tool.call.name == "ask" && *status == Status::Skipped {
         line = line.child(
             div()
@@ -885,25 +918,6 @@ pub fn tool(
         }
     }
     card.into_any_element()
-}
-
-fn tool_child_link(
-    mut line: Stateful<Div>,
-    row: usize,
-    tool: &ToolCallItem,
-    machine: &str,
-    view: &Entity<SessionView>,
-) -> Stateful<Div> {
-    // the label gives way before metadata or a status at the trailing edge.
-    if let Some(child) = &tool.child {
-        let machine = if child.machine.is_empty() {
-            machine.to_string()
-        } else {
-            child.machine.clone()
-        };
-        line = line.child(child_link(row, view, machine, child.session.clone()));
-    }
-    line
 }
 
 fn tool_status(mut line: Stateful<Div>, status: &Status) -> Stateful<Div> {
@@ -1571,28 +1585,48 @@ fn sums(calls: &[&ToolCallItem]) -> Vec<(String, Tone)> {
 }
 
 fn child_link(
-    row: usize,
+    key: Key,
     view: &Entity<SessionView>,
     machine: String,
     session: String,
+    name: String,
 ) -> impl IntoElement {
-    let view = view.clone();
-    clickable(ElementId::NamedInteger("child".into(), row as u64))
-        .ml_3()
-        .flex_none()
-        .px_1p5()
+    let keyboard = view.clone();
+    let keyboard_machine = machine.clone();
+    let keyboard_session = session.clone();
+    let mouse = view.clone();
+    clickable(hashed("child-name", key))
+        .debug_selector(|| "activity-child-name".into())
+        .ml_1()
+        .min_w_0()
+        .truncate()
         .rounded_md()
-        .text_xs()
         .text_color(theme::link())
         .hover(|link| link.bg(theme::selected()))
+        .focusable()
+        .tab_index(0)
+        .focus(|link| link.bg(theme::selected()))
+        .on_key_down(move |event, _, cx| {
+            if setup_toggle_key(&event.keystroke.key) {
+                cx.stop_propagation();
+                keyboard.update(cx, |_, cx| {
+                    cx.emit(crate::session::OpenSession {
+                        machine: keyboard_machine.clone(),
+                        session: keyboard_session.clone(),
+                    });
+                });
+            }
+        })
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
-            let (machine, session) = (machine.clone(), session.clone());
-            view.update(cx, |_, cx| {
-                cx.emit(crate::session::OpenSession { machine, session });
+            mouse.update(cx, |_, cx| {
+                cx.emit(crate::session::OpenSession {
+                    machine: machine.clone(),
+                    session: session.clone(),
+                });
             });
         })
-        .child("Open")
+        .child(name)
 }
 
 /// The line under a subagent call while its child has no steps to show.

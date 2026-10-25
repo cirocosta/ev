@@ -11,7 +11,9 @@ with a bounded preview. Choose **View more** to read the rest and **View less**
 to return to the preview. Copy preserves the full original message. Opening a
 block comment or navigating to a search result reveals the required content.
 Session identity and session listings show readable facts; **Raw output** opens
-the original response independently of **View more**.
+the original response independently of **View more**. Click a delegated agent's
+name to open its session, or use the chevron to expand its activity inline.
+The name also supports Enter and Space when focused.
 
 Clicking the transcript pauses following. The compact **Latest** control stays
 on the reading column's edge above the composer; activate it to resume following.
@@ -53,6 +55,7 @@ point window. PNG resolution is twice the logical window size on this display.
 | Compact activity and reading-column Latest | [Light](images/feed-activity/overview-light.png) |
 | Expanded commands with individual timings | [Light](images/feed-activity/expanded-commands-light.png), [narrow dark](images/feed-activity/commands-narrow-dark.png) |
 | Session identity and session list | [Light](images/feed-activity/session-results-light.png) |
+| Delegated agent name opens its session | [Light](images/feed-activity/agent-name-light.png) |
 | Delegated reply before expansion | [Light](images/feed-activity/agent-collapsed-light.png) |
 | Delegated reply after expansion | [Light](images/feed-activity/agent-expanded-light.png) |
 | Image preview with direct annotation entry | [Light](images/feed-activity/image-preview-light.png), [narrow dark](images/feed-activity/image-preview-narrow-dark.png) |

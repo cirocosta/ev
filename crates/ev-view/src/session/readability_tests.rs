@@ -63,6 +63,48 @@ fn fixture(name: &str) -> Vec<Event> {
 }
 
 #[gpui::test]
+fn delegated_name_navigation_and_chevron_have_independent_actions(cx: &mut TestAppContext) {
+    let session = session(&super::super::fixture::diff_session(1, 1), cx);
+    session.update(cx, |v, _| {
+        let Entry::Turn(turn) = &mut v.transcript.entries[0] else {
+            panic!("turn")
+        };
+        let Item::Tool(tool) = &mut turn.items[1] else {
+            panic!("tool")
+        };
+        tool.call.name = "subagent".into();
+        tool.call.arguments = serde_json::json!({"task":"Review changes"});
+        tool.child = Some(ev_protocol::Child {
+            machine: "test".into(),
+            session: "child".into(),
+        });
+        v.children
+            .insert((0, 1), Child::new("test".into(), "child".into()));
+        v.relayout(true);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
+        session: session.clone(),
+        only: Some(Row::Item(0, 1)),
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let name = cx.debug_bounds("activity-child-name").unwrap();
+    cx.simulate_click(name.center(), gpui::Modifiers::default());
+    assert!(
+        !session.read_with(cx, |v, _| v.folds.calls.contains(&Key::top(0, 1))),
+        "name does not expand inline"
+    );
+    let row = cx.debug_bounds("activity-tool-0-1").unwrap();
+    cx.simulate_click(
+        gpui::point(row.left() + px(6.), row.center().y),
+        gpui::Modifiers::default(),
+    );
+    assert!(
+        session.read_with(cx, |v, _| v.folds.calls.contains(&Key::top(0, 1))),
+        "chevron expands inline"
+    );
+}
+
+#[gpui::test]
 fn run_click_preserves_the_reading_edge_and_insets_expanded_calls(cx: &mut TestAppContext) {
     let session = session(&super::super::fixture::diff_session(4, 1), cx);
     let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {

@@ -39,6 +39,98 @@ fn call(name: &str, command: &str) -> ToolCallItem {
     }
 }
 
+struct ChildNavigation {
+    view: Entity<SessionView>,
+    machine: String,
+}
+impl Render for ChildNavigation {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut tool = call("subagent", "");
+        tool.call.arguments = json!({"task": "Review these changes. ".repeat(40)});
+        tool.child = Some(ev_protocol::Child {
+            machine: self.machine.clone(),
+            session: "child-id".into(),
+        });
+        div().w(px(420.)).child(super::tool(
+            0,
+            key(0),
+            &tool,
+            (
+                &Status::Done,
+                &Body::Text("done".into()),
+                None,
+                None,
+                Shown {
+                    expanded: false,
+                    full: false,
+                    inline: false,
+                    live: None,
+                },
+            ),
+            ("test", "/work"),
+            &self.view,
+        ))
+    }
+}
+
+#[gpui::test]
+fn subagent_name_navigates_by_mouse_and_keyboard_without_consuming_disclosure(
+    cx: &mut TestAppContext,
+) {
+    for machine in ["", "remote"] {
+        let view = session(cx);
+        let (navigation, cx) = cx.add_window_view(|_, _| ChildNavigation {
+            view: view.clone(),
+            machine: machine.into(),
+        });
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let events = opened.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &crate::session::OpenSession, _| {
+                events
+                    .borrow_mut()
+                    .push((event.machine.clone(), event.session.clone()));
+            })
+        });
+        draw(cx);
+        let name = cx
+            .debug_bounds("activity-child-name")
+            .expect("subagent name is the navigation target");
+        let row = cx.debug_bounds("activity-tool-0-0").unwrap();
+        assert!(name.left() > row.left() && name.right() <= row.right());
+        cx.simulate_click(name.center(), gpui::Modifiers::default());
+        assert_eq!(
+            opened.borrow().as_slice(),
+            &[(
+                if machine.is_empty() { "test" } else { machine }.into(),
+                "child-id".into()
+            )]
+        );
+        cx.simulate_click(
+            gpui::point(row.left() + px(6.), row.center().y),
+            gpui::Modifiers::default(),
+        );
+        assert_eq!(
+            opened.borrow().len(),
+            1,
+            "chevron still expands inline instead of navigating"
+        );
+        cx.update(|window, _| {
+            window.blur();
+            window.focus_next();
+        });
+        navigation.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("space");
+        assert_eq!(
+            opened.borrow().len(),
+            3,
+            "name supports Enter and Space after redraw"
+        );
+    }
+}
+
 fn session(cx: &mut TestAppContext) -> Entity<SessionView> {
     cx.new(|cx| {
         let (_tx, rx) = async_channel::unbounded();
