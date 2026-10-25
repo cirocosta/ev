@@ -668,9 +668,14 @@ impl Manager {
             })?;
         // the pod may have been replaced while it was read; a UID never
         // comes back, so checking again after the copy is enough.
-        let Some(prepared) = prepared.filter(|_| ours().unwrap_or(false)) else {
+        // a check that fails, as for a paused container, keeps the work
+        // pending rather than dropping a finished copy.
+        let Some(prepared) = prepared else {
             return Ok(());
         };
+        if !ours()? {
+            return Ok(());
+        }
         // closing marks the session closed before its final copy; deciding
         // under the session's lock keeps a discarded close discarded.
         let owner = lock(&session.inner);
