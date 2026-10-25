@@ -118,8 +118,8 @@ impl Pods for Fake {
         .map_err(|e| e.to_string())?;
         consume(&mut archive.as_slice())
     }
-    fn exists(&self, pod: &Pod) -> std::result::Result<bool, String> {
-        Ok(self.uids.lock().unwrap().contains_key(&pod.name))
+    fn gone(&self, pod: &Pod, _: Duration) -> std::result::Result<bool, String> {
+        Ok(!self.uids.lock().unwrap().contains_key(&pod.name))
     }
     fn delete(&self, pod: &Pod) -> std::result::Result<(), String> {
         // a deleted pod takes its workspace and worker with it.

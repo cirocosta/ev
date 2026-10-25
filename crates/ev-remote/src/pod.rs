@@ -496,6 +496,18 @@ impl Kubectl {
         Ok(Some(value))
     }
 
+    /// Wait up to `wait` for no pod to hold the name, as after a delete,
+    /// watching rather than polling; whether the name is free.
+    pub fn gone(&self, pod: &Pod, wait: Duration) -> Result<bool> {
+        let timeout = format!("--timeout={}s", wait.as_secs().max(1));
+        let target = format!("pod/{}", pod.name);
+        match self.run(pod, &["wait", "--for=delete", &target, &timeout], None) {
+            Ok(_) => Ok(true),
+            Err(error) if error.0.contains("timed out") => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn delete(&self, pod: &Pod) -> Result<()> {
         if !self.exists(pod)? {
             return Ok(());
@@ -984,6 +996,28 @@ mod tests {
         assert!(error.to_string().contains("more than 1024 KiB"), "{error}");
         let (_dir, kubectl, pod) = streaming_kubectl("head -c 1048576 /dev/zero; exit 0");
         assert_eq!(kubectl.run(&pod, &["get"], None).unwrap().len(), 1 << 20);
+    }
+
+    #[test]
+    fn gone_waits_for_deletion_and_tells_a_timeout_from_a_failure() {
+        for (script, expected) in [
+            ("exit 0", Some(true)),
+            (
+                "echo 'error: timed out waiting for the condition on pods/ev-abc' >&2; exit 1",
+                Some(false),
+            ),
+            (
+                "echo 'error: You must be logged in to the server' >&2; exit 1",
+                None,
+            ),
+        ] {
+            let (_dir, kubectl, pod) = streaming_kubectl(script);
+            let gone = kubectl.gone(&pod, Duration::from_secs(5));
+            assert_eq!(gone.ok(), expected, "{script}");
+        }
+        let (_dir, kubectl, pod) = streaming_kubectl("printf '%s\\n' \"$@\" >&2; exit 1");
+        let error = kubectl.gone(&pod, Duration::from_secs(5)).unwrap_err();
+        assert!(error.to_string().contains("--timeout=5s"), "{error}");
     }
 
     #[test]
