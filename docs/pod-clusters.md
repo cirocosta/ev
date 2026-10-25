@@ -48,7 +48,31 @@ with a letter or digit. `provider`, `pool`, and keys starting with `ev.`
 are ev's own; `os` can only be `linux`, and `arch` `amd64` or `arm64`.
 ev checks names and labels when it places a pod. A session records the
 pool of a `compute` entry and uses its settings, such as `idle`, while it
-runs. Nothing reads `labels` or `explicit` yet.
+runs.
+
+## Choose a pool by labels
+
+`--on NAME` names a pool, as `--pod NAME` does. `--on KEY=VALUE`, with
+pairs joined by `,`, asks the server to choose: of the pools under
+`compute` and `pods`, sorted by the bytes of their names (so uppercase
+first), it takes the first whose labels have every value asked for. Besides its own labels, each pool has `provider`
+(`kubernetes`, `docker`, or `ssh`), `pool` (its name), and `os` (`linux`);
+`arch` matches only where a pool sets it. A `pods` entry has no other
+labels. A pool with `"explicit": true` is never chosen; name it instead.
+
+```sh
+ev --on gpu=l4
+ev --on provider=docker,arch=arm64
+```
+
+When the chosen pool fails, as when its cluster cannot be reached, the
+session does not move to the next match; the error names the pool. When no
+pool matches, the error lists each pool and why: it is explicit, a key is
+not set or has another value, or its settings are invalid. `os` can only
+ask for `linux`, and `arch` for `amd64` or `arm64`. The server chooses only
+among listed pools, so network callers can use `--on` too. A retry with
+`--id` resumes the session without choosing again. Servers without the
+`compute` capability cannot choose; ev says so before it sends anything.
 
 ## Run pods in Docker
 

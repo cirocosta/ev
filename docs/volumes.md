@@ -182,7 +182,11 @@ support.
 | `POST /volumes/pull` | `{"machine":"NAME","volume":"HANDLE"}`; local socket only. NDJSON progress, then the volume. |
 
 A pod request adds `"pod":{"context":"NAME","image":"IMAGE"}`; see
-[pods](pods.md). An input object has `name` and either `resource` with an
+[pods](pods.md). Instead of `context`, `"on":{"KEY":"VALUE"}` asks the
+server to choose a pool by its labels, the first match in the byte order of
+pool names, so uppercase names sort first. Servers with the `compute`
+capability accept `on`; older ones refuse it. See
+[pod clusters](pod-clusters.md#choose-a-pool-by-labels). An input object has `name` and either `resource` with an
 optional full `commit`, `volume` with an optional `path`, or `directory`, an
 absolute path on the server. The server records each
 resource input with its resolved `commit`, `endpoint`, and `branch`. A request

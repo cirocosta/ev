@@ -62,7 +62,9 @@ ev ask --pod kind-ev "Run the test suite and fix the first failure"
 
 `--pod CONTEXT` names a context from the server's kubeconfig, as
 `kubectl config get-contexts` lists them; an unknown context's error lists
-the known ones. Without `--input`, ev copies the current directory;
+the known ones. `--pod` and `--on` also name
+[pools](pod-clusters.md#name-pools), and `--on KEY=VALUE` chooses one by its
+labels. Without `--input`, ev copies the current directory;
 `--input NAME=dir:PATH` copies another one. ev refuses to copy your whole
 home directory, or its own state or configuration unless Git ignores them
 there. In a Git checkout, the copy keeps `.git` and untracked files but
