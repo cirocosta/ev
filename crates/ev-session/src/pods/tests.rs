@@ -8,6 +8,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+#[test]
+fn docker_memory_sizes() {
+    for value in ["512m", "8g", "4G", "1024"] {
+        assert!(docker_memory(value), "should accept {value:?}");
+    }
+    for value in ["4Gi", "1.5g", "", "-1g", "g"] {
+        assert!(!docker_memory(value), "should reject {value:?}");
+    }
+}
+
 /// Guests as local directories, each with a socket worker on a thread.
 #[derive(Default)]
 struct Fake {
