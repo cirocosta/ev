@@ -3176,7 +3176,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.2.2"
-source = "git+https://github.com/cirocosta/gpui?rev=a1eb20ed1729620f71051e8a6b7c0247a3fe80ed#a1eb20ed1729620f71051e8a6b7c0247a3fe80ed"
+source = "git+https://github.com/cirocosta/gpui?rev=64421fc11f8b2860315b71a4beb6b17b92722458#64421fc11f8b2860315b71a4beb6b17b92722458"
 dependencies = [
  "anyhow",
  "as-raw-xcb-connection",
