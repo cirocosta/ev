@@ -88,9 +88,17 @@ echo 'PASS plain make install installs only ev and ev-view without Docker'
 
 reset
 mkdir -p "$BINDIR"
-cp /bin/sh "$BINDIR/ev-view"
+# use a native fixture without relocating a platform-signed system binary.
+cat > "$work/viewer.c" <<'EOF'
+#include <unistd.h>
+int main(void) {
+    char byte;
+    return read(STDIN_FILENO, &byte, 1) < 0;
+}
+EOF
+"${CC:-cc}" "$work/viewer.c" -o "$BINDIR/ev-view"
 mkfifo "$work/viewer-input"
-"$BINDIR/ev-view" -c 'read line' < "$work/viewer-input" &
+"$BINDIR/ev-view" < "$work/viewer-input" &
 viewer_pid=$!
 exec 3> "$work/viewer-input"
 sleep 0.05
