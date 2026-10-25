@@ -488,15 +488,18 @@ impl SessionView {
             };
             let diagrams = self.diagrams(key, view).grouped(&[kept, tail]);
             let blocks = Rc::new(kept.iter().chain(tail).cloned().collect::<Vec<_>>());
+            let clip = crate::selection::ClipBounds::default();
             let markdown = collapsed_stream_column(
+                clip.clone(),
                 key,
                 blocks,
                 diagrams,
                 self.list_width.get().map_or(px(640.), column_width),
                 self.streamed.text.len() as u64,
             );
-            let markdown =
-                cards::disclosure::markdown(key, false, markdown, view).into_any_element();
+            let markdown = cards::disclosure::markdown(key, false, markdown, view)
+                .clip_bounds(clip)
+                .into_any_element();
             return cards::assistant(ix, &self.streamed.text, markdown, false, None);
         }
         let blocks = kept.get(part..=part).unwrap_or(tail);
@@ -1048,6 +1051,7 @@ fn stream_part(
 thread_local! { static STREAM_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 fn collapsed_stream_column(
+    clip: crate::selection::ClipBounds,
     key: Key,
     blocks: Rc<Vec<Block>>,
     diagrams: markdown::Diagrams,
@@ -1074,7 +1078,7 @@ fn collapsed_stream_column(
             cards::hashed("collapsed-stream-selection", (key, b)),
             |selection| markdown::render(&blocks[b..=b], &diagrams.selectable(selection)),
         )
-        .clip_height(Some(px(cards::disclosure::CAP)))
+        .clip_bounds(clip.clone())
         .into_any_element()
     });
     for _ in 0..count {
@@ -1103,6 +1107,7 @@ mod selection_identity_tests {
                 .max_h(px(240.))
                 .overflow_hidden()
                 .child(collapsed_stream_column(
+                    crate::selection::ClipBounds::default(),
                     Key::top(0, 0),
                     Rc::new(markdown::parse(&text)),
                     markdown::Diagrams::default(),
@@ -1128,6 +1133,135 @@ mod selection_identity_tests {
         assert!(
             built > 0 && built < 500,
             "built {built} of 1001 blocks for a small tail update"
+        );
+    }
+
+    struct FoldedStream {
+        view: Entity<SessionView>,
+        offset: f32,
+        tail: usize,
+        width: f32,
+        height: f32,
+    }
+    impl Render for FoldedStream {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use std::fmt::Write as _;
+            let lines = (0..30).fold(String::new(), |mut text, i| {
+                writeln!(text, "line {i:02}").unwrap();
+                text
+            });
+            let text = format!("Intro.\n\n```text\n{lines}\n```\n\nTail {}", self.tail);
+            let clip = crate::selection::ClipBounds::default();
+            let column = collapsed_stream_column(
+                clip.clone(),
+                Key::top(0, 0),
+                Rc::new(markdown::parse(&text)),
+                markdown::Diagrams::default(),
+                px(self.width),
+                self.tail as u64,
+            );
+            div()
+                .w(px(self.width))
+                .h(px(self.height))
+                .overflow_hidden()
+                .child(
+                    div().relative().top(px(-self.offset)).child(
+                        cards::disclosure::markdown(Key::top(0, 0), false, column, &self.view)
+                            .clip_bounds(clip),
+                    ),
+                )
+        }
+    }
+    #[gpui::test]
+    fn collapsed_stream_selection_obeys_outer_fold_and_survives_scroll_and_tail(
+        cx: &mut TestAppContext,
+    ) {
+        let view = cx.new(|cx| {
+            let (_, rx) = async_channel::unbounded();
+            SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            )
+        });
+        let (stream, cx) = cx.add_window_view(|_, _| FoldedStream {
+            view,
+            offset: 0.,
+            tail: 0,
+            width: 640.,
+            height: 180.,
+        });
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear());
+            cx.run_until_parked();
+        }
+        let bounds = cx.debug_bounds("answer-clip").unwrap();
+        assert_eq!(bounds.size.height, px(cards::disclosure::CAP));
+        let from = bounds.origin + gpui::point(px(16.), px(60.));
+        let to = bounds.origin + gpui::point(px(400.), px(500.));
+        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_keystrokes("cmd-c");
+        let before = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("selected code");
+        assert!(before.contains("line 02"), "{before:?}");
+        assert!(
+            !before.contains("line 12"),
+            "cannot select below visible viewport: {before:?}"
+        );
+        for tail in [0, 1] {
+            stream.update(cx, |v, cx| {
+                v.offset = 60.;
+                v.tail = tail;
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            cx.simulate_keystrokes("cmd-c");
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some(before.clone()),
+                "selection survives offset-only redraw and a changed tail"
+            );
+        }
+        // a larger viewport still cannot select below the shared 240px fold.
+        stream.update(cx, |v, cx| {
+            v.offset = 0.;
+            v.width = 600.;
+            v.height = 900.;
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(700.), px(900.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let bounds = cx.debug_bounds("answer-clip").unwrap();
+        cx.simulate_mouse_down(
+            bounds.origin + gpui::point(px(16.), px(60.)),
+            MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            bounds.origin + gpui::point(px(400.), px(500.)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            bounds.origin + gpui::point(px(400.), px(500.)),
+            MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_keystrokes("cmd-c");
+        let copy = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap();
+        assert!(
+            !copy.contains("line 15"),
+            "outer fold bounds every block: {copy:?}"
         );
     }
 

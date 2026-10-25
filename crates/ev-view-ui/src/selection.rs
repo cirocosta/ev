@@ -265,8 +265,12 @@ impl Search {
     }
 }
 
+/// frame-local fold geometry shared by a clipped parent and its lazy descendants.
+pub type ClipBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
+
 struct Frame {
     clip: Option<Bounds<Pixels>>,
+    pointer_clip: Option<Bounds<Pixels>>,
     /// The scope's id.
     id: ElementId,
     /// Whether this scope paints highlights: only its texts then get an
@@ -545,7 +549,7 @@ impl Selection {
 
     fn position(&self, at: Point<Pixels>) -> Option<Position> {
         let mut frame = self.0.borrow_mut();
-        let clip = frame.clip;
+        let clip = frame.pointer_clip;
         if clip.is_some_and(|clip| clip.size.height <= px(0.) || clip.size.width <= px(0.)) {
             return None;
         }
@@ -864,6 +868,7 @@ pub struct Scope {
     selection: Selection,
     child: AnyElement,
     clip_height: Option<Pixels>,
+    clip_bounds: Option<ClipBounds>,
 }
 
 impl Scope {
@@ -871,6 +876,14 @@ impl Scope {
     #[must_use]
     pub fn clip_height(mut self, height: Option<Pixels>) -> Self {
         self.clip_height = height;
+        self
+    }
+
+    /// use an ancestor's logical fold, published before descendant prepaint.
+    /// this takes precedence over a local height; None leaves selection unrestricted.
+    #[must_use]
+    pub fn clip_bounds(mut self, bounds: ClipBounds) -> Self {
+        self.clip_bounds = Some(bounds);
         self
     }
 }
@@ -891,6 +904,7 @@ pub fn scope_as_search(
     let selection = Selection(
         Rc::new(RefCell::new(Frame {
             clip: None,
+            pointer_clip: None,
             lit: lit(&id),
             id: id.clone(),
             state: None,
@@ -906,6 +920,7 @@ pub fn scope_as_search(
         selection,
         child,
         clip_height: None,
+        clip_bounds: None,
     }
 }
 
@@ -956,11 +971,22 @@ impl Element for Scope {
         window: &mut Window,
         cx: &mut App,
     ) -> Hitbox {
-        self.selection.0.borrow_mut().clip = self.clip_height.map(|height| {
-            let mut clip = bounds;
-            clip.size.height = height.min(bounds.size.height);
-            clip.intersect(&window.content_mask().bounds)
-        });
+        let clip = self.clip_bounds.as_ref().map_or_else(
+            || {
+                self.clip_height.map(|height| {
+                    let mut clip = bounds;
+                    clip.size.height = height.min(bounds.size.height);
+                    clip
+                })
+            },
+            |shared| shared.get(),
+        );
+        {
+            let mut frame = self.selection.0.borrow_mut();
+            frame.clip = clip;
+            // scrolling restricts new pointer endpoints, never previously selected bytes.
+            frame.pointer_clip = clip.map(|clip| clip.intersect(&window.content_mask().bounds));
+        }
         let state = window.with_element_state(
             id.expect("selection scope has an id"),
             |state: Option<Rc<RefCell<State>>>, _| {
@@ -1367,6 +1393,89 @@ mod tests {
         assert_eq!(clipboard(cx), Some("a".into()));
     }
 
+    struct FoldedOutput {
+        offset: f32,
+        folded: bool,
+        selection: Option<Selection>,
+    }
+    impl Render for FoldedOutput {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use std::fmt::Write as _;
+            let text = (0..20).fold(String::new(), |mut text, i| {
+                writeln!(text, "line {i:02}").unwrap();
+                text
+            });
+            div().w(px(160.)).h(px(120.)).overflow_hidden().child(
+                div().relative().top(px(-self.offset)).child(
+                    scope_as("folded-copy".into(), |selection| {
+                        self.selection = Some(selection.clone());
+                        div()
+                            .w(px(160.))
+                            .text_size(px(12.))
+                            .line_height(px(20.))
+                            .child(selection.text(StyledText::new(text.clone()), text, Join::BLOCK))
+                            .into_any_element()
+                    })
+                    .clip_height(self.folded.then(|| px(240.))),
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn folded_selection_copy_survives_viewport_scrolling(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| FoldedOutput {
+            offset: 0.,
+            folded: true,
+            selection: None,
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let selected = view.read_with(cx, |v, _| v.selection.clone().unwrap());
+        drag(cx, at(&selected, 0, 0), at(&selected, 0, 24));
+        cx.simulate_keystrokes("cmd-c");
+        let before = clipboard(cx).unwrap();
+        assert!(before.starts_with("line 00"));
+        view.update(cx, |v, cx| {
+            v.offset = 40.;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(
+            clipboard(cx),
+            Some(before),
+            "scrolling cannot edit the selection"
+        );
+    }
+
+    #[gpui::test]
+    fn folding_an_existing_selection_excludes_hidden_source(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| FoldedOutput {
+            offset: 0.,
+            folded: false,
+            selection: None,
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let selected = view.read_with(cx, |v, _| v.selection.clone().unwrap());
+        drag(cx, at(&selected, 0, 0), at(&selected, 0, 24));
+        selected.0.borrow().state.as_ref().unwrap().borrow_mut().end =
+            Position { leaf: 0, byte: 160 };
+        assert!(selected.copied().contains("line 19"));
+        view.update(cx, |v, cx| {
+            v.folded = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let selected = view.read_with(cx, |v, _| v.selection.clone().unwrap());
+        let copy = selected.copied();
+        assert!(copy.starts_with("line 00"));
+        assert!(
+            copy.contains("line 10"),
+            "offscreen but unfolded text stays selected"
+        );
+        assert!(!copy.contains("line 19"), "folded text is not copied");
+    }
+
     #[gpui::test]
     fn explicit_fold_clip_limits_drag_and_copy_without_changing_source(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
@@ -1375,6 +1484,10 @@ mod tests {
         let height = selected.0.borrow().texts[0].layout.line_height();
         selected.0.borrow_mut().clip =
             Some(Bounds::new(bounds.origin, size(bounds.size.width, height)));
+        {
+            let mut frame = selected.0.borrow_mut();
+            frame.pointer_clip = frame.clip;
+        }
         let bottom = selected.position(point(px(400.), px(400.))).unwrap();
         assert_eq!(
             bottom.leaf, 0,
@@ -1392,6 +1505,7 @@ mod tests {
             "full source stays intact"
         );
         selected.0.borrow_mut().clip = None;
+        selected.0.borrow_mut().pointer_clip = None;
         assert_eq!(
             selected.position(point(px(400.), px(400.))).unwrap().leaf,
             1,
