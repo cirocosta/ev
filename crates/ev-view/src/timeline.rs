@@ -1,98 +1,128 @@
-//! The timeline panel: where the session's time went, as a flame chart
-//! laid out in time or a flame graph that adds it up by what ran. Both
-//! hang top-down from the session, are painted on a canvas so thousands
-//! of steps stay cheap, and zoom into a span on click.
+//! Time navigation and painting over the transcript's derived execution model.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Div, Entity, Hsla, IntoElement, MouseButton, ParentElement, Pixels,
-    Point, Rgba, ScrollWheelEvent, SharedString, Styled, TextRun, Window, canvas, div, fill,
-    outline, point, prelude::*, px, size,
+    Point, Rgba, ScrollWheelEvent, SharedString, Styled, TextRun, Window, anchored, canvas,
+    deferred, div, fill, outline, point, prelude::*, px, relative, size,
 };
 
 use crate::cards::clickable;
-use crate::flame::{Chart, Frame, Kind, Model, Span};
+use crate::flame::{Chart, Frame, Identity, Kind, Model, Range, Span};
 use crate::session::SessionView;
 use crate::theme;
 
-/// The height of a row, its 1px gap included.
-const ROW: f32 = 17.;
-/// The most rows that show before the panel scrolls.
-const MAX_ROWS: f32 = 10.;
-const LABEL_SIZE: f32 = 11.;
-/// About how wide a character of a label is, to cut a label before
-/// shaping it.
-const CHAR_WIDTH: f32 = 6.;
-/// The most characters of a zoom level's label.
-const CRUMB_CHARS: usize = 36;
-/// The narrowest zoom, in milliseconds of the axis.
-const MIN_WINDOW: f64 = 50.;
-/// The narrowest break that paints, in pixels.
-const BREAK_MIN: f32 = 6.;
+mod navigation;
+pub(crate) use navigation::interactions;
 
-/// What the panel shows and where the reader is in it.
-#[derive(Debug, Default)]
-pub struct Panel {
-    /// Shows the flame graph rather than the flame chart.
-    pub graph: bool,
-    /// The chart's zoom levels: the shown part of the axis and the span
-    /// zoomed into; panning moves the last.
-    zoom: Vec<(f64, f64, String)>,
-    /// The graph's zoomed frame, by child index from the root.
-    path: Vec<usize>,
-    hover: Option<Hover>,
-    /// Where the canvas was last painted, for the pointer to find spans.
-    bounds: Rc<Cell<Bounds<Pixels>>>,
+#[derive(Clone)]
+pub struct Resizing(pub gpui::WeakEntity<SessionView>);
+impl gpui::Render for Resizing {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
 }
 
-/// What the pointer is over.
+pub(super) const ROW: f32 = 18.;
+const LABEL_SIZE: f32 = 11.;
+const CHAR_WIDTH: f32 = 6.;
+const CRUMB_CHARS: usize = 28;
+const MIN_WINDOW: f64 = 50.;
+const BREAK_MIN: f32 = 6.;
+
+#[derive(Debug, Default)]
+pub struct Panel {
+    pub graph: bool,
+    zoom: Vec<(Range, String)>,
+    /// Labels, not child indexes: aggregate sorting can change after an update.
+    path: Vec<(Kind, String)>,
+    hover: Option<Hover>,
+    selected: Option<Identity>,
+    height: Option<f32>,
+    gesture: Option<navigation::Brush>,
+    resizing: Option<(f32, f32)>,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    frame: Rc<Cell<Bounds<Pixels>>>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hover {
-    Span(usize),
+    Span(Identity),
+    Marker(Identity),
     Break(usize),
     Cell(usize),
 }
 
 impl Panel {
-    /// The part of the axis the chart shows.
-    fn window(&self, chart: &Chart) -> (f64, f64) {
-        self.zoom
-            .last()
-            .map_or((0., chart.length), |(start, end, _)| (*start, *end))
+    pub fn cancel_gesture(&mut self) {
+        self.gesture = None;
+        self.resizing = None;
     }
 
-    /// Zooms the chart into a span, with a little room on each side.
+    pub fn range(&self) -> Option<Range> {
+        self.zoom.last().map(|(range, _)| *range)
+    }
+
+    fn graph_path(&self, root: &Frame) -> Vec<usize> {
+        let mut frame = root;
+        let mut indices = Vec::new();
+        for (kind, label) in &self.path {
+            let Some(i) = frame
+                .children
+                .iter()
+                .position(|c| c.kind == *kind && c.label == *label)
+            else {
+                break;
+            };
+            indices.push(i);
+            frame = &frame.children[i];
+        }
+        indices
+    }
+
+    fn window(&self, chart: &Chart) -> (f64, f64) {
+        self.range().map_or((0., chart.length), |(start, end)| {
+            let start = chart.at_time(start);
+            (start, chart.at_time(end).max(start + 0.001))
+        })
+    }
+
     fn zoom_into(&mut self, chart: &Chart, index: usize) {
         let Some(span) = chart.spans.get(index) else {
             return;
         };
-        let room = (span.end - span.start).max(MIN_WINDOW) * 0.02;
-        let start = (span.start - room).max(0.);
-        let end = (span.end + room).min(chart.length).max(start + MIN_WINDOW);
-        if self.window(chart) != (start, end) {
-            self.zoom.push((start, end, span.label.to_string()));
+        let (from, to) = chart.interval(index);
+        let room = ((to - from).max(50) / 50).max(1);
+        let extent = chart.range();
+        let range = (
+            (from - room).max(extent.0),
+            (to + room).min(extent.1).max(from + 1),
+        );
+        if self.range() != Some(range) {
+            self.zoom.push((range, span.label.to_string()));
+            self.path.clear();
         }
     }
 
-    /// Moves the zoomed chart by `pixels` of a canvas `width` wide.
     fn pan(&mut self, chart: &Chart, pixels: f32, width: f32) -> bool {
-        let Some((start, end, _)) = self.zoom.last_mut() else {
-            return false;
-        };
-        let shown = *end - *start;
-        let by = f64::from(pixels / width.max(1.)) * shown;
-        let moved = (*start + by).clamp(0., (chart.length - shown).max(0.));
-        if (moved - *start).abs() < f64::EPSILON {
+        if self.zoom.is_empty() {
             return false;
         }
-        *start = moved;
-        *end = moved + shown;
+        let (start, end) = self.window(chart);
+        let shown = end - start;
+        let by = f64::from(pixels / width.max(1.)) * shown;
+        let moved = (start + by).clamp(0., (chart.length - shown).max(0.));
+        if (moved - start).abs() < f64::EPSILON {
+            return false;
+        }
+        self.zoom.last_mut().expect("zoomed").0 =
+            (chart.time_at(moved), chart.time_at(moved + shown));
+        self.path.clear();
         true
     }
 
-    /// Finds what is under a point of the window.
     fn hit(&self, model: &Model, at: Point<Pixels>) -> Option<Hover> {
         let bounds = self.bounds.get();
         if !bounds.contains(&at) {
@@ -103,25 +133,32 @@ impl Panel {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let row = (f32::from(at.y - bounds.origin.y) / ROW) as usize;
         if self.graph {
-            let cells = cells(&model.graph, &self.path);
-            let fraction = f64::from(x / width);
-            return cells
+            return cells(&model.graph, &self.graph_path(&model.graph))
                 .iter()
-                .position(|c| c.row == row && c.start <= fraction && fraction <= c.end)
+                .position(|c| {
+                    c.row == row && c.start <= f64::from(x / width) && f64::from(x / width) <= c.end
+                })
                 .map(Hover::Cell);
         }
         let chart = &model.chart;
         let (start, end) = self.window(chart);
         let per_pixel = (end - start) / f64::from(width);
         let v = start + f64::from(x) * per_pixel;
+        if let Some(marker) = chart
+            .markers
+            .iter()
+            .filter(|m| m.row == row)
+            .min_by(|a, b| (a.at - v).abs().total_cmp(&(b.at - v).abs()))
+            .filter(|m| (m.at - v).abs() <= per_pixel * 5.)
+        {
+            return Some(Hover::Marker(marker.id));
+        }
         if let Some(spans) = chart.rows.get(row) {
-            // the last span that starts at or before the point, give or
-            // take a pixel, so that slivers can be found.
             let after = spans.partition_point(|&i| chart.spans[i].start <= v + per_pixel);
             if let Some(&i) = after.checked_sub(1).and_then(|a| spans.get(a))
                 && chart.spans[i].end >= v - per_pixel
             {
-                return Some(Hover::Span(i));
+                return Some(Hover::Span(chart.spans[i].id));
             }
         }
         chart
@@ -131,26 +168,34 @@ impl Panel {
             .map(Hover::Break)
     }
 
-    /// What the line under the panel says; `span` makes the text of the
-    /// span under the pointer.
     pub fn detail(&self, model: &Model, span: impl FnOnce(&Span) -> String) -> Option<String> {
-        match self.hover? {
-            Hover::Span(i) => model.chart.spans.get(i).map(span),
-            Hover::Break(i) => model
-                .chart
-                .breaks
-                .get(i)
-                .map(|b| format!("{} between turns, folded", b.label)),
-            Hover::Cell(i) => cells(&model.graph, &self.path)
+        let hovered = self.selected.map(Hover::Span).or(self.hover)?;
+        match hovered {
+            Hover::Span(id) | Hover::Marker(id) => {
+                if let Some(marker) = model.chart.markers.iter().find(|m| m.id == id) {
+                    Some(marker.detail.clone())
+                } else {
+                    model.chart.spans.iter().find(|s| s.id == id).map(span)
+                }
+            }
+            Hover::Break(i) => model.chart.breaks.get(i).map(|b| {
+                format!(
+                    "{} between turns, folded; range selection uses real timestamps",
+                    b.label
+                )
+            }),
+            Hover::Cell(i) => cells(&model.graph, &self.graph_path(&model.graph))
                 .get(i)
                 .map(|c| c.detail.clone()),
         }
     }
 }
 
-/// Handles the pointer and wheel for the panel's canvas.
 impl SessionView {
     fn panel_hover(&mut self, at: Point<Pixels>, cx: &mut gpui::Context<Self>) {
+        if self.panel.gesture.is_some() {
+            return;
+        }
         let Some(model) = self.flame_model() else {
             return;
         };
@@ -161,20 +206,30 @@ impl SessionView {
         }
     }
 
-    fn panel_click(&mut self, at: Point<Pixels>, cx: &mut gpui::Context<Self>) {
-        let Some(model) = self.flame_model() else {
-            return;
-        };
-        match self.panel.hit(&model, at) {
-            Some(Hover::Span(i)) => {
-                self.panel.zoom_into(&model.chart, i);
-                if let Some(target) = model.chart.spans[i].target {
-                    self.jump(target, cx);
+    fn panel_click(
+        &mut self,
+        model: &Model,
+        at: Point<Pixels>,
+        twice: bool,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        match self.panel.hit(model, at) {
+            Some(Hover::Span(id) | Hover::Marker(id)) => {
+                self.panel.selected = Some(id);
+                if twice {
+                    self.panel_zoom_in(&model.chart, cx);
                 }
             }
             Some(Hover::Cell(i)) => {
-                if let Some(cell) = cells(&model.graph, &self.panel.path).get(i) {
-                    self.panel.path.clone_from(&cell.path);
+                if let Some(cell) = cells(&model.graph, &self.panel.graph_path(&model.graph)).get(i)
+                {
+                    let mut frame = &model.graph;
+                    self.panel.path.clear();
+                    for &index in &cell.path {
+                        frame = &frame.children[index];
+                        self.panel.path.push((frame.kind, frame.label.clone()));
+                    }
+                    self.panel.selected = None;
                 }
             }
             _ => return,
@@ -184,6 +239,9 @@ impl SessionView {
     }
 
     fn panel_wheel(&mut self, e: &ScrollWheelEvent, cx: &mut gpui::Context<Self>) {
+        if self.panel.gesture.is_some() {
+            return;
+        }
         let Some(model) = self.flame_model() else {
             return;
         };
@@ -192,68 +250,216 @@ impl SessionView {
         if self.panel.graph || dx.abs() <= dy.abs() {
             return;
         }
-        let width = f32::from(self.panel.bounds.get().size.width);
-        if self.panel.pan(&model.chart, -dx, width) {
+        if self.panel.pan(
+            &model.chart,
+            -dx,
+            f32::from(self.panel.bounds.get().size.width),
+        ) {
             cx.stop_propagation();
             cx.notify();
         }
     }
 
-    /// Zooms out to `level` zoom levels deep.
-    fn panel_zoom_out(&mut self, level: usize, cx: &mut gpui::Context<Self>) {
-        if self.panel.graph {
-            self.panel.path.truncate(level);
+    fn panel_back(&mut self, all: bool, cx: &mut gpui::Context<Self>) {
+        self.panel.gesture = None;
+        if all {
+            self.panel.zoom.clear();
+            self.panel.path.clear();
+        } else if self.panel.graph && !self.panel.path.is_empty() {
+            self.panel.path.pop();
         } else {
-            self.panel.zoom.truncate(level);
+            self.panel.zoom.pop();
+            self.panel.path.clear();
         }
         self.panel.hover = None;
+        self.panel.selected = None;
         cx.notify();
     }
 
     fn panel_mode(&mut self, graph: bool, cx: &mut gpui::Context<Self>) {
+        self.panel.gesture = None;
         self.panel.graph = graph;
         self.panel.hover = None;
+        self.panel.selected = None;
         cx.notify();
+    }
+
+    fn panel_zoom_selected(&mut self, cx: &mut gpui::Context<Self>) {
+        if let Some(model) = self.flame_model() {
+            self.panel_zoom_in(&model.chart, cx);
+        }
+    }
+
+    fn panel_zoom_in(&mut self, chart: &Chart, cx: &mut gpui::Context<Self>) {
+        if let Some(i) = chart
+            .spans
+            .iter()
+            .position(|s| Some(s.id) == self.panel.selected)
+        {
+            self.panel.zoom_into(chart, i);
+            cx.notify();
+        } else if let Some(id) = self
+            .panel
+            .selected
+            .filter(|id| id.kind == Kind::Observation)
+        {
+            let (start, end) = chart.range();
+            self.panel.zoom.push((
+                ((id.start - 1000).max(start), (id.start + 1000).min(end)),
+                "Observation".into(),
+            ));
+            self.panel.path.clear();
+            cx.notify();
+        }
+    }
+
+    fn panel_source(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(id) = self.panel.selected else {
+            return;
+        };
+        let Some(model) = self.flame_model() else {
+            return;
+        };
+        let target = model
+            .chart
+            .markers
+            .iter()
+            .find(|m| m.id == id)
+            .and_then(|m| m.target)
+            .or_else(|| {
+                model
+                    .chart
+                    .spans
+                    .iter()
+                    .find(|s| s.id == id)
+                    .and_then(|s| s.target)
+            });
+        if let Some(target) = target {
+            self.jump(target, cx);
+        } else if let Some(owner) = id.owner {
+            self.jump(owner, cx);
+        }
     }
 }
 
-/// Draws the panel; `detail` is what the line under it says, if not
-/// the hint.
 pub fn render(
     panel: &Panel,
     model: &Rc<Model>,
     detail: Option<String>,
     view: &Entity<SessionView>,
+    window: &Window,
 ) -> AnyElement {
-    let rows = if panel.graph {
-        cells(&model.graph, &panel.path)
-            .iter()
-            .map(|c| c.row + 1)
-            .max()
-            .unwrap_or(1)
-    } else {
-        model.chart.rows.len().max(1)
-    };
-    #[allow(clippy::cast_precision_loss)] // a few rows
-    let height = rows as f32 * ROW;
-    let cap = MAX_ROWS * ROW;
+    let painted = panel.gesture.as_ref().map_or(model, |brush| &brush.model);
+    let body = surface(panel, painted, view);
+    let details = detail
+        .filter(|_| panel.gesture.is_none())
+        .map(|text| details(panel, model, text, view, window));
+    let height = panel
+        .height
+        .unwrap_or_else(|| content_height(panel, painted) + 68.);
+    let frame_bounds = panel.frame.clone();
+    let (resize, reset) = (view.clone(), view.clone());
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .w_full()
+        .h(px(height))
+        .max_h(relative(0.72))
+        .flex_none()
+        .min_h_0()
+        .debug_selector(|| "flame-panel".into())
+        .px_3()
+        .pt_2()
+        .pb_1()
+        .child(
+            canvas(move |b, _, _| frame_bounds.set(b), |_, (), _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        )
+        .child(
+            div()
+                .size_full()
+                .min_h_0()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .px_3()
+                .pt_2()
+                .rounded_lg()
+                .bg(theme::panel())
+                .child(header(panel, model, view))
+                .child(body)
+                .child(
+                    div()
+                        .id("flame-resize")
+                        .debug_selector(|| "flame-resize".into())
+                        .h(px(10.))
+                        .flex_none()
+                        .w_full()
+                        .cursor_row_resize()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(|s| s.bg(theme::hover()))
+                        .on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                            cx.stop_propagation();
+                            if e.click_count == 2 {
+                                reset.update(cx, |v, cx| {
+                                    v.panel.height = None;
+                                    v.panel.resizing = None;
+                                    cx.notify();
+                                });
+                            } else {
+                                resize.update(cx, |v, _| {
+                                    v.panel.resizing = Some((
+                                        f32::from(e.position.y),
+                                        f32::from(v.panel.frame.get().size.height),
+                                    ));
+                                });
+                            }
+                        })
+                        .on_drag(Resizing(view.downgrade()), |drag, _, _, cx| {
+                            cx.new(|_| drag.clone())
+                        })
+                        .child(div().w(px(44.)).h(px(3.)).rounded_full().bg(theme::faint())),
+                ),
+        )
+        .children(details)
+        .into_any_element()
+}
+
+fn surface(panel: &Panel, model: &Rc<Model>, view: &Entity<SessionView>) -> AnyElement {
+    let path = panel.graph_path(&model.graph);
+    let height = content_height(panel, model);
     let surface = {
         let (model, bounds) = (model.clone(), panel.bounds.clone());
-        let state = (panel.graph, panel.window(&model.chart), panel.path.clone());
-        let hover = panel.hover;
-        let (move_view, click_view, wheel_view, leave_view) =
-            (view.clone(), view.clone(), view.clone(), view.clone());
+        let (graph, shown, hover, selected) = (
+            panel.graph,
+            panel
+                .gesture
+                .as_ref()
+                .map_or_else(|| panel.window(&model.chart), |brush| brush.shown),
+            panel.hover,
+            panel.selected,
+        );
+        let preview = panel.gesture.as_ref().and_then(|b| b.preview);
+        let (mv, click, wheel, leave) = (view.clone(), view.clone(), view.clone(), view.clone());
         div()
             .id("flame-surface")
+            .debug_selector(|| "flame-surface".into())
             .w_full()
             .h(px(height))
-            .cursor_pointer()
-            .on_mouse_move(move |e, _, cx| {
-                move_view.update(cx, |v, cx| v.panel_hover(e.position, cx));
-            })
+            .when(panel.graph, Styled::cursor_pointer)
+            .when(!panel.graph, Styled::cursor_crosshair)
+            .on_mouse_move(move |e, _, cx| mv.update(cx, |v, cx| v.panel_hover(e.position, cx)))
             .on_hover(move |inside, _, cx| {
                 if !inside {
-                    leave_view.update(cx, |v, cx| {
+                    leave.update(cx, |v, cx| {
                         if v.panel.hover.take().is_some() {
                             cx.notify();
                         }
@@ -262,77 +468,176 @@ pub fn render(
             })
             .on_mouse_down(MouseButton::Left, move |e, _, cx| {
                 cx.stop_propagation();
-                click_view.update(cx, |v, cx| v.panel_click(e.position, cx));
+                click.update(cx, |v, cx| {
+                    v.panel_brush(e.position, e.click_count == 2, cx);
+                });
             })
-            .on_scroll_wheel(move |e, _, cx| {
-                wheel_view.update(cx, |v, cx| v.panel_wheel(e, cx));
-            })
+            .on_scroll_wheel(move |e, _, cx| wheel.update(cx, |v, cx| v.panel_wheel(e, cx)))
             .child(
                 canvas(
                     move |b, _, _| bounds.set(b),
                     move |b, (), window, cx| {
                         let _trace = crate::perf::span(c"flame paint");
-                        let (graph, shown, path) = state;
                         if graph {
                             paint_graph(b, &model.graph, &path, hover, window, cx);
                         } else {
-                            paint_chart(b, &model.chart, shown, hover, window, cx);
+                            paint_chart(
+                                b,
+                                &model.chart,
+                                shown,
+                                selected.map(Hover::Span).or(hover),
+                                window,
+                                cx,
+                            );
+                            if let Some(range) = preview {
+                                navigation::preview(b, shown, range, &model.chart, window, cx);
+                            }
                         }
                     },
                 )
                 .size_full(),
             )
     };
-    let body = div()
-        .id("flame-scroll")
-        .w_full()
-        .max_h(px(cap))
-        .overflow_y_scroll()
-        .child(surface);
-    let hint = if panel.graph {
-        "Click a frame to zoom into it"
-    } else if panel.zoom.is_empty() {
-        "Click a span to zoom into it"
-    } else {
-        "Click a span to zoom further; scroll sideways to pan"
-    };
-    let line = div()
-        .h(px(16.))
-        .text_xs()
-        .text_color(theme::faint())
-        .truncate()
-        .child(detail.unwrap_or_else(|| hint.into()));
-    let frame = div()
-        .debug_selector(|| "session-timeline-column".into())
-        .w_full()
-        .max_w(px(theme::READING_MEASURE))
-        .flex()
-        .flex_col()
-        .gap_1p5()
-        .px_3()
-        .py_2p5()
-        .rounded_lg()
-        .bg(theme::panel())
-        .child(header(panel, model, view))
-        .children(crumbs(panel, model, view))
-        .child(body)
-        .child(line);
     div()
-        .flex()
-        .px(px(theme::READING_INSET))
-        .pt_2()
-        .pb_1()
-        .justify_center()
-        .child(frame)
+        .id("flame-scroll")
+        .debug_selector(|| "flame-scroll".into())
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(surface)
         .into_any_element()
 }
 
-/// The summary and the switch between the two views.
+fn content_height(panel: &Panel, model: &Model) -> f32 {
+    let rows = if panel.graph {
+        cells(&model.graph, &panel.graph_path(&model.graph))
+            .iter()
+            .map(|c| c.row + 1)
+            .max()
+            .unwrap_or(1)
+    } else {
+        model.chart.rows.len().max(1)
+    };
+    #[allow(clippy::cast_precision_loss)]
+    {
+        (rows as f32 * ROW).max(ROW * 2.)
+    }
+}
+
+fn details(
+    panel: &Panel,
+    model: &Model,
+    detail: String,
+    view: &Entity<SessionView>,
+    window: &Window,
+) -> AnyElement {
+    let clear = view.clone();
+    let zoom = view.clone();
+    let source = view.clone();
+    let selected = panel.selected;
+    let can_source = selected.is_some_and(|id| {
+        id.owner.is_some()
+            || model
+                .chart
+                .spans
+                .iter()
+                .any(|s| s.id == id && s.target.is_some())
+            || model
+                .chart
+                .markers
+                .iter()
+                .any(|m| m.id == id && m.target.is_some())
+    });
+    let popup = div()
+        .debug_selector(|| "flame-popover".into())
+        .w((window.viewport_size().width - px(24.))
+            .max(px(0.))
+            .min(px(480.)))
+        .max_h((window.viewport_size().height - px(24.)).max(px(0.)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .occlude()
+        .p_3()
+        .rounded_lg()
+        .bg(theme::raised())
+        .border_1()
+        .border_color(theme::border())
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .text_xs()
+        .when(selected.is_some(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .text_color(theme::muted())
+                    .child("Selected operation")
+                    .child(div().flex_1())
+                    .child(
+                        clickable("flame-zoom-selected")
+                            .debug_selector(|| "flame-zoom-selected".into())
+                            .text_color(theme::link())
+                            .on_click(move |_, _, cx| {
+                                zoom.update(cx, SessionView::panel_zoom_selected);
+                            })
+                            .child("Zoom"),
+                    )
+                    .when(can_source, |d| {
+                        d.child(
+                            clickable("flame-source")
+                                .debug_selector(|| "flame-source".into())
+                                .text_color(theme::link())
+                                .on_click(move |_, _, cx| {
+                                    source.update(cx, SessionView::panel_source);
+                                })
+                                .child(if selected.is_some_and(|id| id.owner.is_some()) {
+                                    "Show parent call"
+                                } else {
+                                    "Show in transcript"
+                                }),
+                        )
+                    })
+                    .child(
+                        clickable("flame-clear")
+                            .on_click(move |_, _, cx| {
+                                clear.update(cx, |v, cx| {
+                                    v.panel.selected = None;
+                                    v.panel.hover = None;
+                                    cx.notify();
+                                });
+                            })
+                            .child("Close"),
+                    ),
+            )
+        })
+        .child(
+            div()
+                .id("flame-detail")
+                .debug_selector(|| "flame-detail".into())
+                .max_h(px(160.))
+                .overflow_y_scroll()
+                .text_color(theme::text())
+                .child(detail),
+        );
+    let bounds = panel.frame.get();
+    deferred(
+        anchored()
+            .position(point(bounds.left() + px(24.), bounds.bottom() - px(4.)))
+            .snap_to_window_with_margin(px(12.))
+            .child(popup),
+    )
+    .into_any_element()
+}
+
 fn header(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Div {
     let option = |id: &'static str, label: &'static str, graph: bool| {
         let active = panel.graph == graph;
         let view = view.clone();
         clickable(id)
+            .debug_selector(move || id.into())
             .px_2()
             .rounded_md()
             .text_color(if active {
@@ -340,15 +645,27 @@ fn header(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Div {
             } else {
                 theme::muted()
             })
-            .when(active, |b| b.bg(theme::raised()))
-            .when(!active, |b| b.hover(|b| b.text_color(theme::text())))
+            .when(active, |d| d.bg(theme::raised()))
             .on_click(move |_, _, cx| view.update(cx, |v, cx| v.panel_mode(graph, cx)))
+            .tooltip(move |_, cx| {
+                cx.new(|_| {
+                    crate::cards::Tip(if graph {
+                        "Aggregate call time; parallel work adds. Select a time slice in Chart."
+                    } else {
+                        "Drag to focus a time slice; double-click a span to zoom."
+                    })
+                })
+                .into()
+            })
             .child(label)
     };
+    let back = view.clone();
+    let all = view.clone();
     div()
+        .flex_none()
         .flex()
         .items_center()
-        .gap_3()
+        .gap_2()
         .text_xs()
         .child(
             div()
@@ -356,8 +673,51 @@ fn header(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Div {
                 .min_w_0()
                 .truncate()
                 .text_color(theme::muted())
-                .child(model.summary.clone()),
+                .child(if model.pending > 0 {
+                    format!("{} · loading history…", model.summary)
+                } else {
+                    model.summary.clone()
+                }),
         )
+        .when(panel.range().is_some() || !panel.path.is_empty(), |d| {
+            d.child(
+                clickable("flame-back")
+                    .debug_selector(|| "flame-back".into())
+                    .text_color(theme::link())
+                    .on_click(move |_, _, cx| back.update(cx, |v, cx| v.panel_back(false, cx)))
+                    .child("Back"),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(relative(0.38))
+                    .truncate()
+                    .text_color(theme::muted())
+                    .child(panel.range().map_or_else(
+                        || {
+                            format!(
+                                "/ {}",
+                                short(&panel.path.last().expect("path").1, CRUMB_CHARS)
+                            )
+                        },
+                        |range| {
+                            let label = navigation::range_label(range);
+                            if panel.graph {
+                                format!("Filter: {label}")
+                            } else {
+                                label
+                            }
+                        },
+                    )),
+            )
+            .child(
+                clickable("flame-all")
+                    .debug_selector(|| "flame-all".into())
+                    .text_color(theme::link())
+                    .on_click(move |_, _, cx| all.update(cx, |v, cx| v.panel_back(true, cx)))
+                    .child("Reset"),
+            )
+        })
         .child(
             div()
                 .flex_none()
@@ -365,79 +725,9 @@ fn header(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Div {
                 .p(px(2.))
                 .rounded_md()
                 .bg(theme::hover())
-                .child(option("flame-chart", "Flame chart", false))
-                .child(option("flame-graph", "Flame graph", true)),
+                .child(option("flame-chart", "Chart", false))
+                .child(option("flame-graph", "Graph", true)),
         )
-}
-
-/// The zoom levels, each a link back to it, when zoomed.
-fn crumbs(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Option<Div> {
-    let labels: Vec<String> = if panel.graph {
-        let mut frame = &model.graph;
-        let mut labels = Vec::new();
-        for &i in &panel.path {
-            frame = frame.children.get(i)?;
-            labels.push(frame.label.clone());
-        }
-        labels
-    } else {
-        panel
-            .zoom
-            .iter()
-            .map(|(_, _, label)| label.clone())
-            .collect()
-    };
-    let labels: Vec<String> = labels.iter().map(|l| short(l, CRUMB_CHARS)).collect();
-    if labels.is_empty() {
-        return None;
-    }
-    let link = |id: usize, label: String, level: usize, current: bool| {
-        let view = view.clone();
-        clickable(("flame-crumb", id))
-            .text_color(if current {
-                theme::text()
-            } else {
-                theme::muted()
-            })
-            .when(!current, |b| {
-                b.hover(|b| b.text_color(theme::text()))
-                    .on_click(move |_, _, cx| view.update(cx, |v, cx| v.panel_zoom_out(level, cx)))
-            })
-            .child(label)
-    };
-    let last = labels.len();
-    let mut row =
-        div()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .text_xs()
-            .child(link(0, "All".into(), 0, false));
-    for (i, label) in labels.into_iter().enumerate() {
-        row = row
-            .child(div().text_color(theme::faint()).child("/"))
-            .child(link(i + 1, label, i + 1, i + 1 == last));
-    }
-    let shown = if panel.graph {
-        String::new()
-    } else {
-        let (start, end) = panel.window(&model.chart);
-        #[allow(clippy::cast_possible_truncation)] // milliseconds of a session
-        let ms = (end - start) as i64;
-        format!("{} shown", theme::duration(ms))
-    };
-    let reset = {
-        let view = view.clone();
-        clickable("flame-reset")
-            .text_color(theme::link())
-            .on_click(move |_, _, cx| view.update(cx, |v, cx| v.panel_zoom_out(0, cx)))
-            .child("Reset")
-    };
-    Some(
-        row.child(div().flex_1())
-            .child(div().text_color(theme::faint()).child(shown))
-            .child(reset),
-    )
 }
 
 /// The fill of a span of `kind`: calm, and quieter for what waits.
@@ -450,6 +740,8 @@ fn color(kind: Kind) -> Rgba {
         Kind::Approval => theme::fade(theme::accent(), 0.45),
         Kind::Queued => theme::fade(theme::accent(), 0.2),
         Kind::Compact => theme::fade(theme::model(), 0.55),
+        Kind::Phase => theme::fade(theme::model(), 0.5),
+        Kind::Process | Kind::Observation => theme::fade(theme::tool(), 0.2),
     }
 }
 
@@ -564,7 +856,7 @@ fn paint_chart(
                 break;
             }
             let (x0, x1) = (x(span.start).max(-2.), x(span.end).min(width + 2.));
-            let hovered = hover == Some(Hover::Span(i));
+            let hovered = hover == Some(Hover::Span(span.id));
             // narrow spans that touch paint as runs of a few pixels, each
             // in the color of the kind that takes most of it, so a
             // zoomed-out chart paints a bounded number of quads a row
@@ -598,6 +890,26 @@ fn paint_chart(
             }
         }
         run.paint(b, row, window, cx);
+    }
+    for marker in &chart.markers {
+        if marker.at < start || marker.at > end {
+            continue;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let y = marker.row as f32 * ROW;
+        let hovered = matches!(hover, Some(Hover::Marker(id) | Hover::Span(id)) if id == marker.id);
+        let rect = Bounds::new(
+            b.origin + point(px(x(marker.at) - 2.), px(y + 2.)),
+            size(px(if hovered { 6. } else { 4. }), px(ROW - 5.)),
+        );
+        window.paint_quad(fill(
+            rect,
+            if marker.failed {
+                theme::danger()
+            } else {
+                theme::muted()
+            },
+        ));
     }
 }
 
@@ -714,7 +1026,7 @@ fn paint_break(
         b.origin + point(px(x0 + 2.), px(0.)),
         size(px((x1 - x0 - 4.).max(0.)), px(ROW - 1.)),
     );
-    // "6m idle" where it fits, else "6m".
+    // folded between-turn gaps show only their duration; details explain the gap.
     #[allow(clippy::cast_precision_loss)]
     let fits = label.chars().count() as f32 * CHAR_WIDTH + 10. <= f32::from(rect.size.width);
     let label = if fits {
@@ -769,9 +1081,10 @@ fn cell(frame: &Frame, row: usize, (start, end): (f64, f64), total: i64, path: &
         kind: frame.kind,
         label: frame.label.clone(),
         detail: format!(
-            "{} · {} · {share:.0}% of the session",
+            "{} · {} aggregate calls · {} inclusive · {share:.0}% of shown work",
             frame.label,
-            theme::duration(frame.ms)
+            theme::duration(frame.ms),
+            theme::duration(frame.inclusive_ms)
         ),
         path: path.to_vec(),
     }
@@ -830,6 +1143,7 @@ mod tests {
             label: label.into(),
             kind: Kind::Tool,
             ms,
+            inclusive_ms: ms,
             children,
         }
     }
@@ -863,16 +1177,27 @@ mod tests {
                 ("y", 2, 0.5, 1.)
             ]
         );
-        assert!(zoomed[1].detail.contains("60% of the session"));
+        assert!(zoomed[1].detail.contains("60% of shown work"));
     }
 
     #[test]
     fn panning_stays_on_the_axis() {
-        let mut chart = Chart::default();
-        chart.length = 1000.;
+        let events: Vec<ev_protocol::Event> =
+            include_str!("../../ev-protocol/tests/fixtures/timeline-study.jsonl")
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+        let t = ev_protocol::Transcript::from_events(&events);
+        let chart = crate::flame::build(
+            &t,
+            &crate::flame::Children::new(),
+            events.last().unwrap().time,
+        )
+        .chart;
         let mut panel = Panel::default();
         assert!(!panel.pan(&chart, 10., 100.), "nothing pans unzoomed");
-        panel.zoom.push((100., 200., "x".into()));
+        let base = chart.range().0;
+        panel.zoom.push(((base + 100, base + 200), "x".into()));
         assert!(panel.pan(&chart, 50., 100.));
         assert_eq!(panel.window(&chart), (150., 250.));
         panel.pan(&chart, -10_000., 100.);

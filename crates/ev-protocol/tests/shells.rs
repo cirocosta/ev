@@ -518,3 +518,53 @@ fn partial_facts_leave_the_exit_code_to_the_observation() {
     let process = transcript.shells.process((0, 0)).unwrap();
     assert_eq!(process.observations.last().unwrap().exit_code, Some(3));
 }
+
+#[test]
+fn background_index_is_incremental_evidence_not_current_liveness() {
+    let mut log = start();
+    call(&mut log, "sync", "shell", json!({"command":"sync"}));
+    result(&mut log, "sync", &obs("sync", "done", false));
+    call(&mut log, "unknown", "shell", json!({"command":"unknown"}));
+    result(
+        &mut log,
+        "unknown",
+        &json!({"id":"p","output":"status unknown"}),
+    );
+    assert_eq!(replay(&log).shells.observed_backgrounds().count(), 0);
+    call(&mut log, "poll", "shell", json!({"action":"poll","id":"p"}));
+    result(&mut log, "poll", &obs("p", "running", true));
+    let running = replay(&log);
+    assert_eq!(
+        running
+            .shells
+            .observed_backgrounds()
+            .map(|p| p.origin)
+            .collect::<Vec<_>>(),
+        [(0, 1)]
+    );
+    call(&mut log, "done", "shell", json!({"action":"poll","id":"p"}));
+    result(&mut log, "done", &obs("p", "complete", false));
+    let completed = replay(&log);
+    assert_eq!(
+        completed
+            .shells
+            .observed_backgrounds()
+            .map(|p| p.origin)
+            .collect::<Vec<_>>(),
+        [(0, 1)]
+    );
+    assert_eq!(
+        completed
+            .shells
+            .observed_backgrounds()
+            .next()
+            .unwrap()
+            .observations
+            .len(),
+        3
+    );
+    assert_eq!(
+        Transcript::default().shells.observed_backgrounds().count(),
+        0
+    );
+}

@@ -698,7 +698,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn pinned_goal_and_timeline_stay_centered_with_the_reading_column(cx: &mut TestAppContext) {
+    fn pinned_goal_stays_centered_and_timeline_uses_available_width(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |view, cx| {
             view.transcript.state.goal = Some(ev_protocol::Goal::set(
@@ -716,11 +716,13 @@ mod tests {
             cx.run_until_parked();
             assert_reading_column(cx, width - 280.);
             let composer = cx.debug_bounds("session-composer").unwrap();
-            for selector in ["session-goal-column", "session-timeline-column"] {
-                let bounds = cx.debug_bounds(selector).unwrap();
-                assert_eq!(bounds.left(), composer.left());
-                assert_eq!(bounds.size.width, composer.size.width);
-            }
+            let bounds = cx.debug_bounds("session-goal-column").unwrap();
+            assert_eq!(bounds.left(), composer.left());
+            assert_eq!(bounds.size.width, composer.size.width);
+            let timeline = cx.debug_bounds("flame-panel").unwrap();
+            assert_eq!(timeline.center().x, composer.center().x);
+            assert_eq!(timeline.size.width, px(width - 280.));
+            assert!(timeline.size.width >= composer.size.width);
         }
     }
 

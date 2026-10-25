@@ -1144,3 +1144,25 @@ fn codemode_calls_show_after_their_parent_without_a_model_response() {
         "nested calls are not conversation messages"
     );
 }
+
+#[test]
+fn turn_model_is_historical_and_does_not_follow_later_settings() {
+    let t = Transcript::from_events(&events(&[
+        r#"{"seq":1,"time":"2026-11-02T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w","settings":{"model":"gpt-6.1-sol","effort":"high"}}}"#,
+        r#"{"seq":2,"time":"2026-11-02T10:00:00Z","type":"turn.start","turn_start":{"id":"one"}}"#,
+        r#"{"seq":3,"time":"2026-11-02T10:00:01Z","type":"turn.end","turn_end":{"id":"one","status":"done"}}"#,
+        r#"{"seq":4,"time":"2026-11-02T10:00:02Z","type":"settings","settings":{"model":"other-model","effort":"low"}}"#,
+        r#"{"seq":5,"time":"2026-11-02T10:00:03Z","type":"turn.start","turn_start":{"id":"two"}}"#,
+        r#"{"seq":6,"time":"2026-11-02T10:00:04Z","type":"turn.end","turn_end":{"id":"two","status":"done"}}"#,
+        r#"{"seq":7,"time":"2026-11-02T10:00:05Z","type":"settings","settings":{"model":"next-model"}}"#,
+    ]));
+    assert_eq!(t.turn_model(0), Some("gpt-6.1-sol"));
+    assert_eq!(t.turn_model(1), Some("other-model"));
+    assert_eq!(t.state.session.settings.model, "next-model");
+    assert_eq!(t.turn_model(99), None);
+    let old = Transcript::from_events(&events(&[
+        r#"{"seq":1,"time":"2026-11-02T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w"}}"#,
+        r#"{"seq":2,"time":"2026-11-02T10:00:00Z","type":"turn.start","turn_start":{"id":"old"}}"#,
+    ]));
+    assert_eq!(old.turn_model(0), None);
+}

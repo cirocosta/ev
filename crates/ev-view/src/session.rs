@@ -673,27 +673,22 @@ impl SessionView {
             .min_h_0()
             .border_t_1()
             .border_color(theme::border());
+        let feed = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .children(goal)
+            .children(strip)
+            .child(transcript)
+            .into_any_element();
         let body = match self.draft.as_ref().filter(|_| conversation) {
-            Some(draft) => {
-                let feed = div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .children(goal)
-                    .children(strip)
-                    .child(transcript)
-                    .into_any_element();
-                body.child(draft.split(feed, cx))
-            }
-            None => body
-                .children(goal)
-                .children(strip)
-                .child(transcript)
-                .children(composer),
+            Some(draft) => body.child(draft.split(feed, cx)),
+            None => body.child(feed).children(composer),
         };
         let preview = self.preview_overlay(window, &view);
-        Self::session_actions(div().flex().size_full(), cx)
+        let surface = Self::session_actions(div().flex().size_full(), cx);
+        timeline::interactions(surface, cx)
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
                 if !view.composer_hidden() {
                     view.attach_paths(paths.paths(), cx);
@@ -738,6 +733,10 @@ fn flip<T: std::hash::Hash + Eq, S: std::hash::BuildHasher>(set: &mut HashSet<T,
 pub fn short(id: &str) -> &str {
     id.char_indices().nth(12).map_or(id, |(at, _)| &id[..at])
 }
+
+#[cfg(test)]
+#[path = "timeline/interaction_tests.rs"]
+mod flame_interaction_tests;
 
 mod anchoring;
 mod annotating;

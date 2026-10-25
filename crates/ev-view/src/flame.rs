@@ -10,6 +10,10 @@ use ev_protocol::{
     Entry, Item, ModelCall, StepKind, Time, ToolCallItem, Transcript, Turn, TurnStep as Step,
 };
 
+#[cfg(test)]
+mod depth_tests;
+mod processes;
+
 use crate::theme;
 use crate::tools;
 
@@ -33,6 +37,9 @@ pub enum Kind {
     Approval,
     Queued,
     Compact,
+    Phase,
+    Process,
+    Observation,
 }
 
 /// The children of subagent calls the view follows, by entry and item.
@@ -42,6 +49,7 @@ pub type Children<'a> = HashMap<(usize, usize), &'a Transcript>;
 /// milliseconds where turns run and less where the session was idle.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Span {
+    pub id: Identity,
     pub row: usize,
     pub start: f64,
     pub end: f64,
@@ -53,6 +61,18 @@ pub struct Span {
     pub target: Option<(usize, usize)>,
     pub call: Option<ModelCall>,
 }
+
+/// Stable across geometry rebuilds, graph sorting and child updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Identity {
+    pub owner: Option<(usize, usize)>,
+    pub item: Option<(usize, usize)>,
+    pub start: i64,
+    pub kind: Kind,
+}
+
+/// A selection in real time; never compressed-axis coordinates.
+pub type Range = (i64, i64);
 
 /// What the line under the chart says of a span, kept as what it needs,
 /// so that only the span under the pointer makes its text.
@@ -101,7 +121,14 @@ impl Span {
                     self.label
                 )
             }
-            Detail::Model { ms } => model_detail("model", *ms, self.call.as_ref()),
+            Detail::Model { ms } => {
+                let detail = model_detail(&self.label, *ms, self.call.as_ref());
+                if self.call.is_some() {
+                    format!("{detail} · whole-call usage")
+                } else {
+                    format!("{detail} · inferred from transcript timing")
+                }
+            }
             Detail::Queued { ms } => format!(
                 "queued · {} · {} behind the calls before it",
                 self.label,
@@ -146,6 +173,48 @@ pub struct Chart {
     /// The real start and end of each span, in milliseconds, to place it
     /// again on another axis.
     times: Vec<(i64, i64)>,
+    axis: Axis,
+    pub markers: Vec<Marker>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Marker {
+    pub row: usize,
+    pub at: f64,
+    pub id: Identity,
+    pub detail: String,
+    pub target: Option<(usize, usize)>,
+    pub failed: bool,
+}
+
+impl Chart {
+    pub fn at_time(&self, time: i64) -> f64 {
+        self.axis.at_ms(time, &mut 0)
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    pub fn time_at(&self, position: f64) -> i64 {
+        let at = position.clamp(0., self.length);
+        let i = self
+            .axis
+            .pieces
+            .partition_point(|&(from, to, start, scale)| start + (to - from) as f64 * scale < at);
+        let Some(&(from, to, start, scale)) = self.axis.pieces.get(i) else {
+            return self.range().1;
+        };
+        (from + ((at - start) / scale).round() as i64).clamp(from, to)
+    }
+
+    pub fn range(&self) -> Range {
+        (
+            self.axis.pieces.first().map_or(0, |p| p.0),
+            self.axis.pieces.last().map_or(1, |p| p.1),
+        )
+    }
+
+    pub fn interval(&self, index: usize) -> Range {
+        self.times[index]
+    }
 }
 
 /// A frame of the flame graph: the time of everything under it.
@@ -154,6 +223,8 @@ pub struct Frame {
     pub label: String,
     pub kind: Kind,
     pub ms: i64,
+    /// Sum of inclusive invocation durations, distinct from aggregate work.
+    pub inclusive_ms: i64,
     /// Ordered by time, longest first.
     pub children: Vec<Frame>,
 }
@@ -173,11 +244,7 @@ pub struct Model {
 #[cfg(test)]
 pub fn build(t: &Transcript, children: &Children, now: Time) -> Model {
     let memo = &mut Memo::default();
-    let graph = build_with(t, children, now, memo, true).graph;
-    Model {
-        graph,
-        ..build_with(t, children, now, memo, false)
-    }
+    build_with(t, children, now, memo, true)
 }
 
 /// What `build_with` keeps of finished turns between builds. A finished
@@ -220,6 +287,7 @@ struct Laid {
     /// Turns never overlap, so the session's busy time is the sum of its
     /// turns'.
     busy: Busy,
+    work: Vec<(Work, Time, Time)>,
 }
 
 /// Builds the model, reusing the finished turns that `memo` holds, so
@@ -241,6 +309,7 @@ pub fn build_with(
 /// no more finished turns that the memo lacks, and counts them in
 /// `pending`: the view builds again on the next frame, so that opening
 /// the timeline of a long session never holds a frame for long.
+#[cfg(any(test, feature = "perf"))]
 pub fn build_within(
     t: &Transcript,
     children: &Children,
@@ -248,6 +317,18 @@ pub fn build_within(
     memo: &mut Memo,
     graph: bool,
     budget: Option<std::time::Duration>,
+) -> Model {
+    build_selected(t, children, now, memo, graph, budget, None)
+}
+
+pub fn build_selected(
+    t: &Transcript,
+    children: &Children,
+    now: Time,
+    memo: &mut Memo,
+    graph: bool,
+    budget: Option<std::time::Duration>,
+    selected: Option<Range>,
 ) -> Model {
     let cwd = &t.state.session.cwd;
     if memo.cwd != *cwd {
@@ -274,7 +355,7 @@ pub fn build_within(
                 continue;
             }
             _ => {
-                let mut laid = lay(turn, entry, number, children, now, cwd);
+                let mut laid = lay(t, turn, entry, number, children, now);
                 laid.finished = turn.end.is_some();
                 laid_any |= laid.finished;
                 let laid = Rc::new(laid);
@@ -284,28 +365,28 @@ pub fn build_within(
                 laid
             }
         };
-        if graph {
-            laid.frame.get_or_init(|| {
-                let mut frame = Frame::new(&prompt(turn), Kind::Turn);
-                add_steps(&mut frame, turn, entry, Some(children), now, cwd);
-                frame
-            });
+        if graph && selected.is_none() {
+            laid.frame
+                .get_or_init(|| turn_frame(&laid.node, None, t, children));
         }
         turns.push(laid);
     }
-    let summary = summary(t, &turns);
-    if graph {
-        return Model {
-            chart: Chart::default(),
-            graph: graph_of(&turns),
-            summary,
-            pending,
-        };
-    }
+    let summary = if let Some(range) = selected {
+        selected_summary(&turns, range)
+    } else {
+        summary(t, &turns)
+    };
+    let graph = if graph {
+        graph_of(&turns, selected, t, children)
+    } else {
+        Frame::new("session", Kind::Session)
+    };
     let axis = Axis::new(turns.iter().map(|laid| &laid.node));
     let (mut chart, kept) = reuse(memo, &turns, &axis);
     chart.length = axis.length;
     chart.breaks = axis.breaks();
+    chart.axis = axis.clone();
+    chart.markers.clear();
     let mut frontier: Vec<f64> = chart
         .rows
         .iter()
@@ -321,9 +402,10 @@ pub fn build_within(
             });
         }
     }
+    processes::append(&mut chart, t, children);
     Model {
         chart,
-        graph: Frame::new("session", Kind::Session),
+        graph,
         summary,
         pending,
     }
@@ -377,38 +459,32 @@ fn stamps(children: &Children) -> HashMap<usize, u64> {
 
 /// Lays a turn out from one pass over its steps.
 fn lay(
+    t: &Transcript,
     turn: &Turn,
     entry: usize,
     number: usize,
     children: &Children,
     now: Time,
-    cwd: &str,
 ) -> Laid {
     let steps = turn.steps(now);
-    let busy = busy_of(
-        steps
-            .iter()
-            .filter_map(|step| busy_kind(turn, step).map(|kind| (kind, step.start, step.end))),
-    );
+    let work: Vec<_> = steps
+        .iter()
+        .filter_map(|step| busy_kind(turn, step).map(|kind| (kind, step.start, step.end)))
+        .collect();
+    let busy = busy_of(work.iter().copied());
     Laid {
         finished: false,
-        node: turn_node(
-            turn,
-            (entry, number),
-            &steps,
-            Some(children),
-            None,
-            now,
-            cwd,
-        ),
+        node: turn_node(t, turn, (entry, number), &steps, Some(children), None, now),
         frame: std::cell::OnceCell::new(),
         busy,
+        work,
     }
 }
 
 /// A span in real time, before it is placed.
 #[derive(Debug, Clone)]
 struct Node {
+    id: Identity,
     start: Time,
     end: Time,
     kind: Kind,
@@ -432,15 +508,7 @@ fn turn_nodes(t: &Transcript, within: (usize, usize), now: Time) -> Vec<Node> {
         .enumerate()
         .map(|(i, (entry, turn))| {
             let steps = turn.steps(now);
-            turn_node(
-                turn,
-                (entry, i + 1),
-                &steps,
-                None,
-                Some(within),
-                now,
-                &t.state.session.cwd,
-            )
+            turn_node(t, turn, (entry, i + 1), &steps, None, Some(within), now)
         })
         .collect()
 }
@@ -448,13 +516,13 @@ fn turn_nodes(t: &Transcript, within: (usize, usize), now: Time) -> Vec<Node> {
 /// The node of the turn at `entry`, the `number`th, over its steps; a
 /// turn of the child of the call `within`.
 fn turn_node(
+    t: &Transcript,
     turn: &Turn,
     (entry, number): (usize, usize),
     steps: &[Step],
     children: Option<&Children>,
     within: Option<(usize, usize)>,
     now: Time,
-    cwd: &str,
 ) -> Node {
     let end = turn.end_time(now);
     let status = turn
@@ -462,6 +530,12 @@ fn turn_node(
         .as_ref()
         .map_or("running", |(_, end)| end.status.as_str());
     Node {
+        id: Identity {
+            owner: within,
+            item: None,
+            start: ms(turn.start),
+            kind: Kind::Turn,
+        },
         start: turn.start,
         end,
         kind: Kind::Turn,
@@ -472,13 +546,109 @@ fn turn_node(
             tokens: turn.end.as_ref().map(|(_, end)| end.usage.total()),
         },
         label: prompt(turn).into(),
-        target: None,
+        target: within
+            .is_none()
+            .then(|| turn.items.first().map(|_| (entry, 0)))
+            .flatten(),
         call: None,
-        children: steps
-            .iter()
-            .map(|step| step_node(turn, entry, step, (children, within), now, cwd))
-            .collect(),
+        children: nested_nodes(t, turn, entry, steps, children, within, now),
     }
+}
+
+/// Resolves approval items through their tool before looking up code-mode ownership.
+fn nested_nodes(
+    t: &Transcript,
+    turn: &Turn,
+    entry: usize,
+    steps: &[Step],
+    children: Option<&Children>,
+    within: Option<(usize, usize)>,
+    now: Time,
+) -> Vec<Node> {
+    let nodes: Vec<_> = steps
+        .iter()
+        .map(|step| {
+            let mut node = step_node(
+                turn,
+                entry,
+                step,
+                (children, within),
+                now,
+                &t.state.session.cwd,
+            );
+            if step.kind == StepKind::Model {
+                node.label = t.turn_model(entry).unwrap_or("model").into();
+            }
+            node
+        })
+        .collect();
+    // most turns contain no code-mode children; ownership maps are only needed
+    // when the fold actually recorded a nested call in this turn.
+    if !steps.iter().any(|step| {
+        step.item
+            .is_some_and(|item| t.parent(entry, item).is_some())
+    }) {
+        return nodes;
+    }
+    let calls: HashMap<_, _> = turn
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            if let Item::Tool(tool) = item {
+                Some((tool.call.id.as_str(), i))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let runs: HashMap<_, _> = steps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, step)| {
+            (step.kind == StepKind::Tool)
+                .then_some(step.item.map(|item| (item, i)))
+                .flatten()
+        })
+        .collect();
+    let mut nodes: Vec<_> = nodes.into_iter().map(Some).collect();
+    for (i, step) in steps.iter().enumerate() {
+        let item = match step.item.and_then(|at| turn.items.get(at)) {
+            Some(Item::Approval { approval, .. }) => calls.get(approval.call_id.as_str()).copied(),
+            Some(Item::Tool(_)) => step.item,
+            _ => None,
+        };
+        let parent = item
+            .and_then(|at| t.parent(entry, at))
+            .and_then(|id| calls.get(id))
+            .and_then(|at| runs.get(at))
+            .copied();
+        if let Some(parent) = parent.filter(|&p| p != i)
+            && let Some(node) = nodes[i].take()
+        {
+            if let Some(outer) = nodes[parent].as_mut() {
+                outer.children.push(node);
+            } else {
+                nodes[i] = Some(node);
+            }
+        }
+    }
+    let mut nodes: Vec<_> = nodes.into_iter().flatten().collect();
+    for node in &mut nodes {
+        node.children.sort_by_key(|n| n.start);
+        if node.kind == Kind::Tool
+            && tool_at(turn, node.id.item.map(|(_, item)| item))
+                .is_some_and(|tool| tool.call.name == "codemode")
+        {
+            let count = node
+                .children
+                .iter()
+                .filter(|n| n.kind == Kind::Tool)
+                .count();
+            node.label = format!("codemode · {count} nested calls").into();
+        }
+    }
+    nodes
 }
 
 fn prompt(turn: &Turn) -> String {
@@ -509,19 +679,34 @@ fn step_node(
 ) -> Node {
     let ms = step.ms();
     let mut node = Node {
+        id: Identity {
+            owner: within,
+            item: step.item.map(|i| (entry, i)),
+            start: self::ms(step.start),
+            kind: Kind::Model,
+        },
         start: step.start,
         end: step.end,
         kind: Kind::Model,
         label: "".into(),
         detail: Detail::Text("".into()),
-        target: None,
+        target: if within.is_none() {
+            step.item.map(|i| (entry, i))
+        } else {
+            None
+        },
         call: step.call,
         children: Vec::new(),
     };
     match step.kind {
         StepKind::Model => {
-            node.label = "model".into();
             node.detail = Detail::Model { ms };
+            node.target = if within.is_none() {
+                step.item.map(|i| (entry, i))
+            } else {
+                None
+            };
+            node.children = phases(&node);
         }
         StepKind::Compact => {
             node.kind = Kind::Compact;
@@ -548,6 +733,7 @@ fn step_node(
             if step.kind == StepKind::Queued {
                 node.kind = Kind::Queued;
                 node.detail = Detail::Queued { ms };
+                node.id.kind = node.kind;
                 return node;
             }
             node.kind = if tool.child.is_some() {
@@ -565,7 +751,43 @@ fn step_node(
             }
         }
     }
+    node.id.kind = node.kind;
     node
+}
+
+fn phases(node: &Node) -> Vec<Node> {
+    let Some(call) = node
+        .call
+        .filter(|c| c.first_output_ms > 0 && c.first_output_ms < c.duration_ms)
+    else {
+        return Vec::new();
+    };
+    let middle = call.start + chrono::Duration::milliseconds(call.first_output_ms);
+    [
+        ("before first output", node.start, middle),
+        ("streaming", middle, node.end),
+    ]
+    .into_iter()
+    .map(|(label, start, end)| {
+        let mut phase = node.clone();
+        phase.start = start;
+        phase.end = end;
+        phase.kind = Kind::Phase;
+        phase.id.kind = Kind::Phase;
+        phase.id.start = ms(start);
+        phase.label = label.into();
+        phase.call = None;
+        phase.children.clear();
+        phase.detail = Detail::Text(
+            format!(
+                "{label} · {} · measured first-output boundary",
+                theme::duration((end - start).num_milliseconds())
+            )
+            .into(),
+        );
+        phase
+    })
+    .collect()
 }
 
 fn model_detail(what: &str, ms: i64, call: Option<&ModelCall>) -> String {
@@ -679,6 +901,35 @@ fn tool_detail(tool: &ToolCallItem, ms: i64, cwd: &str) -> String {
             .into_iter()
             .map(|(text, _)| text),
     );
+    if let Some(facts) = result.and_then(|r| r.facts.as_deref()) {
+        if let Some(tests) = &facts.tests {
+            parts.push(format!(
+                "{} tests: {} passed, {} failed, {} skipped",
+                tests.totals.tests, tests.totals.passed, tests.totals.failed, tests.totals.skipped
+            ));
+            for case in tests
+                .files
+                .iter()
+                .flat_map(|f| &f.cases)
+                .filter(|c| c.failed())
+                .take(3)
+            {
+                parts.push(format!("{}: {}", case.name, case.message));
+            }
+        }
+        if let Some(diff) = &facts.diff {
+            parts.push(format!(
+                "{} diff {}{}",
+                diff.hunks.len(),
+                if diff.hunks.len() == 1 {
+                    "hunk"
+                } else {
+                    "hunks"
+                },
+                if diff.more > 0 { " (more omitted)" } else { "" }
+            ));
+        }
+    }
     parts.retain(|p| !p.is_empty());
     parts.dedup();
     parts.join(" · ")
@@ -686,6 +937,7 @@ fn tool_detail(tool: &ToolCallItem, ms: i64, cwd: &str) -> String {
 
 /// Maps real time onto the chart: turns run at one millisecond per
 /// millisecond, and long gaps between them fold into short breaks.
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Axis {
     /// Real start and end in milliseconds, axis start, and scale.
     pieces: Vec<(i64, i64, f64, f64)>,
@@ -763,7 +1015,7 @@ impl Axis {
             .map(|&(start, end, real)| Break {
                 start,
                 end,
-                label: format!("{} idle", idle(real)),
+                label: idle(real),
             })
             .collect()
     }
@@ -805,6 +1057,7 @@ fn place(chart: &mut Chart, frontier: &mut Vec<f64>, axis: &Axis, node: &Node, r
     frontier[at] = end.max(start);
     chart.rows[at].push(chart.spans.len());
     chart.spans.push(Span {
+        id: node.id,
         row: at,
         start,
         end: end.max(start),
@@ -822,17 +1075,30 @@ fn place(chart: &mut Chart, frontier: &mut Vec<f64>, axis: &Axis, node: &Node, r
 /// The flame graph: session, turn, kind of work, then what ran. Turns of
 /// the same prompt merge; an index finds them, since a session may have
 /// thousands of turns.
-fn graph_of(turns: &[Rc<Laid>]) -> Frame {
+fn graph_of(
+    turns: &[Rc<Laid>],
+    selected: Option<Range>,
+    t: &Transcript,
+    children: &Children,
+) -> Frame {
     let mut root = Frame::new("session", Kind::Session);
-    let mut index: HashMap<(&str, Kind), usize> = HashMap::new();
+    let mut index: HashMap<(String, Kind), usize> = HashMap::new();
     for laid in turns {
-        let Some(frame) = laid.frame.get() else {
-            continue;
+        let selected_frame;
+        let frame = if selected.is_some() {
+            selected_frame = turn_frame(&laid.node, selected, t, children);
+            &selected_frame
+        } else {
+            laid.frame.get().expect("graph prepared")
         };
-        let key = (frame.label.as_str(), frame.kind);
+        if frame.ms == 0 && frame.children.is_empty() {
+            continue;
+        }
+        let key = (frame.label.clone(), frame.kind);
         if let Some(&i) = index.get(&key) {
             let same = &mut root.children[i];
             same.ms += frame.ms;
+            same.inclusive_ms += frame.inclusive_ms;
             for child in &frame.children {
                 same.merge(child.clone());
             }
@@ -845,61 +1111,132 @@ fn graph_of(turns: &[Rc<Laid>]) -> Frame {
     root
 }
 
-/// Adds the steps of a turn under `frame`, by kind and then by what ran.
-fn add_steps(
-    frame: &mut Frame,
-    turn: &Turn,
-    entry: usize,
-    children: Option<&Children>,
-    now: Time,
-    cwd: &str,
-) {
-    for step in &turn.steps(now) {
-        let tool = tool_at(turn, step.item);
-        let (kind, group, name) = classify(step, tool, cwd);
-        let mut leaf = Frame::new(&name, kind);
-        leaf.ms = step.ms();
-        if let (Some(children), Some(item)) = (children, step.item)
-            && kind == Kind::Subagent
-            && step.kind == StepKind::Tool
-            && let Some(child) = children.get(&(entry, item))
-        {
-            for (e, entry) in child.entries.iter().enumerate() {
-                if let Entry::Turn(turn) = entry {
-                    add_steps(&mut leaf, turn, e, None, now, &child.state.session.cwd);
+fn clipped(start: Time, end: Time, selected: Option<Range>) -> (Time, Time) {
+    let Some((from, to)) = selected else {
+        return (start, end);
+    };
+    (start.max(time(from)), end.min(time(to)))
+}
+
+fn time(ms: i64) -> Time {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .expect("transcript timestamp")
+        .fixed_offset()
+}
+
+fn turn_frame(turn: &Node, selected: Option<Range>, t: &Transcript, children: &Children) -> Frame {
+    let mut frame = Frame::new(&turn.label, Kind::Turn);
+    let (start, end) = clipped(turn.start, turn.end, selected);
+    frame.inclusive_ms = (end - start).num_milliseconds().max(0);
+    add_nodes(&mut frame, &turn.children, selected, t, children);
+    frame
+}
+
+fn coverage(nodes: &[Node], selected: Option<Range>, out: &mut Vec<(Time, Time)>) {
+    for node in nodes {
+        match node.kind {
+            Kind::Phase => {}
+            Kind::Turn => coverage(&node.children, selected, out),
+            _ => {
+                let (start, end) = clipped(node.start, node.end, selected);
+                if end > start {
+                    out.push((start, end));
                 }
             }
         }
-        let mut parent = Frame::new(group, kind);
-        if name.is_empty() {
-            parent.ms = leaf.ms;
-            parent.children = leaf.children;
-        } else {
-            parent.children.push(leaf);
-        }
-        frame.merge(parent);
     }
 }
 
-/// The kind, group, and name of a step in the flame graph.
-fn classify(step: &Step, tool: Option<&ToolCallItem>, cwd: &str) -> (Kind, &'static str, String) {
-    match (step.kind, tool) {
-        (StepKind::Model, _) => (Kind::Model, "model", String::new()),
-        (StepKind::Compact, _) => (Kind::Compact, "compaction", String::new()),
-        (StepKind::Approval, _) => (Kind::Approval, "waiting", String::new()),
-        (StepKind::Queued, _) => (Kind::Queued, "queued", String::new()),
-        (StepKind::Tool, None) => (Kind::Tool, "tools", String::new()),
-        (StepKind::Tool, Some(tool)) => {
+/// Parent coverage is inclusive; descendants are not independent siblings.
+fn add_nodes(
+    frame: &mut Frame,
+    nodes: &[Node],
+    selected: Option<Range>,
+    t: &Transcript,
+    children: &Children,
+) {
+    for node in nodes {
+        if node.kind == Kind::Phase {
+            continue;
+        }
+        if node.kind == Kind::Turn {
+            add_nodes(frame, &node.children, selected, t, children);
+            continue;
+        }
+        let (start, end) = clipped(node.start, node.end, selected);
+        let duration = (end - start).num_milliseconds().max(0);
+        if duration == 0 {
+            continue;
+        }
+        let source = node
+            .id
+            .owner
+            .and_then(|owner| children.get(&owner).copied())
+            .unwrap_or(t);
+        let tool = node
+            .id
+            .item
+            .and_then(|(entry, item)| match source.entries.get(entry) {
+                Some(Entry::Turn(turn)) => tool_at(turn, Some(item)),
+                _ => None,
+            });
+        let (group_name, name) = classify(node.kind, tool, &source.state.session.cwd);
+        let mut leaf = Frame::new(&name, node.kind);
+        leaf.ms = duration;
+        leaf.inclusive_ms = duration;
+        if node.children.iter().any(|n| n.kind != Kind::Phase) {
+            let range = Some((ms(start), ms(end)));
+            add_nodes(&mut leaf, &node.children, range, t, children);
+            let mut covered = Vec::new();
+            coverage(&node.children, range, &mut covered);
+            let own = duration - union_ms(&mut covered);
+            if own > 0 {
+                let mut own_frame = Frame::new("self / waiting", node.kind);
+                own_frame.ms = own;
+                own_frame.inclusive_ms = own;
+                leaf.children.push(own_frame);
+            }
+        }
+        let mut group = Frame::new(
+            if node.kind == Kind::Model {
+                &node.label
+            } else {
+                group_name
+            },
+            node.kind,
+        );
+        if name.is_empty() {
+            group.ms = leaf.ms;
+            group.inclusive_ms = leaf.inclusive_ms;
+            group.children = leaf.children;
+        } else {
+            group.children.push(leaf);
+        }
+        frame.merge(group);
+    }
+}
+
+/// Graph labels are prepared only in graph mode, not on every chart update.
+fn classify(kind: Kind, tool: Option<&ToolCallItem>, cwd: &str) -> (&'static str, String) {
+    match kind {
+        Kind::Model => ("model", String::new()),
+        Kind::Compact => ("compaction", String::new()),
+        Kind::Approval => ("waiting", String::new()),
+        Kind::Queued => ("queued", String::new()),
+        _ => {
+            let Some(tool) = tool else {
+                return ("tools", String::new());
+            };
             let hint: String = tools::display_hint_in(tool, cwd)
                 .chars()
                 .take(LABEL_CHARS)
                 .collect();
             match tool.call.name.as_str() {
-                "shell" => (Kind::Tool, "command", hint),
-                "read_file" | "edit_file" | "write_file" => (Kind::Tool, "files", hint),
-                "glob_files" | "grep_files" => (Kind::Tool, "search", hint),
-                "subagent" => (Kind::Subagent, "subagent", hint),
-                _ => (Kind::Tool, "tools", tools::display_name(tool)),
+                "shell" => ("command", hint),
+                "read_file" | "edit_file" | "write_file" => ("files", hint),
+                "glob_files" | "grep_files" => ("search", hint),
+                "subagent" => ("subagent", hint),
+                _ => ("tools", tools::display_name(tool)),
             }
         }
     }
@@ -911,6 +1248,7 @@ impl Frame {
             label: label.to_string(),
             kind,
             ms: 0,
+            inclusive_ms: 0,
             children: Vec::new(),
         }
     }
@@ -924,6 +1262,7 @@ impl Frame {
         {
             Some(same) => {
                 same.ms += other.ms;
+                same.inclusive_ms += other.inclusive_ms;
                 for child in other.children {
                     same.merge(child);
                 }
@@ -939,6 +1278,9 @@ impl Frame {
         }
         if !self.children.is_empty() {
             self.ms = self.ms.max(self.children.iter().map(|c| c.ms).sum());
+            if self.inclusive_ms == 0 {
+                self.inclusive_ms = self.children.iter().map(|c| c.inclusive_ms).sum();
+            }
         }
         self.children.sort_by_key(|c| std::cmp::Reverse(c.ms));
     }
@@ -1012,6 +1354,31 @@ fn union_ms(spans: &mut [(Time, Time)]) -> i64 {
         cursor = Some(cursor.map_or(to, |c| c.max(to)));
     }
     total
+}
+
+fn selected_summary(turns: &[Rc<Laid>], range: Range) -> String {
+    let mut total = Busy::default();
+    for turn in turns {
+        let busy = busy_of(turn.work.iter().filter_map(|&(work, start, end)| {
+            let (start, end) = clipped(start, end, Some(range));
+            (end > start).then_some((work, start, end))
+        }));
+        total.all += busy.all;
+        for (sum, ms) in total.by.iter_mut().zip(busy.by) {
+            *sum += ms;
+        }
+    }
+    let mut parts = vec![format!("Slice busy {}", theme::duration(total.all))];
+    for work in Work::ALL {
+        if total.by[work as usize] > 0 {
+            parts.push(format!(
+                "{} {}",
+                work.label(),
+                theme::duration(total.by[work as usize])
+            ));
+        }
+    }
+    parts.join(" · ")
 }
 
 /// The line above the chart: busy time by kind, and the tokens.
@@ -1097,6 +1464,32 @@ mod tests {
     }
 
     #[test]
+    fn codemode_tools_are_descendants_and_not_double_counted() {
+        let t = transcript("timeline-study");
+        let model = build(&t, &Children::new(), now());
+        let parent = model
+            .chart
+            .spans
+            .iter()
+            .find(|s| s.label.starts_with("codemode "))
+            .unwrap();
+        let nested = model
+            .chart
+            .spans
+            .iter()
+            .find(|s| s.label.starts_with("read_file ./src/timeline.rs"))
+            .unwrap();
+        assert!(
+            nested.row > parent.row,
+            "nested calls belong below their program"
+        );
+        assert_eq!(
+            model.graph.ms, 77_000,
+            "inclusive program time must not be counted again as sibling work"
+        );
+    }
+
+    #[test]
     fn file_labels_and_hover_use_the_owning_transcript_workspace() {
         let mut parent = transcript("timed");
         let mut child = transcript("timed-child");
@@ -1155,7 +1548,7 @@ mod tests {
             [(Kind::Turn, "first"), (Kind::Turn, "second")]
         );
         assert_eq!(chart.breaks.len(), 1);
-        assert_eq!(chart.breaks[0].label, "6m idle");
+        assert_eq!(chart.breaks[0].label, "6m");
         // 32s and 8s of turns; the 6m between them takes 6% of that.
         let busy = 40_000.;
         assert!((chart.length - busy * 1.06).abs() < 1., "{}", chart.length);
@@ -1204,9 +1597,15 @@ mod tests {
             .unwrap();
         let children = Children::from([((0, call), &child)]);
         let chart = build(&parent, &children, now()).chart;
-        assert_eq!(chart.rows.len(), 4, "turn, steps, child turn, child steps");
+        assert!(
+            chart.rows.len() >= 4,
+            "turn, steps, child turn, child steps, measured phases"
+        );
         assert_eq!(
-            row(&chart, 2),
+            row(&chart, 2)
+                .into_iter()
+                .filter(|(kind, _)| *kind == Kind::Turn)
+                .collect::<Vec<_>>(),
             [(
                 Kind::Turn,
                 "On this machine, run wc -l /etc/hosts and report the line count."
@@ -1221,6 +1620,9 @@ mod tests {
             .unwrap();
         for &i in &chart.rows[2] {
             let s = &chart.spans[i];
+            if s.kind != Kind::Turn {
+                continue;
+            }
             assert!(s.start >= subagent.start && s.end <= subagent.end + 1.);
             assert!(
                 s.target.is_none(),
@@ -1268,7 +1670,7 @@ mod tests {
             .iter()
             .map(|f| (f.label.as_str(), f.ms))
             .collect();
-        assert_eq!(groups[0], ("model", model_ms));
+        assert_eq!(groups[0], (parent.turn_model(0).unwrap(), model_ms));
         let subagent = turn
             .children
             .iter()
@@ -1277,7 +1679,12 @@ mod tests {
         assert_eq!(subagent.ms, 4231);
         let task = &subagent.children[0];
         let inner: Vec<_> = task.children.iter().map(|f| f.label.as_str()).collect();
-        assert_eq!(inner, ["model", "command"], "the child's time, by kind");
+        assert!(
+            inner.contains(&child.turn_model(0).unwrap())
+                && inner.contains(&"command")
+                && inner.contains(&"self / waiting"),
+            "the child's work and uncovered parent time: {inner:?}"
+        );
         let command = turn.children.iter().find(|f| f.label == "command").unwrap();
         assert_eq!(command.children.len(), 3);
         assert_eq!(
@@ -1303,6 +1710,12 @@ mod tests {
         let mut frontier = Vec::new();
         let at = |s: i64| now() + chrono::Duration::seconds(s);
         let node = |from, to, children| Node {
+            id: Identity {
+                owner: None,
+                item: None,
+                start: 0,
+                kind: Kind::Subagent,
+            },
             start: at(from),
             end: at(to),
             kind: Kind::Subagent,

@@ -19,10 +19,10 @@ use crate::{
 const FIXTURE: &str = include_str!("../../ev-protocol/tests/fixtures/continuous-shell.jsonl");
 const COMPACT_ROWS: &str = include_str!("terminal_demo/compact-rows.jsonl");
 
-pub fn open() {
+pub fn open(timeline: bool) {
     Application::new()
         .with_assets(crate::icons::Assets)
-        .run(|cx| {
+        .run(move |cx| {
             crate::setup(cx);
             crate::layout::init(cx);
             crate::shortcuts::init(cx);
@@ -54,7 +54,7 @@ pub fn open() {
                             window.refresh();
                         })
                         .detach();
-                    cx.new(Host::new)
+                    cx.new(|cx| Host::new(timeline, cx))
                 },
             )
             .expect("open synthetic session feed");
@@ -66,10 +66,11 @@ struct Host {
     session: Entity<SessionView>,
     sender: Sender<Followed>,
     playback: Option<Task<()>>,
+    timeline: bool,
 }
 
 impl Host {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(timeline: bool, cx: &mut Context<Self>) -> Self {
         let (sender, receiver) = async_channel::unbounded();
         let identity = ev_client::new_client_id();
         // /dev/null is not a directory: even normal composer/service requests
@@ -92,18 +93,14 @@ impl Host {
             session,
             sender,
             playback: None,
+            timeline,
         }
     }
 
     fn replay(&mut self, cx: &mut Context<Self>) {
         // cancel the previous producer before queuing the reset.
         self.playback = None;
-        let events: Vec<Event> = FIXTURE
-            .lines()
-            .chain(COMPACT_ROWS.lines())
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| serde_json::from_str(line).expect("valid synthetic session fixture"))
-            .collect();
+        let events = events(self.timeline);
         let sender = self.sender.clone();
         self.playback = Some(cx.spawn(async move |this, cx| {
             if sender.send(Followed::Signal(Signal::Reset)).await.is_err() {
@@ -144,8 +141,26 @@ impl Host {
                 cx.notify();
             });
         }));
+        if self.timeline {
+            self.session.update(cx, SessionView::show_timeline);
+        }
         cx.notify();
     }
+}
+
+fn events(timeline: bool) -> Vec<Event> {
+    let fixture = if timeline {
+        include_str!("../../ev-protocol/tests/fixtures/timeline-study.jsonl")
+    } else {
+        FIXTURE
+    };
+    let extra = if timeline { "" } else { COMPACT_ROWS };
+    fixture
+        .lines()
+        .chain(extra.lines())
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("valid synthetic session fixture"))
+        .collect()
 }
 
 fn live_frame() -> Followed {
@@ -207,12 +222,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn timeline_replay_does_not_append_the_terminal_only_study() {
+        let timeline = events(true);
+        assert_eq!(
+            timeline.len(),
+            include_str!("../../ev-protocol/tests/fixtures/timeline-study.jsonl")
+                .lines()
+                .count()
+        );
+        assert!(
+            timeline
+                .windows(2)
+                .all(|pair| pair[0].seq < pair[1].seq && pair[0].time <= pair[1].time)
+        );
+        assert_eq!(
+            events(false).len(),
+            FIXTURE.lines().count() + COMPACT_ROWS.lines().count()
+        );
+    }
+
+    #[test]
     fn synthetic_live_frame_decodes_and_never_changes_durable_replay() {
-        let events: Vec<Event> = FIXTURE
-            .lines()
-            .chain(COMPACT_ROWS.lines())
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let events = events(false);
         let expected = ev_protocol::Transcript::from_events(&events);
         let mut transcript = ev_protocol::Transcript::default();
         for event in events {
