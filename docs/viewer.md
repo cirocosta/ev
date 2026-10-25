@@ -21,8 +21,10 @@ Replace `SESSION_ID` with an ID from `ev sessions`. To work in a directory, use
 [Sessions](sessions.md) for creation, resuming, and session ownership.
 
 Select a session in the sidebar, or press Cmd-K to search sessions, commands,
-actions, and machines. Type part of a name, use the arrow keys to select a result,
-and press Enter. Escape closes the palette.
+actions, and machines. Cmd-P searches the open session's workspace files. Choose a
+scope, type a name or context words, use the arrow keys to select a result, and
+press Enter. Escape closes the palette. See [Command palette](command-palette.md)
+for ranking, scope shortcuts, suggestions, and live updates.
 
 Cmd-N starts a new session. Cmd-Shift-N opens the directory-session workflow.
 Use [Projects](projects.md) when work needs a managed project workspace.
