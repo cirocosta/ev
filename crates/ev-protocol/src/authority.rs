@@ -2664,10 +2664,6 @@ fn check_message(message: &Value) -> Result<model::Message> {
         let _ = crate::Recall::deserialize(memory)
             .map_err(|error| format!("invalid message memory: {error}"))?;
     }
-    if let Some(calls) = message.get("mcp_calls").filter(|value| !value.is_null()) {
-        let _ = BTreeMap::<String, crate::MCPCall>::deserialize(calls)
-            .map_err(|error| format!("invalid message MCP calls: {error}"))?;
-    }
     Ok(decoded)
 }
 

@@ -372,7 +372,7 @@ pub fn status(f: &Facts, now: Time) -> Status {
             let what = if f.activity.is_empty() {
                 "working".into()
             } else {
-                crate::tools::activity(f.activity, None)
+                crate::tools::activity(f.activity)
             };
             let detail = match f.started {
                 Some(started) => format!("{what}, {}", elapsed(started, now)),

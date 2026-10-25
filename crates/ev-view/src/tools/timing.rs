@@ -97,7 +97,6 @@ mod tests {
             },
             result,
             child: None,
-            mcp: None,
             time: "2026-10-20T12:00:00Z".parse().unwrap(),
         };
         let a = make(Some(result(2000)));

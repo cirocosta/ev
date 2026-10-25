@@ -17,12 +17,12 @@ fn message_replay_retains_owned_model_and_original_evidence() {
     ).unwrap();
     for message in [
         json!({"role":"assistant","attachments":null,
-            "replay":null,"marks":null,"memory":null,"mcp_calls":null}),
+            "replay":null,"marks":null,"memory":null}),
         json!({"role":"assistant","text":"verified 🦀","phase":"commentary",
             "replay":{"provider":"fixture","model":"fixture","items":[numbers]},
             "attachments":[{"ref":"attachment-id","name":"example.png","mime":"image/png",
                 "size":1024,"width":32,"height":24}],
-            "future":{"opaque":[1,2,3]},"marks":[],"memory":{},"mcp_calls":{}}),
+            "future":{"opaque":[1,2,3]},"marks":[],"memory":{}}),
         json!({"role":"assistant","tool_calls":[{"id":"call","name":"shell",
             "arguments":{"command":"printf hello","numbers":numbers}}]}),
     ] {
@@ -58,7 +58,7 @@ fn strict_message_decode_preserves_error_order_and_text() {
     apply(&mut state, "session", json!({"id":"s","cwd":"/tmp"}));
     apply(&mut state, "turn.start", json!({"id":"t"}));
     let mut message = json!({"role":"assistant","replay":true,"marks":true,
-        "memory":true,"mcp_calls":{"call":true}});
+        "memory":true});
     for (field, expected) in [
         (
             "replay",
@@ -71,10 +71,6 @@ fn strict_message_decode_preserves_error_order_and_text() {
         (
             "memory",
             "invalid message memory: invalid type: boolean `true`, expected struct Recall",
-        ),
-        (
-            "mcp_calls",
-            "invalid message MCP calls: invalid type: boolean `true`, expected struct MCPCall",
         ),
     ] {
         let event = json!({"seq":state.last_seq+1,"time":"2026-10-23T12:00:00Z",
@@ -95,11 +91,6 @@ fn malformed_message_evidence_is_rejected_without_mutation() {
         ("replay", json!(true), "invalid model message"),
         ("marks", json!(true), "invalid message marks"),
         ("memory", json!(true), "invalid message memory"),
-        (
-            "mcp_calls",
-            json!({"call":true}),
-            "invalid message MCP calls",
-        ),
     ] {
         let mut message = json!({"role":"assistant","text":"verified"});
         message[field] = invalid;

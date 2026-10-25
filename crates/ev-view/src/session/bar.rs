@@ -192,8 +192,7 @@ impl SessionView {
                 .unwrap_or_default(),
             (None, None) => String::new(),
         };
-        // a remote tool reads by the identity its running call recorded.
-        let activity = crate::tools::activity(&self.activity, last);
+        let activity = crate::tools::activity(&self.activity);
         let facts = crate::attention::Facts {
             status,
             activity: if state.turn.is_none() && state.can_stop() {

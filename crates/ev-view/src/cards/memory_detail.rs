@@ -147,7 +147,6 @@ mod tests {
                 arguments: json!({"action":"forget","id":"m123"}),
             },
             child: None,
-            mcp: None,
             result: Some(ev_protocol::ToolResult {
                 seq: 0,
                 time,

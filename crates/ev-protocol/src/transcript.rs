@@ -228,8 +228,6 @@ pub enum Item {
 pub struct ToolCallItem {
     pub time: Time,
     pub call: ToolCall,
-    /// Identity captured before execution, independent of current configuration.
-    pub mcp: Option<Box<crate::MCPCall>>,
     pub result: Option<ToolResult>,
     /// The session a `subagent` call runs in.
     pub child: Option<Child>,
@@ -907,11 +905,6 @@ impl Transcript {
         turn.items.push(Item::Tool(ToolCallItem {
             time,
             call: c.call.clone(),
-            mcp: c
-                .mcp
-                .clone()
-                .filter(|_| c.call.name.starts_with("mcp__"))
-                .map(Box::new),
             result: None,
             child: None,
         }));
@@ -953,7 +946,7 @@ impl Transcript {
         }
     }
 
-    fn add_message(&mut self, seq: u64, time: Time, mut m: Message) {
+    fn add_message(&mut self, seq: u64, time: Time, m: Message) {
         // generated context and peer mail are not messages from the person.
         if m.planning
             || !m.skill.is_empty()
@@ -1028,18 +1021,11 @@ impl Transcript {
                             ..Spawn::default()
                         });
                     }
-                    let mcp = m
-                        .mcp_calls
-                        .as_mut()
-                        .and_then(|identities| identities.remove(&call.id))
-                        .filter(|_| call.name.starts_with("mcp__"))
-                        .map(Box::new);
                     self.shells.register((entry, turn.items.len()), &call);
                     turn.items.push(Item::Tool(ToolCallItem {
                         time,
                         child: child(parent, &call),
                         call,
-                        mcp,
                         result: None,
                     }));
                 }

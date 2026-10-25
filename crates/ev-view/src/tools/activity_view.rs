@@ -541,7 +541,6 @@ mod tests {
         let mut call = ToolCallItem {
             time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
             call: shell("pwd"),
-            mcp: None,
             result: None,
             child: None,
         };

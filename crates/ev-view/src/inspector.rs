@@ -1287,7 +1287,6 @@ mod call_scope_tests {
                 arguments: serde_json::json!({
                 "path":"/work/project/crates/view/src/feed.rs", "start_line":12}),
             },
-            mcp: None,
             result: None,
             child: None,
         };

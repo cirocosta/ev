@@ -35,7 +35,6 @@ fn call(name: &str, command: &str) -> ToolCallItem {
             attachments: None,
         }),
         child: None,
-        mcp: None,
     }
 }
 

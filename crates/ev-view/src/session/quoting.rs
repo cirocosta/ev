@@ -292,13 +292,9 @@ mod tests {
             time: "2026-10-20T12:00:00Z".parse().unwrap(),
             call: ev_protocol::ToolCall {
                 id: "remote".into(),
-                name: "mcp__opaque".into(),
+                name: "mcp__work__search".into(),
                 arguments: serde_json::json!({"query": "private\n東京", "limit": 7}),
             },
-            mcp: Some(Box::new(ev_protocol::MCPCall {
-                server: "work".into(),
-                tool: "search".into(),
-            })),
             result: None,
             child: None,
         }
@@ -407,7 +403,7 @@ mod tests {
                 .unwrap();
             let tool = mcp_tool();
             assert_eq!(quote.quote, tool.call.arguments.to_string());
-            assert_eq!(quote.location, "The mcp__opaque call in turn 1");
+            assert_eq!(quote.location, "The mcp__work__search call in turn 1");
             assert_eq!(tools::hint(&tool.call), "MCP call");
             assert_eq!(tools::exact_hint(&tool.call), "MCP call");
             assert_eq!(tools::display_hint(&tool), "search on work");

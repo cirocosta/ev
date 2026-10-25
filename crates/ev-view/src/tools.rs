@@ -138,27 +138,14 @@ pub fn tool_label(name: &str) -> String {
     }
 }
 
-/// A remote call's server and tool: as the server recorded them before
-/// the call ran, else from its callable `mcp__SERVER__TOOL` (older logs).
+/// A remote call's server and tool, from its callable `mcp__SERVER__TOOL`.
 pub fn identity(item: &ToolCallItem) -> Option<(&str, &str)> {
-    let rest = item.call.name.strip_prefix("mcp__")?;
-    let shown = |text: &str| {
-        text.chars()
-            .take(96)
-            .any(|c| !invisible(c) && !c.is_whitespace())
-    };
-    match item.mcp.as_deref() {
-        Some(m) if shown(&m.server) && shown(&m.tool) => Some((&m.server, &m.tool)),
-        _ => rest.split_once("__"),
-    }
+    item.call.name.strip_prefix("mcp__")?.split_once("__")
 }
 
-/// A call's tool for people: a remote MCP tool by the identity the server
-/// recorded before it ran, else by its callable name.
+/// A call's tool for people, as [`tool_label`] names it.
 pub fn display_name(item: &ToolCallItem) -> String {
-    identity(item)
-        .and_then(|(server, tool)| on_server(tool, server))
-        .unwrap_or_else(|| tool_label(&item.call.name))
+    tool_label(&item.call.name)
 }
 
 /// The hint of a call's line. Remote calls show their tool, never their
@@ -256,27 +243,15 @@ fn changed_line(hunk: &ev_protocol::Hunk) -> Option<u64> {
 }
 
 /// What a session's activity says, with a remote tool named as its calls
-/// read: `running mcp__S__T` reads `running T on S`. The turn, when given,
-/// names the tool by the identity its running call recorded.
-pub fn activity<'a>(text: &'a str, turn: Option<&ev_protocol::Turn>) -> Cow<'a, str> {
-    let Some(name) = text
+/// read: `running mcp__S__T` reads `running T on S`.
+pub fn activity(text: &str) -> Cow<'_, str> {
+    match text
         .strip_prefix("running ")
         .filter(|n| n.starts_with("mcp_"))
-    else {
-        return Cow::Borrowed(text);
-    };
-    let recorded = turn.and_then(|turn| {
-        turn.items.iter().rev().find_map(|item| match item {
-            ev_protocol::Item::Tool(tool) if tool.call.name == name && tool.result.is_none() => {
-                Some(display_name(tool))
-            }
-            _ => None,
-        })
-    });
-    Cow::Owned(format!(
-        "running {}",
-        recorded.unwrap_or_else(|| tool_label(name))
-    ))
+    {
+        Some(name) => Cow::Owned(format!("running {}", tool_label(name))),
+        None => Cow::Borrowed(text),
+    }
 }
 
 fn preview(text: &str) -> String {
@@ -1275,7 +1250,6 @@ mod tests {
                 call: c.clone(),
                 result: None,
                 child: None,
-                mcp: None,
                 time: "2026-10-25T12:00:00Z".parse().unwrap()
             }),
             "Keyboard focus reaches the disclosure"
@@ -1312,7 +1286,6 @@ mod tests {
         let ran = ToolCallItem {
             time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
             call: call("shell", json!({"action":"run","command":"ls"})),
-            mcp: None,
             result: Some(result("{}", false)),
             child: None,
         };
@@ -1413,13 +1386,9 @@ mod tests {
     fn mcp_item(operation: &str, arguments: serde_json::Value) -> ToolCallItem {
         ToolCallItem {
             time: result("", false).time,
-            call: call("mcp__opaque", arguments),
+            call: call(&format!("mcp__work__{operation}"), arguments),
             result: None,
             child: None,
-            mcp: Some(Box::new(ev_protocol::MCPCall {
-                server: "work".into(),
-                tool: operation.into(),
-            })),
         }
     }
 
@@ -1440,7 +1409,6 @@ mod tests {
             for action in ["add", "update", "forget", "search"] {
                 let mut item = mcp_item("unused", json!({"action": action, "path": "a/b"}));
                 item.call.name = name.into();
-                item.mcp = None;
                 let original_hint = hint(&item.call);
                 let original_exact = exact_hint(&item.call);
                 for outcome in [None, Some(result("ok", false)), Some(result("no", true))] {
@@ -1520,20 +1488,15 @@ mod tests {
     }
 
     #[test]
-    fn remote_identity_is_bounded_and_legacy_falls_back() {
+    fn remote_identity_is_bounded_and_unparsed_names_read_as_called() {
         let mut item = mcp_item("run\n\u{202e}query", json!({"query":"hidden"}));
-        item.mcp.as_mut().unwrap().server = format!("\u{001b}{}", "x".repeat(10000));
+        item.call.name = format!("mcp__\u{001b}{}__run\n\u{202e}query", "x".repeat(10000));
         let label = display_hint(&item);
         assert!(label.len() < 800);
         assert!(!label.chars().any(|c| c.is_control() || c == '\u{202e}'));
-        item.mcp = None;
+        item.call.name = "mcp__opaque".into();
         assert_eq!(display_name(&item), "mcp__opaque");
         item.call.name = "mcp__tickets__getJiraIssue".into();
-        assert_eq!(display_name(&item), "getJiraIssue on tickets");
-        item.mcp = Some(Box::new(ev_protocol::MCPCall {
-            server: " ".into(),
-            tool: "foo".into(),
-        }));
         assert_eq!(display_name(&item), "getJiraIssue on tickets");
         assert_eq!(tool_label("mcp__a__b__c"), "b__c on a");
         assert_eq!(tool_label("mcp_search"), "MCP search");
@@ -1545,40 +1508,23 @@ mod tests {
 
     #[test]
     fn activity_names_remote_tools_as_their_calls_read() {
-        assert_eq!(activity("running shell", None), "running shell");
-        assert_eq!(activity("responding", None), "responding");
+        assert_eq!(activity("running shell"), "running shell");
+        assert_eq!(activity("responding"), "responding");
         assert_eq!(
-            activity("running mcp__fake__sleep", None),
+            activity("running mcp__fake__sleep"),
             "running sleep on fake"
         );
-        assert_eq!(activity("running mcp_search", None), "running MCP search");
-        assert_eq!(activity("running mcp__odd", None), "running mcp__odd");
-        // a cleaned, hashed callable reads by the tool its call recorded.
-        let mut turn = ev_protocol::Turn {
-            id: "t".into(),
-            start: result("", false).time,
-            end: None,
-            items: Vec::new(),
-            calls: Vec::new(),
-        };
-        let mut running = mcp_item("jira.get", json!({}));
-        running.call.name = "mcp__work__jira_get_1a2b3c4d".into();
-        let mut done = running.clone();
-        done.mcp.as_mut().unwrap().tool = "older".into();
-        done.result = Some(result("ok", false));
-        turn.items = vec![
-            ev_protocol::Item::Tool(done),
-            ev_protocol::Item::Tool(running),
-        ];
-        let text = "running mcp__work__jira_get_1a2b3c4d";
-        assert_eq!(activity(text, Some(&turn)), "running jira.get on work");
-        assert_eq!(activity(text, None), "running jira_get_1a2b3c4d on work");
+        assert_eq!(activity("running mcp_search"), "running MCP search");
+        assert_eq!(activity("running mcp__odd"), "running mcp__odd");
+        assert_eq!(
+            activity("running mcp__work__jira_get_1a2b3c4d"),
+            "running jira_get_1a2b3c4d on work"
+        );
     }
 
     #[test]
-    fn old_logs_find_presenters_by_callable() {
+    fn presenters_find_tools_by_callable() {
         let mut item = mcp_item("unused", json!({"issueIdOrKey": "PROJ-9"}));
-        item.mcp = None;
         item.call.name = "mcp__atlassian__getJiraIssue".into();
         assert_eq!(display_hint(&item), "getJiraIssue on atlassian PROJ-9");
         item.call.name = "mcp__atlassian__searchJiraIssuesUsingJql".into();
@@ -1635,7 +1581,7 @@ mod tests {
         else {
             panic!("MCP body");
         };
-        assert_eq!(callable, "mcp__opaque");
+        assert_eq!(callable, "mcp__work__run");
         for text in [arguments, output] {
             assert!(text.len() <= MCP_BYTES);
             assert!(text.contains("preview truncated"));
@@ -1731,7 +1677,6 @@ mod tests {
     fn edit_labels_distinguish_changes_to_the_same_file() {
         let path = "/work/project/view/highlighting_tests.rs";
         let mut item = mcp_item("", json!({"path": path}));
-        item.mcp = None;
         for name in ["edit_file", "write_file"] {
             item.call.name = name.into();
             assert_eq!(display_hint(&item), path);
@@ -2007,7 +1952,6 @@ mod tests {
             let item = ToolCallItem {
                 time: result("", false).time,
                 call: c.clone(),
-                mcp: None,
                 result: None,
                 child: None,
             };
@@ -2177,7 +2121,6 @@ mod tests {
             call: shell.clone(),
             result,
             child: None,
-            mcp: None,
         };
         let (a, b, c) = (item(Some(ran.clone())), item(Some(ran)), item(None));
         assert_eq!(run_tests(&[&a, &b, &c]), Some((6, 2)));

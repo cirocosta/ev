@@ -2443,15 +2443,11 @@ mod tests {
             time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
             call: ToolCall {
                 id: id.into(),
-                name: "mcp__opaque".into(),
+                name: "mcp__team__lookup".into(),
                 arguments: json!({"query": "private"}),
             },
             result: None,
             child: None,
-            mcp: Some(Box::new(ev_protocol::MCPCall {
-                server: "team".into(),
-                tool: "lookup".into(),
-            })),
         }
     }
 
@@ -2487,7 +2483,7 @@ mod tests {
         );
         approval.tool = "other".into();
         assert_eq!(approval_label(&turn, &approval), None);
-        approval.tool = "mcp__opaque".into();
+        approval.tool = "mcp__team__lookup".into();
         approval.call_id = "other".into();
         assert_eq!(approval_label(&turn, &approval), None);
         turn.items.clear();
@@ -2503,7 +2499,6 @@ mod tests {
             let mut tool = remote("ordinary");
             tool.call.name = name.into();
             tool.call.arguments = arguments;
-            tool.mcp = None;
             let expected = tools::hint(&tool.call);
             assert_ne!(expected, "");
             let mut approval = Approval {
@@ -2560,7 +2555,6 @@ mod tests {
                     attachments: None,
                 }),
                 child: None,
-                mcp: None,
             }
         };
         let (fail, pass) = (shell(1), shell(0));

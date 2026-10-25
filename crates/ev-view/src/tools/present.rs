@@ -5,8 +5,7 @@
 //! the calls of one remote tool it knows, and never replaces that line:
 //! it may add a short hint from the arguments, an icon, and, from the
 //! result, a title, quiet facts and a link. A call matches by the remote
-//! tool's name, as the server recorded it before the call ran, else from
-//! the callable `mcp__SERVER__TOOL` of older logs; server names are the
+//! tool's name in its callable `mcp__SERVER__TOOL`; server names are the
 //! user's own, so presenters do not match them.
 //!
 //! To add a presenter, write its functions and add a row to
@@ -208,10 +207,10 @@ mod jira {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ev_protocol::{MCPCall, ToolCall, ToolResult};
+    use ev_protocol::{ToolCall, ToolResult};
     use serde_json::json;
 
-    fn item(name: &str, mcp: Option<(&str, &str)>, arguments: Value) -> ToolCallItem {
+    fn item(name: &str, arguments: Value) -> ToolCallItem {
         ToolCallItem {
             time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
             call: ToolCall {
@@ -221,12 +220,6 @@ mod tests {
             },
             result: None,
             child: None,
-            mcp: mcp.map(|(server, tool)| {
-                Box::new(MCPCall {
-                    server: server.into(),
-                    tool: tool.into(),
-                })
-            }),
         }
     }
 
@@ -260,42 +253,23 @@ mod tests {
     }
 
     #[test]
-    fn presenters_match_by_recorded_tool_else_callable() {
+    fn presenters_match_by_callable_tool() {
         let args = json!({"issueIdOrKey": "PROJ-123"});
-        let recorded = item(
-            "mcp__work__opaque",
-            Some(("work", "getJiraIssue")),
-            args.clone(),
-        );
-        assert!(find(&recorded).is_some());
-        assert_eq!(icon(&recorded), Some(Icon::Ticket));
-        assert_eq!(hint(&recorded), Some("PROJ-123"));
-        // an older log names the tool only in its callable.
-        let old = item("mcp__atlassian__getJiraIssue", None, args.clone());
-        assert_eq!(hint(&old), Some("PROJ-123"));
-        // a blank recorded identity falls back to the callable too.
-        let blank = item(
-            "mcp__atlassian__editJiraIssue",
-            Some((" ", "")),
-            args.clone(),
-        );
-        assert_eq!(hint(&blank), Some("PROJ-123"));
-        // the recorded tool wins over the callable.
-        let other = item(
-            "mcp__work__getJiraIssue",
-            Some(("work", "search")),
-            args.clone(),
-        );
-        assert!(find(&other).is_none());
+        let get = item("mcp__atlassian__getJiraIssue", args.clone());
+        assert!(find(&get).is_some());
+        assert_eq!(icon(&get), Some(Icon::Ticket));
+        assert_eq!(hint(&get), Some("PROJ-123"));
+        let edit = item("mcp__atlassian__editJiraIssue", args.clone());
+        assert_eq!(hint(&edit), Some("PROJ-123"));
         for name in ["mcp__work__unknown", "getJiraIssue", "mcp_search", "shell"] {
-            assert!(find(&item(name, None, args.clone())).is_none(), "{name}");
+            assert!(find(&item(name, args.clone())).is_none(), "{name}");
         }
     }
 
     #[test]
     fn jira_issue_reads_summary_status_assignee_and_page() {
         let done = with_result(
-            item("mcp__a__getJiraIssue", None, json!({})),
+            item("mcp__a__getJiraIssue", json!({})),
             &issue().to_string(),
             false,
         );
@@ -311,13 +285,13 @@ mod tests {
         );
         // text parts come before structured content.
         let both = format!("{}\n{}", issue(), json!({"other": true}));
-        let done = with_result(item("mcp__a__getJiraIssue", None, json!({})), &both, false);
+        let done = with_result(item("mcp__a__getJiraIssue", json!({})), &both, false);
         assert_eq!(super::outcome(&done).unwrap().title, "Fix login");
     }
 
     #[test]
     fn missing_fields_fall_back_to_the_generic_card() {
-        let call = || item("mcp__a__getJiraIssue", None, json!({}));
+        let call = || item("mcp__a__getJiraIssue", json!({}));
         for text in [
             "",
             "not json",
@@ -344,7 +318,7 @@ mod tests {
         assert_eq!(super::outcome(&call()), None);
         // so do tools whose results no presenter reads.
         let edit = with_result(
-            item("mcp__a__editJiraIssue", None, json!({})),
+            item("mcp__a__editJiraIssue", json!({})),
             &issue().to_string(),
             false,
         );
@@ -369,12 +343,12 @@ mod tests {
             ("https://x y/rest", None),
         ] {
             let text = json!({"key": "A-1", "self": api, "fields": {"summary": "s"}}).to_string();
-            let done = with_result(item("mcp__a__getJiraIssue", None, json!({})), &text, false);
+            let done = with_result(item("mcp__a__getJiraIssue", json!({})), &text, false);
             let link = outcome(&done).unwrap().link.map(|(_, url)| url);
             assert_eq!(link.as_deref(), page, "{api}");
         }
         let text = json!({"key": "a-1", "self": "https://x.atlassian.net/rest"}).to_string();
-        let done = with_result(item("mcp__a__getJiraIssue", None, json!({})), &text, false);
+        let done = with_result(item("mcp__a__getJiraIssue", json!({})), &text, false);
         assert_eq!(outcome(&done), None);
     }
 }

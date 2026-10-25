@@ -100,7 +100,6 @@ mod tests {
                 name: "read_file".into(),
                 arguments: json!({"path":path,"start_line":100}),
             },
-            mcp: None,
             child: None,
             result: Some(ToolResult {
                 seq: 0,
