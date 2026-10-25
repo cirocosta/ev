@@ -1079,7 +1079,7 @@ impl SessionView {
 #[allow(clippy::cast_precision_loss)] // image sides are far below 2^24
 fn fit(width: u32, height: u32, max_w: f32, max_h: f32) -> (f32, f32) {
     let (w, h) = (width.max(1) as f32 / 2., height.max(1) as f32 / 2.);
-    let scale = (max_w / w).min(max_h / h).clamp(0.05, 1.);
+    let scale = (max_w / w).min(max_h / h).clamp(0., 1.);
     (w * scale, h * scale)
 }
 
@@ -1591,6 +1591,20 @@ mod tests {
     #[gpui::test]
     async fn expanded_child_screenshot_arrival(cx: &mut gpui::TestAppContext) {
         child_screenshot_origin(cx, true, true).await;
+    }
+
+    #[test]
+    fn preview_metadata_cannot_force_an_image_outside_its_available_box() {
+        for (width, height, max_w, max_h) in [
+            (40_000, 200, 584., 780.),
+            (200, 40_000, 584., 300.),
+            (2048, 2048, 30., 20.),
+        ] {
+            let (w, h) = fit(width, height, max_w, max_h);
+            assert!(w <= max_w && h <= max_h, "{w}x{h} exceeds {max_w}x{max_h}");
+            assert!(w > 0. && h > 0.);
+        }
+        assert_eq!(fit(800, 600, -20., 0.), (0., 0.));
     }
 
     #[test]
