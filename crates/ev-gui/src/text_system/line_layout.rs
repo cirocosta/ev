@@ -669,10 +669,10 @@ impl LineLayoutCache {
         uses: &mut LayoutUses,
     ) -> (Arc<WrappedLineLayout>, SharedString) {
         let text_ref = text.text;
-        // a line limit only matters when wrapping, and one above the
-        // number of glyphs never applies; dropping both lets more lines
-        // share an entry.
-        let max_lines = wrap_width.and(max_lines.filter(|&n| n <= text_ref.len() + 1));
+        // a line limit only matters when wrapping. text without a clamp
+        // passes a limit near usize::MAX that never applies; dropping it
+        // lets the lines of unclamped text share entries.
+        let max_lines = wrap_width.and(max_lines.filter(|&n| n <= u32::MAX as usize));
         let line_hash = line_hash(text_ref, font_size, runs, None);
         let hash = wrapped_hash(line_hash, wrap_width, max_lines);
         let frame = self.frame();
@@ -1022,7 +1022,7 @@ mod tests {
         // limits that cannot apply share the entry without one.
         assert!(Arc::ptr_eq(
             &narrow,
-            &wrapped(Some(px(10.)), Some(99), uses)
+            &wrapped(Some(px(10.)), Some(usize::MAX - 3), uses)
         ));
         wrapped(None, Some(2), uses);
         assert_eq!(cache.stats().wrapped, 4);
