@@ -629,6 +629,36 @@ fn unloaded_listing_does_not_recover_or_acquire_writer_lock() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+#[test]
+fn listing_summaries_survive_a_restart_until_the_journal_changes() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    let directory = root.join("sessions");
+    let observer = Manager::open(private_config(directory.clone())).unwrap();
+    let listed = observer.list().unwrap();
+    observer.shutdown().unwrap();
+    let restarted = Manager::open(private_config(directory.clone())).unwrap();
+    // the summary is there before any listing folds the journal.
+    assert!(lock(&restarted.peeks).map.contains_key(&id));
+    assert_eq!(restarted.list().unwrap(), listed);
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"later"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    assert_eq!(restarted.describe(&id).unwrap()["turn"], "later");
+    restarted.shutdown().unwrap();
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
 struct BranchFactory {
     parent: Script,
     child: Script,

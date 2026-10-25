@@ -20,6 +20,7 @@ mod prompts;
 mod questions;
 mod runtime;
 mod side;
+mod summaries;
 mod voice;
 mod volumes;
 pub use background::{
@@ -126,7 +127,8 @@ pub struct Manager {
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
     operations: Arc<Mutex<()>>,
     stopped: Arc<AtomicBool>,
-    peeks: Arc<Mutex<HashMap<String, (String, Value)>>>,
+    /// Summaries of unloaded sessions, kept across restarts.
+    peeks: Arc<Mutex<summaries::Peeks>>,
     /// One listing at a time fills `peeks`; a concurrent one, such as the
     /// background tick at startup, then reads them instead of decoding the
     /// same journals again.
@@ -143,12 +145,13 @@ impl Manager {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&config.directory, fs::Permissions::from_mode(0o700))?;
         }
+        let peeks = summaries::load(&config.directory);
         let manager = Self {
             config: Arc::new(config),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             operations: Arc::new(Mutex::new(())),
             stopped: Arc::new(AtomicBool::new(false)),
-            peeks: Arc::default(),
+            peeks: Arc::new(Mutex::new(peeks)),
             listing: Arc::default(),
         };
         manager.recover_lifecycle()?;
@@ -373,6 +376,7 @@ impl Manager {
         #[cfg(not(unix))]
         let stamp = format!("{}:{:?}", metadata.len(), metadata.modified());
         if let Some((_, summary)) = lock(&self.peeks)
+            .map
             .get(id)
             .filter(|(previous, _)| previous == &stamp)
         {
@@ -391,7 +395,9 @@ impl Manager {
             return Err(SessionError::not_found());
         }
         let summary = summarize(&state, "", 0, "", false);
-        lock(&self.peeks).insert(id.to_owned(), (stamp, summary.clone()));
+        let mut peeks = lock(&self.peeks);
+        peeks.map.insert(id.to_owned(), (stamp, summary.clone()));
+        peeks.changed = true;
         Ok(summary)
     }
     /// A session's durable records, shared with a loaded session rather
@@ -421,6 +427,7 @@ impl Manager {
         ids.sort();
         let listing = lock(&self.listing);
         let described = self.describe_all(&ids);
+        summaries::save(&self.config.directory, &mut lock(&self.peeks), &ids);
         drop(listing);
         let mut list = Vec::new();
         for described in described {

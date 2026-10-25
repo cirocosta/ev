@@ -19,7 +19,7 @@ pub(crate) struct ManagerLink {
     sessions: Weak<Mutex<HashMap<String, Arc<Session>>>>,
     operations: Weak<Mutex<()>>,
     stopped: Weak<AtomicBool>,
-    peeks: Weak<Mutex<HashMap<String, (String, Value)>>>,
+    peeks: Weak<Mutex<crate::summaries::Peeks>>,
     listing: Weak<Mutex<()>>,
 }
 impl ManagerLink {
