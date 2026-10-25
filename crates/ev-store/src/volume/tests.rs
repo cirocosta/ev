@@ -191,7 +191,9 @@ fn export_and_import_round_trip() {
 fn archive(build: impl FnOnce(&mut tar::Builder<Vec<u8>>)) -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
     build(&mut builder);
-    builder.into_inner().unwrap()
+    let mut bytes = builder.into_inner().unwrap();
+    bytes.extend_from_slice(END);
+    bytes
 }
 
 fn link(builder: &mut tar::Builder<Vec<u8>>, path: &str, target: &str) {
@@ -397,4 +399,127 @@ fn import_rejects_links_that_escape_through_other_links() {
     });
     assert!(volumes.import(&spec(), bytes.as_slice()).is_err());
     assert_eq!(volumes.list().unwrap(), []);
+}
+
+#[test]
+fn replace_swaps_files_and_drops_escaping_links() {
+    let (_dir, volumes) = store();
+    let volume = volumes.create(&spec()).unwrap();
+    stdfs::write(volume.path.join("old"), "old").unwrap();
+    let source = volumes.create(&spec()).unwrap();
+    stdfs::write(source.path.join("new"), "new").unwrap();
+    symlink("/usr/bin/python3", source.path.join("python")).unwrap();
+    symlink("new", source.path.join("inside")).unwrap();
+    let mut archive = Vec::new();
+    volumes
+        .export(&volumes.reader(&source.handle).unwrap(), &mut archive)
+        .unwrap();
+    assert!(
+        volumes
+            .prepare_replace(&volume.handle, archive.as_slice(), 10)
+            .is_err()
+    );
+    assert!(volume.path.join("old").exists());
+    // nothing changes until the replacement is committed.
+    let prepared = volumes
+        .prepare_replace(&volume.handle, archive.as_slice(), 1 << 20)
+        .unwrap();
+    assert!(volume.path.join("old").exists());
+    drop(prepared);
+    assert!(volume.path.join("old").exists());
+    let dropped = volumes
+        .prepare_replace(&volume.handle, archive.as_slice(), 1 << 20)
+        .unwrap()
+        .commit()
+        .unwrap();
+    assert_eq!(dropped, 1);
+    assert!(!volume.path.join("old").exists());
+    assert_eq!(
+        stdfs::read_to_string(volume.path.join("new")).unwrap(),
+        "new"
+    );
+    assert!(volume.path.join("inside").is_symlink());
+    assert!(!volume.path.join("python").exists());
+    assert_eq!(volumes.list().unwrap().len(), 2);
+    assert_eq!(
+        stdfs::read_dir(volumes.root.join("init")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn host_directories_copy_into_a_staged_volume() {
+    let (dir, volumes) = store();
+    let checkout = dir.path().join("checkout");
+    stdfs::create_dir_all(checkout.join("src")).unwrap();
+    stdfs::write(checkout.join("src/lib.rs"), "x").unwrap();
+    let mut stage = staged(&volumes);
+    stage.copy_dir(&checkout, Path::new(""), &|| false).unwrap();
+    let volume = stage.publish().unwrap();
+    assert_eq!(
+        stdfs::read_to_string(volume.path.join("src/lib.rs")).unwrap(),
+        "x"
+    );
+}
+
+#[test]
+fn archives_cut_short_are_refused_even_at_a_block_boundary() {
+    let (_dir, volumes) = store();
+    let source = volumes.create(&spec()).unwrap();
+    for n in 0..4 {
+        stdfs::write(source.path.join(format!("file{n}")), vec![b'x'; 512]).unwrap();
+    }
+    let mut whole = Vec::new();
+    volumes
+        .export(&volumes.reader(&source.handle).unwrap(), &mut whole)
+        .unwrap();
+    for cut in [512, 1024, 2048, whole.len() - END.len(), whole.len() - 1] {
+        assert!(
+            volumes.import(&spec(), &whole[..cut]).is_err(),
+            "accepted {cut} of {} bytes",
+            whole.len()
+        );
+    }
+    volumes.import(&spec(), whole.as_slice()).unwrap();
+}
+
+#[test]
+fn read_only_directories_import_with_their_children() {
+    let (_dir, volumes) = store();
+    let source = volumes.create(&spec()).unwrap();
+    stdfs::create_dir(source.path.join("locked")).unwrap();
+    stdfs::write(source.path.join("locked/inner"), "x").unwrap();
+    stdfs::set_permissions(
+        source.path.join("locked"),
+        stdfs::Permissions::from_mode(0o555),
+    )
+    .unwrap();
+    let mut bytes = Vec::new();
+    volumes
+        .export(&volumes.reader(&source.handle).unwrap(), &mut bytes)
+        .unwrap();
+    let imported = volumes.import(&spec(), bytes.as_slice()).unwrap();
+    assert_eq!(
+        stdfs::read_to_string(imported.path.join("locked/inner")).unwrap(),
+        "x"
+    );
+}
+
+#[test]
+fn copies_keep_modification_times() {
+    let (_dir, volumes) = store();
+    let source = volumes.create(&spec()).unwrap();
+    let file = source.path.join("old.txt");
+    stdfs::write(&file, "x").unwrap();
+    let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    stdfs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+    let mut stage = staged(&volumes);
+    copy(&mut stage, &volumes, &source.handle, "", "copy").unwrap();
+    let copied = stage.data().join("copy/old.txt");
+    assert_eq!(stdfs::metadata(copied).unwrap().modified().unwrap(), past);
 }
