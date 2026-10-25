@@ -800,11 +800,11 @@ fn changes_step(cx: &mut App) -> Vec<Sample> {
 
 /// The bytes a frame of streamed text adds; the server coalesces frames
 /// every 40 ms, so a fast model sends a few dozen bytes each.
-const STREAM_BYTES: usize = 48;
+pub(crate) const STREAM_BYTES: usize = 48;
 
 /// The long session with a turn that has just started, waiting for its
 /// answer to stream, and the turn's id and time.
-fn streaming_session(
+pub(crate) fn streaming_session(
     repeats: usize,
 ) -> (
     Vec<Event>,
@@ -1340,7 +1340,7 @@ fn table_answer(rows: usize) -> String {
 
 /// An answer of `sections` parts with headings, lists, code, and prose,
 /// about 650 bytes each.
-fn long_answer(sections: usize) -> String {
+pub(crate) fn long_answer(sections: usize) -> String {
     (0..sections).fold(String::new(), |mut answer, i| {
         let _ = write!(
             answer,

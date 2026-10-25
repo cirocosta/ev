@@ -40,6 +40,21 @@ pub const CASES: &[Case] = &[
         ancestry_two_thousand,
     ),
     Case::new("sidebar.first_frame", 80_000, first_frame),
+    // stress: 16 windows, each over a session of some 800 events, with
+    // an answer streaming into the first; each frame applies a delta and
+    // draws every window, as a change that every window shows would.
+    Case::new("stress.windows_stream", 16_667, windows_stream),
+    // the same 16 windows drawn again with nothing changed: what a frame
+    // costs when every view could be reused.
+    Case::new("stress.windows_idle", 16_667, windows_idle),
+    // an answer streaming at the end of a session of some 100k events.
+    Case::new("stress.huge_stream", 12_000, huge_stream),
+    // scrolling up from the end of that session.
+    Case::new("stress.huge_scroll", 8_333, huge_scroll),
+    // 64 sessions streaming at once, over 2000 in the open sidebar: each
+    // frame takes a listing in which those 64 changed, applies a delta
+    // to each of their views, and draws the window.
+    Case::new("stress.sessions_stream", 16_667, sessions_stream),
     Case::new("sidebar.scroll", 4_000, scroll),
     // a frame of the halos reuses the sidebar and the session view.
     Case::new("sidebar.halo", 3_000, halo),
@@ -1108,4 +1123,210 @@ fn companion_scroll(cx: &mut App) -> Vec<Sample> {
         })
         .unwrap();
     scroll_workbench(cx, window, &keys)
+}
+
+/// How many windows the many-window stress cases open.
+const STRESS_WINDOWS: usize = 16;
+/// How many sessions stream at once in `stress.sessions_stream`.
+const STRESS_SESSIONS: usize = 64;
+/// Repeats of the recorded session in the huge one: some 100k events.
+const HUGE_REPEATS: usize = 2500;
+/// Frames each stress case times.
+const STRESS_FRAMES: usize = 60;
+
+/// The streamed text frame that adds `delta` at `offset` of `turn`.
+fn text_frame(
+    turn: &str,
+    offset: usize,
+    delta: &str,
+    time: chrono::DateTime<chrono::FixedOffset>,
+) -> crate::feed::Followed {
+    let frame: ev_protocol::Event = serde_json::from_value(serde_json::json!({
+        "time": time.to_rfc3339(),
+        "type": "text",
+        "text": {"turn": turn, "offset": offset, "delta": delta},
+    }))
+    .unwrap();
+    crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(frame)))
+}
+
+/// The end of the next piece of `answer` after `offset`, at a character
+/// boundary.
+fn next_piece(answer: &str, offset: usize) -> usize {
+    let mut end = (offset + crate::session::perf::STREAM_BYTES).min(answer.len());
+    while !answer.is_char_boundary(end) {
+        end += 1;
+    }
+    end
+}
+
+/// `STRESS_WINDOWS` windows, each over its own copy of a streaming
+/// session of some 800 events, drawn once.
+fn stress_windows(
+    cx: &mut App,
+) -> (
+    Vec<WindowHandle<crate::session::SessionView>>,
+    &'static str,
+    chrono::DateTime<chrono::FixedOffset>,
+) {
+    let (events, turn, last) = crate::session::perf::streaming_session(20);
+    let windows: Vec<_> = (0..STRESS_WINDOWS)
+        .map(|_| {
+            let view = crate::session::perf::session_view(cx, &events);
+            bench::window(cx, |_, _| view)
+        })
+        .collect();
+    for window in &windows {
+        bench::draw(cx, *window);
+    }
+    (windows, turn, last)
+}
+
+fn windows_stream(cx: &mut App) -> Vec<Sample> {
+    let (windows, turn, last) = stress_windows(cx);
+    let answer = crate::session::perf::long_answer(30);
+    let mut offset = 0;
+    let frames = (0..STRESS_FRAMES)
+        .map(|_| {
+            let end = next_piece(&answer, offset);
+            let frame = text_frame(turn, offset, &answer[offset..end], last);
+            offset = end;
+            let start = Timer::start();
+            windows[0]
+                .update(cx, |view, _, cx| view.apply_sync(vec![frame], cx))
+                .unwrap();
+            for window in &windows {
+                bench::draw(cx, *window);
+            }
+            start.stop()
+        })
+        .collect();
+    for window in windows {
+        bench::close(cx, window);
+    }
+    frames
+}
+
+fn windows_idle(cx: &mut App) -> Vec<Sample> {
+    let (windows, _, _) = stress_windows(cx);
+    let frames = (0..STRESS_FRAMES)
+        .map(|_| {
+            let start = Timer::start();
+            for window in &windows {
+                bench::draw(cx, *window);
+            }
+            start.stop()
+        })
+        .collect();
+    for window in windows {
+        bench::close(cx, window);
+    }
+    frames
+}
+
+fn huge_window(
+    cx: &mut App,
+) -> (
+    WindowHandle<crate::session::SessionView>,
+    &'static str,
+    chrono::DateTime<chrono::FixedOffset>,
+) {
+    let (events, turn, last) = crate::session::perf::streaming_session(HUGE_REPEATS);
+    let view = crate::session::perf::session_view(cx, &events);
+    let window = bench::window(cx, |_, _| view);
+    bench::draw(cx, window);
+    (window, turn, last)
+}
+
+fn huge_stream(cx: &mut App) -> Vec<Sample> {
+    let (window, turn, last) = huge_window(cx);
+    let answer = crate::session::perf::long_answer(30);
+    let mut offset = 0;
+    let frames = (0..STRESS_FRAMES)
+        .map(|_| {
+            let end = next_piece(&answer, offset);
+            let frame = text_frame(turn, offset, &answer[offset..end], last);
+            offset = end;
+            let start = Timer::start();
+            window
+                .update(cx, |view, _, cx| view.apply_sync(vec![frame], cx))
+                .unwrap();
+            bench::draw(cx, window);
+            start.stop()
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+fn huge_scroll(cx: &mut App) -> Vec<Sample> {
+    let (window, _, _) = huge_window(cx);
+    let frames = (0..STRESS_FRAMES)
+        .map(|_| {
+            window
+                .update(cx, |view, _, cx| view.scroll_transcript(px(-90.), cx))
+                .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+fn sessions_stream(cx: &mut App) -> Vec<Sample> {
+    let listing = two_thousand_machines();
+    let root = root_with(cx, listing.clone(), true);
+    let (events, turn, last) = crate::session::perf::streaming_session(5);
+    // the sessions that stream, spread over the machines.
+    let streaming: Vec<(usize, usize)> = (0..STRESS_SESSIONS)
+        .map(|i| (i % listing.len(), i / listing.len()))
+        .collect();
+    let mut views = Vec::with_capacity(STRESS_SESSIONS);
+    for &(m, s) in &streaming {
+        let machine = &listing[m];
+        let session = &machine.sessions.as_ref().unwrap()[s];
+        let view = crate::session::perf::session_view(cx, &events);
+        let (name, id, client) = (
+            machine.server.machine.clone(),
+            session.id.clone(),
+            machine.server.client.clone(),
+        );
+        let first = views.is_empty();
+        root.update(cx, |root, cx| {
+            root.retained
+                .insert((name.clone(), id.clone()), view.clone());
+            if first {
+                root.select(name, id, &client, cx);
+            }
+        });
+        views.push(view);
+    }
+    let window = bench::window(cx, |_, _| root.clone());
+    bench::draw(cx, window);
+    let answer = crate::session::perf::long_answer(30);
+    let mut offset = 0;
+    let frames = (0..STRESS_FRAMES)
+        .map(|i| {
+            let mut update = listing.clone();
+            for &(m, s) in &streaming {
+                let session = &mut update[m].sessions.as_mut().unwrap()[s];
+                session.updated = at(0) + chrono::Duration::seconds(i64::try_from(i).unwrap_or(0));
+                session.status = if i % 2 == 0 { "running" } else { "idle" }.into();
+            }
+            let end = next_piece(&answer, offset);
+            let piece = answer[offset..end].to_string();
+            let from = offset;
+            offset = end;
+            let start = Timer::start();
+            root.update(cx, |root, cx| root.take_listing(Ok(update), cx));
+            for view in &views {
+                let frame = text_frame(turn, from, &piece, last);
+                view.update(cx, |view, cx| view.apply_sync(vec![frame], cx));
+            }
+            bench::draw(cx, window);
+            start.stop()
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
 }
