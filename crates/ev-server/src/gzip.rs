@@ -296,13 +296,6 @@ mod tests {
     use http_body_util::BodyExt;
     use std::{convert::Infallible, io::Read, time::Duration};
     use tower::ServiceExt;
-    #[test]
-    fn explicit_gzip_wins_over_a_wildcard() {
-        assert!(accepts_gzip("*;q=0, gzip"));
-        assert!(!accepts_gzip("gzip;q=0, *"));
-        assert!(accepts_gzip("br,gzip"));
-    }
-
     #[tokio::test]
     async fn compression_negotiates_large_json_and_preserves_small_or_refused_responses() {
         let text = "large answer ".repeat(1000);
@@ -325,6 +318,7 @@ mod tests {
             ("*", true),
             ("br, *;q=0.1", true),
             ("*, gzip;q=0", false),
+            ("*;q=0, gzip", true),
             ("*;q=0", false),
         ] {
             let response = router
