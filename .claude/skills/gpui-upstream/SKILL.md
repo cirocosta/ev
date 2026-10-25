@@ -1,6 +1,6 @@
 ---
 name: gpui-upstream
-description: Use when updating ev's gpui fork (github.com/cirocosta/gpui) to a newer upstream gpui release, rebasing ev's patches onto it, or adding a gpui patch for ev. Keeps the fork's main upstream-only and ev's changes on its ev branch, then repins ev.
+description: Use when updating ev's gpui fork (github.com/cirocosta/gpui-upstream) to a newer upstream gpui release, rebasing ev's patches onto it, or adding a gpui patch for ev. Keeps the fork's main upstream-only and ev's changes on its ev branch, then repins ev.
 ---
 
 # Keep ev's gpui fork current
@@ -28,7 +28,7 @@ If the versions match, the fork is current; stop.
 ## Import the release on main
 
 1. Create one AGI workspace for the fork:
-   `agi workspace create gpui-fork --project ev --namespace ev --git-repository https://github.com/cirocosta/gpui --no-input`.
+   `agi workspace create gpui-fork --project ev --namespace ev --git-repository https://github.com/cirocosta/gpui-upstream --no-input`.
 2. On `main`, replace the tree with the published crate, keeping the
    notice at the top of `README.md`:
 
