@@ -17,7 +17,7 @@ ev-client = { path = "crates/ev-client" }
 ev-mermaid = { path = "crates/ev-mermaid" }
 ev-protocol = { path = "crates/ev-protocol" }
 pulldown-cmark = { version = "0.13", default-features = false }
-gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+gpui = { git = "https://github.com/cirocosta/nanogpui", rev = "d9020debf6ee2339f58c479c4c7e4836753d5746", package = "nanogpui", features = ["runtime_shaders"] }
 unicode-segmentation = "1"
 
 [workspace.lints.rust]
@@ -57,8 +57,3 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 
-# gpui with ev's patches: a commit of the `ev` branch of the private fork
-# https://github.com/cirocosta/gpui-upstream, whose `main` is gpui as published.
-# `git log main..ev` there lists every ev patch, one commit each.
-[patch.crates-io]
-gpui = { git = "https://github.com/cirocosta/gpui-upstream", rev = "64421fc11f8b2860315b71a4beb6b17b92722458" }
