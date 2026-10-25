@@ -41,6 +41,7 @@ check: check-modules
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 check-modules:
+	sh scripts/test-check-crates.sh
 	scripts/check-crates.sh
 
 docs-check:
