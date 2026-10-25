@@ -5,7 +5,8 @@
 use crate::journal::AppendClass;
 use crate::lifecycle::{store_error, validate_history};
 use crate::{ErrorCode, Manager, PathBuf, Result, Session, SessionError, Value, json, lock, text};
-use ev_remote::pod::{Kubectl, Limits, Pod, Worker};
+use ev_remote::compute::Worker;
+use ev_remote::pod::{Kubectl, Limits, Pod};
 use ev_tools::worker::Link;
 use serde::Deserialize;
 use std::collections::BTreeMap;

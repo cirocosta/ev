@@ -6,11 +6,14 @@
 //! session's volume on the server, and `/ev`, where the server places a
 //! static `ev` that serves the tools on a Unix socket. The pod's command waits
 //! for that binary, so any image with a shell works and nothing is published.
+//! [`Kubectl`] creates, finds, and deletes pods; [`compute::Instance`] places
+//! the worker and moves the workspace through `kubectl exec`.
+use crate::compute::{self, Error, Exec, Instance, Result, Worker};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// A session's pod, as its journal records it.
@@ -50,32 +53,11 @@ impl Default for Limits {
     }
 }
 
-#[derive(Debug)]
-pub struct Error(pub String);
+pub use crate::compute::spawn;
 
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+/// Where a pod keeps ev's worker: an empty directory of its own.
+pub const HOME: &str = "/ev";
 
-impl std::error::Error for Error {}
-
-impl From<io::Error> for Error {
-    fn from(error: io::Error) -> Self {
-        Self(error.to_string())
-    }
-}
-
-pub type Result<T> = std::result::Result<T, Error>;
-
-const SOCKET: &str = "/ev/sock";
-/// The most a kubectl command may print for ev to read.
-const OUTPUT_LIMIT: u64 = 1 << 20;
-/// How long one kubectl command may run; filling a large workspace is the
-/// slowest.
-const COMMAND_LIMIT: Duration = Duration::from_secs(3600);
-const UNPACKED: &str = "/ev/unpacked";
 /// How long a pod may take to start, image pull included.
 const START: Duration = Duration::from_secs(600);
 /// Waiting reasons that will not resolve by waiting.
@@ -109,120 +91,9 @@ impl Kubectl {
         }
     }
 
-    fn command(&self, pod: &Pod) -> Command {
-        let mut command = Command::new(&self.program);
-        command
-            .args(["--context", &pod.context, "--namespace", &pod.namespace])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        command
-    }
-
-    fn run(&self, pod: &Pod, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
-        let mut input = input;
-        self.run_with(
-            pod,
-            args,
-            input.as_mut().map(|bytes| bytes as &mut dyn Read),
-        )
-    }
-
-    /// Run kubectl with `input` streamed to it from another thread, so a
-    /// large archive never sits in memory.
-    fn run_with(&self, pod: &Pod, args: &[&str], input: Option<&mut dyn Read>) -> Result<Vec<u8>> {
-        let mut command = self.command(pod);
-        if args.first() != Some(&"exec") {
-            // a cluster that stopped answering fails the call instead of
-            // holding it; exec streams last as long as their command.
-            command.arg("--request-timeout=60s");
-        }
-        command.args(args);
-        if input.is_some() {
-            command.stdin(Stdio::piped());
-        }
-        let mut child = spawn(&mut command).map_err(|error| {
-            Error(format!(
-                "cannot run {}: {error}; install kubectl on the server",
-                self.program.display()
-            ))
-        })?;
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| Error("no output pipe".into()))?;
-        let mut stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| Error("no error pipe".into()))?;
-        let watchdog = Watchdog::start(child.id());
-        let activity = watchdog.activity.clone();
-        let (output, errors, written, status) = std::thread::scope(|scope| {
-            let output = scope.spawn(move || {
-                // nothing kubectl prints for us is large; a pod cannot fill
-                // the server's memory through it.
-                let mut bytes = Vec::new();
-                let mut reader = Touching {
-                    inner: &mut stdout,
-                    activity: activity.clone(),
-                };
-                (&mut reader)
-                    .take(OUTPUT_LIMIT + 1)
-                    .read_to_end(&mut bytes)?;
-                if bytes.len() as u64 > OUTPUT_LIMIT {
-                    // drain the rest so kubectl can exit, then refuse what
-                    // would otherwise be a silently cut answer.
-                    io::copy(&mut reader, &mut io::sink())?;
-                    return Err(io::Error::other(format!(
-                        "kubectl printed more than {} KiB",
-                        OUTPUT_LIMIT >> 10
-                    )));
-                }
-                Ok(bytes)
-            });
-            let errors = scope.spawn(move || {
-                let mut bytes = Vec::new();
-                let _ = (&mut stderr).take(64 << 10).read_to_end(&mut bytes);
-                bytes
-            });
-            let written = match (input, child.stdin.take()) {
-                (Some(input), Some(mut stdin)) => io::copy(
-                    &mut Touching {
-                        inner: input,
-                        activity: watchdog.activity.clone(),
-                    },
-                    &mut stdin,
-                )
-                .map(drop),
-                _ => Ok(()),
-            };
-            // a command that stops making progress must not hold the server.
-            let deadline = Instant::now() + COMMAND_LIMIT;
-            let status = loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => break Ok(status),
-                    Ok(None) if Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                    Ok(None) => {
-                        let _ = child.kill();
-                        break child.wait();
-                    }
-                    Err(error) => break Err(error),
-                }
-            };
-            (output.join(), errors.join(), written, status)
-        });
-        drop(watchdog);
-        let status = status?;
-        let errors = errors.unwrap_or_default();
-        if !status.success() {
-            return Err(Error(failure(&errors)));
-        }
-        written?;
-        output
-            .map_err(|_| Error("kubectl output reader failed".into()))?
-            .map_err(Error::from)
+    /// The pod as an instance ev runs its worker in.
+    fn instance<'a>(&'a self, pod: &'a Pod) -> Instance<'a, InPod<'a>> {
+        Instance::new(InPod { kubectl: self, pod }, "pod", HOME, &pod.workspace)
     }
 
     /// Create the pod if it is missing, wait for it to run, and place the
@@ -261,89 +132,33 @@ impl Kubectl {
             pod.image
         ));
         let uid = self.wait_running(pod, progress, cancelled)?;
-        let arch = String::from_utf8_lossy(&self.exec(pod, &["uname", "-m"], None)?)
-            .trim()
-            .to_owned();
-        let binary = worker.binary(&arch)?;
-        // hash the installed worker itself; a marker file could be stale.
-        let installed = self
-            .exec(
-                pod,
-                &["sh", "-c", "sha256sum /ev/ev 2>/dev/null || true"],
-                None,
-            )
-            .map(|out| {
-                String::from_utf8_lossy(&out)
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .to_owned()
-            })?;
-        if installed != binary.sha256 {
-            progress("Placing the ev worker in the pod");
-            let mut file = std::fs::File::open(&binary.path)?;
-            let script = "cat > /ev/ev.tmp && chmod 755 /ev/ev.tmp && mv /ev/ev.tmp /ev/ev";
-            self.exec_with(pod, &["sh", "-c", script], Some(&mut file))?;
-        }
+        self.instance(pod).place(worker, progress)?;
         Ok(uid)
     }
 
     /// Whether the workspace was already filled.
     pub fn unpacked(&self, pod: &Pod) -> Result<bool> {
-        let out = self.exec(
-            pod,
-            &[
-                "sh",
-                "-c",
-                &format!("test -e {UNPACKED} && echo yes || true"),
-            ],
-            None,
-        )?;
-        Ok(String::from_utf8_lossy(&out).trim() == "yes")
+        self.instance(pod).unpacked()
     }
 
     /// Fill the workspace from a tar stream, once.
     pub fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> Result<()> {
-        let workspace = path(&pod.workspace)?;
-        self.exec_with(
-            pod,
-            &["/ev/ev", "worker", "unpack", workspace, UNPACKED],
-            Some(archive),
-        )
-        .map(drop)
+        self.instance(pod).unpack(archive)
     }
 
     /// A connection to the pod's worker: a `kubectl exec` relaying its socket.
-    pub fn connect(&self, pod: &Pod) -> io::Result<(Child, ChildStdout, std::process::ChildStdin)> {
-        let mut command = self.command(pod);
-        command
-            .args(["exec", "--stdin", &pod.name, "--container", "work", "--"])
-            .args(["/ev/ev", "worker", "connect", SOCKET])
-            .stdin(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = spawn(&mut command)?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("no output pipe"))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| io::Error::other("no input pipe"))?;
-        Ok((child, stdout, stdin))
+    pub fn connect(&self, pod: &Pod) -> io::Result<(Child, ChildStdout, ChildStdin)> {
+        self.instance(pod).connect()
     }
 
     /// Stop the pod's shells and hand its workspace to `consume` as a tar
-    /// stream. The call fails if `consume` fails or the pack does not finish
-    /// cleanly, so a caller commits what it read only on success.
+    /// stream; see [`Instance::pack`].
     pub fn pack(
         &self,
         pod: &Pod,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> Result<()> {
-        let workspace = path(&pod.workspace)?;
-        self.stream(pod, &["pack", workspace, SOCKET], consume)
-            .map_err(|error| Error(format!("packing the workspace failed: {}", error.0)))
+        self.instance(pod).pack(consume)
     }
 
     /// Hand the workspace to `consume` as a tar stream while the pod keeps
@@ -353,58 +168,7 @@ impl Kubectl {
         pod: &Pod,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> Result<()> {
-        let workspace = path(&pod.workspace)?;
-        // a pod placed by an older ev has no snapshot command; it fails each
-        // time and changes nothing.
-        self.stream(pod, &["snapshot", workspace], consume)
-            .map_err(|error| Error(format!("copying the workspace failed: {}", error.0)))
-    }
-
-    /// Run `ev worker` with `args` in the pod and hand its output to
-    /// `consume`; fails unless both finish cleanly.
-    fn stream(
-        &self,
-        pod: &Pod,
-        args: &[&str],
-        consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
-    ) -> Result<()> {
-        let mut command = self.command(pod);
-        command
-            .args(["exec", &pod.name, "--container", "work", "--"])
-            .args(["/ev/ev", "worker"])
-            .args(args);
-        let mut child = spawn(&mut command)?;
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| Error("no output pipe".into()))?;
-        let mut stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| Error("no error pipe".into()))?;
-        let errors = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = (&mut stderr).take(64 << 10).read_to_end(&mut bytes);
-            bytes
-        });
-        let watchdog = Watchdog::start(child.id());
-        let consumed = consume(&mut Touching {
-            inner: &mut stdout,
-            activity: watchdog.activity.clone(),
-        });
-        drop(watchdog);
-        if consumed.is_err() {
-            // whatever the pod still sends is not wanted.
-            let _ = child.kill();
-        }
-        drop(stdout);
-        let status = wait_for(&mut child, Duration::from_secs(30))?;
-        let errors = errors.join().unwrap_or_default();
-        consumed.map_err(|error| Error(format!("reading the workspace failed: {error}")))?;
-        if !status.success() {
-            return Err(Error(failure(&errors)));
-        }
-        Ok(())
+        self.instance(pod).snapshot(consume)
     }
 
     /// Whether `worker` is installed and the pod's context answers, before a
@@ -469,6 +233,58 @@ impl Kubectl {
         Ok(self.lookup(pod)?.is_some())
     }
 
+    pub fn delete(&self, pod: &Pod) -> Result<()> {
+        if !self.exists(pod)? {
+            return Ok(());
+        }
+        self.run(
+            pod,
+            &[
+                "delete",
+                "pod",
+                &pod.name,
+                "--ignore-not-found",
+                "--wait=false",
+            ],
+            None,
+        )
+        .map(drop)
+    }
+
+    /// Wait up to `wait` for no pod to hold the name, as after a delete,
+    /// watching rather than polling; whether the name is free.
+    pub fn gone(&self, pod: &Pod, wait: Duration) -> Result<bool> {
+        let timeout = format!("--timeout={}s", wait.as_secs().max(1));
+        let target = format!("pod/{}", pod.name);
+        match self.run(pod, &["wait", "--for=delete", &target, &timeout], None) {
+            Ok(_) => Ok(true),
+            Err(error) if error.0.contains("timed out") => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// kubectl on the pod's context and namespace.
+    fn command(&self, pod: &Pod) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .args(["--context", &pod.context, "--namespace", &pod.namespace])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    /// Run a kubectl command that talks to the cluster, not to the pod.
+    fn run(&self, pod: &Pod, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+        let mut command = self.command(pod);
+        // a cluster that stopped answering fails the call instead of holding
+        // it. commands in the pod go through InPod without this limit; they
+        // last as long as the command.
+        command.arg("--request-timeout=60s").args(args);
+        let mut input = input;
+        compute::run(command, input.as_mut().map(|bytes| bytes as &mut dyn Read))
+    }
+
     /// The pod's object, refusing one of another session.
     fn lookup(&self, pod: &Pod) -> Result<Option<Value>> {
         let out = self.run(
@@ -494,36 +310,6 @@ impl Kubectl {
             )));
         }
         Ok(Some(value))
-    }
-
-    /// Wait up to `wait` for no pod to hold the name, as after a delete,
-    /// watching rather than polling; whether the name is free.
-    pub fn gone(&self, pod: &Pod, wait: Duration) -> Result<bool> {
-        let timeout = format!("--timeout={}s", wait.as_secs().max(1));
-        let target = format!("pod/{}", pod.name);
-        match self.run(pod, &["wait", "--for=delete", &target, &timeout], None) {
-            Ok(_) => Ok(true),
-            Err(error) if error.0.contains("timed out") => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
-    pub fn delete(&self, pod: &Pod) -> Result<()> {
-        if !self.exists(pod)? {
-            return Ok(());
-        }
-        self.run(
-            pod,
-            &[
-                "delete",
-                "pod",
-                &pod.name,
-                "--ignore-not-found",
-                "--wait=false",
-            ],
-            None,
-        )
-        .map(drop)
     }
 
     fn wait_running(
@@ -590,91 +376,25 @@ impl Kubectl {
             std::thread::sleep(Duration::from_millis(500));
         }
     }
-
-    fn exec(&self, pod: &Pod, command: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
-        let mut input = input;
-        self.exec_with(
-            pod,
-            command,
-            input.as_mut().map(|bytes| bytes as &mut dyn Read),
-        )
-    }
-
-    fn exec_with(
-        &self,
-        pod: &Pod,
-        command: &[&str],
-        input: Option<&mut dyn Read>,
-    ) -> Result<Vec<u8>> {
-        let mut args = vec!["exec"];
-        if input.is_some() {
-            args.push("--stdin");
-        }
-        args.extend([pod.name.as_str(), "--container", "work", "--"]);
-        args.extend(command);
-        self.run_with(pod, &args, input)
-    }
 }
 
-/// The static `ev` placed in pods, per Linux architecture.
-#[derive(Debug, Clone, Default)]
-pub struct Worker {
-    /// An explicit worker for every architecture, as for development.
-    pub path: Option<PathBuf>,
-    /// The installed worker bundle.
-    pub bundle: String,
+/// Commands in the work container of one pod.
+struct InPod<'a> {
+    kubectl: &'a Kubectl,
+    pod: &'a Pod,
 }
 
-pub struct Binary {
-    pub path: PathBuf,
-    pub sha256: String,
-}
-
-impl Worker {
-    /// `EV_POD_WORKER` names a static Linux `ev` to use instead of the
-    /// installed worker bundle.
-    pub fn installed() -> Self {
-        Self {
-            path: std::env::var_os("EV_POD_WORKER").map(PathBuf::from),
-            bundle: option_env!("EV_WORKER_BUNDLE_ID").unwrap_or("").into(),
+impl Exec for InPod<'_> {
+    fn exec(&self, argv: &[&str], stdin: bool) -> Command {
+        let mut command = self.kubectl.command(self.pod);
+        command.arg("exec");
+        if stdin {
+            command.arg("--stdin");
         }
-    }
-
-    /// Whether a worker is installed at all, before a pod is created.
-    pub fn check(&self) -> Result<()> {
-        if self.path.is_some() {
-            return Ok(());
-        }
-        ["amd64", "arm64"]
-            .iter()
-            .find_map(|arch| crate::bundle::open(&self.bundle, "linux", arch).ok())
-            .map(drop)
-            .ok_or_else(|| {
-                Error(
-                    "pods need the static workers: run make install INSTALL_WORKERS=1, or set EV_POD_WORKER for the server"
-                        .into(),
-                )
-            })
-    }
-
-    fn binary(&self, machine: &str) -> Result<Binary> {
-        if let Some(path) = &self.path {
-            return Ok(Binary {
-                sha256: crate::bundle::hash(path).map_err(|e| Error(e.to_string()))?,
-                path: path.clone(),
-            });
-        }
-        let arch = match machine {
-            "x86_64" | "amd64" => "amd64",
-            "aarch64" | "arm64" => "arm64",
-            other => return Err(Error(format!("pods on {other} nodes are unsupported"))),
-        };
-        let artifact =
-            crate::bundle::open(&self.bundle, "linux", arch).map_err(|e| Error(e.to_string()))?;
-        Ok(Binary {
-            path: artifact.path,
-            sha256: artifact.sha256,
-        })
+        command
+            .args([self.pod.name.as_str(), "--container", "work", "--"])
+            .args(argv);
+        command
     }
 }
 
@@ -682,9 +402,14 @@ impl Worker {
 /// empty directories.
 pub fn manifest(pod: &Pod) -> Value {
     let workspace = pod.workspace.to_string_lossy();
+    let (worker, socket) = (compute::worker(HOME), compute::socket(HOME));
+    // the pod waits for the server to place its worker, then serves on.
+    let serve = format!(
+        "until [ -x {worker} ]; do sleep 1; done; exec {worker} worker serve --socket {socket} \"$0\""
+    );
     let mut mounts = vec![
         json!({"name": "workspace", "mountPath": workspace}),
-        json!({"name": "ev", "mountPath": "/ev"}),
+        json!({"name": "ev", "mountPath": HOME}),
     ];
     let mut volumes = vec![
         json!({"name": "workspace", "emptyDir": {"sizeLimit": pod.limits.disk}}),
@@ -720,9 +445,7 @@ pub fn manifest(pod: &Pod) -> Value {
                     .chain([json!({"name": "OMP_NUM_THREADS", "valueFrom": {
                         "resourceFieldRef": {"resource": "limits.cpu"}}})])
                     .collect::<Vec<_>>(),
-                "command": ["sh", "-c",
-                    "until [ -x /ev/ev ]; do sleep 1; done; exec /ev/ev worker serve --socket /ev/sock \"$0\"",
-                    workspace],
+                "command": ["sh", "-c", serve, workspace],
                 "securityContext": {
                     "allowPrivilegeEscalation": false,
                     "capabilities": {"drop": ["NET_RAW"]},
@@ -747,136 +470,11 @@ pub fn manifest(pod: &Pod) -> Value {
     manifest
 }
 
-/// Start `command`, retrying briefly while its executable is busy: a file
-/// just written, as kubectl replaced by an upgrade, can be held open for
-/// writing by another process's fork for a moment.
-pub fn spawn(command: &mut Command) -> io::Result<Child> {
-    let mut attempts = 0;
-    loop {
-        match command.spawn() {
-            Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy && attempts < 20 => {
-                attempts += 1;
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            spawned => return spawned,
-        }
-    }
-}
-
-/// How long a kubectl stream may make no progress before it is killed, as
-/// when a node stops answering without closing the connection.
-const IDLE: Duration = Duration::from_mins(5);
-
-/// Kills a process that makes no progress for [`IDLE`]; dropping it stops
-/// watching.
-struct Watchdog {
-    activity: std::sync::Arc<Activity>,
-    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-/// When a watched stream last moved, in milliseconds since it started.
-struct Activity {
-    start: Instant,
-    last: std::sync::atomic::AtomicU64,
-}
-
-impl Activity {
-    fn touch(&self) {
-        let now = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.last.store(now, std::sync::atomic::Ordering::Relaxed);
-    }
-    fn idle(&self) -> Duration {
-        let last = self.last.load(std::sync::atomic::Ordering::Relaxed);
-        self.start
-            .elapsed()
-            .saturating_sub(Duration::from_millis(last))
-    }
-}
-
-impl Watchdog {
-    fn start(pid: u32) -> Self {
-        use std::sync::atomic::Ordering;
-        let activity = std::sync::Arc::new(Activity {
-            start: Instant::now(),
-            last: std::sync::atomic::AtomicU64::new(0),
-        });
-        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        {
-            let (activity, done) = (activity.clone(), done.clone());
-            std::thread::spawn(move || {
-                while !done.load(Ordering::Acquire) {
-                    if activity.idle() > IDLE {
-                        if let Ok(pid) = i32::try_from(pid) {
-                            let _ = nix::sys::signal::kill(
-                                nix::unistd::Pid::from_raw(pid),
-                                nix::sys::signal::Signal::SIGKILL,
-                            );
-                        }
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-            });
-        }
-        Self { activity, done }
-    }
-}
-
-impl Drop for Watchdog {
-    fn drop(&mut self) {
-        self.done.store(true, std::sync::atomic::Ordering::Release);
-    }
-}
-
-/// Records progress on every read.
-struct Touching<R> {
-    inner: R,
-    activity: std::sync::Arc<Activity>,
-}
-
-impl<R: Read> Read for Touching<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let count = self.inner.read(buffer)?;
-        self.activity.touch();
-        Ok(count)
-    }
-}
-
-/// Wait for `child`, killing it after `limit`.
-fn wait_for(child: &mut Child, limit: Duration) -> io::Result<std::process::ExitStatus> {
-    let deadline = Instant::now() + limit;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            return child.wait();
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-fn path(path: &Path) -> Result<&str> {
-    path.to_str()
-        .ok_or_else(|| Error("the workspace path is not UTF-8".into()))
-}
-
-/// The useful line of kubectl's error output.
-fn failure(stderr: &[u8]) -> String {
-    let text = String::from_utf8_lossy(stderr);
-    let line = text
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("kubectl failed");
-    line.trim().chars().take(500).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
 
     #[test]
     fn manifests_are_hardened_and_mount_the_workspace_at_its_server_path() {
@@ -926,14 +524,6 @@ mod tests {
         );
         assert_eq!(container["command"][3], "/state/volumes/live/h/data");
         assert_eq!(value["metadata"]["labels"]["ev.session"], "abc");
-    }
-
-    #[test]
-    fn failures_keep_the_last_message() {
-        assert_eq!(
-            failure(b"warning\nError from server (Forbidden): pods is forbidden\n\n"),
-            "Error from server (Forbidden): pods is forbidden"
-        );
     }
 
     #[test]
@@ -988,6 +578,151 @@ mod tests {
         (dir, Kubectl::new(program), pod)
     }
 
+    /// A kubectl that logs each call's arguments, one per line and ending
+    /// with `@end`, and answers like a cluster with no namespace at first.
+    fn logging_kubectl() -> (tempfile::TempDir, Kubectl, Pod) {
+        let running = json!({"metadata": {"uid": "u1", "labels": {"ev.session": "abc"}},
+            "status": {"phase": "Running", "containerStatuses": [{"state": {"running": {}}}]}});
+        let (dir, _, mut pod) = streaming_kubectl("");
+        let root = dir.path().display().to_string();
+        let script = format!(
+            r#"#!/bin/sh
+d='{root}'
+{{ printf '%s\n' "$@"; echo @end; }} >> "$d/log"
+case "$*" in
+*"apply --filename -"*)
+  if [ ! -e "$d/namespace" ]; then
+    echo 'Error from server (NotFound): namespaces "ev" not found' >&2; exit 1
+  fi
+  cat > "$d/manifest"; touch "$d/created" ;;
+*"create namespace ev"*) touch "$d/namespace" ;;
+*"--ignore-not-found --output json"*) [ -e "$d/created" ] && cat "$d/pod" ;;
+*"get pod ev-abc --output json"*) cat "$d/pod" ;;
+*"-- uname -m"*) echo x86_64 ;;
+*"sha256sum"*) [ -e "$d/placed" ] && cat "$d/placed" ;;
+*"cat > /ev/ev.tmp"*) cat > "$d/worker"; echo "$(cat '{root}/sha') /ev/ev" > "$d/placed" ;;
+esac
+exit 0
+"#
+        );
+        let program = dir.path().join("kubectl");
+        std::fs::write(&program, script).unwrap();
+        std::fs::write(dir.path().join("pod"), running.to_string()).unwrap();
+        pod.workspace = "/work".into();
+        (dir, Kubectl::new(program), pod)
+    }
+
+    fn calls(dir: &Path) -> Vec<String> {
+        let log = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+        let calls = log
+            .split("@end\n")
+            .filter(|call| !call.is_empty())
+            .map(|call| call.lines().collect::<Vec<_>>().join(" "))
+            .collect();
+        let _ = std::fs::remove_file(dir.join("log"));
+        calls
+    }
+
+    #[test]
+    fn start_creates_the_namespace_and_pod_then_places_the_worker_once() {
+        let (dir, kubectl, pod) = logging_kubectl();
+        let binary = dir.path().join("ev-linux");
+        std::fs::write(&binary, b"the static worker").unwrap();
+        let sha = crate::bundle::hash(&binary).unwrap();
+        std::fs::write(dir.path().join("sha"), &sha).unwrap();
+        let worker = Worker {
+            path: Some(binary),
+            bundle: String::new(),
+        };
+        let lines = std::sync::Mutex::new(Vec::new());
+        let progress = |line: &str| lines.lock().unwrap().push(line.to_owned());
+        assert_eq!(
+            kubectl.start(&pod, &worker, &progress, &|| false).unwrap(),
+            "u1"
+        );
+        let cluster = "--context kind-ev --namespace ev --request-timeout=60s";
+        let exec = "--context kind-ev --namespace ev exec";
+        assert_eq!(
+            calls(dir.path()),
+            [
+                format!("{cluster} get pod ev-abc --ignore-not-found --output json"),
+                format!("{cluster} apply --filename -"),
+                format!("{cluster} create namespace ev"),
+                format!("{cluster} apply --filename -"),
+                format!("{cluster} get pod ev-abc --output json"),
+                format!("{exec} ev-abc --container work -- uname -m"),
+                format!(
+                    "{exec} ev-abc --container work -- sh -c sha256sum /ev/ev 2>/dev/null || true"
+                ),
+                format!(
+                    "{exec} --stdin ev-abc --container work -- sh -c cat > /ev/ev.tmp && chmod 755 /ev/ev.tmp && mv /ev/ev.tmp /ev/ev"
+                ),
+            ]
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("worker")).unwrap(),
+            b"the static worker"
+        );
+        let manifest: Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join("manifest")).unwrap()).unwrap();
+        assert_eq!(manifest, super::manifest(&pod));
+        assert_eq!(
+            *lines.lock().unwrap(),
+            [
+                "Creating pod ev/ev-abc on kind-ev",
+                "Creating namespace ev",
+                "Starting rust:1 (the first pull of an image can take minutes)",
+                "Placing the ev worker in the pod",
+            ]
+        );
+
+        // a running pod with the same worker is only looked up and checked.
+        kubectl.start(&pod, &worker, &|_| {}, &|| false).unwrap();
+        assert_eq!(
+            calls(dir.path()),
+            [
+                format!("{cluster} get pod ev-abc --ignore-not-found --output json"),
+                format!("{cluster} get pod ev-abc --output json"),
+                format!("{exec} ev-abc --container work -- uname -m"),
+                format!(
+                    "{exec} ev-abc --container work -- sh -c sha256sum /ev/ev 2>/dev/null || true"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn workspace_commands_run_the_worker_through_exec() {
+        let (dir, kubectl, pod) = logging_kubectl();
+        assert!(!kubectl.unpacked(&pod).unwrap());
+        kubectl.unpack(&pod, &mut b"archive".as_slice()).unwrap();
+        let (mut child, _, _) = kubectl.connect(&pod).unwrap();
+        child.wait().unwrap();
+        kubectl.delete(&pod).unwrap();
+        let exec = "--context kind-ev --namespace ev exec";
+        assert_eq!(
+            calls(dir.path()),
+            [
+                format!("{exec} ev-abc --container work -- sh -c test -e /ev/unpacked && echo yes || true"),
+                format!("{exec} --stdin ev-abc --container work -- /ev/ev worker unpack /work /ev/unpacked"),
+                format!("{exec} --stdin ev-abc --container work -- /ev/ev worker connect /ev/sock"),
+                // nothing holds the name, so nothing is deleted.
+                "--context kind-ev --namespace ev --request-timeout=60s get pod ev-abc --ignore-not-found --output json".into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_missing_kubectl_names_the_program() {
+        let (_dir, _, pod) = streaming_kubectl("");
+        let error = Kubectl::new("/nonexistent/kubectl").uid(&pod).unwrap_err();
+        assert!(
+            error.0.starts_with("cannot run /nonexistent/kubectl: ")
+                && error.0.ends_with("; install it on the server"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn oversized_kubectl_output_is_refused_not_cut() {
         let (_dir, kubectl, pod) =
@@ -1027,7 +762,7 @@ mod tests {
         );
         let mut bytes = Vec::new();
         let error = kubectl
-            .stream(&pod, &["snapshot", "/work"], &mut |reader| {
+            .snapshot(&pod, &mut |reader| {
                 reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
                 Ok(())
             })
@@ -1045,7 +780,7 @@ mod tests {
         let (_dir, kubectl, pod) = streaming_kubectl("printf x; exec sleep 30");
         let started = Instant::now();
         let error = kubectl
-            .stream(&pod, &["snapshot", "/work"], &mut |reader| {
+            .snapshot(&pod, &mut |reader| {
                 let mut byte = [0];
                 reader.read_exact(&mut byte).map_err(|e| e.to_string())?;
                 Err("consumer rejected archive".into())

@@ -4,6 +4,7 @@
 //! changes the caller's SSH configuration or admits a new host key.
 
 pub mod bundle;
+pub mod compute;
 pub mod discovery;
 mod http;
 pub mod pod;
