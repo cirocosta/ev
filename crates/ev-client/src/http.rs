@@ -243,7 +243,9 @@ fn send(
         // a request goes again on a new connection when it never fully
         // left, and a GET when nothing of its answer came; anything else
         // may have reached the server, so its failure is the caller's.
-        let get = body.is_none();
+        // only a GET may go again: a POST or DELETE without a body may have
+        // reached the server before its answer was lost.
+        let get = head.method == "GET";
         let first = if get { wait.min(REUSED_WAIT) } else { wait };
         let exchange = Exchange::new(Conn::Tcp(stream), Some(addr), until, (first, idle));
         match exchange.run(head, body.as_mut()) {
@@ -324,10 +326,16 @@ impl<'a> Exchange<'a> {
             until: self.until,
             idle: wait,
         });
-        let status = read_status(&mut reader).map_err(Failure::Unanswered)?;
-        let headers = read_headers(&mut reader).map_err(Failure::Answered)?;
+        let mut status = read_status(&mut reader).map_err(Failure::Unanswered)?;
+        let mut headers = read_headers(&mut reader).map_err(Failure::Answered)?;
+        // informational answers precede the final one; 101 ends the exchange.
+        while matches!(status, 100 | 102..=199) {
+            status = read_status(&mut reader).map_err(Failure::Answered)?;
+            headers = read_headers(&mut reader).map_err(Failure::Answered)?;
+        }
         // these statuses never carry a body.
-        let framing = if matches!(status, 100..=199 | 204 | 304) {
+        let bodyless = matches!(status, 100..=199 | 204 | 304);
+        let framing = if bodyless {
             Framing::Length(0)
         } else {
             headers.framing
@@ -349,7 +357,7 @@ impl<'a> Exchange<'a> {
             ))),
             Framing::Close => Box::new(reader),
         };
-        let body: Box<dyn BufRead + Send> = if headers.gzip {
+        let body: Box<dyn BufRead + Send> = if headers.gzip && !bodyless {
             // multi-member decoding reads on to the end of the body,
             // which hands the connection back.
             Box::new(BufReader::with_capacity(CHUNK, MultiGzDecoder::new(raw)))
@@ -643,7 +651,10 @@ fn read_headers(reader: &mut impl BufRead) -> io::Result<Headers> {
         if name.eq_ignore_ascii_case("etag") {
             headers.etag = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("connection") {
-            headers.close = value.eq_ignore_ascii_case("close");
+            // a token list, which may also repeat across fields.
+            headers.close |= value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("close"));
         } else if name.eq_ignore_ascii_case("content-encoding") {
             headers.gzip = value.eq_ignore_ascii_case("gzip");
         } else if name.eq_ignore_ascii_case("transfer-encoding")
@@ -936,6 +947,78 @@ mod pool_tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = Endpoint::Tcp(listener.local_addr().unwrap().to_string());
         (listener, endpoint)
+    }
+
+    #[test]
+    fn connection_close_is_recognized_in_token_lists() {
+        for raw in [
+            "Connection: keep-alive, close\r\n\r\n",
+            "Connection: Close, upgrade\r\n\r\n",
+            "Connection: keep-alive,\tCLOSE \r\n\r\n",
+            "Connection: close\r\nConnection: upgrade\r\n\r\n",
+        ] {
+            let headers = read_headers(&mut raw.as_bytes()).unwrap();
+            assert!(headers.close, "{raw:?}");
+        }
+        let headers = read_headers(&mut "Connection: x-close, upgrade\r\n\r\n".as_bytes()).unwrap();
+        assert!(!headers.close);
+    }
+
+    #[test]
+    fn informational_responses_precede_the_final_response() {
+        let (listener, endpoint) = server();
+        let task = std::thread::spawn(move || {
+            let mut conn = accept(&listener);
+            reply(
+                &mut conn,
+                "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+            )
+            .unwrap();
+        });
+        assert_eq!(fetch(&endpoint), "hello");
+        task.join().unwrap();
+    }
+
+    #[test]
+    fn bodyless_gzip_responses_read_as_empty() {
+        for status in ["204 No Content", "304 Not Modified"] {
+            let (listener, endpoint) = server();
+            let raw = format!("HTTP/1.1 {status}\r\nContent-Encoding: gzip\r\n\r\n");
+            let task = std::thread::spawn(move || {
+                let mut conn = accept(&listener);
+                reply(&mut conn, &raw).unwrap();
+            });
+            assert_eq!(fetch(&endpoint), "", "{status}");
+            task.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn bodyless_mutations_are_not_replayed_after_a_lost_response() {
+        for method in ["POST", "DELETE"] {
+            let (listener, endpoint) = server();
+            let task = std::thread::spawn(move || {
+                let mut conn = accept(&listener);
+                answer(&mut conn, "warm").unwrap();
+                // accept the mutation, then drop the connection unanswered.
+                let mut line = String::new();
+                while conn.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                    line.clear();
+                }
+                drop(conn);
+                listener.set_nonblocking(true).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                // a replay would arrive on a new connection.
+                listener.accept().is_ok()
+            });
+            assert_eq!(fetch(&endpoint), "warm");
+            let wait = (Duration::from_secs(2), Duration::from_secs(2));
+            assert!(request(&endpoint, method, "/", "test", None, wait).is_err());
+            assert!(
+                !task.join().unwrap(),
+                "{method} was replayed after acceptance"
+            );
+        }
     }
 
     #[test]
