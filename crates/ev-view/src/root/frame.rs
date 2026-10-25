@@ -213,6 +213,9 @@ impl Root {
     fn conversation_pane(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.archive_review_visible() {
             return main_pane(self.archive_review.clone().unwrap().into_any_element())
+                // pass a definite width to the review before measuring wrapped text.
+                .flex()
+                .flex_col()
                 .h_full()
                 .into_any_element();
         }
@@ -434,6 +437,44 @@ impl Render for Part {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn readonly_paragraph_reserves_wrapped_height_before_notice(cx: &mut gpui::TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(super::super::fixture::at(1)),
+                cx,
+            );
+            root.archive_review = Some(cx.new(|cx| {
+                let approved = ev_client::ArchiveReview {
+                    summary: "The terminal tool-row alignment fix uses shared disclosure and icon columns, keeps status and menu controls fixed, and adds regression coverage for narrow layouts and long commands. Tests and strict Clippy passed; PR #512 was merged with rebase into main, and a confirming screenshot was captured and shared.".into(),
+                    ..Default::default()
+                };
+                let mut review = crate::archive_review::Review::new(
+                    "Fix tool-row alignment", "Draft", Some(approved), 3, cx,
+                );
+                review.error = Some("Cleanup failed".into());
+                review.completed = (0..2).map(|i| ("local".into(), format!("{i:032x}"))).collect();
+                review
+            }));
+            root
+        });
+        cx.update(|_, cx| crate::layout::Panes::drag_sidebar_to(0., 0., cx));
+        for width in [1100., 1600., 2400., 810., 500., 360.] {
+            cx.simulate_resize(gpui::size(px(width), px(900.)));
+            cx.update(|window, cx| window.draw(cx).clear());
+            let summary = cx.debug_bounds("archive-summary").unwrap();
+            let notice = cx.debug_bounds("archive-notice").unwrap();
+            assert!(
+                summary.size.height >= px(66.),
+                "paragraph must reserve at least three wrapped lines at {width}: {summary:?}"
+            );
+            assert!(summary.bottom() <= notice.top());
+        }
+    }
 
     #[gpui::test]
     fn archive_review_does_not_route_shortcuts_to_hidden_session(cx: &mut gpui::TestAppContext) {
