@@ -802,19 +802,14 @@ fn send_effect(
             route_label(&reference.source.machine)
         );
     }
-    let _ = writeln!(
-        effect,
-        "key: {key}\ntext:\n{}",
-        ev_tools::cap_at(body, 2048)
-    );
+    // a person approves exactly what is sent: the text and excerpts are
+    // bounded by admission (8 KiB and 16 KiB), so they show in full.
+    let _ = writeln!(effect, "key: {key}\ntext:\n{body}");
     for excerpt in excerpts.iter().flatten() {
         let _ = writeln!(
             effect,
             "excerpt from session {} seq {} ({}):\n{}",
-            excerpt.source.session,
-            excerpt.seq,
-            excerpt.role,
-            ev_tools::cap_at(&excerpt.text, 512)
+            excerpt.source.session, excerpt.seq, excerpt.role, excerpt.text
         );
     }
     effect
@@ -835,4 +830,29 @@ fn bounded(text: String, failed: bool) -> ToolResult {
 
 fn tool_error(error: ev_tools::ToolError) -> SessionError {
     SessionError::invalid(error.0)
+}
+
+#[cfg(test)]
+mod effect_tests {
+    use super::*;
+
+    #[test]
+    fn approval_shows_the_whole_text_and_excerpts_that_will_be_sent() {
+        let to = PeerAddress {
+            machine: String::new(),
+            session: "a".repeat(32),
+        };
+        let body = format!("{}TAIL-OF-BODY", "x".repeat(6000));
+        let excerpt = Evidence {
+            source: to.clone(),
+            seq: 3,
+            digest: "d".repeat(64),
+            role: "user".into(),
+            text: format!("{}TAIL-OF-EXCERPT", "y".repeat(3000)),
+            truncated: false,
+        };
+        let effect = send_effect(&[&to], &[], "key", &body, &[Some(excerpt)]);
+        assert!(effect.contains("TAIL-OF-BODY"));
+        assert!(effect.contains("TAIL-OF-EXCERPT"));
+    }
 }
