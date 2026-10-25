@@ -411,10 +411,11 @@ impl Session {
                 if manager.stopped.load(Ordering::Acquire) {
                     return;
                 }
-                {
+                let seen = {
                     let source = lock(&child.inner);
                     task.observe(&source.journal.records);
-                }
+                    source.journal.records.len()
+                };
                 for activity in task.activities() {
                     session.child_activity(&id, "", activity);
                 }
@@ -426,12 +427,16 @@ impl Session {
                 session.reconcile_child_approval(&child, &id, task.turn.as_deref());
                 drop(session);
                 let source = lock(&child.inner);
-                drop(
-                    child
-                        .changed
-                        .wait_timeout(source, Duration::from_secs(1))
-                        .unwrap_or_else(std::sync::PoisonError::into_inner),
-                );
+                // records appended since the observation above sent their
+                // notification already; waiting would miss it for a second.
+                if source.journal.records.len() == seen {
+                    drop(
+                        child
+                            .changed
+                            .wait_timeout(source, Duration::from_secs(1))
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    );
+                }
             }
         });
     }
