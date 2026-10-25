@@ -134,7 +134,13 @@ impl Journal {
             ));
         }
         let (records, ends, size) = read_records(&file)?;
-        file.set_len(size)?;
+        // truncating to the same length still updates mtime, which costs the
+        // sync a metadata commit and changes the listing cache stamp.
+        if size < metadata.len() {
+            file.set_len(size)?;
+        }
+        // records a crashed writer completed but never synced become durable
+        // before this owner acts on them.
         file.sync_all()?;
         Ok(Self {
             storage: Box::new(file),
@@ -560,6 +566,21 @@ mod tests {
         std::fs::write(&path, b"{\"seq\":1}\ninvalid\n{\"seq\":3}\n").unwrap();
         assert!(Journal::open(&path).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn opening_an_intact_journal_keeps_its_modification_time() {
+        let path = std::env::temp_dir().join(format!("ev-journal-mtime-{}", crate::new_id()));
+        std::fs::write(&path, b"{\"seq\":1}\n").unwrap();
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        drop(Journal::open(&path).unwrap());
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), past);
+        std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn writer_lock_excludes_another_session() {
