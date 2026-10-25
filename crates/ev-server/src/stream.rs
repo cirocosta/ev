@@ -142,11 +142,16 @@ fn line(value: &Value) -> Result<Vec<u8>, serde_json::Error> {
 
 pub(crate) fn project(app: App, request: Value, environment: Vec<String>) -> Response {
     let manager = app.sessions.clone();
-    prepared(app, "Preparing project workspace", move |cancel| {
-        Ok(manager
-            .create_project_cancel(request, environment, cancel)?
-            .info())
-    })
+    prepared(
+        app,
+        "Preparing project workspace",
+        Duration::from_mins(10),
+        move |cancel, _| {
+            Ok(manager
+                .create_project_cancel(request, environment, cancel)?
+                .info())
+        },
+    )
 }
 
 pub(crate) fn volumes(app: App, request: Value, environment: Vec<String>) -> Response {
@@ -154,7 +159,13 @@ pub(crate) fn volumes(app: App, request: Value, environment: Vec<String>) -> Res
     prepared(
         app,
         "Pulling inputs and composing the session volume",
-        move |cancel| Ok(manager.create_volumes(request, environment, cancel, &|_| {})?.info()),
+        // a pod's first image pull can take a while.
+        Duration::from_mins(20),
+        move |cancel, progress| {
+            Ok(manager
+                .create_volumes(request, environment, cancel, progress)?
+                .info())
+        },
     )
 }
 
@@ -164,18 +175,28 @@ pub(crate) fn volumes(app: App, request: Value, environment: Vec<String>) -> Res
 pub(crate) fn prepared(
     app: App,
     message: &'static str,
-    work: impl FnOnce(&tokio_util::sync::CancellationToken) -> ev_session::Result<Value>
+    limit: Duration,
+    work: impl FnOnce(
+        &tokio_util::sync::CancellationToken,
+        &(dyn Fn(&str) + Sync),
+    ) -> ev_session::Result<Value>
     + Send
     + 'static,
 ) -> Response {
     let cancel = tokio_util::sync::CancellationToken::new();
     let work_cancel = cancel.clone();
-    let mut worker = tokio::task::spawn_blocking(move || work(&work_cancel));
+    let (steps, mut step) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let mut worker = tokio::task::spawn_blocking(move || {
+        let progress = move |message: &str| {
+            let _ = steps.send(message.to_owned());
+        };
+        work(&work_cancel, &progress)
+    });
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();
         let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
-        let deadline = tokio::time::sleep(Duration::from_secs(600));
+        let deadline = tokio::time::sleep(limit);
         tokio::pin!(deadline);
         let initial = json!({"type":"progress","message":message});
         if sender
@@ -200,7 +221,8 @@ pub(crate) fn prepared(
                 },
                 ()=sender.closed()=>{cancel.cancel();let _=(&mut worker).await;return;},
                 _=shutdown.changed()=>{cancel.cancel();let _=(&mut worker).await;return;},
-                ()=&mut deadline=>{cancel.cancel();let _=(&mut worker).await;json!({"type":"error","message":"project provisioning timed out; retry the same request","code":"unavailable"})},
+                ()=&mut deadline=>{cancel.cancel();let _=(&mut worker).await;json!({"type":"error","message":"the work timed out; retry the same request","code":"unavailable"})},
+                Some(message)=step.recv()=>json!({"type":"progress","message":message}),
                 _=heartbeat.tick()=>json!({"type":"heartbeat"}),
             };
             let terminal = next["type"] == "error";

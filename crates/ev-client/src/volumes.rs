@@ -17,14 +17,20 @@ pub struct VolumeSessionCreate {
     pub id: String,
     pub inputs: Vec<VolumeInput>,
     pub settings: ev_protocol::Settings,
+    /// Run the session's tools in a pod of this kubeconfig context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pod: Option<PodRequest>,
 }
+
+pub use ev_protocol::PodRequest;
 
 const VOLUME_SESSIONS: &str = "/v1/volume-sessions";
 const PULL: &str = "/v1/volumes/pull";
-/// How long pulling inputs and composing a volume may take.
-const ATTEMPT: Duration = Duration::from_secs(600);
+/// How long pulling inputs and composing a volume may take; a pod's first
+/// image pull counts too. The server allows the same.
+const ATTEMPT: Duration = Duration::from_mins(20);
 /// How long a server may take to copy a volume from another.
-const COPY: Duration = Duration::from_secs(3600);
+const COPY: Duration = Duration::from_hours(1);
 
 impl Client {
     pub fn volumes(&self) -> Result<Vec<VolumeInfo>, Error> {
@@ -110,6 +116,7 @@ impl Client {
             id: crate::new_input_id(),
             inputs,
             settings: info.defaults,
+            pod: None,
         })
     }
 
@@ -153,7 +160,9 @@ mod tests {
             (input.volume.as_str(), input.path.as_str()),
             ("ab12", "site/docs")
         );
-        for bad in ["api", "=app", "api=", "api=volume:"] {
+        let input = VolumeInput::parse(".=dir:src").unwrap();
+        assert_eq!(input.directory, "src");
+        for bad in ["api", "=app", "api=", "api=volume:", "api=dir:"] {
             assert!(VolumeInput::parse(bad).is_err(), "{bad}");
         }
     }
