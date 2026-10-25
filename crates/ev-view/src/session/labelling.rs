@@ -14,10 +14,20 @@ pub(crate) const TITLE: &str = "refresh-title";
 pub(crate) const SUMMARY: &str = "refresh-summary";
 
 impl SessionView {
+    fn label_refresh_supported(&self) -> bool {
+        let state = &self.transcript.state;
+        let session = &state.session;
+        !state.closed
+            && !session.general
+            && session.aside.is_none()
+            && session.parent.is_none()
+            && session.companion.is_none()
+    }
+
     /// Whether the control `id` is built: only while its area is hovered
     /// or a refresh runs, so idle frames pay nothing for it.
     pub(super) fn refresh_shown(&self, id: &'static str) -> bool {
-        self.refreshing_label || self.refresh_hover == Some(id)
+        self.label_refresh_supported() && (self.refreshing_label || self.refresh_hover == Some(id))
     }
 
     /// Notes the pointer entering or leaving the area of control `id`.
@@ -108,6 +118,9 @@ impl SessionView {
     /// A click on control `id`: the title's first click over a custom
     /// title arms the replacement, the second makes it.
     fn press_refresh(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        if !self.label_refresh_supported() {
+            return;
+        }
         if id == TITLE && self.set_by_person(Field::Title) && !self.replacing_title {
             self.replacing_title = true;
             cx.notify();
@@ -117,7 +130,7 @@ impl SessionView {
     }
 
     fn refresh_label(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        if self.refreshing_label {
+        if self.refreshing_label || !self.label_refresh_supported() {
             return;
         }
         self.refreshing_label = true;
@@ -253,6 +266,37 @@ mod tests {
             requests
         });
         (client, worker)
+    }
+
+    #[test]
+    fn refresh_controls_exclude_unsupported_sessions() {
+        let mut cx = TestAppContext::single();
+        let view = view(&mut cx, crate::bench_client());
+        view.update(&mut cx, |v, cx| {
+            v.refresh_hover = Some(TITLE);
+            assert!(v.refresh_shown(TITLE));
+            for metadata in [
+                serde_json::json!({"general":true}),
+                serde_json::json!({"aside":{"root":"root"}}),
+                serde_json::json!({"parent":{"session":"root"}}),
+                serde_json::json!({"companion":{"root":"root"}}),
+            ] {
+                v.transcript.state.session = serde_json::from_value(metadata).unwrap();
+                v.refreshing_label = true;
+                assert!(!v.refresh_shown(TITLE));
+                assert!(!v.refresh_shown(SUMMARY));
+                v.refreshing_label = false;
+                v.press_refresh(TITLE, cx);
+                assert!(!v.refreshing_label);
+                assert!(!v.replacing_title);
+                assert!(v.notice.is_none());
+            }
+            v.transcript.state.session = ev_protocol::Session::default();
+            v.transcript.state.closed = true;
+            assert!(!v.refresh_shown(TITLE));
+            v.refresh_label(SUMMARY, cx);
+            assert!(!v.refreshing_label);
+        });
     }
 
     #[test]

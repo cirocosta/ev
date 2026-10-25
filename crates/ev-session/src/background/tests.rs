@@ -128,6 +128,61 @@ fn cleanup(root: PathBuf, manager: Arc<Manager>, background: Arc<Background>) {
 }
 
 #[test]
+fn refresh_rejects_unsupported_open_sessions_without_calling_a_provider() {
+    let script = Script::new();
+    let (root, manager, background) = fixture(script.clone(), 10);
+    let session = source_session(&manager, &root);
+    let id = text(&session.info(), "id").to_owned();
+    for (field, value) in [
+        ("general", json!(true)),
+        ("aside", json!({"root":"root"})),
+        ("parent", json!({"session":"root"})),
+        ("companion", json!({"root":"root"})),
+    ] {
+        {
+            let mut owner = lock(&session.inner);
+            owner.state.session[field] = value;
+            assert!(!observable(&owner));
+        }
+        let error = background
+            .refresh_label(&id, &AtomicBool::new(false))
+            .unwrap_err();
+        assert_eq!(error.code, crate::ErrorCode::Conflict, "{field}: {error}");
+        assert!(error.message.contains("not supported"), "{field}: {error}");
+        lock(&session.inner)
+            .state
+            .session
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+    }
+    {
+        let mut owner = lock(&session.inner);
+        owner.state.closed = true;
+    }
+    assert_eq!(
+        background
+            .refresh_label(&id, &AtomicBool::new(false))
+            .unwrap_err(),
+        SessionError::closed()
+    );
+    {
+        let mut owner = lock(&session.inner);
+        owner.state.closed = false;
+        owner.broken = Some(SessionError::unavailable("test storage failure"));
+    }
+    assert_eq!(
+        background
+            .refresh_label(&id, &AtomicBool::new(false))
+            .unwrap_err(),
+        SessionError::unavailable("test storage failure")
+    );
+    lock(&session.inner).broken = None;
+    assert!(lock(&script.requests).is_empty());
+    cleanup(root, manager, background);
+}
+
+#[test]
 fn refresh_prompt_describes_session_for_archive_retrieval() {
     let script = Script::new();
     script.reply(&label_reply());
