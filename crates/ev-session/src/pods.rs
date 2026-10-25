@@ -811,6 +811,21 @@ impl Manager {
         let restarted = std::sync::Arc::new(AtomicBool::new(false));
         let notice = restarted.clone();
         let touched = session.clone();
+        // connects ahead of the first call while the model writes it, but
+        // only to the recorded pod: starting a gone one waits for a call.
+        let warm = {
+            let (pods, pod, session) = (pods.clone(), pod.clone(), session.clone());
+            move || -> io::Result<Option<ev_tools::worker::Link>> {
+                let Some(session) = session.upgrade() else {
+                    return Ok(None);
+                };
+                let recorded = recorded_uid(&lock(&session.inner).journal.records);
+                if recorded.is_none() || pods.uid(&pod).map_err(io::Error::other)? != recorded {
+                    return Ok(None);
+                }
+                pods.connect(&pod).map(Some)
+            }
+        };
         let remote = ev_tools::worker::Remote::new(move || {
             let lost = |why: &str| {
                 io::Error::other(format!(
@@ -837,11 +852,17 @@ impl Manager {
             }
             pods.connect(&pod)
         });
-        Some(std::sync::Arc::new(Restarting {
-            inner: remote.within(root),
+        let runner = std::sync::Arc::new(Restarting {
+            inner: remote.with_warm(warm).within(root),
             notice,
             session: touched,
-        }))
+        });
+        let warming = runner.clone();
+        std::thread::Builder::new()
+            .name("ev-pod-warm".into())
+            .spawn(move || ev_tools::worker::Runner::warm(&*warming))
+            .ok();
+        Some(runner)
     }
 }
 
@@ -980,6 +1001,9 @@ impl ev_tools::worker::Runner for Restarting {
     }
     fn close(&self) {
         self.inner.close();
+    }
+    fn warm(&self) {
+        self.inner.warm();
     }
 }
 

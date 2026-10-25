@@ -374,3 +374,35 @@ fn facts_outside_the_root_or_about_the_session_are_dropped() {
 fn inside_path(root: &std::path::Path, path: &std::path::Path) -> bool {
     inside(root, path)
 }
+
+#[test]
+fn warming_connects_ahead_only_when_it_can_and_calls_reuse_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let directory = dir.path().to_path_buf();
+    let (connects, warms) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let ready = Arc::new(AtomicBool::new(false));
+    let remote = {
+        let (directory, connects) = (directory.clone(), connects.clone());
+        let (warm_directory, warms, ready) = (directory.clone(), warms.clone(), ready.clone());
+        Remote::new(move || link(directory.clone(), &connects)).with_warm(move || {
+            // like a pod that is gone: warming makes no connection.
+            if !ready.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            link(warm_directory.clone(), &warms).map(Some)
+        })
+    };
+    remote.warm();
+    assert_eq!(warms.load(Ordering::Relaxed), 0);
+    ready.store(true, Ordering::Relaxed);
+    remote.warm();
+    remote.warm();
+    assert_eq!(warms.load(Ordering::Relaxed), 1);
+    let tools = ToolSet::new(directory, BTreeMap::new()).with_runner(Arc::new(remote));
+    let read = tools.execute(
+        &call("glob_files", json!({"pattern":"*"})),
+        &AtomicBool::new(false),
+    );
+    assert!(!read.failed, "{}", read.text);
+    assert_eq!(connects.load(Ordering::Relaxed), 0);
+}

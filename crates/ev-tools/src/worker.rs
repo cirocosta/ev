@@ -47,6 +47,8 @@ pub trait Runner: Send + Sync {
     /// Keep `id` from naming a new shell, as recovery does for recorded ones.
     fn reserve_shell_id(&self, id: &str);
     fn close(&self);
+    /// Get ready for a first call ahead of it, where getting ready is slow.
+    fn warm(&self) {}
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -270,6 +272,9 @@ const LISTING_WAIT: Duration = Duration::from_secs(5);
 /// the connection is lost; the worker keeps its shells across connections.
 pub struct Remote {
     connect: Box<dyn Fn() -> std::io::Result<Link> + Send + Sync>,
+    /// Connects ahead of a first call when that needs no other work; `None`
+    /// when it would.
+    warm: Option<Box<dyn Fn() -> std::io::Result<Option<Link>> + Send + Sync>>,
     /// Paths the worker may report on; facts naming others are dropped.
     root: Option<std::path::PathBuf>,
     connection: Mutex<Option<Arc<Connection>>>,
@@ -287,12 +292,44 @@ impl Remote {
     pub fn new(connect: impl Fn() -> std::io::Result<Link> + Send + Sync + 'static) -> Self {
         Self {
             connect: Box::new(connect),
+            warm: None,
             root: None,
             connection: Mutex::new(None),
             opening: Mutex::new(()),
             reserved: Mutex::new(Vec::new()),
             shells: Mutex::new(Vec::new()),
             next: AtomicU64::new(1),
+        }
+    }
+
+    /// Connect with `warm` when warmed, ahead of a first call; it answers
+    /// `None` when connecting needs more than a connection, such as
+    /// starting a pod again, which only a call should cause.
+    #[must_use]
+    pub fn with_warm(
+        mut self,
+        warm: impl Fn() -> std::io::Result<Option<Link>> + Send + Sync + 'static,
+    ) -> Self {
+        self.warm = Some(Box::new(warm));
+        self
+    }
+
+    /// Connect now when there is no connection and warming can make one;
+    /// a call meanwhile waits for it rather than connecting again.
+    pub fn warm(&self) {
+        let Some(warm) = &self.warm else { return };
+        if self.current().is_some() {
+            return;
+        }
+        let _opening = lock(&self.opening);
+        if self.current().is_some() {
+            return;
+        }
+        if let Ok(Some(link)) = warm()
+            && let Ok(connection) = self.open_link(link)
+        {
+            *lock(&self.connection) = Some(Arc::new(connection));
+            lock(&self.shells).clear();
         }
     }
 
@@ -430,6 +467,10 @@ impl Remote {
     fn open(&self) -> Result<Connection> {
         let link = (self.connect)()
             .map_err(|error| ToolError(format!("cannot reach the worker: {error}")))?;
+        self.open_link(link)
+    }
+
+    fn open_link(&self, link: Link) -> Result<Connection> {
         let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));
         {
             let pending = pending.clone();
@@ -552,6 +593,9 @@ impl Runner for Remote {
             connection.end();
         }
         lock(&self.shells).clear();
+    }
+    fn warm(&self) {
+        Remote::warm(self);
     }
 }
 
