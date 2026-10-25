@@ -242,7 +242,7 @@ impl Volumes {
     /// Write the volume's files as a tar stream that [`Volumes::import`]
     /// accepts. A failure never ends the stream with a valid trailer.
     pub fn export(&self, reader: &Reader, out: impl Write) -> Result<()> {
-        export_dir(&reader.volume.path, out)
+        export_dir(&reader.volume.path, &BTreeSet::new(), out)
     }
 
     /// Remove a volume. A volume being read is in use; the caller retries
@@ -497,7 +497,7 @@ impl Drop for Staged {
 
 /// Write a directory's files as a tar stream, as a volume exports. A failure
 /// never ends the stream with a valid trailer.
-pub fn export_dir(directory: &Path, out: impl Write) -> Result<()> {
+pub fn export_dir(directory: &Path, skip: &BTreeSet<PathBuf>, out: impl Write) -> Result<()> {
     let failed = std::rc::Rc::new(std::cell::Cell::new(false));
     let mut builder = tar::Builder::new(Fused {
         inner: out,
@@ -506,7 +506,7 @@ pub fn export_dir(directory: &Path, out: impl Write) -> Result<()> {
     builder.follow_symlinks(false);
     // keep modification times: Git's index and build tools rely on them.
     builder.mode(tar::HeaderMode::Complete);
-    if let Err(error) = append_tree(&mut builder, directory, Path::new("")) {
+    if let Err(error) = append_tree(&mut builder, directory, Path::new(""), skip) {
         // dropping the builder writes a trailer; refuse it.
         failed.set(true);
         return Err(error);
@@ -515,6 +515,37 @@ pub fn export_dir(directory: &Path, out: impl Write) -> Result<()> {
     out.write_all(END)?;
     out.flush()?;
     Ok(())
+}
+
+/// What Git ignores in `directory`, relative to it, with an ignored directory
+/// named once: build output and caches that would make a copy huge. Nothing
+/// is ignored outside a Git checkout or when Git fails.
+pub fn git_ignored(directory: &Path) -> BTreeSet<PathBuf> {
+    let Ok(output) = std::process::Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        // ls-files must not start a checkout's own fsmonitor command.
+        .args(["-c", "core.fsmonitor=false", "ls-files", "-z"])
+        .args(["--others", "--ignored", "--exclude-standard", "--directory"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return BTreeSet::new();
+    };
+    if !output.status.success() {
+        return BTreeSet::new();
+    }
+    output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            use std::os::unix::ffi::OsStrExt as _;
+            let name = name.strip_suffix(b"/").unwrap_or(name);
+            PathBuf::from(std::ffi::OsStr::from_bytes(name))
+        })
+        .collect()
 }
 
 /// Follows a complete archive. A tar reader accepts a stream cut at a block
@@ -709,16 +740,24 @@ fn finish(to: &File, mode: u32, metadata: &stdfs::Metadata) -> Result<()> {
     Ok(())
 }
 
-fn append_tree<W: Write>(builder: &mut tar::Builder<W>, source: &Path, name: &Path) -> Result<()> {
+fn append_tree<W: Write>(
+    builder: &mut tar::Builder<W>,
+    source: &Path,
+    name: &Path,
+    skip: &BTreeSet<PathBuf>,
+) -> Result<()> {
     let mut entries = stdfs::read_dir(source)?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_by_key(stdfs::DirEntry::file_name);
     for entry in entries {
         let from = entry.path();
         let kind = entry.file_type()?;
         let path = name.join(entry.file_name());
+        if skip.contains(&path) {
+            continue;
+        }
         if kind.is_dir() {
             builder.append_dir(&path, &from)?;
-            append_tree(builder, &from, &path)?;
+            append_tree(builder, &from, &path, skip)?;
         } else if kind.is_symlink() {
             builder.append_path_with_name(&from, &path)?;
         } else if kind.is_file() {
