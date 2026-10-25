@@ -92,11 +92,13 @@ fn supervise(mut worker: std::process::Command, packing: &Path) -> Result<i32> {
         .build()?
         .block_on(async {
             // install before spawning so an early SIGTERM cannot be lost.
-            let mut terminate =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+            use tokio::signal::unix::{SignalKind, signal};
+            let mut terminate = signal(SignalKind::terminate())?;
+            // a child's exit, including an adopted orphan's, wakes PID 1;
+            // nothing polls while the pod is quiet.
+            let mut exited = signal(SignalKind::child())?;
             let worker = worker.spawn()?;
             let worker = rustix::process::Pid::from_child(&worker);
-            let mut poll = tokio::time::interval(Duration::from_millis(20));
             loop {
                 tokio::select! {
                     _ = terminate.recv() => {
@@ -105,8 +107,8 @@ fn supervise(mut worker: std::process::Command, packing: &Path) -> Result<i32> {
                         let _ = rustix::process::kill_process(worker, rustix::process::Signal::TERM);
                         return Ok(0);
                     }
-                    _ = poll.tick() => {
-                        // reap every exited child, not one per tick.
+                    _ = exited.recv() => {
+                        // signals coalesce: reap every exited child.
                         while let Some((pid, status)) =
                             reap_child(rustix::process::WaitOptions::NOHANG)?
                         {
@@ -125,13 +127,9 @@ fn reap_child(
 ) -> std::io::Result<Option<(rustix::process::Pid, rustix::process::WaitStatus)>> {
     match rustix::process::waitpid(None, options) {
         Ok(reaped) => Ok(reaped),
-        Err(rustix::io::Errno::INTR) => Ok(None),
         // packing kills the tool worker too. keep PID 1 alive until the pod
-        // is deleted, including when there are temporarily no children.
-        Err(rustix::io::Errno::CHILD) => {
-            std::thread::sleep(Duration::from_millis(200));
-            Ok(None)
-        }
+        // is deleted, including when there are no children for a while.
+        Err(rustix::io::Errno::INTR | rustix::io::Errno::CHILD) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
@@ -229,6 +227,30 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+    }
+
+    #[test]
+    fn supervisor_ends_with_a_worker_that_exits_outside_a_pack() {
+        const CHILD: &str = "EV_TEST_WORKER_EXITS";
+        if let Some(directory) = std::env::var_os(CHILD) {
+            let mut worker = std::process::Command::new("sh");
+            // an orphan exits first; only the worker's exit ends PID 1.
+            worker.args(["-c", "(sleep 0.05 &); sleep 0.2; exit 7"]);
+            std::process::exit(supervise(worker, &Path::new(&directory).join("packing")).unwrap());
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker::tests::supervisor_ends_with_a_worker_that_exits_outside_a_pack",
+                "--nocapture",
+            ])
+            .env(CHILD, directory.path())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(7));
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[test]
