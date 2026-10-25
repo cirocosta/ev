@@ -21,8 +21,9 @@ fi
 case "$3" in
     ev-protocol) deps='ev-protocol' ;;
     ev-client) deps='ev-client ev-protocol' ;;
-    ev-view-ui) deps='ev-view-ui ev-protocol ev-mermaid' ;;
-    ev-view-editor) deps='ev-view-editor ev-view-ui ev-protocol ev-mermaid' ;;
+    ev-view-ui) deps='ev-view-ui ev-protocol ev-mermaid ev-gui ev-gui-util' ;;
+    ev-view-editor) deps='ev-view-editor ev-view-ui ev-protocol ev-mermaid ev-gui' ;;
+    ev-gui) deps='ev-gui ev-gui-util ev-gui-collections' ;;
     ev-view-document) deps='ev-view-document ev-view-editor ev-view-ui ev-client ev-protocol ev-mermaid ev-visuals ev-validate' ;;
     *) exit 91 ;;
 esac
@@ -63,11 +64,11 @@ run_case() {
     printf 'PASS %s\n' "$name"
 }
 run_case allowed-graphs '' allowed '' 0
-[ "$(wc -l < "$CHECK_TEST_LOG" | tr -d ' ')" = 5 ] || {
-    echo 'FAIL allowed-graphs: not all five crates checked'
+[ "$(wc -l < "$CHECK_TEST_LOG" | tr -d ' ')" = 6 ] || {
+    echo 'FAIL allowed-graphs: not all six crates checked'
     exit 1
 }
-for crate in ev-protocol ev-client ev-view-ui ev-view-editor ev-view-document; do
+for crate in ev-protocol ev-client ev-view-ui ev-view-editor ev-view-document ev-gui; do
     run_case "$crate-cargo-failure" "$crate" failure '' 42
     run_case "$crate-server-dependency" "$crate" forbidden ev-server 1
 done
@@ -78,5 +79,8 @@ for dep in ev-view ev-view-document ev-client ev-visuals ev-validate; do
     run_case "editor-rejects-$dep" ev-view-editor forbidden "$dep" 1
 done
 run_case document-rejects-application ev-view-document forbidden ev-view 1
+for dep in ev-view ev-view-ui ev-protocol ev-client; do
+    run_case "gui-rejects-$dep" ev-gui forbidden "$dep" 1
+done
 run_case protocol-rejects-client ev-protocol forbidden ev-client 1
 run_case client-rejects-ui ev-client forbidden ev-view-ui 1
