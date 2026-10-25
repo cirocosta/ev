@@ -701,6 +701,10 @@ pub(crate) struct Frame {
     pub(crate) cursor_styles: Vec<CursorStyleRequest>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
+    /// `debug_bounds` in paint order, so a reused paint range can replay
+    /// the entries it made.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) debug_bounds_log: Vec<(String, Bounds<Pixels>)>,
     #[cfg(debug_assertions)]
     pub(crate) next_inspector_instance_ids: FxHashMap<Rc<crate::InspectorElementPath>, usize>,
     #[cfg(debug_assertions)]
@@ -727,6 +731,8 @@ pub(crate) struct PaintIndex {
     accessed_element_states_index: usize,
     tab_handle_index: usize,
     line_layout_index: LineLayoutIndex,
+    #[cfg(any(test, feature = "test-support"))]
+    debug_bounds_index: usize,
 }
 
 impl Frame {
@@ -748,6 +754,8 @@ impl Frame {
 
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds: FxHashMap::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            debug_bounds_log: Vec::new(),
 
             #[cfg(debug_assertions)]
             next_inspector_instance_ids: FxHashMap::default(),
@@ -759,6 +767,12 @@ impl Frame {
     }
 
     pub(crate) fn clear(&mut self) {
+        // a frame shows only what it painted, or reused from the last one.
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.debug_bounds.clear();
+            self.debug_bounds_log.clear();
+        }
         self.element_states.clear();
         self.accessed_element_states.clear();
         self.mouse_listeners.clear();
@@ -2369,7 +2383,18 @@ impl Window {
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
             tab_handle_index: self.next_frame.tab_stops.paint_index(),
             line_layout_index: self.text_system.layout_index(),
+            #[cfg(any(test, feature = "test-support"))]
+            debug_bounds_index: self.next_frame.debug_bounds_log.len(),
         }
+    }
+
+    /// Records where `selector` painted, for tests to look up.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn record_debug_bounds(&mut self, selector: String, bounds: Bounds<Pixels>) {
+        self.next_frame
+            .debug_bounds
+            .insert(selector.clone(), bounds);
+        self.next_frame.debug_bounds_log.push((selector, bounds));
     }
 
     /// Paints a cached view's fresh output into a scene chunk of its own,
@@ -2413,6 +2438,13 @@ impl Window {
                 [range.start.tab_handle_index..range.end.tab_handle_index],
         );
 
+        #[cfg(any(test, feature = "test-support"))]
+        for (selector, bounds) in self.rendered_frame.debug_bounds_log
+            [range.start.debug_bounds_index..range.end.debug_bounds_index]
+            .to_vec()
+        {
+            self.record_debug_bounds(selector, bounds);
+        }
         self.text_system
             .reuse_layouts(range.start.line_layout_index..range.end.line_layout_index);
         self.next_frame.scene.replay(
