@@ -97,10 +97,10 @@ Child approvals relay to the parent for a person to decide.
 
 These settings are read once per outside-tree tool call, so changes apply without
 a restart. Missing files, sections, and fields default to `allow`. Invalid JSON,
-null policy objects or values, unknown session policy fields, read errors, or a
-settings file over 1 MiB fail closed. Unrelated settings are accepted. Verified
-in-tree calls do not read this policy. This does not change passive HTTP API
-access or shell/file tool permissions; it is not an OS sandbox.
+null policy objects or values, unknown session policy fields, read errors,
+non-regular files, or a settings file over 1 MiB fail closed. Unrelated settings
+are accepted. Verified in-tree calls do not read this policy. This does not change
+passive HTTP API access or shell/file tool permissions; it is not an OS sandbox.
 
 ## Choose provider and session settings
 
