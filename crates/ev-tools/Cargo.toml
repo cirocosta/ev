@@ -12,7 +12,8 @@ ev-computer = { path = "../ev-computer" }
 ev-mcp = { path = "../ev-mcp" }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
+ring = "0.17"
+memchr = "2"
 chrono.workspace = true
 regex = "1"
 regex-syntax = "0.8"

@@ -2452,14 +2452,15 @@ dependencies = [
  "ev-mcp",
  "ev-protocol",
  "ignore",
+ "memchr",
  "nix 0.30.1",
  "regex",
  "regex-syntax",
+ "ring",
  "rustix 1.1.5",
  "serde",
  "serde_json",
  "serde_yaml",
- "sha2 0.10.9",
  "tempfile",
 ]
 

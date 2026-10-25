@@ -1,7 +1,6 @@
 use crate::{Result, ToolError, ToolResult, cut, resolve};
 use ev_protocol::{DiffFacts, EditFacts, Facts, Hunk, ReadFacts};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -10,6 +9,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_FILE: u64 = 16 << 20;
+/// From this size a version's hash runs beside the diff on another thread.
+const PARALLEL_HASH: usize = 64 << 10;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Deserialize)]
@@ -50,7 +51,8 @@ pub(crate) fn read_text_limit(path: &Path, limit: u64) -> Result<String> {
             path.display()
         )));
     }
-    let mut bytes = Vec::new();
+    // a sized buffer avoids regrowing; the file may still change size.
+    let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).map_or(0, |n| n + 1));
     file.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit || bytes.contains(&0) {
         return Err(ToolError(format!(
@@ -89,7 +91,7 @@ pub(crate) fn read_window(
         (0, false) => 200,
         (n, false) => n.min(2000),
     };
-    let total = text.split_terminator('\n').count() as u64;
+    let total = line_count(&text) as u64;
     let mut facts = ReadFacts {
         path: path.display().to_string(),
         start,
@@ -105,17 +107,13 @@ pub(crate) fn read_window(
         facts.end = end;
         let skip = usize::try_from(start - 1).expect("bounded file line index");
         let count = usize::try_from(end - start + 1).expect("bounded page length");
+        let from = skip_lines(&text, 0, skip);
         if data {
-            window = line_window(&text, skip, count);
+            window = &text[from..skip_lines(&text, from, count)];
         }
         // presentation keeps the ordinary page size even when data does not.
         let shown = count.min(2000);
-        for (offset, line) in text
-            .split_terminator('\n')
-            .skip(skip)
-            .take(shown)
-            .enumerate()
-        {
+        for (offset, line) in text[from..].split_terminator('\n').take(shown).enumerate() {
             let index = start + offset as u64;
             let _ = writeln!(output, "{index}: {line}");
         }
@@ -153,16 +151,34 @@ pub(crate) fn read_window(
     ))
 }
 
-/// The bytes of `count` lines after `skip`, with their original endings.
-fn line_window(text: &str, skip: usize, count: usize) -> &str {
-    let mut ends = text.match_indices('\n').map(|(i, _)| i + 1);
-    let start = if skip == 0 {
-        0
-    } else {
-        ends.nth(skip - 1).unwrap_or(text.len())
-    };
-    let end = ends.nth(count - 1).unwrap_or(text.len());
-    &text[start..end]
+/// The lines `split_terminator('\n')` yields, counted without visiting each.
+fn line_count(text: &str) -> usize {
+    newlines(text.as_bytes()) + usize::from(!text.is_empty() && !text.ends_with('\n'))
+}
+
+/// The offset just past the `lines`-th newline at or after `from`, or the end.
+fn skip_lines(text: &str, from: usize, mut lines: usize) -> usize {
+    let mut at = from;
+    // counting a chunk is several times faster than visiting its lines.
+    for chunk in text.as_bytes()[from..].chunks(64 << 10) {
+        if lines == 0 {
+            return at;
+        }
+        let found = newlines(chunk);
+        if found >= lines {
+            let index = memchr::memchr_iter(b'\n', chunk)
+                .nth(lines - 1)
+                .expect("the chunk has enough newlines");
+            return at + index + 1;
+        }
+        lines -= found;
+        at += chunk.len();
+    }
+    if lines == 0 { at } else { text.len() }
+}
+
+fn newlines(bytes: &[u8]) -> usize {
+    memchr::memchr_iter(b'\n', bytes).count()
 }
 
 pub(crate) fn write(directory: &Path, a: WriteArgs) -> Result<ToolResult> {
@@ -198,7 +214,8 @@ pub(crate) fn edit(directory: &Path, a: EditArgs) -> Result<ToolResult> {
         let next = first + before[first..].chars().next().map_or(1, char::len_utf8);
         before[next..].find(a.old_string.as_str()).is_some()
     };
-    let occurrences = match before.find(a.old_string.as_str()) {
+    let first = before.find(a.old_string.as_str());
+    let occurrences = match first {
         None => 0,
         Some(first) if !second(first) => 1,
         Some(_) => before
@@ -215,7 +232,13 @@ pub(crate) fn edit(directory: &Path, a: EditArgs) -> Result<ToolResult> {
             )));
         }
     }
-    let after = before.replacen(&a.old_string, &a.new_string, 1);
+    let first = first.expect("one occurrence");
+    let after = [
+        &before[..first],
+        a.new_string.as_str(),
+        &before[first + a.old_string.len()..],
+    ]
+    .concat();
     atomic_write(&target, &after)?;
     Ok(ToolResult {
         text: format!("edited {}", path.display()),
@@ -262,17 +285,78 @@ pub fn atomic_write(path: &Path, content: &str) -> Result<()> {
     result
 }
 
+/// The first 8 bytes of the content's SHA-256, in hex.
 pub fn content_hash(content: &str) -> String {
-    Sha256::digest(content.as_bytes())[..8].iter().fold(
-        String::with_capacity(16),
-        |mut output, byte| {
+    // ring's assembly is about twice as fast as sha2 without SHA extensions.
+    let digest = ring::digest::digest(&ring::digest::SHA256, content.as_bytes());
+    digest.as_ref()[..8]
+        .iter()
+        .fold(String::with_capacity(16), |mut output, byte| {
             let _ = write!(output, "{byte:02x}");
             output
-        },
+        })
+}
+
+/// Runs `work` while hashing both versions. Hashing dominates the facts of a
+/// large edit, so a large version hashes on its own scoped thread.
+fn hashing<T>(before: &str, after: &str, work: impl FnOnce() -> T) -> (String, String, T) {
+    std::thread::scope(|scope| {
+        let before_job = spawn_hash(scope, before);
+        let after_job = spawn_hash(scope, after);
+        let output = work();
+        (
+            join_hash(before_job, before),
+            join_hash(after_job, after),
+            output,
+        )
+    })
+}
+
+fn spawn_hash<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    text: &'scope str,
+) -> Option<std::thread::ScopedJoinHandle<'scope, String>> {
+    if text.len() < PARALLEL_HASH {
+        return None;
+    }
+    // without a thread, the caller hashes inline.
+    std::thread::Builder::new()
+        .name("ev-hash".into())
+        .spawn_scoped(scope, move || content_hash(text))
+        .ok()
+}
+
+fn join_hash(job: Option<std::thread::ScopedJoinHandle<'_, String>>, text: &str) -> String {
+    job.map_or_else(
+        || content_hash(text),
+        |job| job.join().expect("hashing does not panic"),
     )
 }
 
 pub fn edit_facts(path: &Path, before: &str, after: &str, created: bool) -> Facts {
+    let (before_hash, after_hash, (added, removed, diff)) =
+        hashing(before, after, || line_diff(path, before, after));
+    Facts {
+        edit: Some(EditFacts {
+            path: path.display().to_string(),
+            added,
+            removed,
+            created,
+            before_hash,
+            after_hash,
+            before: if !created && before.len() <= (256 << 10) {
+                before.into()
+            } else {
+                String::new()
+            },
+        }),
+        diff: Some(diff),
+        ..Facts::default()
+    }
+}
+
+/// Added and removed line counts, with the bounded hunks that show them.
+fn line_diff(path: &Path, before: &str, after: &str) -> (u64, u64, DiffFacts) {
     let old: Vec<_> = before.split_inclusive('\n').collect();
     let new: Vec<_> = after.split_inclusive('\n').collect();
     let script = edit_script(&old, &new);
@@ -282,23 +366,7 @@ pub fn edit_facts(path: &Path, before: &str, after: &str, created: bool) -> Fact
             removed + u64::from(*op == b'-'),
         )
     });
-    Facts {
-        edit: Some(EditFacts {
-            path: path.display().to_string(),
-            added,
-            removed,
-            created,
-            before_hash: content_hash(before),
-            after_hash: content_hash(after),
-            before: if !created && before.len() <= (256 << 10) {
-                before.into()
-            } else {
-                String::new()
-            },
-        }),
-        diff: Some(diff_facts(path, &old, &new, &script)),
-        ..Facts::default()
-    }
+    (added, removed, diff_facts(path, &old, &new, &script))
 }
 
 fn edit_script(before: &[&str], after: &[&str]) -> Vec<u8> {
@@ -404,6 +472,8 @@ fn diff_facts(path: &Path, old: &[&str], new: &[&str], script: &[u8]) -> DiffFac
         ..DiffFacts::default()
     };
     let (mut cursor, mut o, mut n, mut room) = (0, 0, 0, 500);
+    // hunks only move forward, so one pass finds every hunk's section line.
+    let (mut scanned, mut section_line) = (0, None);
     for (start, end) in spans {
         while cursor < start {
             if script[cursor] != b'+' {
@@ -415,13 +485,13 @@ fn diff_facts(path: &Path, old: &[&str], new: &[&str], script: &[u8]) -> DiffFac
             cursor += 1;
         }
         let (old_start, new_start) = (o, n);
-        let section = old[..o]
-            .iter()
-            .rev()
-            .find(|line| {
-                line.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '$')
-            })
-            .map_or(String::new(), |line| cut(line.trim_end(), 80).into());
+        if let Some(found) = old[scanned..o].iter().rposition(|line| {
+            line.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '$')
+        }) {
+            section_line = Some(old[scanned + found]);
+        }
+        scanned = o;
+        let section = section_line.map_or(String::new(), |line| cut(line.trim_end(), 80).into());
         let mut hunk = Hunk {
             section,
             ..Hunk::default()

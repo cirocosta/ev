@@ -1182,6 +1182,85 @@ mod tests {
         assert!(hunk.lines.contains(&"+insert".into()));
         assert!(hunk.lines.contains(&"-c".into()));
     }
+
+    #[test]
+    fn edit_hashes_are_sha256_prefixes_at_any_size() {
+        assert_eq!(files::content_hash("abc"), "ba7816bf8f01cfea");
+        // large versions hash concurrently; the facts must not change.
+        let before = "    x = 1;\n".repeat(30_000);
+        let after = before.replacen("x = 1", "x = 2", 1);
+        let edit = files::edit_facts(Path::new("f"), &before, &after, false)
+            .edit
+            .unwrap();
+        assert_eq!(edit.before_hash, files::content_hash(&before));
+        assert_eq!(edit.after_hash, files::content_hash(&after));
+        assert_ne!(edit.before_hash, edit.after_hash);
+        assert!(edit.before.is_empty(), "a large baseline is not kept");
+    }
+
+    #[test]
+    fn diff_names_the_nearest_section_for_each_hunk() {
+        let mut before = format!("fn first() {{\n{}", "  .\n".repeat(5));
+        for block in ["  1", "fn second() {", "  2", "  3"] {
+            let _ = writeln!(before, "{block}");
+            before.push_str(&"  .\n".repeat(20));
+        }
+        let after = before
+            .replacen("  1\n", "  one\n", 1)
+            .replacen("  2\n", "  two\n", 1)
+            .replacen("  3\n", "  three\n", 1);
+        let diff = files::edit_facts(Path::new("f"), &before, &after, false)
+            .diff
+            .unwrap();
+        let sections: Vec<_> = diff.hunks.iter().map(|h| h.section.as_str()).collect();
+        assert_eq!(sections, ["fn first() {", "fn second() {", "fn second() {"]);
+        let lone = files::edit_facts(Path::new("f"), "  a\n", "  b\n", false);
+        assert_eq!(lone.diff.unwrap().hunks[0].section, "");
+    }
+
+    #[test]
+    fn read_pages_count_lines_across_chunks() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let cancelled = AtomicBool::new(false);
+        let window = |args: Value| match tools
+            .execute_structured(&call("read_file", args), &cancelled)
+            .1
+        {
+            codemode::Data::Value(data) => data,
+            _ => panic!("read_file returns its window"),
+        };
+        for (content, total) in [("", 0), ("a", 1), ("a\n", 1), ("\n\n", 2), ("a\r\nb", 2)] {
+            fs::write(directory.path().join("f"), content).unwrap();
+            let data = window(json!({"path":"f"}));
+            assert_eq!(data["total_lines"], total, "{content:?}");
+            assert_eq!(data["content"], content, "{content:?}");
+        }
+        // lines that straddle the counting chunks keep their numbers and endings.
+        let content = (1..=20_000).fold(String::new(), |mut content, i| {
+            let _ = writeln!(content, "line {i}");
+            content
+        });
+        fs::write(directory.path().join("f"), &content).unwrap();
+        let result = run(
+            &tools,
+            "read_file",
+            json!({"path":"f","start_line":19_999,"line_count":1}),
+        );
+        assert_eq!(
+            result.text,
+            "19999: line 19999\n[more lines available; next start_line=20000]\n"
+        );
+        let data = window(json!({"path":"f","start_line":7000,"line_count":2}));
+        assert_eq!(data["content"], "line 7000\nline 7001\n");
+        assert_eq!(
+            (data["total_lines"].as_u64(), data["end_line"].as_u64()),
+            (Some(20_000), Some(7001))
+        );
+        let data = window(json!({"path":"f","start_line":19_999}));
+        assert_eq!(data["content"], "line 19999\nline 20000\n");
+        assert_eq!(data["truncated"], false);
+    }
 }
 
 #[derive(Deserialize)]
