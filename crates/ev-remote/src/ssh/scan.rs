@@ -49,7 +49,7 @@ struct Scanner<'a> {
 
 impl Scanner<'_> {
     fn file(&mut self, path: &Path, depth: u32) {
-        let path = clean(path);
+        let path = path.to_path_buf();
         if self.files.contains(&path) {
             return;
         }
@@ -158,33 +158,29 @@ impl Scanner<'_> {
     }
 }
 
-fn clean(path: &Path) -> PathBuf {
-    let mut result = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                result.pop();
-            }
-            Component::CurDir => {}
-            _ => result.push(component),
-        }
-    }
-    result
-}
-
 fn bounded_glob(pattern: &Path) -> Vec<PathBuf> {
     let mut paths = vec![PathBuf::from("/")];
-    for component in clean(pattern).components() {
-        let Component::Normal(segment) = component else {
-            continue;
+    for component in pattern.components() {
+        let segment = match component {
+            // ".." is left to the file system, as ssh does: after a link it
+            // leads out of the link's target, not back where it started.
+            Component::ParentDir => {
+                for path in &mut paths {
+                    path.push("..");
+                }
+                continue;
+            }
+            Component::Normal(segment) => segment,
+            _ => continue,
         };
-        let segment = segment.to_string_lossy();
-        if !segment.contains(['*', '?', '[']) {
+        let text = segment.to_string_lossy();
+        if !text.contains(['*', '?', '[']) {
             for path in &mut paths {
-                path.push(segment.as_ref());
+                path.push(segment);
             }
             continue;
         }
+        let segment = text;
         let Ok(pattern) = glob::Pattern::new(&segment) else {
             return Vec::new();
         };
@@ -268,6 +264,22 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["one", "three", "user@host", "two"]
         );
+    }
+
+    #[test]
+    fn parent_components_after_links_resolve_like_ssh() {
+        let home = tempfile::tempdir().unwrap();
+        let ssh = home.path().join(".ssh");
+        fs::create_dir_all(ssh.join("real/sub")).unwrap();
+        fs::write(ssh.join("real/linked.conf"), "Host linked\n").unwrap();
+        fs::write(ssh.join("linked.conf"), "Host lexical\n").unwrap();
+        // link/.. is real/, not .ssh/.
+        std::os::unix::fs::symlink(ssh.join("real/sub"), ssh.join("link")).unwrap();
+        let config = ssh.join("config");
+        fs::write(&config, "Include link/../linked.conf\n").unwrap();
+        let output = scan_aliases(&[config], home.path());
+        let hosts: Vec<_> = output.aliases.iter().map(|a| a.host.as_str()).collect();
+        assert_eq!(hosts, ["linked"]);
     }
 
     #[test]

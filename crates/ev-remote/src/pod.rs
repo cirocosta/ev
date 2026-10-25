@@ -162,12 +162,23 @@ impl Kubectl {
                 // nothing kubectl prints for us is large; a pod cannot fill
                 // the server's memory through it.
                 let mut bytes = Vec::new();
-                Touching {
-                    inner: (&mut stdout).take(OUTPUT_LIMIT),
+                let mut reader = Touching {
+                    inner: &mut stdout,
                     activity: activity.clone(),
+                };
+                (&mut reader)
+                    .take(OUTPUT_LIMIT + 1)
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > OUTPUT_LIMIT {
+                    // drain the rest so kubectl can exit, then refuse what
+                    // would otherwise be a silently cut answer.
+                    io::copy(&mut reader, &mut io::sink())?;
+                    return Err(io::Error::other(format!(
+                        "kubectl printed more than {} KiB",
+                        OUTPUT_LIMIT >> 10
+                    )));
                 }
-                .read_to_end(&mut bytes)
-                .map(|_| bytes)
+                Ok(bytes)
             });
             let errors = scope.spawn(move || {
                 let mut bytes = Vec::new();
@@ -1000,6 +1011,16 @@ mod tests {
             spec: serde_json::Map::new(),
         };
         (dir, Kubectl::new(program), pod)
+    }
+
+    #[test]
+    fn oversized_kubectl_output_is_refused_not_cut() {
+        let (_dir, kubectl, pod) =
+            streaming_kubectl("head -c 1048577 /dev/zero; head -c 65536 /dev/zero; exit 0");
+        let error = kubectl.run(&pod, &["get"], None).unwrap_err();
+        assert!(error.to_string().contains("more than 1024 KiB"), "{error}");
+        let (_dir, kubectl, pod) = streaming_kubectl("head -c 1048576 /dev/zero; exit 0");
+        assert_eq!(kubectl.run(&pod, &["get"], None).unwrap().len(), 1 << 20);
     }
 
     #[test]
