@@ -71,17 +71,18 @@ impl Manager {
             session
         } else {
             let inputs = self.resolve_inputs(&request.inputs, cancellation)?;
+            let cancelled = || cancellation.is_cancelled();
             // reach the cluster before anything is copied or recorded, and
             // outside the manager's lock.
             let pod = request
                 .pod
                 .as_ref()
-                .map(|pod| self.plan_pod(&request.id, pod))
+                .map(|pod| self.plan_pod(&request.id, pod, progress, &cancelled))
                 .transpose()?;
             let container = request
                 .container
                 .as_ref()
-                .map(|container| self.plan_container(&request.id, container))
+                .map(|container| self.plan_container(&request.id, container, progress, &cancelled))
                 .transpose()?;
             let _operation = lock(&self.operations);
             if let Some(session) = self.existing_volumes(&request.id, &hash)? {

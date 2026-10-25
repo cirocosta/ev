@@ -57,13 +57,21 @@ impl Fake {
 }
 
 impl Guests for Fake {
-    fn check(&self, guest: &Guest) -> std::result::Result<(), String> {
+    fn check(
+        &self,
+        guest: &Guest,
+        _: &dyn Fn(&str),
+        _: &dyn Fn() -> bool,
+    ) -> std::result::Result<(), String> {
         let context = match guest {
             Guest::Pod(pod) => &pod.context,
             Guest::Container(container) => &container.context,
         };
         if context == "unreachable" {
             return Err("cannot reach context unreachable".into());
+        }
+        if matches!(guest, Guest::Container(container) if container.image == "no/such:image") {
+            return Err("cannot pull no/such:image".into());
         }
         Ok(())
     }
@@ -1207,4 +1215,24 @@ fn live_containers_survive_restarts_and_interrupted_closes() {
     run(&session, "echo built > out.txt");
     docker(&["stop", &recorded]);
     settled(&id, &session);
+}
+
+#[test]
+fn a_container_whose_image_cannot_be_pulled_records_nothing() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let error = fixture
+        .manager
+        .create_volumes(
+            json!({"id":id,"inputs":[{"name":".","directory":fixture.checkout}],
+                "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
+                "container":{"context":"default","image":"no/such:image"}}),
+            Vec::new(),
+            &CancellationToken::new(),
+            &|_| {},
+        )
+        .err()
+        .unwrap();
+    assert!(error.message.contains("cannot pull"), "{error}");
+    assert!(!fixture.manager.path(&id).exists());
 }

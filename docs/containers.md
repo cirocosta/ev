@@ -40,7 +40,9 @@ container images, `--remote`, `--id` retries, and `ev ask --docker` work as
 for pods; see [choose inputs and images](pods.md#choose-inputs-and-images).
 `--pod` and `--docker` exclude each other.
 
-To watch containers, run `docker ps --filter label=ev.session`.
+Creation reaches the daemon and pulls the image before it records or copies
+anything, so a mistyped image or context leaves no session behind. To watch
+containers, run `docker ps --filter label=ev.session`.
 
 ## Same as pods
 

@@ -137,31 +137,7 @@ impl Docker {
     ) -> Result<String> {
         worker.check()?;
         self.remove(container, None)?;
-        let image = container.image.as_str();
-        if self
-            .run(
-                container,
-                &["image", "inspect", "--format", "{{.Id}}", "--", image],
-            )
-            .is_err()
-        {
-            progress(&format!(
-                "Pulling {image} (the first pull can take minutes)"
-            ));
-            // a pull prints nothing while a layer downloads; only the start
-            // deadline and the caller bound it.
-            self.run_with(
-                container,
-                &["pull", "--quiet", "--", image],
-                None,
-                &Bounds {
-                    limit: PULL,
-                    idle: false,
-                    cancelled,
-                },
-            )
-            .map_err(|error| Error(format!("cannot pull {image}: {error}")))?;
-        }
+        self.pull(container, progress, cancelled)?;
         progress(&format!(
             "Creating container {} on {}",
             container.name, container.context
@@ -196,6 +172,41 @@ impl Docker {
         progress("Placing the ev worker in the container");
         self.place(container, &id, worker)?;
         Ok(id)
+    }
+
+    /// Pull the session's image unless the daemon has it.
+    pub fn pull(
+        &self,
+        container: &Container,
+        progress: &dyn Fn(&str),
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let image = container.image.as_str();
+        if self
+            .run(
+                container,
+                &["image", "inspect", "--format", "{{.Id}}", "--", image],
+            )
+            .is_err()
+        {
+            progress(&format!(
+                "Pulling {image} (the first pull can take minutes)"
+            ));
+            // a pull prints nothing while a layer downloads; only the start
+            // deadline and the caller bound it.
+            self.run_with(
+                container,
+                &["pull", "--quiet", "--", image],
+                None,
+                &Bounds {
+                    limit: PULL,
+                    idle: false,
+                    cancelled,
+                },
+            )
+            .map_err(|error| Error(format!("cannot pull {image}: {error}")))?;
+        }
+        Ok(())
     }
 
     /// Wait for a just-started container to run; one that exits or

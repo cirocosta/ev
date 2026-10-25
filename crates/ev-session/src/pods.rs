@@ -93,8 +93,14 @@ pub enum GuestState {
 /// local directories. `id` is the identity recorded when the guest started.
 pub trait Guests: Send + Sync {
     /// Whether the worker is installed and the guest's context can be
-    /// reached, before anything is copied or recorded.
-    fn check(&self, guest: &Guest) -> std::result::Result<(), String>;
+    /// reached, and a container's image is there, before anything is copied
+    /// or recorded.
+    fn check(
+        &self,
+        guest: &Guest,
+        progress: &dyn Fn(&str),
+        cancelled: &dyn Fn() -> bool,
+    ) -> std::result::Result<(), String>;
     /// Create the guest if needed, wait for it, and place its worker;
     /// returns its identity. Safe to repeat until it is recorded.
     fn start(
@@ -162,10 +168,19 @@ impl Default for Installed {
 }
 
 impl Guests for Installed {
-    fn check(&self, guest: &Guest) -> std::result::Result<(), String> {
+    fn check(
+        &self,
+        guest: &Guest,
+        progress: &dyn Fn(&str),
+        cancelled: &dyn Fn() -> bool,
+    ) -> std::result::Result<(), String> {
         match guest {
             Guest::Pod(pod) => self.kubectl.check(pod, &self.worker),
-            Guest::Container(container) => self.docker.check(container, &self.worker),
+            // a mistyped image fails here, leaving no session behind.
+            Guest::Container(container) => self
+                .docker
+                .check(container, &self.worker)
+                .and_then(|()| self.docker.pull(container, progress, cancelled)),
         }
         .map_err(|e| e.0)
     }
@@ -415,6 +430,8 @@ impl Manager {
         &self,
         id: &str,
         request: &ev_protocol::PodRequest,
+        progress: &dyn Fn(&str),
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<ev_protocol::SessionPod> {
         if request.context.is_empty() {
             return Err(SessionError::invalid(
@@ -479,7 +496,7 @@ impl Manager {
         });
         self.config
             .guests
-            .check(&target)
+            .check(&target, progress, cancelled)
             .map_err(SessionError::unavailable)?;
         Ok(pod)
     }
@@ -490,6 +507,8 @@ impl Manager {
         &self,
         id: &str,
         request: &ev_protocol::ContainerRequest,
+        progress: &dyn Fn(&str),
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<ev_protocol::SessionContainer> {
         let context = &request.context;
         if context.is_empty() || context.starts_with('-') || context.len() > 253 {
@@ -530,7 +549,7 @@ impl Manager {
         });
         self.config
             .guests
-            .check(&target)
+            .check(&target, progress, cancelled)
             .map_err(SessionError::unavailable)?;
         Ok(container)
     }
