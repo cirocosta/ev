@@ -32,6 +32,20 @@ fn preview(text: &str) -> &str {
     &text[..end]
 }
 
+// the header is a preview, never the source for execution or copying.
+fn command_title(command: &str) -> String {
+    let mut lines = command.lines().skip_while(|line| line.trim().is_empty());
+    let first = lines.next().unwrap_or_default();
+    let mut title = first.split_whitespace().collect::<Vec<_>>().join(" ");
+    let remaining = lines.count();
+    if title.is_empty() {
+        title.push_str("Terminal");
+    } else if remaining > 0 {
+        return format!("{title} · +{remaining} lines");
+    }
+    title
+}
+
 const GAP: &str = "\n[Output gap: this observation was truncated]\n";
 
 #[derive(Default)]
@@ -121,20 +135,19 @@ impl Tail {
 enum Action {
     Collapse,
     Expand,
-    Menu,
     Copy,
     Originals,
 }
 
 pub(crate) struct Terminal {
     command: String,
+    title: String,
     id: String,
     seen: usize,
     revision: u64,
     tail: Tail,
     collapsed: bool,
     expanded: bool,
-    menu_open: bool,
     copy: Rc<dyn Fn(&mut App)>,
     originals: Rc<dyn Fn(&mut App)>,
     resize: Rc<dyn Fn(&mut App)>,
@@ -147,6 +160,7 @@ impl Terminal {
         originals: Rc<dyn Fn(&mut App)>,
     ) -> Self {
         Self {
+            title: command_title(&command),
             command,
             id: String::new(),
             seen: 0,
@@ -154,7 +168,6 @@ impl Terminal {
             tail: Tail::default(),
             collapsed: true,
             expanded: false,
-            menu_open: false,
             copy,
             originals,
             resize: Rc::new(|_| {}),
@@ -197,18 +210,12 @@ impl Terminal {
                 self.expanded = !self.expanded;
                 (self.resize)(cx);
             }
-            Action::Menu => {
-                self.menu_open = !self.menu_open;
-                (self.resize)(cx);
-            }
             Action::Copy => {
                 (self.copy)(cx);
-                self.menu_open = false;
                 (self.resize)(cx);
             }
             Action::Originals => {
                 (self.originals)(cx);
-                self.menu_open = false;
                 (self.resize)(cx);
             }
         }
@@ -230,7 +237,7 @@ impl Terminal {
             .cursor_pointer()
             .px_2()
             .py_1()
-            .when(matches!(action, Action::Collapse | Action::Menu), |d| {
+            .when(matches!(action, Action::Collapse), |d| {
                 d.h(px(24.)).py_0().flex().items_center()
             })
             .when(matches!(action, Action::Collapse), |d| {
@@ -246,7 +253,7 @@ impl Terminal {
             .child(label)
     }
 
-    fn menu(cx: &mut Context<Self>) -> Div {
+    fn actions(cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_wrap()
@@ -335,12 +342,12 @@ impl Render for Terminal {
             .id("process-terminal")
             .debug_selector(|| "process-terminal".into())
             .w_full()
-            .when(!self.collapsed || self.menu_open, Styled::my_2)
             .flex()
             .flex_col()
             .child(
                 div()
                     .w_full()
+                    .h(px(24.))
                     .flex()
                     .items_center()
                     .child(
@@ -373,7 +380,7 @@ impl Render for Terminal {
                                     .min_w_0()
                                     .truncate()
                                     .child(if self.collapsed {
-                                        self.command.clone()
+                                        self.title.clone()
                                     } else {
                                         "Terminal".into()
                                     }),
@@ -390,14 +397,12 @@ impl Render for Terminal {
                                 div()
                                     .debug_selector(|| "terminal-status".into())
                                     .flex_none()
-                                    .text_size(px(11.))
+                                    .text_xs()
                                     .text_color(color)
                                     .child(self.tail.status()),
-                            )
-                            .child(Self::button("terminal-menu", "···", Action::Menu, cx)),
+                            ),
                     ),
             )
-            .when(self.menu_open, |d| d.child(Self::menu(cx)))
             .when(!self.collapsed, |d| {
                 d.child(
                     div()
@@ -419,7 +424,8 @@ impl Render for Terminal {
                                 Action::Expand,
                                 cx,
                             ))
-                        }),
+                        })
+                        .child(Self::actions(cx)),
                 )
             })
     }

@@ -292,6 +292,98 @@ fn rendered_rows_pause_around_activity_but_join_consecutive_activity(cx: &mut Te
     assert_eq!(heights[1] - heights[0], px(8.));
 }
 
+#[gpui::test]
+fn mixed_tool_and_collapsed_terminal_headers_keep_a_24px_rhythm(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    // multiline commands and output must not leak height into a folded terminal.
+    let command = "printf 'first\\n'\nprintf 'second\\n'\nprintf 'third\\n'";
+    let output = "first\nsecond\nthird\n";
+    let values = [
+        json!({"type": "session", "session": {"id": "mixed", "cwd": "/w",
+            "settings": {"model": "m", "permissions": "full-access"}}}),
+        json!({"type": "turn.start", "turn_start": {"id": "t"}}),
+        json!({"type": "message", "message": {"role": "assistant", "tool_calls": [
+            {"id": "before", "name": "read_file", "arguments": {"path": "/w/before.rs"}}
+        ]}}),
+        json!({"type": "message", "message": {"role": "tool", "tool_call_id": "before", "text": "before"}}),
+        json!({"type": "message", "message": {"role": "assistant", "tool_calls": [
+            {"id": "shell", "name": "shell", "arguments": {"action": "run", "command": command}}
+        ]}}),
+        json!({"type": "message", "message": {"role": "tool", "tool_call_id": "shell",
+            "text": json!({"id": "sh1", "running": false, "exit_code": 0, "output": output}).to_string(),
+            "facts": {"shell": {"id": "sh1", "exit_code": 0, "duration_ms": 10,
+                "background": false, "output_bytes": output.len(), "output_lines": 3, "truncated": false}}}}),
+        json!({"type": "message", "message": {"role": "assistant", "tool_calls": [
+            {"id": "after", "name": "read_file", "arguments": {"path": "/w/after.rs"}}
+        ]}}),
+        json!({"type": "message", "message": {"role": "tool", "tool_call_id": "after", "text": "after"}}),
+    ];
+    let events = values
+        .into_iter()
+        .enumerate()
+        .map(|(ix, mut value)| {
+            value["seq"] = (ix + 1).into();
+            value["time"] = "2026-10-18T18:00:06Z".into();
+            serde_json::from_value(value).unwrap()
+        })
+        .collect::<Vec<Event>>();
+    let session = session(&events, cx);
+    let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
+        session: session.clone(),
+        only: None,
+    });
+    cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+    cx.update(|window, cx| window.draw(cx).clear());
+
+    let before = cx.debug_bounds("activity-tool-0-0").unwrap();
+    let terminal = cx.debug_bounds("process-terminal").unwrap();
+    let after = cx.debug_bounds("activity-tool-0-2").unwrap();
+    let title = cx.debug_bounds("terminal-title").unwrap();
+    let icon = cx.debug_bounds("terminal-icon").unwrap();
+    for header in [before, terminal, after] {
+        assert_eq!(header.size.height, px(24.));
+    }
+    // ordinary tools extend their hover targets four pixels beyond the rail.
+    assert_eq!(after.left(), before.left());
+    assert_eq!(after.right(), before.right());
+    assert_eq!(terminal.left(), before.left() + px(4.));
+    assert_eq!(terminal.right(), before.right() - px(4.));
+    assert_eq!(terminal.top(), before.bottom());
+    assert_eq!(after.top(), terminal.bottom());
+    assert_eq!(terminal.center().y - before.center().y, px(24.));
+    assert_eq!(after.center().y - terminal.center().y, px(24.));
+
+    // inspect each ordinary title independently: its selector is shared.
+    for item in [0, 2] {
+        host.update(cx, |host, cx| {
+            host.only = Some(Row::Item(0, item));
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let normal = cx.debug_bounds("activity-title").unwrap();
+        let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
+        assert_eq!(normal.left(), title.left(), "item {item}: title column");
+        assert_eq!(
+            disclosure.left() + px(cards::DISCLOSURE_WIDTH),
+            icon.left(),
+            "item {item}: icon column"
+        );
+        assert_eq!(
+            normal.center().y
+                - cx.debug_bounds(if item == 0 {
+                    "activity-tool-0-0"
+                } else {
+                    "activity-tool-0-2"
+                })
+                .unwrap()
+                .top(),
+            title.center().y - terminal.top(),
+            "item {item}: text baseline rhythm"
+        );
+    }
+}
+
 fn readability_message(text: &str) -> Event {
     serde_json::from_value(serde_json::json!({
         "time": "2026-10-18T18:00:06Z", "type": "message",
