@@ -122,16 +122,23 @@ pub fn read_events(
         {
             return Err(Error::Decode("event exceeds the maximum frame size".into()));
         }
-        let mut values = serde_json::Deserializer::from_slice(buf).into_iter::<Box<Event>>();
-        let mut used = 0;
-        while let Some(Ok(e)) = values.next() {
-            let Some(end) = line_end(buf, values.byte_offset()) else {
-                break;
-            };
-            used = end;
-            if deliver(e, after, &mut handle)? {
-                return Ok(true);
-            }
+        // text checked once skips a UTF-8 check per string.
+        let (used, stopped) = match std::str::from_utf8(buf) {
+            Ok(text) => deliver_lines(
+                buf,
+                serde_json::Deserializer::from_str(text).into_iter(),
+                after,
+                &mut handle,
+            )?,
+            Err(_) => deliver_lines(
+                buf,
+                serde_json::Deserializer::from_slice(buf).into_iter(),
+                after,
+                &mut handle,
+            )?,
+        };
+        if stopped {
+            return Ok(true);
         }
         if used > 0 {
             body.consume(used);
@@ -170,6 +177,28 @@ pub fn read_events(
             return Ok(true);
         }
     }
+}
+
+/// Delivers the events of `buf` that `values` decodes, each alone on its
+/// line, until one is not. Returns how many bytes they used and whether the
+/// follow stops.
+fn deliver_lines<'a, R: serde_json::de::Read<'a>>(
+    buf: &[u8],
+    mut values: serde_json::StreamDeserializer<'a, R, Box<Event>>,
+    after: &mut u64,
+    handle: &mut impl FnMut(Signal) -> ControlFlow<()>,
+) -> Result<(usize, bool), Error> {
+    let mut used = 0;
+    while let Some(Ok(e)) = values.next() {
+        let Some(end) = line_end(buf, values.byte_offset()) else {
+            break;
+        };
+        used = end;
+        if deliver(e, after, handle)? {
+            return Ok((used, true));
+        }
+    }
+    Ok((used, false))
 }
 
 /// Where the line ends whose JSON value ends at `end` of `buf`: past its
