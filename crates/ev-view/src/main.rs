@@ -70,6 +70,12 @@ use gpui::{
     actions, point, prelude::*, px, size,
 };
 
+// transcripts, markdown and layout allocate many small values; perf builds
+// count allocations with a wrapper around the same allocator.
+#[cfg(not(feature = "perf"))]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 actions!(ev_view, [Quit]);
 
 const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | terminal-demo [--feed]]";

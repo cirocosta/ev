@@ -2480,6 +2480,7 @@ dependencies = [
  "ev-visuals",
  "gpui",
  "image",
+ "mimalloc",
  "objc2",
  "objc2-app-kit",
  "profiling",
