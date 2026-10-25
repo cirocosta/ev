@@ -182,7 +182,7 @@ Sessions record their mounts and variables when they start. Pods that share
 a claim share its files, and concurrent builds wait for each other's locks.
 A `ReadWriteOnce` claim mounts on one node at a time; to share one across
 the nodes of a larger cluster, use storage that offers `ReadWriteMany`. A
-claim that does not exist leaves the pod pending, and creation reports why.
+claim that does not exist fails creation at once.
 
 Requests over the local socket may name any context of the server's
 kubeconfig. Requests over a network listener may only name contexts listed

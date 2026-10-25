@@ -495,6 +495,13 @@ impl Kubectl {
                 .find(|c| c["type"] == "PodScheduled" && c["status"] == "False")
             {
                 let message = unscheduled["message"].as_str().unwrap_or("").to_owned();
+                // a missing claim never appears by waiting; nodes may.
+                if message.contains("persistentvolumeclaim \"") && message.contains("not found") {
+                    return Err(Error(format!(
+                        "pod {} cannot start: {message}; create the claim or change the context's mounts",
+                        pod.name
+                    )));
+                }
                 if !message.is_empty() && message != reported {
                     progress(&format!("Waiting for a node: {message}"));
                     reported = message;
@@ -867,5 +874,37 @@ mod tests {
                 .ends_with("does not exist; contexts: kind-ev, prod"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_missing_claim_fails_the_start_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("kubectl");
+        let pending = json!({"metadata": {"uid": "u"}, "status": {"phase": "Pending",
+            "conditions": [{"type": "PodScheduled", "status": "False",
+                "message": "0/1 nodes are available: persistentvolumeclaim \"nope\" not found."}]}});
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\ncat <<'JSON'\n{pending}\nJSON\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let pod = Pod {
+            context: "kind-ev".into(),
+            namespace: "ev".into(),
+            name: "ev-abc".into(),
+            image: "rust:1".into(),
+            session: "abc".into(),
+            workspace: "/work".into(),
+            limits: Limits::default(),
+            environment: BTreeMap::new(),
+            mounts: BTreeMap::from([("/nope".into(), "nope".into())]),
+        };
+        let started = Instant::now();
+        let error = Kubectl::new(&program)
+            .wait_running(&pod, &|_| {}, &|| false)
+            .unwrap_err();
+        assert!(error.to_string().contains("create the claim"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
