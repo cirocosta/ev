@@ -111,8 +111,13 @@ impl Pods for Fake {
         .map_err(|e| e.to_string())?;
         consume(&mut archive.as_slice())
     }
+    fn exists(&self, pod: &Pod) -> std::result::Result<bool, String> {
+        Ok(self.uids.lock().unwrap().contains_key(&pod.name))
+    }
     fn delete(&self, pod: &Pod) -> std::result::Result<(), String> {
+        // a deleted pod takes its workspace and worker with it.
         self.uids.lock().unwrap().remove(&pod.name);
+        let _ = fs::remove_dir_all(self.pod_dir(pod));
         Ok(())
     }
     fn check(&self, pod: &Pod) -> std::result::Result<(), String> {
@@ -260,26 +265,60 @@ fn a_pod_runs_the_tools_and_hands_its_workspace_back_on_close() {
 }
 
 #[test]
-fn a_lost_pod_is_reported_and_never_replaced_silently() {
+fn a_lost_pod_starts_again_from_the_last_copy() {
     let fixture = Fixture::new();
     let id = new_id();
     let session = fixture.create(&id, "kind-ev").unwrap();
     let pod = Fixture::pod(&session);
+    let first = recorded_uid(&lock(&session.inner).journal.records).unwrap();
     let tools = session.toolset();
     let never = AtomicBool::new(false);
+    let write = |path: &str| {
+        let wrote = tools.execute(
+            &call("write_file", json!({"path":path,"content":"kept\n"})),
+            &never,
+        );
+        assert!(!wrote.failed, "{}", wrote.text);
+    };
+    write("turn.md");
+    fixture.manager.checkpoint_pod(&session).unwrap();
+    write("late.md");
     fixture.pods.delete(&pod).unwrap();
-    let result = tools.execute(&call("read_file", json!({"path":"src/lib.rs"})), &never);
+    // a deleted pod's exec stream ends; the fake's own thread does not.
+    tools.close();
+
+    let read = |path: &str| tools.execute(&call("read_file", json!({"path":path})), &never);
+    let result = read("turn.md");
+    assert!(!result.failed, "{}", result.text);
     assert!(
-        result.failed && result.text.contains("is gone"),
+        result.text.starts_with("note: the session's pod was gone"),
         "{}",
         result.text
     );
-    // closing keeps the last copy the server has.
+    assert!(result.text.contains("kept"), "{}", result.text);
+    // the note comes once; work after the last copy is gone.
+    let again = read("turn.md");
+    assert!(!again.text.starts_with("note:"), "{}", again.text);
+    assert!(read("late.md").failed);
+    let second = recorded_uid(&lock(&session.inner).journal.records).unwrap();
+    assert_ne!(first, second);
+
+    // a pod this session never used is replaced, not used.
+    fixture
+        .pods
+        .uids
+        .lock()
+        .unwrap()
+        .insert(pod.name.clone(), "someone else's".into());
+    tools.close();
+    let replaced = read("turn.md");
+    assert!(replaced.text.starts_with("note:"), "{}", replaced.text);
+    assert!(!replaced.failed, "{}", replaced.text);
     fixture
         .manager
         .archive(&id, "client", false, false)
         .unwrap();
-    assert!(cwd(&session).join("src/lib.rs").is_file());
+    assert!(cwd(&session).join("turn.md").is_file());
 }
 
 #[test]
@@ -372,7 +411,8 @@ fn a_failed_pack_changes_nothing_and_closing_again_retries() {
 #[test]
 fn discarding_or_never_starting_keeps_the_volume_as_it_is() {
     let fixture = Fixture::new();
-    // a replaced pod blocks the copy back until the user discards it.
+    // a replaced pod's files are not copied back; it is removed, and the
+    // volume keeps its last copy.
     let id = new_id();
     let session = fixture.create(&id, "kind-ev").unwrap();
     let pod = Fixture::pod(&session);
@@ -382,12 +422,10 @@ fn discarding_or_never_starting_keeps_the_volume_as_it_is() {
         .lock()
         .unwrap()
         .insert(pod.name.clone(), new_id());
-    let error = fixture
+    fixture
         .manager
         .archive(&id, "client", false, false)
-        .unwrap_err();
-    assert!(error.to_string().contains("--discard-workspace"), "{error}");
-    fixture.manager.archive(&id, "client", false, true).unwrap();
+        .unwrap();
     assert!(fixture.pods.uid(&pod).unwrap().is_none());
     assert!(cwd(&session).join("src/lib.rs").is_file());
 
@@ -697,4 +735,53 @@ fn a_session_whose_pod_never_started_reports_provisioning() {
     assert!(info["provisioning"]["error"].is_object(), "{info}");
     fixture.create(&id, "kind-ev").unwrap();
     assert_eq!(fixture.manager.get(&id).unwrap().info()["status"], "idle");
+}
+
+#[test]
+fn a_closed_session_that_restarted_its_pod_can_be_forked() {
+    let fixture = Fixture::new();
+    let id = new_id();
+    let session = fixture.create(&id, "kind-ev").unwrap();
+    let pod = Fixture::pod(&session);
+    let tools = session.toolset();
+    let never = AtomicBool::new(false);
+    fixture.pods.delete(&pod).unwrap();
+    tools.close();
+    let read = tools.execute(&call("read_file", json!({"path":"src/lib.rs"})), &never);
+    assert!(read.text.starts_with("note:"), "{}", read.text);
+    let boundary = {
+        let mut owner = lock(&session.inner);
+        let input = new_id();
+        for (kind, key, payload) in [
+            (
+                "input",
+                "input",
+                json!({"id":input,"text":"q","mode":"queue"}),
+            ),
+            ("turn.start", "turn_start", json!({"id":"turn"})),
+            (
+                "message",
+                "message",
+                json!({"role":"user","text":"q","input":input}),
+            ),
+            ("message", "message", json!({"role":"assistant","text":"a"})),
+            ("turn.end", "turn_end", json!({"id":"turn","status":"done"})),
+        ] {
+            session
+                .append(
+                    &mut owner,
+                    kind,
+                    key,
+                    payload,
+                    crate::journal::AppendClass::Normal,
+                )
+                .unwrap();
+        }
+        owner.state.last_seq - 1
+    };
+    fixture
+        .manager
+        .archive(&id, "client", false, false)
+        .unwrap();
+    fixture.manager.fork(&id, &new_id(), boundary).unwrap();
 }

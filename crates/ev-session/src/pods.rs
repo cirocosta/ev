@@ -2,8 +2,9 @@
 //! journal, model calls, credentials and approvals; the pod runs the core
 //! tools in a copy of the session's volume, which comes back when the session
 //! closes. Plugging in a cluster means having a kubeconfig context.
+use crate::journal::AppendClass;
 use crate::lifecycle::{store_error, validate_history};
-use crate::{ErrorCode, Manager, PathBuf, Result, Session, SessionError, Value, lock, text};
+use crate::{ErrorCode, Manager, PathBuf, Result, Session, SessionError, Value, json, lock, text};
 use ev_remote::pod::{Kubectl, Limits, Pod, Worker};
 use ev_tools::worker::Link;
 use serde::Deserialize;
@@ -34,7 +35,11 @@ pub trait Pods: Send + Sync {
     fn unpacked(&self, pod: &Pod) -> std::result::Result<bool, String>;
     fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> std::result::Result<(), String>;
     fn connect(&self, pod: &Pod) -> io::Result<Link>;
+    /// The UID of the pod while it can run tools; `None` once it is gone,
+    /// stopped, or being deleted.
     fn uid(&self, pod: &Pod) -> std::result::Result<Option<String>, String>;
+    /// Whether any pod holds the name, running or not.
+    fn exists(&self, pod: &Pod) -> std::result::Result<bool, String>;
     /// Stop the pod's shells and hand its workspace's tar stream to
     /// `consume`; fails unless both finish cleanly.
     fn pack(
@@ -113,6 +118,9 @@ impl Pods for Kube {
     }
     fn delete(&self, pod: &Pod) -> std::result::Result<(), String> {
         self.kubectl.delete(pod).map_err(|e| e.0)
+    }
+    fn exists(&self, pod: &Pod) -> std::result::Result<bool, String> {
+        self.kubectl.exists(pod).map_err(|e| e.0)
     }
     fn check(&self, pod: &Pod) -> std::result::Result<(), String> {
         self.kubectl.check(pod, &self.worker).map_err(|e| e.0)
@@ -392,10 +400,9 @@ impl Manager {
         match pods.uid(&pod).map_err(SessionError::unavailable)? {
             None => return Ok(()),
             Some(uid) if uid != recorded => {
-                return Err(SessionError::conflict(format!(
-                    "pod {} was replaced; close with --discard-workspace to keep the volume as it is",
-                    pod.name
-                )));
+                // its files are not the session's work; the volume keeps its last copy.
+                let _ = pods.delete(&pod);
+                return Ok(());
             }
             Some(_) => {}
         }
@@ -497,6 +504,62 @@ impl Manager {
         Ok(())
     }
 
+    /// Start a new pod for an open session whose pod is gone, filled from the
+    /// session volume's last copy, and record its UID.
+    pub(crate) fn restart_pod(&self, session: &Session, pod: &Pod) -> Result<()> {
+        // no checkpoint or close may copy while the pod is replaced.
+        let _copying = lock(&session.checkpoint);
+        let ending = || {
+            let owner = lock(&session.inner);
+            owner.state.closed || owner.stopping
+        };
+        if ending() {
+            return Err(SessionError::conflict("the session is closing"));
+        }
+        let handle = text(&lock(&session.inner).state.session["volume"], "handle").to_owned();
+        session.activity("Starting a new pod from the session's files");
+        let restarted = self.replace_pod(session, pod, &handle, &ending);
+        session.activity("");
+        if restarted.is_err() {
+            // a half-started pod would read as replaced to every later call.
+            let _ = self.config.pods.delete(pod);
+        }
+        restarted
+    }
+
+    fn replace_pod(
+        &self,
+        session: &Session,
+        pod: &Pod,
+        handle: &str,
+        ending: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let pods = self.config.pods.clone();
+        // whatever holds the name never ran this session's tools.
+        pods.delete(pod).map_err(SessionError::unavailable)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_mins(2);
+        while pods.exists(pod).map_err(SessionError::unavailable)? {
+            if ending() {
+                return Err(SessionError::conflict("the session is closing"));
+            }
+            if std::time::Instant::now() > deadline {
+                return Err(SessionError::unavailable(
+                    "the old pod is still being deleted",
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let uid = self.start_pod(pod, handle, &|step| session.activity(step), ending)?;
+        let mut owner = lock(&session.inner);
+        session.append(
+            &mut owner,
+            "pod.restart",
+            "pod_restart",
+            json!({"uid": uid}),
+            AppendClass::Normal,
+        )
+    }
+
     /// Delete a session's pod, if the cluster can still be reached; a
     /// deleted session must not depend on it.
     pub(crate) fn delete_pod(&self, description: &Value) {
@@ -530,23 +593,35 @@ impl Manager {
         let pods = self.config.pods.clone();
         let session = std::sync::Arc::downgrade(session);
         let root = pod.workspace.clone();
+        let notice = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let restarted = notice.clone();
         let remote = ev_tools::worker::Remote::new(move || {
             let lost = |why: &str| {
                 io::Error::other(format!(
                     "the session's pod {why}; the session's volume keeps its files as of the last turn, and closing keeps that copy"
                 ))
             };
-            let recorded = session
+            let session = session
                 .upgrade()
-                .and_then(|session| recorded_uid(&lock(&session.inner).journal.records))
+                .ok_or_else(|| io::Error::other("the session has ended"))?;
+            let recorded = recorded_uid(&lock(&session.inner).journal.records)
                 .ok_or_else(|| io::Error::other("the session's pod is not ready"))?;
-            match pods.uid(&pod).map_err(io::Error::other)? {
-                Some(uid) if uid == recorded => pods.connect(&pod),
-                Some(_) => Err(lost("was replaced")),
-                None => Err(lost("is gone")),
+            if pods.uid(&pod).map_err(io::Error::other)? == Some(recorded) {
+                return pods.connect(&pod);
             }
+            // the pod is gone, stopped, or one this session never used, whose
+            // files are not its work: start another from the volume.
+            session
+                .manager()
+                .and_then(|manager| manager.restart_pod(&session, &pod))
+                .map_err(|error| lost(&format!("is gone and could not start again ({error})")))?;
+            *lock(&restarted) = Some(RESTARTED);
+            pods.connect(&pod)
         });
-        Some(std::sync::Arc::new(remote.within(root)))
+        Some(std::sync::Arc::new(Restarting {
+            inner: remote.within(root),
+            notice,
+        }))
     }
 }
 
@@ -650,9 +725,48 @@ pub(crate) fn recorded_uid(records: &[std::sync::Arc<Value>]) -> Option<String> 
     records
         .iter()
         .rev()
-        .find(|record| text(record, "type") == "workspace_ready")
-        .map(|record| text(&record["workspace_ready"], "pod_uid").to_owned())
+        .find_map(|record| match text(record, "type") {
+            "workspace_ready" => Some(text(&record["workspace_ready"], "pod_uid")),
+            "pod.restart" => Some(text(&record["pod_restart"], "uid")),
+            _ => None,
+        })
+        .map(str::to_owned)
         .filter(|uid| !uid.is_empty())
+}
+
+/// What the model and the user learn with the first result from a pod the
+/// server started again.
+const RESTARTED: &str = "note: the session's pod was gone, so ev started a new one from the session's files as of the last turn; changes since then and running commands were lost.\n";
+
+/// A pod session's runner: the pod's worker, with a note on the first
+/// result after the server started the pod again.
+struct Restarting {
+    inner: ev_tools::worker::Remote,
+    notice: std::sync::Arc<std::sync::Mutex<Option<&'static str>>>,
+}
+
+impl ev_tools::worker::Runner for Restarting {
+    fn run(
+        &self,
+        call: &ev_protocol::model::ToolCall,
+        cancelled: &std::sync::atomic::AtomicBool,
+        structured: bool,
+    ) -> ev_tools::Result<(ev_tools::ToolResult, ev_tools::codemode::Data)> {
+        let (mut result, data) = self.inner.run(call, cancelled, structured)?;
+        if let Some(notice) = lock(&self.notice).take() {
+            result.text.insert_str(0, notice);
+        }
+        Ok((result, data))
+    }
+    fn shells(&self) -> Vec<ev_tools::shell::Info> {
+        self.inner.shells()
+    }
+    fn reserve_shell_id(&self, id: &str) {
+        self.inner.reserve_shell_id(id);
+    }
+    fn close(&self) {
+        self.inner.close();
+    }
 }
 
 /// Copying a running pod session's files from the server would read the

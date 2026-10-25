@@ -474,9 +474,26 @@ impl AuthoritativeState {
                 Ok(())
             }
             "bug.report" => self.check_bug(payload(raw, "bug_report")?),
+            "pod.restart" => self.check_pod_restart(payload(raw, "pod_restart")?),
             _ => Ok(()),
         }?;
         Ok(None)
+    }
+
+    /// A server starts a new pod only for an open session whose pod was
+    /// ready, and records the new pod's UID.
+    fn check_pod_restart(&self, p: &Value) -> Result<()> {
+        let uid = text(p, "uid");
+        if !present(&self.session, "pod")
+            || self.closed
+            || !self.workspace.as_ref().is_some_and(|w| flag(w, "ready"))
+            || uid.is_empty()
+            || uid.len() > 64
+            || uid.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err("only an open, ready pod session restarts its pod".into());
+        }
+        Ok(())
     }
 
     fn check_workspace(&self, raw: &Value, e: &Event) -> Result<()> {
@@ -2032,6 +2049,25 @@ mod tests {
                 "spec":{"runtimeClassName":"gvisor"}}),
             ),
         );
+        // a restart needs a ready pod; afterwards it records the new UID.
+        let restart =
+            |s: &AuthoritativeState| event(s, "pod.restart", "pod_restart", json!({"uid":"u2"}));
+        assert!(s.clone().apply(&restart(&s)).is_err());
+        let path = format!("/state/volumes/live/{volume}/data");
+        apply(
+            &mut s,
+            "workspace_ready",
+            "workspace_ready",
+            json!({"id":id,"path":path,"pod_uid":"u1"}),
+        );
+        apply(&mut s, "pod.restart", "pod_restart", json!({"uid":"u2"}));
+        assert!(
+            s.clone()
+                .apply(&event(&s, "pod.restart", "pod_restart", json!({"uid":""})))
+                .is_err()
+        );
+        apply(&mut s, "close", "close", json!({}));
+        assert!(s.clone().apply(&restart(&s)).is_err());
         for bad in [
             json!({"mounts":{"relative":"cache"}}),
             json!({"mounts":{"/cache/../etc":"cache"}}),
