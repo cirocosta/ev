@@ -246,12 +246,16 @@ impl Composer<'_> {
     fn metadata(&self, cx: &gpui::App) -> gpui::Div {
         let hint = self.hint(cx);
         let hint = if cfg!(target_os = "macos")
-            && self.empty
-            && self.voice.is_none()
-            && !self.dictating
+            && (self.dictating || self.voice.is_none())
             && !matches!(self.chips, Chips::Commands { .. })
         {
-            Hint::Dictation
+            let view = self.choice.view.clone();
+            Hint::Dictation {
+                active: self.dictating,
+                toggle: Box::new(move |_, window, cx| {
+                    view.update(cx, |view, cx| view.toggle_dictation(window, cx));
+                }),
+            }
         } else {
             Hint::Text(hint)
         };
@@ -767,7 +771,7 @@ fn control_status(control: &Control) -> Option<String> {
 
 enum Hint {
     Text(SharedString),
-    Dictation,
+    Dictation { active: bool, toggle: OnClick },
 }
 
 fn submit_button(
@@ -904,19 +908,35 @@ fn metadata(control: &Control, pickers: gpui::Div, hint: Hint) -> gpui::Div {
                 .text_color(theme::faint())
                 .child(text)
                 .into_any_element(),
-            Hint::Dictation => div()
-                .id("composer-dictation-hint")
+            Hint::Dictation { active, toggle } => clickable("composer-dictation-hint")
                 .debug_selector(|| "composer-dictation-hint".into())
                 .size(px(28.))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .tooltip(|_, cx| {
-                    cx.new(|_| crate::cards::Tip("Hold left Option-Space to dictate"))
-                        .into()
+                .rounded_md()
+                .hover(|button| button.bg(theme::hover()))
+                .on_click(toggle)
+                .tooltip(move |_, cx| {
+                    cx.new(move |_| {
+                        crate::cards::Tip(if active {
+                            "Stop dictation"
+                        } else {
+                            "Click to dictate, or hold left Option-Space"
+                        })
+                    })
+                    .into()
                 })
-                .child(icons::icon(Icon::Mic, 15., theme::faint()))
+                .child(icons::icon(
+                    Icon::Mic,
+                    15.,
+                    if active {
+                        theme::accent()
+                    } else {
+                        theme::faint()
+                    },
+                ))
                 .into_any_element(),
         })
 }
@@ -1160,28 +1180,36 @@ mod tests {
         }
     }
 
-    struct DictationFooter;
+    struct DictationFooter(std::rc::Rc<std::cell::Cell<usize>>);
     impl Render for DictationFooter {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.0.clone();
             footer(
                 &Control::Mine,
                 true,
                 Box::new(|_, _, _| {}),
                 div(),
-                Hint::Dictation,
+                Hint::Dictation {
+                    active: false,
+                    toggle: Box::new(move |_, _, _| clicks.set(clicks.get() + 1)),
+                },
             )
         }
     }
 
     #[gpui::test]
-    fn empty_dictation_hint_is_an_icon_not_a_sentence(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| DictationFooter);
+    fn empty_dictation_hint_is_a_clickable_icon_not_a_sentence(cx: &mut TestAppContext) {
+        let clicks = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| DictationFooter(clicks.clone()));
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(cx.debug_bounds("composer-shortcut-hint").is_none());
         let mic = cx.debug_bounds("composer-dictation-hint").unwrap();
         let send = cx.debug_bounds("composer-send-button").unwrap();
         assert_eq!(mic.size.width, px(28.));
         assert!(send.bottom() <= mic.top());
+        cx.simulate_click(mic.center(), gpui::Modifiers::default());
+        cx.simulate_click(mic.center(), gpui::Modifiers::default());
+        assert_eq!(clicks.get(), 2);
     }
 
     #[test]

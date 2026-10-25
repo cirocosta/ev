@@ -16,11 +16,20 @@ pub enum Cue {
     Success,
     Attention,
     Error,
+    DictationStart,
+    DictationStop,
 }
 
 #[cfg(any(target_os = "macos", test))]
 impl Cue {
-    const ALL: [Self; 4] = [Self::Ready, Self::Success, Self::Attention, Self::Error];
+    const ALL: [Self; 6] = [
+        Self::Ready,
+        Self::Success,
+        Self::Attention,
+        Self::Error,
+        Self::DictationStart,
+        Self::DictationStop,
+    ];
 
     fn bit(self) -> u8 {
         1 << (self as u8 - 1)
@@ -33,6 +42,8 @@ impl Cue {
             Self::Success => "success",
             Self::Attention => "attention",
             Self::Error => "error",
+            Self::DictationStart => "dictation-start",
+            Self::DictationStop => "dictation-stop",
         }
     }
 
@@ -42,6 +53,8 @@ impl Cue {
             Self::Success => include_bytes!("../assets/sounds/success.wav"),
             Self::Attention => include_bytes!("../assets/sounds/attention.wav"),
             Self::Error => include_bytes!("../assets/sounds/error.wav"),
+            Self::DictationStart => include_bytes!("../assets/sounds/dictation-start.wav"),
+            Self::DictationStop => include_bytes!("../assets/sounds/dictation-stop.wav"),
         }
     }
 }
@@ -76,8 +89,9 @@ struct Queue {
 #[cfg(any(target_os = "macos", test))]
 impl Queue {
     fn request_mask(&mut self, mask: u8) -> Option<Cue> {
-        Cue::ALL
-            .into_iter()
+        Cue::ALL[..4]
+            .iter()
+            .copied()
             .rev()
             .find(|cue| mask & cue.bit() != 0 && self.current != Some(*cue))
             .and_then(|cue| self.request(cue))
@@ -114,7 +128,7 @@ fn duration(wav: &[u8]) -> std::time::Duration {
 /// System Sound Services plays files, so the cues are written once to a
 /// per-user cache directory, named by content length.
 #[cfg(target_os = "macos")]
-fn files() -> Result<[std::path::PathBuf; 4], String> {
+fn files() -> Result<[std::path::PathBuf; 6], String> {
     use std::io::Write;
     let dir = std::env::temp_dir().join("ev-view-sounds");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -131,8 +145,8 @@ fn files() -> Result<[std::path::PathBuf; 4], String> {
             .map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(path)
     };
-    let [a, b, c, d] = Cue::ALL.map(write);
-    Ok([a?, b?, c?, d?])
+    let [ready, success, attention, error, start, stop] = Cue::ALL.map(write);
+    Ok([ready?, success?, attention?, error?, start?, stop?])
 }
 
 /// Whether Settings leaves notification sounds on. The settings file is
@@ -179,6 +193,7 @@ mod service {
     struct Requests {
         // a single priority slot, not a FIFO; the channel only wakes the worker.
         pending: Arc<AtomicU8>,
+        microphone: Arc<AtomicU8>,
         wake: mpsc::SyncSender<()>,
     }
 
@@ -192,7 +207,7 @@ mod service {
 
     #[derive(Default)]
     pub struct Sounds {
-        requests: Option<Requests>,
+        requests: Option<Arc<Requests>>,
         worker: Option<JoinHandle<()>>,
     }
 
@@ -203,17 +218,23 @@ mod service {
             let (wake, rx) = mpsc::sync_channel(1);
             let pending = Arc::new(AtomicU8::new(0));
             let slot = pending.clone();
+            let microphone = Arc::new(AtomicU8::new(0));
+            let mic = microphone.clone();
             let worker = std::thread::Builder::new()
                 .name("notification-sound".into())
                 .spawn(move || {
-                    if let Err(err) = run(&rx, &slot) {
+                    if let Err(err) = run(&rx, &slot, &mic) {
                         // no recursive error toast if audio itself is unavailable.
                         eprintln!("ev-view: notification sounds unavailable: {err}");
                     }
                 });
             match worker {
                 Ok(worker) => Self {
-                    requests: Some(Requests { pending, wake }),
+                    requests: Some(Arc::new(Requests {
+                        pending,
+                        microphone,
+                        wake,
+                    })),
                     worker: Some(worker),
                 },
                 Err(err) => {
@@ -240,8 +261,8 @@ mod service {
         rx.recv_timeout(remaining)
     }
 
-    fn run(rx: &mpsc::Receiver<()>, slot: &AtomicU8) -> Result<(), String> {
-        let mut sounds: Option<[macos::Sound; 4]> = None;
+    fn run(rx: &mpsc::Receiver<()>, slot: &AtomicU8, microphone: &AtomicU8) -> Result<(), String> {
+        let mut sounds: Option<[macos::Sound; 6]> = None;
         let mut enabled = Enabled::default();
         let mut queue = Queue::default();
         let mut deadline = None;
@@ -249,7 +270,23 @@ mod service {
             let next = match receive(rx, deadline) {
                 Ok(()) => {
                     let request = slot.swap(0, Ordering::AcqRel);
+                    let mic = microphone.swap(0, Ordering::AcqRel);
                     if enabled.check() {
+                        if mic != 0 {
+                            // capture cues never wait behind notification bursts. only
+                            // the latest state survives if capture stops before playback.
+                            if sounds.is_none() {
+                                sounds = Some(register()?);
+                            }
+                            let latest = microphone.swap(0, Ordering::AcqRel);
+                            let mic = if latest == 0 { mic } else { latest };
+                            let cue = if mic == 1 {
+                                Cue::DictationStart
+                            } else {
+                                Cue::DictationStop
+                            };
+                            sounds.as_ref().unwrap()[cue as usize - 1].play();
+                        }
                         queue.request_mask(request)
                     } else {
                         None
@@ -264,13 +301,49 @@ mod service {
             let Some(cue) = next else { continue };
             if sounds.is_none() {
                 // the first cue registers the files; startup does no audio work.
-                let [a, b, c, d] = files()?.map(|path| macos::Sound::new(&path));
-                sounds = Some([a?, b?, c?, d?]);
+                sounds = Some(register()?);
             }
             if let Some(sounds) = &sounds {
                 sounds[cue as usize - 1].play();
             }
             deadline = Some(Instant::now() + duration(cue.wav()) + TAIL);
+        }
+    }
+
+    fn register() -> Result<[macos::Sound; 6], String> {
+        let [ready, success, attention, error, start, stop] =
+            files()?.map(|path| macos::Sound::new(&path));
+        Ok([ready?, success?, attention?, error?, start?, stop?])
+    }
+
+    /// Owned by a helper, so cancellation still sounds after the view is gone.
+    #[derive(Default)]
+    pub struct Dictation {
+        requests: Option<std::sync::Weak<Requests>>,
+        recording: bool,
+    }
+
+    impl Dictation {
+        pub fn new(cx: &gpui::App) -> Self {
+            Self {
+                requests: cx
+                    .try_global::<Sounds>()
+                    .and_then(|s| s.requests.as_ref().map(Arc::downgrade)),
+                recording: false,
+            }
+        }
+
+        pub fn recording(&mut self, recording: bool) {
+            if self.recording == recording {
+                return;
+            }
+            self.recording = recording;
+            if let Some(requests) = self.requests.as_ref().and_then(std::sync::Weak::upgrade) {
+                requests
+                    .microphone
+                    .store(if recording { 1 } else { 2 }, Ordering::Release);
+                let _ = requests.wake.try_send(());
+            }
         }
     }
 
@@ -309,15 +382,22 @@ mod service {
     pub fn test_sink(cx: &mut gpui::App) -> impl Fn() -> Option<Cue> + use<> {
         let (wake, rx) = mpsc::sync_channel(1);
         let pending = Arc::new(AtomicU8::new(0));
+        let microphone = Arc::new(AtomicU8::new(0));
         cx.set_global(Sounds {
-            requests: Some(Requests {
+            requests: Some(Arc::new(Requests {
                 pending: pending.clone(),
+                microphone: microphone.clone(),
                 wake,
-            }),
+            })),
             worker: None,
         });
         move || {
             rx.try_recv().ok()?;
+            match microphone.swap(0, Ordering::AcqRel) {
+                1 => return Some(Cue::DictationStart),
+                2 => return Some(Cue::DictationStop),
+                _ => {}
+            }
             let value = pending.swap(0, Ordering::AcqRel);
             Cue::ALL.into_iter().rev().find(|c| value & c.bit() != 0)
         }
@@ -326,6 +406,26 @@ mod service {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[gpui::test]
+        fn helper_cues_coalesce_to_latest_state_and_do_not_keep_service_alive(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (take, mut cues) = cx.update(|cx| {
+                let take = super::test_sink(cx);
+                (take, Dictation::new(cx))
+            });
+            cues.recording(true);
+            cues.recording(false);
+            assert_eq!(take(), Some(Cue::DictationStop));
+            assert_eq!(take(), None);
+            cx.update(|cx| {
+                cx.set_global(Sounds::default());
+            });
+            assert!(cues.requests.as_ref().unwrap().upgrade().is_none());
+            cues.recording(true);
+            assert_eq!(take(), None);
+        }
 
         #[test]
         fn queued_requests_cannot_starve_the_playback_deadline() {
@@ -359,6 +459,7 @@ mod service {
             let (wake, rx) = mpsc::sync_channel(1);
             let requests = Requests {
                 pending: Arc::new(AtomicU8::new(0)),
+                microphone: Arc::new(AtomicU8::new(0)),
                 wake,
             };
             let mut queue = Queue::default();
@@ -376,6 +477,7 @@ mod service {
             let (wake, rx) = mpsc::sync_channel(1);
             let requests = Requests {
                 pending: Arc::new(AtomicU8::new(0)),
+                microphone: Arc::new(AtomicU8::new(0)),
                 wake,
             };
             for _ in 0..1000 {
@@ -397,12 +499,23 @@ mod service {
 #[cfg(all(test, target_os = "macos"))]
 pub use service::test_sink;
 #[cfg(target_os = "macos")]
-pub use service::{init, notify};
+pub use service::{Dictation, init, notify};
 
 #[cfg(not(target_os = "macos"))]
 pub fn init(_: &mut gpui::App) {}
 #[cfg(not(target_os = "macos"))]
 pub fn notify(_: &Notification, _: &gpui::App) {}
+
+#[cfg(not(target_os = "macos"))]
+#[derive(Default)]
+pub struct Dictation;
+#[cfg(not(target_os = "macos"))]
+impl Dictation {
+    pub fn new(_: &gpui::App) -> Self {
+        Self
+    }
+    pub fn recording(&mut self, _: bool) {}
+}
 
 /// Explicitly audible, separate from tests: plays each cue through the
 /// production path without a server or a window, at the alert volume.
@@ -412,8 +525,9 @@ pub fn demo() -> Result<(), String> {
         use std::time::{Duration, Instant};
         println!("{}", include_str!("../assets/sounds/LICENSE.cuelume"));
         let started = Instant::now();
-        let [a, b, c, d] = files()?.map(|path| macos::Sound::new(&path));
-        let sounds = [a?, b?, c?, d?];
+        let [ready, success, attention, error, start, stop] =
+            files()?.map(|path| macos::Sound::new(&path));
+        let sounds = [ready?, success?, attention?, error?, start?, stop?];
         println!("registration: {:?}", started.elapsed());
         for cue in Cue::ALL {
             let trigger = Instant::now();
@@ -473,6 +587,24 @@ mod tests {
     }
 
     #[test]
+    fn dictation_cues_are_quiet_and_brief() {
+        for cue in [Cue::DictationStart, Cue::DictationStop] {
+            assert_eq!(duration(cue.wav()), std::time::Duration::from_millis(100));
+            let peak = cue.wav()[44..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]).unsigned_abs())
+                .max()
+                .unwrap();
+            assert!(
+                peak > 0 && peak <= 1_147,
+                "capture cues peak below -29 dBFS"
+            );
+        }
+    }
+
+    #[test]
     fn embedded_cues_are_short_distinct_mono_pcm() {
         const HEADER: &[u8] =
             b"WAVEfmt \x10\0\0\0\x01\0\x01\0\xc0\x5d\0\0\x80\xbb\0\0\x02\0\x10\0data";
@@ -485,7 +617,7 @@ mod tests {
             assert_eq!(size(40) + 44, wav.len());
             let length = duration(wav);
             assert!(
-                length > std::time::Duration::from_millis(100)
+                length >= std::time::Duration::from_millis(100)
                     && length < std::time::Duration::from_secs(1)
             );
             for other in &Cue::ALL[..i] {

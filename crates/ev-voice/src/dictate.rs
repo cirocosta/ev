@@ -272,14 +272,20 @@ async fn attempt(
                 match controls.try_recv() {
                     Ok(Command::Cancel) => break Ok(None),
                     Ok(Command::Error(error)) => break Err(error.into()),
-                    Ok(Command::Finish) if !finishing => { capture.stop()?; finishing = true; deadline = Instant::now()+Duration::from_secs(15); },
+                    Ok(Command::Finish) if !finishing => {
+                        capture.stop()?;
+                        emit(out, &Event::new("finishing", ""))?;
+                        finishing = true;
+                        deadline = Instant::now()+Duration::from_secs(15);
+                    },
                     _ => {}
                 }
                 if let Ok(error) = capture.failure.try_recv() { break Err(error.into()); }
                 if Instant::now() >= deadline {
                     if finishing { break Err("dictation did not finish in time; try again".into()); }
+                    capture.stop()?;
                     emit(out, &Event::new("finishing", ""))?;
-                    capture.stop()?; finishing = true; deadline = Instant::now()+Duration::from_secs(15);
+                    finishing = true; deadline = Instant::now()+Duration::from_secs(15);
                 }
             }
         }
@@ -659,6 +665,75 @@ mod authentication_tests {
             auth,
         }
     }
+    #[tokio::test]
+    async fn finish_reports_capture_stopped_while_transcription_is_pending() {
+        struct Output {
+            bytes: Vec<u8>,
+            stopped: Arc<AtomicBool>,
+        }
+        impl Write for Output {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.bytes.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                if self
+                    .bytes
+                    .windows(11)
+                    .any(|bytes| bytes == b"\"finishing\"")
+                {
+                    self.stopped.store(true, Ordering::Release);
+                }
+                Ok(())
+            }
+        }
+        let root = crate::private_tempdir().unwrap();
+        let started = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let auth = Arc::new(Auth {
+            started: started.clone(),
+            release: release.clone(),
+        });
+        let (tx, rx) = mpsc::channel();
+        let observed = stopped.clone();
+        let trigger = tokio::spawn(async move {
+            while !started.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            tx.send(Command::Finish).unwrap();
+            while !observed.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            tx.send(Command::Cancel).unwrap();
+        });
+        let mut output = Output {
+            bytes: Vec::new(),
+            stopped,
+        };
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(2),
+            attempt(config(root.path(), auth), rx, &mut output),
+        )
+        .await;
+        release.store(true, Ordering::Release);
+        assert_eq!(outcome.unwrap().unwrap(), None);
+        trigger.await.unwrap();
+        let frames: Vec<serde_json::Value> = String::from_utf8(output.bytes)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|frame| frame["type"] == "finishing")
+                .count(),
+            1
+        );
+        assert_eq!(frames.first().unwrap()["type"], "ready");
+    }
+
     #[tokio::test]
     async fn cancellation_remains_responsive_while_credentials_are_blocked() {
         let root = crate::private_tempdir().unwrap();
