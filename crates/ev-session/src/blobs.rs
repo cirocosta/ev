@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 
 const MAX_BLOB: usize = 8 << 20;
 impl Session {
-    fn blob_directory(&self) -> PathBuf {
+    pub(crate) fn blob_directory(&self) -> PathBuf {
         self.config.directory.join(format!(
             "{}.blobs",
             text(&lock(&self.inner).state.session, "id")
@@ -26,7 +26,8 @@ impl Session {
             fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
         }
         let path = directory.join(&reference);
-        if path.exists() {
+        // a stored copy that no longer matches its hash is replaced.
+        if path.exists() && self.blob(&reference).is_ok() {
             return Ok(description);
         }
         let used = fs::read_dir(&directory)?

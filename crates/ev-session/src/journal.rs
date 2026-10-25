@@ -88,7 +88,13 @@ impl Journal {
         options.read(true).write(true).append(true).create_new(true);
         private_options(&mut options);
         let file = options.open(path)?;
+        // a bare file name has an empty parent: the current directory.
         if let Some(parent) = path.parent() {
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
             File::open(parent)?.sync_all()?;
         }
         file.try_lock().map_err(|e| {

@@ -136,7 +136,13 @@ fn classify(destination: &str) -> Option<Mark> {
         return Some(mark);
     }
     let (name, fragment) = destination.split_once('#').unwrap_or((destination, ""));
-    if name.is_empty() || name.starts_with('/') || name.contains([':', '?', '\\']) {
+    // markdown escapes spaces and the like; validate the path they spell,
+    // so an encoded "/" or ".." cannot slip past.
+    let decoded = percent_encoding::percent_decode_str(name)
+        .decode_utf8()
+        .ok()?;
+    let name = decoded.as_ref();
+    if name.is_empty() || name.starts_with('/') || name.contains([':', '?', '\\', '\0']) {
         return None;
     }
     let mut components = Vec::new();
@@ -230,6 +236,14 @@ mod tests {
             paths,
             vec![("internal/x.rs", 10, 20), ("y.rs", 3, 4), ("z.rs", 0, 0)]
         );
+    }
+
+    #[test]
+    fn escaped_file_links_decode_before_validation() {
+        let marks =
+            parse("[a](my%20notes.md#L2) [b](%2Fetc/passwd) [c](%2e%2e/x) [d](a%00b) [e](bad%ff)");
+        let paths: Vec<_> = marks.iter().map(|m| (m.path.as_str(), m.line)).collect();
+        assert_eq!(paths, vec![("my notes.md", 2)]);
     }
 
     #[test]

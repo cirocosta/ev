@@ -128,6 +128,20 @@ pub(crate) fn done(session: &Session) {
     });
 }
 #[test]
+fn a_corrupt_stored_attachment_is_repaired_by_the_next_upload() {
+    let (_root, _manager, session) = fixture(&Script::new(Vec::new()));
+    // a 1x1 GIF.
+    let gif: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+    let description = session.put_blob(gif).unwrap();
+    let reference = description["ref"].as_str().unwrap();
+    let directory = session.blob_directory();
+    fs::write(directory.join(reference), b"corrupt").unwrap();
+    assert!(session.blob(reference).is_err());
+    session.put_blob(gif).unwrap();
+    assert_eq!(session.blob(reference).unwrap(), gif);
+}
+
+#[test]
 fn accepted_input_is_idempotent_and_observer_disconnect_does_not_cancel() {
     let script = Script::new(vec![]);
     script.release.store(false, Ordering::Release);

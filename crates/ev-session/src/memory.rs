@@ -122,7 +122,10 @@ impl Session {
         if old.level != "session" {
             return Err(SessionError::new(
                 ErrorCode::NotFound,
-                "the fact moved out of this session; edit it in its current scope",
+                format!(
+                    "the fact moved out of this session to {} memory; edit it there",
+                    old.level
+                ),
             ));
         }
         let source = FactSource {

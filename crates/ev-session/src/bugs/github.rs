@@ -176,7 +176,10 @@ impl GitHub {
         ];
         arguments.extend(args.iter().map(|arg| (*arg).to_owned()));
         if let Some(path) = &temporary {
-            arguments.extend(["--input".into(), path.to_string_lossy().into_owned()]);
+            // gh runs in the directory, so a relative directory would
+            // otherwise be applied twice.
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            arguments.extend(["--input".into(), name.to_string_lossy().into_owned()]);
         }
         let command = format!(
             "{} 2>/dev/null",
