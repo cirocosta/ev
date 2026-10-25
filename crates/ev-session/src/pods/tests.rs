@@ -996,3 +996,24 @@ fn docker_settings_record_a_container_with_no_namespace() {
         assert!(refused.to_string().contains(expected), "{entry}: {refused}");
     }
 }
+
+#[test]
+fn a_pod_being_freed_runs_no_tool_until_it_is_gone() {
+    let fixture = Fixture::new();
+    let session = fixture.create(&new_id(), "kind-ev").unwrap();
+    let freeing = session.pod_freeing.write().unwrap();
+    let calling = {
+        let session = session.clone();
+        std::thread::spawn(move || {
+            session.toolset().execute(
+                &call("write_file", json!({"path":"late.md","content":"x"})),
+                &AtomicBool::new(false),
+            )
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!calling.is_finished());
+    drop(freeing);
+    let wrote = calling.join().unwrap();
+    assert!(!wrote.failed, "{}", wrote.text);
+}

@@ -586,6 +586,13 @@ impl Manager {
                 None => return Ok(()),
             }
         }
+        // a tool call waits until the pod is copied and gone, then starts it
+        // again; a turn that began meanwhile keeps it. tool calls take this
+        // before the checkpoint lock, as a restart does, so this does too.
+        let _freeing = session
+            .pod_freeing
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _copying = lock(&session.checkpoint);
         if busy(&lock(&session.inner)) {
             return Ok(());
@@ -927,12 +934,20 @@ impl ev_tools::worker::Runner for Restarting {
         cancelled: &std::sync::atomic::AtomicBool,
         structured: bool,
     ) -> ev_tools::Result<(ev_tools::ToolResult, ev_tools::codemode::Data)> {
+        let session = self.session.upgrade();
+        // a pod being freed while idle is not used until it is gone.
+        let _using = session.as_ref().map(|session| {
+            session
+                .pod_freeing
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
         // reads leave the workspace as the last copy has it.
         let reads = matches!(
             call.name.as_str(),
             "read_file" | "glob_files" | "grep_files"
         );
-        if !reads && let Some(session) = self.session.upgrade() {
+        if !reads && let Some(session) = &session {
             session.pod_pending.store(true, Ordering::Release);
         }
         let (mut result, data) = self.inner.run(call, cancelled, structured)?;
