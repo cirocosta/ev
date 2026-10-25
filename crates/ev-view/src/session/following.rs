@@ -152,6 +152,7 @@ impl SessionView {
             && self.activity != "compacting"
             && !self.strip.open;
         let mut ended = false;
+        let mut spent = Spent::default();
         // one pass over the batch: a long replay's events do not stay in
         // cache between passes.
         for message in batch {
@@ -193,7 +194,7 @@ impl SessionView {
                 // the feed keeps keep-alives to itself.
                 Followed::Signal(Signal::KeepAlive) => {}
                 Followed::Signal(Signal::Event(e)) => {
-                    let entry = self.event_entry(e);
+                    let entry = self.event_entry(e, &mut spent);
                     if entry != usize::MAX {
                         terminal_entries.insert(entry);
                     }
@@ -341,9 +342,9 @@ impl SessionView {
     }
 
     /// An observation can invalidate its original command in an earlier turn.
-    fn event_entry(&mut self, e: Box<ev_protocol::Event>) -> usize {
+    fn event_entry(&mut self, e: Box<ev_protocol::Event>, spent: &mut Spent) -> usize {
         let revision = self.transcript.shells.revision();
-        self.event(e);
+        spent.0.extend(self.event(e));
         if self.transcript.shells.revision() == revision {
             usize::MAX
         } else {
@@ -355,7 +356,8 @@ impl SessionView {
     }
 
     /// Applies one event or live frame of the stream.
-    fn event(&mut self, e: Box<ev_protocol::Event>) {
+    /// Applies one event; returns what the transcript left of it.
+    fn event(&mut self, e: Box<ev_protocol::Event>) -> Option<Box<ev_protocol::Event>> {
         match e.kind.as_str() {
             TYPE_STATUS => {
                 let status = e.status.unwrap_or_default();
@@ -363,6 +365,7 @@ impl SessionView {
                     .then_some(status.compaction)
                     .flatten();
                 self.activity = status.activity;
+                None
             }
             TYPE_LIVE => {
                 let live = e.live.unwrap_or_default();
@@ -376,10 +379,12 @@ impl SessionView {
                     // open history once; later frames respect the reader's folds.
                     self.folds.open.extend(self.turn_entries());
                 }
+                None
             }
             TYPE_CONTROL => {
                 self.steering
                     .set_controller(e.control.map(|c| c.client).unwrap_or_default());
+                None
             }
             _ => {
                 if e.kind == TYPE_INPUT
@@ -402,7 +407,7 @@ impl SessionView {
                     self.compaction = None;
                 }
                 let observation = e.kind == ev_protocol::TYPE_OBSERVATION;
-                self.transcript.push_owned(e);
+                let spent = self.transcript.fold_owned(e);
                 if observation
                     && let Some(label) = &self.transcript.state.label
                     && self
@@ -419,6 +424,7 @@ impl SessionView {
                     let last = self.transcript.entries.len().saturating_sub(1);
                     self.folds.open.insert(last);
                 }
+                Some(spent)
             }
         }
     }
@@ -1000,5 +1006,29 @@ mod svg_reflow_tests {
                 "an ordinary redraw must preserve the away reader's offset"
             );
         });
+    }
+}
+
+/// How many spent events a batch frees on the drawing thread; a replay
+/// leaves thousands, and freeing them there holds the frame.
+const SPENT_IN_PLACE: usize = 256;
+
+/// What the transcript left of a batch's events. Many go off the drawing
+/// thread to be freed.
+#[derive(Default)]
+struct Spent(
+    #[expect(
+        clippy::vec_box,
+        reason = "unboxing would free each box on the drawing thread"
+    )]
+    Vec<Box<ev_protocol::Event>>,
+);
+
+impl Drop for Spent {
+    fn drop(&mut self) {
+        if self.0.len() > SPENT_IN_PLACE {
+            let spent = std::mem::take(&mut self.0);
+            std::thread::spawn(move || drop(spent));
+        }
     }
 }

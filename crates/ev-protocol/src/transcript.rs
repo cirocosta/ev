@@ -370,7 +370,14 @@ impl Transcript {
     /// Adds the next event as [`Transcript::push`] does, moving its
     /// input, prompt, message, and turn into the transcript rather than
     /// copying them.
-    pub fn push_owned(&mut self, mut e: Box<Event>) {
+    pub fn push_owned(&mut self, e: Box<Event>) {
+        drop(self.fold_owned(e));
+    }
+
+    /// Adds the next event as [`Transcript::push_owned`] does and hands
+    /// back what the transcript did not take, so a caller can free a long
+    /// replay's remains off the drawing thread.
+    pub fn fold_owned(&mut self, mut e: Box<Event>) -> Box<Event> {
         let moved = Moved {
             input: if e.kind == TYPE_INPUT {
                 e.input.take()
@@ -400,6 +407,7 @@ impl Transcript {
                 }
             }
         }
+        e
     }
 
     /// Adds all of the event but the payload [`Rest`] names, which the
