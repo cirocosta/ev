@@ -485,7 +485,7 @@ struct CacheState {
     stats: LineLayoutCacheStats,
 }
 
-struct LineEntry {
+pub(crate) struct LineEntry {
     hash: u64,
     text: SharedString,
     font_size: Pixels,
@@ -498,7 +498,7 @@ struct LineEntry {
     last_used: AtomicU32,
 }
 
-struct WrappedEntry {
+pub(crate) struct WrappedEntry {
     hash: u64,
     // the unwrapped line, which also holds the text, size, and runs.
     line: Arc<LineEntry>,
@@ -527,6 +527,19 @@ impl LineEntry {
         self.last_used.store(frame, Ordering::Relaxed);
     }
 
+    fn same_key(&self, other: &LineEntry) -> bool {
+        std::ptr::eq(self, other)
+            || self.matches(&other.text, other.font_size, &other.runs, other.force_width)
+    }
+
+    pub fn text(&self) -> &SharedString {
+        &self.text
+    }
+
+    pub fn width(&self) -> Pixels {
+        self.layout.width
+    }
+
     fn wrap_points(&self) -> Option<&WrapPoints> {
         self.wrap_points
             .get_or_init(|| WrapPoints::new(&self.layout, &self.text))
@@ -548,6 +561,14 @@ impl LineEntry {
 }
 
 impl WrappedEntry {
+    pub fn layout(&self) -> &Arc<WrappedLineLayout> {
+        &self.layout
+    }
+
+    pub fn line(&self) -> &Arc<LineEntry> {
+        &self.line
+    }
+
     fn touch(&self, frame: u32) {
         self.last_used.store(frame, Ordering::Relaxed);
         // keep the unwrapped line too, so a new wrap width does not shape.
@@ -679,7 +700,6 @@ impl LineLayoutCache {
         state.bytes = bytes;
     }
 
-    /// Returns the layout and the cached copy of the line's text.
     pub fn layout_wrapped_line(
         &self,
         text: LineText<'_>,
@@ -688,12 +708,9 @@ impl LineLayoutCache {
         wrap_width: Option<Pixels>,
         max_lines: Option<usize>,
         uses: &mut LayoutUses,
-    ) -> (Arc<WrappedLineLayout>, SharedString) {
+    ) -> Arc<WrappedEntry> {
         let text_ref = text.text;
-        // a line limit only matters when wrapping. text without a clamp
-        // passes a limit near usize::MAX that never applies; dropping it
-        // lets the lines of unclamped text share entries.
-        let max_lines = wrap_width.and(max_lines.filter(|&n| n <= u32::MAX as usize));
+        let max_lines = wrap_limit(wrap_width, max_lines);
         let line_hash = line_hash(text_ref, font_size, runs, None);
         let hash = wrapped_hash(line_hash, wrap_width, max_lines);
         let frame = self.frame();
@@ -702,18 +719,64 @@ impl LineLayoutCache {
                 && entry.max_lines == max_lines
                 && entry.line.matches(text_ref, font_size, runs, None)
         };
-
-        {
-            let state = &mut *self.state.lock();
-            if let Some(entry) = state.wrapped.find(hash, eq) {
-                state.stats.hits += 1;
-                entry.touch(frame);
-                uses.current.push(UsedLayout::Wrapped(entry.clone()));
-                return (entry.layout.clone(), entry.line.text.clone());
-            }
+        if let Some(entry) = self.find_wrapped(hash, eq, frame, uses) {
+            return entry;
         }
 
         let line = self.line_entry(text, line_hash, font_size, runs, None, frame);
+        self.insert_wrapped(line, hash, wrap_width, max_lines, frame, uses)
+    }
+
+    /// Wraps a line this cache shaped, without hashing its text again.
+    pub fn wrap_line(
+        &self,
+        line: &Arc<LineEntry>,
+        wrap_width: Option<Pixels>,
+        max_lines: Option<usize>,
+        uses: &mut LayoutUses,
+    ) -> Arc<WrappedEntry> {
+        debug_assert!(
+            line.force_width.is_none(),
+            "wrapped lines have no forced width"
+        );
+        let max_lines = wrap_limit(wrap_width, max_lines);
+        let hash = wrapped_hash(line.hash, wrap_width, max_lines);
+        let frame = self.frame();
+        let eq = |entry: &Arc<WrappedEntry>| {
+            entry.wrap_width == wrap_width
+                && entry.max_lines == max_lines
+                && entry.line.same_key(line)
+        };
+        if let Some(entry) = self.find_wrapped(hash, eq, frame, uses) {
+            return entry;
+        }
+        self.insert_wrapped(line.clone(), hash, wrap_width, max_lines, frame, uses)
+    }
+
+    fn find_wrapped(
+        &self,
+        hash: u64,
+        eq: impl FnMut(&Arc<WrappedEntry>) -> bool,
+        frame: u32,
+        uses: &mut LayoutUses,
+    ) -> Option<Arc<WrappedEntry>> {
+        let state = &mut *self.state.lock();
+        let entry = state.wrapped.find(hash, eq)?;
+        state.stats.hits += 1;
+        entry.touch(frame);
+        uses.current.push(UsedLayout::Wrapped(entry.clone()));
+        Some(entry.clone())
+    }
+
+    fn insert_wrapped(
+        &self,
+        line: Arc<LineEntry>,
+        hash: u64,
+        wrap_width: Option<Pixels>,
+        max_lines: Option<usize>,
+        frame: u32,
+        uses: &mut LayoutUses,
+    ) -> Arc<WrappedEntry> {
         let wrap_boundaries = if let Some(wrap_width) = wrap_width {
             line.wrap_boundaries(wrap_width, max_lines)
         } else {
@@ -744,11 +807,10 @@ impl LineLayoutCache {
         let state = &mut *self.state.lock();
         state.stats.wrapped += 1;
         // another thread may have added it while the lock was released.
-        let line = &entry.line;
         let eq = |existing: &Arc<WrappedEntry>| {
             existing.wrap_width == wrap_width
                 && existing.max_lines == max_lines
-                && existing.line.matches(&line.text, font_size, runs, None)
+                && existing.line.same_key(&entry.line)
         };
         let entry = match state.wrapped.find(hash, eq) {
             Some(existing) => existing.clone(),
@@ -760,9 +822,8 @@ impl LineLayoutCache {
                 entry
             }
         };
-        let line = (entry.layout.clone(), entry.line.text.clone());
-        uses.current.push(UsedLayout::Wrapped(entry));
-        line
+        uses.current.push(UsedLayout::Wrapped(entry.clone()));
+        entry
     }
 
     pub fn layout_line(
@@ -863,6 +924,13 @@ fn line_hash(text: &str, font_size: Pixels, runs: &[FontRun], force_width: Optio
     runs.hash(&mut hasher);
     force_width.hash(&mut hasher);
     hasher.finish()
+}
+
+// a line limit only matters when wrapping. text without a clamp passes
+// a limit near usize::MAX that never applies; dropping it lets the lines
+// of unclamped text share entries.
+fn wrap_limit(wrap_width: Option<Pixels>, max_lines: Option<usize>) -> Option<usize> {
+    wrap_width.and(max_lines.filter(|&n| n <= u32::MAX as usize))
 }
 
 fn wrapped_hash(line_hash: u64, wrap_width: Option<Pixels>, max_lines: Option<usize>) -> u64 {
@@ -1035,7 +1103,8 @@ mod tests {
                     max_lines,
                     uses,
                 )
-                .0
+                .layout()
+                .clone()
         };
         let narrow = wrapped(Some(px(10.)), None, uses);
         assert_eq!(narrow.wrap_boundaries.len(), 4);

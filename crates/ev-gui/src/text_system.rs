@@ -338,6 +338,13 @@ impl TextSystem {
     }
 }
 
+/// A line shaped by [`WindowTextSystem::measure_text`], with the cache
+/// entry that measures it at any width.
+pub(crate) struct MeasuredLine {
+    pub line: WrappedLine,
+    entry: Arc<LineEntry>,
+}
+
 /// The GPUI text layout subsystem.
 #[derive(Deref)]
 pub struct WindowTextSystem {
@@ -458,6 +465,101 @@ impl WindowTextSystem {
         wrap_width: Option<Pixels>,
         line_clamp: Option<usize>,
     ) -> Result<SmallVec<[WrappedLine; 1]>> {
+        Ok(
+            self.shape_lines(text, font_size, runs, wrap_width, line_clamp, |line, _| {
+                line
+            }),
+        )
+    }
+
+    /// Shapes `text` unwrapped, keeping each line's cache entry so that
+    /// [`Self::measured_size`] can measure it at any width without shaping
+    /// it, and [`Self::wrap_measured`] can wrap it once the
+    /// width is final.
+    pub(crate) fn measure_text(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+    ) -> SmallVec<[MeasuredLine; 1]> {
+        self.shape_lines(text, font_size, runs, None, None, |line, entry| {
+            MeasuredLine {
+                line,
+                entry: entry.line().clone(),
+            }
+        })
+    }
+
+    /// The size lines from [`Self::measure_text`] take at `wrap_width`,
+    /// the size [`Self::shape_text`] lines would have. Each line costs one
+    /// lookup of its wrap at that width, with no text to hash; a width
+    /// not seen before wraps with the line's wrap points.
+    pub(crate) fn measured_size(
+        &self,
+        lines: &[MeasuredLine],
+        wrap_width: Option<Pixels>,
+        line_clamp: Option<usize>,
+        line_height: Pixels,
+    ) -> Size<Pixels> {
+        let uses = &mut self.scratch.lock().uses;
+        let max_wrap_lines = line_clamp.unwrap_or(usize::MAX);
+        let mut wrapped_lines = 0;
+        let mut size = Size::<Pixels>::default();
+        for measured in lines {
+            let wraps = if wrap_width.is_some() {
+                let entry = self.text_system.line_layout_cache.wrap_line(
+                    &measured.entry,
+                    wrap_width,
+                    Some(max_wrap_lines - wrapped_lines),
+                    uses,
+                );
+                entry.layout().wrap_boundaries.len()
+            } else {
+                0
+            };
+            wrapped_lines += wraps;
+            // as WrappedLine::size computes it.
+            let width = wrap_width
+                .unwrap_or(Pixels::MAX)
+                .min(measured.entry.width());
+            size.height += line_height * (wraps + 1);
+            size.width = size.width.max(width).ceil();
+        }
+        size
+    }
+
+    /// Wraps lines from [`Self::measure_text`] as [`Self::shape_text`]
+    /// would have.
+    pub(crate) fn wrap_measured(
+        &self,
+        lines: &mut [MeasuredLine],
+        wrap_width: Option<Pixels>,
+        line_clamp: Option<usize>,
+    ) {
+        let uses = &mut self.scratch.lock().uses;
+        let max_wrap_lines = line_clamp.unwrap_or(usize::MAX);
+        let mut wrapped_lines = 0;
+        for measured in lines {
+            let entry = self.text_system.line_layout_cache.wrap_line(
+                &measured.entry,
+                wrap_width,
+                Some(max_wrap_lines - wrapped_lines),
+                uses,
+            );
+            wrapped_lines += entry.layout().wrap_boundaries.len();
+            measured.line.layout = entry.layout().clone();
+        }
+    }
+
+    fn shape_lines<T>(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        wrap_width: Option<Pixels>,
+        line_clamp: Option<usize>,
+        mut make_line: impl FnMut(WrappedLine, &WrappedEntry) -> T,
+    ) -> SmallVec<[T; 1]> {
         // walk the runs by reference: only the font and colors are read.
         let mut runs = runs.iter().filter(|run| run.len > 0).peekable();
         let mut run_left = runs.peek().map_or(0, |run| run.len);
@@ -526,7 +628,7 @@ impl WindowTextSystem {
 
             // a cached line hands back its own copy of the text, so only
             // a miss on part of a multi-line text allocates one.
-            let (layout, text) = self.text_system.line_layout_cache.layout_wrapped_line(
+            let entry = self.text_system.line_layout_cache.layout_wrapped_line(
                 LineText {
                     text: line_text,
                     owner: Some(&text),
@@ -537,13 +639,14 @@ impl WindowTextSystem {
                 Some(max_wrap_lines - wrapped_lines),
                 &mut scratch.uses,
             );
-            wrapped_lines += layout.wrap_boundaries.len();
+            wrapped_lines += entry.layout().wrap_boundaries.len();
 
-            lines.push(WrappedLine {
-                layout,
+            let line = WrappedLine {
+                layout: entry.layout().clone(),
                 decoration_runs,
-                text,
-            });
+                text: entry.line().text().clone(),
+            };
+            lines.push(make_line(line, &entry));
 
             // Skip `\n` character.
             line_start = line_end + 1;
@@ -558,7 +661,7 @@ impl WindowTextSystem {
 
         scratch.font_runs = font_runs;
 
-        Ok(lines)
+        lines
     }
 
     pub(crate) fn finish_frame(&self) {
@@ -963,5 +1066,82 @@ pub(crate) fn font_name_with_fallbacks<'a>(name: &'a str, system: &'a str) -> &'
         ".ZedSans" | "Zed Plex Sans" => "IBM Plex Sans",
         ".ZedMono" | "Zed Plex Mono" => "Lilex",
         _ => name,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{NoopTextSystem, blue, red};
+
+    // measuring at a width, then wrapping once, must give what shaping
+    // at that width gives.
+    #[test]
+    fn measured_lines_match_shaped_lines() {
+        let window = WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(NoopTextSystem))));
+        let texts = [
+            "",
+            "short",
+            "a few words that wrap at narrow widths",
+            "trailing spaces    ",
+            "    leading spaces",
+            "averyveryverylongwordthatneedsahardbreak and more",
+            "你好世界，这是一个测试。日本語のテキストも",
+            "emoji 😀😁 mixed with words",
+            "two\nlines of text\n\nand an empty one",
+        ];
+        let line_height = px(20.);
+        for text in texts {
+            let half = text.len() / 2;
+            let half = (half..=text.len())
+                .find(|&ix| text.is_char_boundary(ix))
+                .unwrap();
+            let run = |len, color| TextRun {
+                len,
+                font: font("Helvetica"),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let runs = [run(half, red()), run(text.len() - half, blue())];
+            let text = SharedString::from(text);
+            let mut measured = window.measure_text(text.clone(), px(12.), &runs);
+            for width in [
+                None,
+                Some(px(0.)),
+                Some(px(20.)),
+                Some(px(55.)),
+                Some(px(130.)),
+            ] {
+                for line_clamp in [None, Some(1), Some(2)] {
+                    // measure first, so the wraps it looks up are its own.
+                    let size = window.measured_size(&measured, width, line_clamp, line_height);
+                    let shaped = window
+                        .shape_text(text.clone(), px(12.), &runs, width, line_clamp)
+                        .unwrap();
+                    let mut expected = Size::<Pixels>::default();
+                    for line in &shaped {
+                        let size = line.size(line_height);
+                        expected.height += size.height;
+                        expected.width = expected.width.max(size.width).ceil();
+                    }
+                    assert_eq!(size, expected, "{text:?} at {width:?}, {line_clamp:?}");
+
+                    window.wrap_measured(&mut measured, width, line_clamp);
+                    assert_eq!(measured.len(), shaped.len());
+                    for (measured, shaped) in measured.iter().zip(&shaped) {
+                        let (a, b) = (&measured.line, shaped);
+                        assert_eq!(a.text, b.text);
+                        assert!(Arc::ptr_eq(&a.layout, &b.layout));
+                        let runs = |line: &WrappedLine| {
+                            let runs = line.decoration_runs.iter();
+                            runs.map(|run| (run.len, run.color)).collect::<Vec<_>>()
+                        };
+                        assert_eq!(runs(a), runs(b));
+                    }
+                }
+            }
+        }
     }
 }

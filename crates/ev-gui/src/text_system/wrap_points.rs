@@ -110,13 +110,6 @@ impl WrapPoints {
         }
     }
 
-    /// The number of boundaries [`Self::boundaries`] returns.
-    pub fn count(&self, wrap_width: Pixels, max_lines: Option<usize>) -> usize {
-        let mut count = 0;
-        self.wrap(wrap_width, max_lines, |_| count += 1);
-        count
-    }
-
     pub fn boundaries(
         &self,
         layout: &LineLayout,
@@ -245,7 +238,6 @@ mod tests {
                     let walk = layout.compute_wrap_boundaries(&text, width, max_lines);
                     let fast = points.boundaries(&layout, width, max_lines);
                     assert_eq!(walk, fast, "{text:?} at {width:?}, {max_lines:?}");
-                    assert_eq!(points.count(width, max_lines), walk.len());
                     wrapped += walk.len();
                 }
                 width += px(rng.below(9) as f32 + 0.5);

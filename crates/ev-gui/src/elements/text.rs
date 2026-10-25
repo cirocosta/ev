@@ -1,9 +1,9 @@
 use crate::{
     ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
     HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, TextOverflow,
-    TextRun, TextStyle, TooltipId, WhiteSpace, Window, WrappedLine, WrappedLineLayout,
-    register_tooltip_mouse_handlers, set_tooltip_on_window,
+    MeasuredLine, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size,
+    TextOverflow, TextRun, TextStyle, TooltipId, WhiteSpace, Window, WrappedLine,
+    WrappedLineLayout, register_tooltip_mouse_handlers, set_tooltip_on_window,
 };
 use anyhow::Context as _;
 use smallvec::SmallVec;
@@ -46,10 +46,10 @@ impl Element for &'static str {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         text_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        text_layout.prepaint(bounds, self)
+        text_layout.prepaint(bounds, self, window)
     }
 
     fn paint(
@@ -112,10 +112,10 @@ impl Element for SharedString {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         text_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        text_layout.prepaint(bounds, self.as_ref())
+        text_layout.prepaint(bounds, self.as_ref(), window)
     }
 
     fn paint(
@@ -279,10 +279,10 @@ impl Element for StyledText {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        self.layout.prepaint(bounds, &self.text)
+        self.layout.prepaint(bounds, &self.text, window)
     }
 
     fn paint(
@@ -313,11 +313,23 @@ pub struct TextLayout(Rc<RefCell<Option<TextLayoutInner>>>);
 
 struct TextLayoutInner {
     len: usize,
-    lines: SmallVec<[WrappedLine; 1]>,
+    // shaped once per frame; measuring at a width only counts the wraps,
+    // and prepaint wraps these at `wrap_width`.
+    lines: SmallVec<[MeasuredLine; 1]>,
+    lines_wrap_width: Option<Pixels>,
+    // truncated text depends on the width, so it is shaped per measure.
+    truncated: bool,
     line_height: Pixels,
+    line_clamp: Option<usize>,
     wrap_width: Option<Pixels>,
     size: Option<Size<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
+}
+
+impl TextLayoutInner {
+    fn lines(&self) -> impl Iterator<Item = &WrappedLine> {
+        self.lines.iter().map(|measured| &measured.line)
+    }
 }
 
 impl TextLayout {
@@ -375,75 +387,76 @@ impl TextLayout {
                     return text_layout.size.unwrap();
                 }
 
-                let text = if let Some(truncate_width) = truncate_width {
-                    // only truncation needs a wrapper, taken from a pool.
-                    let mut line_wrapper =
-                        cx.text_system().line_wrapper(text_style.font(), font_size);
-                    let runs = runs.get_or_insert_with(|| default_run.iter().cloned().collect());
-                    line_wrapper.truncate_line(
-                        text.clone(),
-                        truncate_width,
-                        &truncation_suffix,
-                        runs,
-                    )
-                } else {
-                    text.clone()
-                };
-                let len = text.len();
-                let runs = match &runs {
-                    Some(runs) => runs.as_slice(),
-                    None => default_run.as_slice(),
-                };
-
-                let Some(lines) = window
-                    .text_system()
-                    .shape_text(
-                        text,
-                        font_size,
-                        runs,
-                        wrap_width,            // Wrap if we know the width.
-                        text_style.line_clamp, // Limit the number of lines if line_clamp is set.
-                    )
-                    .log_err()
-                else {
-                    element_state.0.borrow_mut().replace(TextLayoutInner {
-                        lines: Default::default(),
-                        len: 0,
+                let mut state = element_state.0.borrow_mut();
+                let shaped = state
+                    .as_ref()
+                    .is_some_and(|state| !state.truncated && truncate_width.is_none());
+                if !shaped {
+                    let text = if let Some(truncate_width) = truncate_width {
+                        // only truncation needs a wrapper, taken from a pool.
+                        let mut line_wrapper =
+                            cx.text_system().line_wrapper(text_style.font(), font_size);
+                        let runs =
+                            runs.get_or_insert_with(|| default_run.iter().cloned().collect());
+                        line_wrapper.truncate_line(
+                            text.clone(),
+                            truncate_width,
+                            &truncation_suffix,
+                            runs,
+                        )
+                    } else {
+                        text.clone()
+                    };
+                    let len = text.len();
+                    let runs = match &runs {
+                        Some(runs) => runs.as_slice(),
+                        None => default_run.as_slice(),
+                    };
+                    let lines = window.text_system().measure_text(text, font_size, runs);
+                    *state = Some(TextLayoutInner {
+                        len,
+                        lines,
+                        lines_wrap_width: None,
+                        truncated: truncate_width.is_some(),
                         line_height,
+                        line_clamp: text_style.line_clamp,
                         wrap_width,
-                        size: Some(Size::default()),
+                        size: None,
                         bounds: None,
                     });
-                    return Size::default();
-                };
-
-                let mut size: Size<Pixels> = Size::default();
-                for line in &lines {
-                    let line_size = line.size(line_height);
-                    size.height += line_size.height;
-                    size.width = size.width.max(line_size.width).ceil();
                 }
 
-                element_state.0.borrow_mut().replace(TextLayoutInner {
-                    lines,
-                    len,
-                    line_height,
+                // taffy asks for several widths a frame; each one only
+                // looks up the wraps of the lines shaped above.
+                let state = state.as_mut().unwrap();
+                let size = window.text_system().measured_size(
+                    &state.lines,
                     wrap_width,
-                    size: Some(size),
-                    bounds: None,
-                });
-
+                    state.line_clamp,
+                    line_height,
+                );
+                state.wrap_width = wrap_width;
+                state.size = Some(size);
+                state.bounds = None;
                 size
             }
         })
     }
 
-    fn prepaint(&self, bounds: Bounds<Pixels>, text: &str) {
+    fn prepaint(&self, bounds: Bounds<Pixels>, text: &str, window: &Window) {
         let mut element_state = self.0.borrow_mut();
         let element_state = element_state
             .as_mut()
             .with_context(|| format!("measurement has not been performed on {text}"))
             .unwrap();
+        if element_state.lines_wrap_width != element_state.wrap_width {
+            window.text_system().wrap_measured(
+                &mut element_state.lines,
+                element_state.wrap_width,
+                element_state.line_clamp,
+            );
+            element_state.lines_wrap_width = element_state.wrap_width;
+        }
         element_state.bounds = Some(bounds);
     }
 
@@ -461,7 +474,7 @@ impl TextLayout {
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let text_style = window.text_style();
-        for line in &element_state.lines {
+        for line in element_state.lines() {
             line.paint_background(
                 line_origin,
                 line_height,
@@ -501,7 +514,7 @@ impl TextLayout {
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
-        for line in &element_state.lines {
+        for line in element_state.lines() {
             let line_bottom = line_origin.y + line.size(line_height).height;
             if position.y > line_bottom {
                 line_origin.y = line_bottom;
@@ -532,7 +545,7 @@ impl TextLayout {
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
 
-        for line in &element_state.lines {
+        for line in element_state.lines() {
             let line_end_ix = line_start_ix + line.len();
             if index < line_start_ix {
                 break;
@@ -563,7 +576,7 @@ impl TextLayout {
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
 
-        for line in &element_state.lines {
+        for line in element_state.lines() {
             let line_end_ix = line_start_ix + line.len();
             if index < line_start_ix {
                 break;
@@ -600,8 +613,7 @@ impl TextLayout {
             .borrow()
             .as_ref()
             .unwrap()
-            .lines
-            .iter()
+            .lines()
             .map(|s| s.text.to_string())
             .collect::<Vec<_>>()
             .join("\n")
@@ -610,7 +622,7 @@ impl TextLayout {
     /// The text for this layout (with soft-wraps as newlines)
     pub fn wrapped_text(&self) -> String {
         let mut lines = Vec::new();
-        for wrapped in self.0.borrow().as_ref().unwrap().lines.iter() {
+        for wrapped in self.0.borrow().as_ref().unwrap().lines() {
             let mut seen = 0;
             for boundary in wrapped.layout.wrap_boundaries.iter() {
                 let index = wrapped.layout.unwrapped_layout.runs[boundary.run_ix].glyphs
