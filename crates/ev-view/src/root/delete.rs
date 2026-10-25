@@ -148,6 +148,7 @@ impl Root {
         if self.deletion.as_ref().is_some_and(|d| d.running) {
             return;
         }
+        self.deletion = None;
         match self.capture_delete(roots) {
             Ok((targets, skipped)) if !targets.is_empty() => {
                 let drafts = self.delete_has_drafts(&targets, cx);
@@ -637,6 +638,67 @@ mod tests {
                 assert_eq!(plan.skipped.len(), 1);
                 assert!(root.recheck_delete(plan).is_ok());
             }
+        });
+    }
+
+    #[gpui::test]
+    fn skipped_tree_stays_excluded_when_it_becomes_safe(cx: &mut gpui::TestAppContext) {
+        let root = root(cx);
+        root.update(cx, |root, cx| {
+            let sessions = [
+                target("mac", "safe", None, "closed").session,
+                target("mac", "blocked", None, "closed").session,
+                target("mac", "active", Some("blocked"), "idle").session,
+            ];
+            root.machines = Ok(super::super::fixture::listing(sessions.into_iter()));
+            root.prepare_delete(
+                vec![
+                    ("mac".into(), "safe".into()),
+                    ("mac".into(), "blocked".into()),
+                ],
+                cx,
+            );
+            let plan = root.deletion.clone().unwrap();
+            root.machines.as_mut().unwrap()[0]
+                .sessions
+                .as_mut()
+                .unwrap()[2]
+                .status = "closed".into();
+            assert!(root.recheck_delete(&plan).is_ok());
+            assert_eq!(plan.targets.len(), 1);
+            let key = plan.targets[0].key.clone();
+            root.deleted(
+                &plan,
+                Outcome {
+                    removed: vec![key],
+                    ..Outcome::default()
+                },
+                cx,
+            );
+            let inbox = root.inbox.read(cx);
+            let (_, notice) = inbox.all().next().unwrap();
+            assert!(
+                notice.important(),
+                "partial deletion must remain a failure notice"
+            );
+            assert!(notice.detail.contains("skipped 1"));
+            let sessions = root.machines.as_ref().unwrap()[0]
+                .sessions
+                .as_ref()
+                .unwrap();
+            assert_eq!(sessions.len(), 2);
+            assert!(sessions.iter().all(|s| s.id != "safe"));
+        });
+    }
+
+    #[gpui::test]
+    fn refused_selection_clears_previous_confirmation(cx: &mut gpui::TestAppContext) {
+        let root = root(cx);
+        root.update(cx, |root, cx| {
+            root.prepare_delete(vec![("mac".into(), "parent".into())], cx);
+            assert!(root.deletion.is_some());
+            root.prepare_delete(vec![("mac".into(), "missing".into())], cx);
+            assert!(root.deletion.is_none());
         });
     }
 
