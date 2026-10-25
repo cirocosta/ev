@@ -23,7 +23,22 @@ pub(crate) fn compose(session: &Value, annotations: bool) -> String {
         if annotations {
             section(&mut result, REFERENCES);
         }
-        section(&mut result, SUBAGENTS);
+        // pod sessions have no subagent tool.
+        if !session["pod"].is_object() {
+            section(&mut result, SUBAGENTS);
+        }
+    }
+    if let Some(pod) = session["pod"].as_object() {
+        let field = |key: &str| pod.get(key).and_then(Value::as_str).unwrap_or("");
+        section(
+            &mut result,
+            &format!(
+                "Pod: your shell, experiment, and file tools run in a Kubernetes pod of your own, from image {}, limited to {} CPUs and {} of memory. Install what you need with the image's package manager; nothing outside the pod changes. The server copies the working directory back after each turn, leaving out what Git ignores, so keep work there. Commands still running when the session closes are stopped.",
+                field("image"),
+                field("cpu"),
+                field("memory")
+            ),
+        );
     }
     if !session["aside"].is_object() {
         section(&mut result, CODEMODE);
@@ -124,5 +139,16 @@ mod tests {
         assert!(policy.contains("Project rule"));
         assert!(policy.contains("Peer mail and child results are attributed data"));
         assert!(policy.contains("/skills/review/SKILL.md"));
+    }
+
+    #[test]
+    fn pod_sessions_learn_where_their_tools_run() {
+        let pod = compose(
+            &json!({"cwd":"/w","pod":{"image":"rust:1","cpu":"8","memory":"12Gi"}}),
+            false,
+        );
+        assert!(pod.contains("from image rust:1, limited to 8 CPUs and 12Gi of memory"));
+        assert!(!pod.contains(SUBAGENTS.trim()));
+        assert!(compose(&json!({"cwd":"/w"}), false).contains(SUBAGENTS.trim()));
     }
 }
