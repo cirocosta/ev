@@ -34,10 +34,7 @@ pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 pub use files::{file_version, read_file};
 use flume::{Receiver, Sender as SyncSender};
 use journal::{AppendClass, Journal};
-pub use pods::{
-    ContainerSettings, Guest, GuestState, Guests, IMAGE as GUEST_IMAGE, Installed,
-    NAMESPACE as POD_NAMESPACE, PodSettings,
-};
+pub use pods::{ContainerSettings, Guest, GuestState, Guests, Installed, PodSettings};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},

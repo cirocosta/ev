@@ -1,7 +1,16 @@
 //! The static `ev` that guests run: placed in each pod or container, where it
 //! serves the session's core tools.
 use crate::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Where the worker serves the tools inside a guest.
+pub(crate) const SOCKET: &str = "/ev/sock";
+
+/// A guest's workspace path as a command argument.
+pub(crate) fn workspace_arg(path: &Path) -> Result<&str, Error> {
+    path.to_str()
+        .ok_or_else(|| Error("the workspace path is not UTF-8".into()))
+}
 
 /// The static `ev` placed in guests, per Linux architecture.
 #[derive(Debug, Clone, Default)]

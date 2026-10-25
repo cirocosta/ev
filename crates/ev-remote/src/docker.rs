@@ -10,12 +10,12 @@
 //! so a restarted container never runs a stale or guest-written worker.
 use crate::Error;
 use crate::exec::Bounds;
-use crate::worker::Worker;
+use crate::worker::{SOCKET, Worker, workspace_arg};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -48,13 +48,12 @@ pub enum State {
     Stopped(String),
 }
 
-const SOCKET: &str = "/ev/sock";
 /// How long a plain docker command may take; the daemon answers in seconds.
 const QUICK: Duration = Duration::from_secs(60);
 /// How long filling or reading a large workspace may take.
 const STREAM: Duration = Duration::from_hours(1);
-/// How long a container may take to start, image pull included.
-const START: Duration = Duration::from_mins(10);
+/// How long pulling an image may take.
+const PULL: Duration = Duration::from_mins(10);
 /// The most processes a container may run.
 const PIDS: &str = "4096";
 const SERVE: &str =
@@ -75,12 +74,6 @@ impl Default for Docker {
 }
 
 impl Docker {
-    pub fn new(program: impl Into<PathBuf>) -> Self {
-        Self {
-            program: program.into(),
-        }
-    }
-
     fn command(&self, container: &Container) -> Command {
         let mut command = Command::new(&self.program);
         command.arg(format!("--context={}", container.context));
@@ -162,7 +155,7 @@ impl Docker {
                 &["pull", "--quiet", "--", image],
                 None,
                 &Bounds {
-                    limit: START,
+                    limit: PULL,
                     idle: false,
                     cancelled,
                 },
@@ -187,7 +180,7 @@ impl Docker {
         // whoever it is, owns the workspace, as Git expects of a repository.
         let user = self.exec(container, &id, &["id", "-u"])?;
         let group = self.exec(container, &id, &["id", "-g"])?;
-        let workspace = path(&container.workspace)?;
+        let workspace = workspace_arg(&container.workspace)?;
         self.run(
             container,
             &[
@@ -248,21 +241,15 @@ impl Docker {
         }
     }
 
+    /// The container's state, with the restart count Docker keeps beside it.
     fn inspect(&self, container: &Container, id: &str) -> Result<Value> {
         let out = self.run(
             container,
-            &[
-                "container",
-                "inspect",
-                "--format",
-                "{{json .State}} {{.RestartCount}}",
-                id,
-            ],
+            &["container", "inspect", "--format", "{{json .}}", id],
         )?;
-        let text = String::from_utf8_lossy(&out);
-        let (state, restarts) = text.trim().rsplit_once(' ').unwrap_or((&text, "0"));
-        let mut state: Value = serde_json::from_str(state).map_err(|e| Error(e.to_string()))?;
-        state["RestartCount"] = restarts.parse::<u64>().unwrap_or(0).into();
+        let mut details: Value = serde_json::from_slice(&out).map_err(|e| Error(e.to_string()))?;
+        let mut state = details["State"].take();
+        state["RestartCount"] = details["RestartCount"].take();
         Ok(state)
     }
 
@@ -281,25 +268,23 @@ impl Docker {
         .map(drop)
     }
 
-    /// Place the worker again when a restart emptied `/ev`; returns whether
-    /// it had to.
-    pub fn ensure_worker(&self, container: &Container, id: &str, worker: &Worker) -> Result<bool> {
-        if self.exec(
+    /// Place the worker again when a restart emptied `/ev`.
+    pub fn ensure_worker(&self, container: &Container, id: &str, worker: &Worker) -> Result<()> {
+        let installed = self.exec(
             container,
             id,
             &["sh", "-c", "test -x /ev/ev && echo yes || true"],
-        )? == "yes"
-        {
-            return Ok(false);
+        )?;
+        if installed == "yes" {
+            return Ok(());
         }
-        self.place(container, id, worker)?;
-        Ok(true)
+        self.place(container, id, worker)
     }
 
     /// Fill the fresh workspace from a tar stream; the worker refuses a
     /// directory that already holds files.
     pub fn unpack(&self, container: &Container, id: &str, archive: &mut dyn Read) -> Result<()> {
-        let workspace = path(&container.workspace)?;
+        let workspace = workspace_arg(&container.workspace)?;
         self.run_with(
             container,
             &[
@@ -359,7 +344,7 @@ impl Docker {
         id: &str,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> Result<()> {
-        let workspace = path(&container.workspace)?;
+        let workspace = workspace_arg(&container.workspace)?;
         let mut command = self.command(container);
         command.args(["exec", id, "/ev/ev", "worker", "pack", workspace, SOCKET]);
         crate::exec::stream(command, consume)
@@ -374,7 +359,7 @@ impl Docker {
         id: &str,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> Result<()> {
-        let workspace = path(&container.workspace)?;
+        let workspace = workspace_arg(&container.workspace)?;
         let mut command = self.command(container);
         command.args(["exec", id, "/ev/ev", "worker", "snapshot", workspace]);
         crate::exec::stream(command, consume)
@@ -474,7 +459,7 @@ impl Docker {
 /// The `docker create` arguments of a session's container: labeled, with
 /// no extra privileges, bounded memory and processes, and the worker as
 /// PID 1, which nothing inside can kill.
-pub fn create_args(container: &Container) -> Vec<String> {
+fn create_args(container: &Container) -> Vec<String> {
     let workspace = container.workspace.to_string_lossy();
     let mut args: Vec<String> = [
         "create",
@@ -550,11 +535,6 @@ fn reason(state: &Value) -> String {
         let _ = write!(reason, " (restarted {restarts} times)");
     }
     reason
-}
-
-fn path(path: &Path) -> Result<&str> {
-    path.to_str()
-        .ok_or_else(|| Error("the workspace path is not UTF-8".into()))
 }
 
 #[cfg(test)]

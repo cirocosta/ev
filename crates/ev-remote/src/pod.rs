@@ -9,7 +9,7 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -50,14 +50,13 @@ impl Default for Limits {
     }
 }
 
-pub use crate::Error;
+use crate::Error;
 use crate::exec::Bounds;
 pub use crate::exec::spawn;
-pub use crate::worker::Worker;
+use crate::worker::{SOCKET, Worker, workspace_arg};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-const SOCKET: &str = "/ev/sock";
 /// How long one kubectl command may run; filling a large workspace is the
 /// slowest.
 const COMMAND_LIMIT: Duration = Duration::from_secs(3600);
@@ -206,7 +205,7 @@ impl Kubectl {
 
     /// Fill the workspace from a tar stream, once.
     pub fn unpack(&self, pod: &Pod, archive: &mut dyn Read) -> Result<()> {
-        let workspace = path(&pod.workspace)?;
+        let workspace = workspace_arg(&pod.workspace)?;
         self.exec_with(
             pod,
             &["/ev/ev", "worker", "unpack", workspace, UNPACKED],
@@ -243,7 +242,7 @@ impl Kubectl {
         pod: &Pod,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> Result<()> {
-        let workspace = path(&pod.workspace)?;
+        let workspace = workspace_arg(&pod.workspace)?;
         self.stream(pod, &["pack", workspace, SOCKET], consume)
             .map_err(|error| Error(format!("packing the workspace failed: {}", error.0)))
     }
@@ -255,7 +254,7 @@ impl Kubectl {
         pod: &Pod,
         consume: &mut dyn FnMut(&mut dyn Read) -> std::result::Result<(), String>,
     ) -> Result<()> {
-        let workspace = path(&pod.workspace)?;
+        let workspace = workspace_arg(&pod.workspace)?;
         // a pod placed by an older ev has no snapshot command; it fails each
         // time and changes nothing.
         self.stream(pod, &["snapshot", workspace], consume)
@@ -554,11 +553,6 @@ pub fn manifest(pod: &Pod) -> Value {
         manifest["spec"][field] = value.clone();
     }
     manifest
-}
-
-fn path(path: &Path) -> Result<&str> {
-    path.to_str()
-        .ok_or_else(|| Error("the workspace path is not UTF-8".into()))
 }
 
 #[cfg(test)]

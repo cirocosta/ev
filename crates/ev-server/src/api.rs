@@ -281,7 +281,8 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
             refuse_unlisted(&request, |section, context| {
                 Ok(match section {
                     "pods" => app.sessions.pod_settings(context)?.is_some(),
-                    _ => app.sessions.container_settings(context)?.is_some(),
+                    "containers" => app.sessions.container_settings(context)?.is_some(),
+                    _ => false,
                 })
             })?;
         }
