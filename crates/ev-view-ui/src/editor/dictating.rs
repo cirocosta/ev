@@ -120,7 +120,8 @@ impl Editor {
         cx.notify();
     }
 
-    pub(crate) fn provisional_range(&self) -> Option<&Range<usize>> {
+    /// The uncommitted dictation or input-method text, if composition is active.
+    pub fn provisional_range(&self) -> Option<&Range<usize>> {
         self.dictation
             .as_ref()
             .map(|t| &t.provisional)
