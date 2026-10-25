@@ -1115,3 +1115,64 @@ fn container_settings_must_name_a_docker_size_and_a_duration() {
         assert!(!fixture.manager.path(&id).exists());
     }
 }
+
+/// A container session on a real Docker daemon. Needs Docker, a local
+/// `debian:bookworm-slim`, and a static worker in `EV_POD_WORKER`.
+#[test]
+#[ignore = "needs Docker and a static worker"]
+fn a_live_container_survives_a_restart_and_hands_its_workspace_back() {
+    let mut fixture = Fixture::new();
+    let mut config = (*fixture.manager.config).clone();
+    config.guests = Arc::new(Installed::new());
+    fixture.manager.shutdown().unwrap();
+    fixture.manager = Manager::open(config).unwrap();
+    let id = new_id();
+    let session = fixture
+        .manager
+        .create_volumes(
+            json!({"id":id,"inputs":[{"name":".","directory":fixture.checkout}],
+                "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
+                "container":{"context":"default","image":"debian:bookworm-slim"}}),
+            Vec::new(),
+            &CancellationToken::new(),
+            &|step| eprintln!("{step}"),
+        )
+        .unwrap();
+    let recorded = recorded(&session).unwrap();
+    let tools = session.toolset();
+    let never = AtomicBool::new(false);
+    let run = |command: &str| {
+        let result = tools.execute(
+            &call("shell", json!({"action":"run","command":command})),
+            &never,
+        );
+        assert!(!result.failed, "{command}: {}", result.text);
+        result.text
+    };
+    assert!(run("cat src/lib.rs").contains("fn main"));
+    run("echo built > out.txt && whoami");
+    let docker = |args: &[&str]| {
+        let output = std::process::Command::new("docker")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "docker {args:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    // a restart empties /ev; the next connection places the worker again.
+    docker(&["restart", &recorded]);
+    tools.close();
+    assert!(run("cat out.txt").contains("built"));
+
+    fixture
+        .manager
+        .archive(&id, "client", false, false)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(cwd(&session).join("out.txt")).unwrap(),
+        "built\n"
+    );
+    let label = format!("label=ev.session={id}");
+    assert_eq!(docker(&["ps", "-aq", "--filter", &label]), "");
+    assert_eq!(docker(&["volume", "ls", "-q", "--filter", &label]), "");
+}
