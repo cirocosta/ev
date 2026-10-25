@@ -394,10 +394,13 @@ impl SessionView {
         }
         self.folds.open.insert(key.0);
         if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.0)
-            && let Some((start, _)) =
-                find_run_with(turn, &self.tool_views, Key::top(key.0, 0), |r| {
-                    r.0 <= key.1 && key.1 < r.1
-                })
+            && let Some((start, _)) = find_run_with(
+                &self.transcript,
+                turn,
+                &self.tool_views,
+                Key::top(key.0, 0),
+                |r| r.0 <= key.1 && key.1 < r.1,
+            )
         {
             self.folds.runs.insert(Key::top(key.0, start));
         }
@@ -569,6 +572,7 @@ fn protect_regrouping(
         // visit each affected turn once, including turns inside child sessions.
         let opened = std::cell::RefCell::new(Vec::new());
         find_run_with(
+            source.expect("source turn"),
             turn,
             views,
             Key {

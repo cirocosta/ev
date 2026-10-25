@@ -141,6 +141,7 @@ enum Action {
 
 pub(crate) struct Terminal {
     command: String,
+    timing: Option<String>,
     title: String,
     id: String,
     seen: usize,
@@ -162,6 +163,7 @@ impl Terminal {
         Self {
             title: command_title(&command),
             command,
+            timing: None,
             id: String::new(),
             seen: 0,
             revision: 0,
@@ -176,6 +178,13 @@ impl Terminal {
 
     pub(crate) fn on_resize(&mut self, resize: Rc<dyn Fn(&mut App)>) {
         self.resize = resize;
+    }
+
+    pub(crate) fn set_timing(&mut self, timing: Option<String>, cx: &mut Context<Self>) {
+        if self.timing != timing {
+            self.timing = timing;
+            cx.notify();
+        }
     }
 
     pub(crate) fn sync(&mut self, process: &ShellProcess, cx: &mut Context<Self>) {
@@ -344,6 +353,14 @@ impl Terminal {
     }
 }
 
+fn timing(text: String) -> gpui::Div {
+    div()
+        .flex_none()
+        .text_xs()
+        .text_color(theme::faint())
+        .child(text)
+}
+
 impl Render for Terminal {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let color = if self.tail.exit.is_some_and(|code| code != 0) {
@@ -415,7 +432,8 @@ impl Render for Terminal {
                                     .text_xs()
                                     .text_color(color)
                                     .child(self.tail.status()),
-                            ),
+                            )
+                            .children(self.timing.clone().map(timing)),
                     ),
             )
             .when(!self.collapsed, |d| {

@@ -821,6 +821,7 @@ pub fn tool(
                 .child(format!("{verb} {hint}").trim_end().to_string()),
         );
     }
+    line = line.children(timing(tools::timing::completed(result)));
     line = tool_child_link(line, row, tool, machine, view);
     if tool.call.name == "ask" && *status == Status::Skipped {
         line = line.child(
@@ -1036,6 +1037,7 @@ fn skill_tool(
                 .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
         )
         .child(name)
+        .children(timing(tools::timing::completed(tool.result.as_ref())))
         .into_any_element()
 }
 
@@ -1484,7 +1486,20 @@ pub fn run(
         )
     })
     .children(details(sums(calls)))
+    .children(timing(tools::timing::group(calls)))
     .into_any_element()
+}
+
+fn timing(text: Option<String>) -> Option<Div> {
+    text.map(|text| {
+        div()
+            .debug_selector(|| "activity-timing".into())
+            .flex_none()
+            .ml_2()
+            .text_xs()
+            .text_color(theme::faint())
+            .child(text)
+    })
 }
 
 /// The tests a run ran, such as `, ran 40 tests, 2 failed`, with the

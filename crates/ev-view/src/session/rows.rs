@@ -317,6 +317,7 @@ impl ToolCache {
             let mut runs = Vec::new();
             each_run_with(
                 turn,
+                source.map(|t| (t, key.entry)),
                 |item, tool| self.failed(Key { item, ..key }, tool),
                 |run| {
                     runs.push(run);
@@ -399,12 +400,55 @@ const TIMELINE_CHILDREN: usize = 32;
 /// Whether an item joins runs: a subagent call with a child stands on
 /// its own line, so that it can open in place, an ask call shows as its
 /// questions, and a test run that failed shows its failures.
-fn joins_runs(item: &Item, _failed: impl FnOnce(&ev_protocol::ToolCallItem) -> bool) -> bool {
+fn joins_runs(
+    item: &Item,
+    shell_safe: bool,
+    _failed: impl FnOnce(&ev_protocol::ToolCallItem) -> bool,
+) -> bool {
     matches!(item, Item::Tool(tool) if tool.child.is_none() && tool.call.name != ASK
-        && !matches!(tool.call.name.as_str(), "shell" | "experiment")
+        && (!matches!(tool.call.name.as_str(), "shell" | "experiment") || shell_safe)
         && tool.result.as_ref().is_none_or(|r| r.attachments.is_none()
             && !r.interrupted && (!r.failed || r.skipped)))
         && test_facts(Some(item)).is_none_or(|t| t.totals.failed == 0)
+}
+
+/// only completed foreground origins with structured success may disappear in a run.
+fn foreground_shell(t: &Transcript, entry: usize, index: usize, item: &Item) -> bool {
+    let Item::Tool(tool) = item else { return false };
+    let action = tool.call.arguments.get("action");
+    if !matches!(tool.call.name.as_str(), "shell" | "experiment")
+        || action.is_some_and(|action| action.as_str() != Some("run"))
+    {
+        return false;
+    }
+    let Some(result) = &tool.result else {
+        return false;
+    };
+    if result.failed
+        || result.interrupted
+        || result.skipped
+        || result.attachments.is_some()
+        || result
+            .facts
+            .as_ref()
+            .and_then(|f| f.tests.as_ref())
+            .is_some_and(|tests| tests.totals.failed > 0)
+        || !result
+            .facts
+            .as_ref()
+            .and_then(|f| f.shell.as_ref())
+            .is_some_and(|shell| !shell.background && shell.exit_code == Some(0))
+    {
+        return false;
+    }
+    let at = (entry, index);
+    t.shells.process(at).is_some_and(|process| {
+        process.origin == at
+            && !process
+                .observations
+                .iter()
+                .any(|observation| observation.running == Some(true))
+    })
 }
 
 /// Whether an item is an ask call whose questions the turn shows.
@@ -444,28 +488,14 @@ fn runs_into(turn: &Turn, runs: &mut Vec<(usize, usize)>) {
     });
 }
 
-/// The first run that `pick` accepts.
-pub(super) fn find_run(
-    turn: &Turn,
-    pick: impl Fn((usize, usize)) -> bool,
-) -> Option<(usize, usize)> {
-    let mut found = None;
-    each_run(turn, |run| {
-        if pick(run) {
-            found = Some(run);
-            return ControlFlow::Break(());
-        }
-        ControlFlow::Continue(())
-    });
-    found
-}
-
 /// Calls `f` with each run of four or more tool calls in a row, as an
 /// item range, in order, until it breaks. The first plan call stands
 /// apart, and later ones neither join nor end a run.
+#[cfg(test)]
 fn each_run(turn: &Turn, mut f: impl FnMut((usize, usize)) -> ControlFlow<()>) {
     each_run_with(
         turn,
+        None,
         |_, tool| tools::failed(&tool.call, tool.result.as_ref()),
         &mut f,
     );
@@ -473,6 +503,7 @@ fn each_run(turn: &Turn, mut f: impl FnMut((usize, usize)) -> ControlFlow<()>) {
 
 fn each_run_with(
     turn: &Turn,
+    source: Option<(&Transcript, usize)>,
     failed: impl Fn(usize, &ev_protocol::ToolCallItem) -> bool,
     mut f: impl FnMut((usize, usize)) -> ControlFlow<()>,
 ) {
@@ -484,7 +515,12 @@ fn each_run_with(
             continue;
         }
         match open {
-            _ if joins_runs(item, |tool| failed(index, tool)) && !is_plan(item) => {
+            _ if joins_runs(
+                item,
+                source.is_some_and(|(t, entry)| foreground_shell(t, entry, index, item)),
+                |tool| failed(index, tool),
+            ) && !is_plan(item) =>
+            {
                 let (first, calls) = open.unwrap_or((index, 0));
                 open = Some((first, calls + 1));
             }
@@ -506,6 +542,7 @@ fn each_run_with(
 
 /// Cache-aware lookup for rendering and reveal paths; `key` scopes the turn.
 pub(super) fn find_run_with(
+    transcript: &Transcript,
     turn: &Turn,
     views: &ToolCache,
     key: Key,
@@ -514,6 +551,7 @@ pub(super) fn find_run_with(
     let mut found = None;
     each_run_with(
         turn,
+        Some((transcript, key.entry)),
         |item, tool| views.failed(Key { item, ..key }, tool),
         |run| {
             if pick(run) {
@@ -527,13 +565,13 @@ pub(super) fn find_run_with(
     found
 }
 
-pub(super) fn run_end_with(turn: &Turn, views: &ToolCache, key: Key) -> usize {
-    find_run_with(turn, views, key, |r| r.0 == key.item).map_or(key.item, |r| r.1)
-}
-
-/// Where the run that starts at `start` ends.
-pub(super) fn run_end(turn: &Turn, start: usize) -> usize {
-    find_run(turn, |r| r.0 == start).map_or(start, |r| r.1)
+pub(super) fn run_end_with(
+    transcript: &Transcript,
+    turn: &Turn,
+    views: &ToolCache,
+    key: Key,
+) -> usize {
+    find_run_with(transcript, turn, views, key, |r| r.0 == key.item).map_or(key.item, |r| r.1)
 }
 
 /// Buffers that the steps of one turn after another reuse.
@@ -548,7 +586,7 @@ struct Scratch {
 /// under it.
 #[cfg(test)]
 fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool, scratch: &mut Scratch) {
-    steps_with(turn, entry, open, scratch, None);
+    steps_with(turn, entry, open, scratch, None, None);
 }
 
 fn steps_with(
@@ -557,11 +595,13 @@ fn steps_with(
     open: impl Fn(usize) -> bool,
     scratch: &mut Scratch,
     cache: Option<(&ToolCache, Key)>,
+    source: Option<&Transcript>,
 ) {
     let Scratch { steps, runs } = scratch;
     runs.clear();
     each_run_with(
         turn,
+        source.map(|t| (t, entry)),
         |item, tool| {
             cache.map_or_else(
                 || tools::failed(&tool.call, tool.result.as_ref()),
@@ -622,6 +662,7 @@ fn child_steps_with(
             open,
             &mut scratch,
             views.map(|v| (v, Key::child(call, entry, 0))),
+            Some(t),
         );
         all.extend(scratch.steps.iter().copied().filter(|s| {
             !matches!(s, Step::Item(_, i) if matches!(turn.items[*i], Item::User { .. })
@@ -730,6 +771,7 @@ pub(super) fn rows_with_originals(
             open,
             &mut scratch,
             Some((views, Key::top(entry, 0))),
+            Some(t),
         );
         for &step in &scratch.steps {
             match step {
@@ -980,7 +1022,7 @@ pub(super) fn shape_with(
         Row::Turn(entry) => {
             u64::from(turn.end.is_some()) | u64::from(folds.open.contains(&entry)) << 1
         }
-        Row::Run(entry, start) => run_shape(turn, folds, Key::top(entry, start), views),
+        Row::Run(entry, start) => run_shape(t, turn, folds, Key::top(entry, start), views),
         Row::Plan(entry, item) => plan_shape(turn, folds, Key::top(entry, item)),
         Row::Item(entry, item) | Row::Nested(entry, item) => {
             item_shape(turn, folds, Key::top(entry, item))
@@ -1105,7 +1147,7 @@ fn step_shape(
     };
     let key = Key::child(call, entry, item);
     match step {
-        Step::Run(..) => run_shape(turn, folds, key, views),
+        Step::Run(..) => run_shape(t, turn, folds, key, views),
         Step::Plan(..) => plan_shape(turn, folds, key),
         _ => item_shape(turn, folds, key),
     }
@@ -1120,8 +1162,15 @@ fn plan_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
     hasher.finish()
 }
 
-fn run_shape(turn: &Turn, folds: &Folds, key: Key, views: Option<&ToolCache>) -> u64 {
-    let end = views.map_or_else(|| run_end(turn, key.item), |v| run_end_with(turn, v, key));
+fn run_shape(
+    t: &Transcript,
+    turn: &Turn,
+    folds: &Folds,
+    key: Key,
+    views: Option<&ToolCache>,
+) -> u64 {
+    let fallback = ToolCache::default();
+    let end = run_end_with(t, turn, views.unwrap_or(&fallback), key);
     let done = turn.items[key.item..end]
         .iter()
         .filter(|i| matches!(i, Item::Tool(tool) if tool.result.is_some()))
@@ -1191,6 +1240,206 @@ mod tests {
     use super::*;
     use ev_protocol::Event;
 
+    fn foreground_events(count: usize) -> Vec<Event> {
+        let base = include_str!("../../../ev-protocol/tests/fixtures/continuous-shell.jsonl");
+        let mut events: Vec<Event> = base
+            .lines()
+            .take(2)
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for i in 0..count {
+            let id = format!("call{i}");
+            for message in [
+                serde_json::json!({"role":"assistant", "tool_calls":[{"id":id,"name":"shell","arguments":{"command":"echo exact"}}]}),
+                serde_json::json!({"role":"tool","tool_call_id":id,"text":format!(r#"{{"id":"sh{i}","running":false,"exit_code":0,"output":"exact\n"}}"#),"facts":{"shell":{"id":format!("sh{i}"),"exit_code":0,"background":false}}}),
+            ] {
+                events.push(serde_json::from_value(serde_json::json!({"type":"message", "message":message,"seq":events.len()+1,"time":"2026-10-20T12:00:00Z"})).unwrap());
+            }
+        }
+        events
+    }
+
+    fn foreground_shells(count: usize) -> Transcript {
+        Transcript::from_events(&foreground_events(count))
+    }
+
+    #[test]
+    fn completed_foreground_shells_join_runs() {
+        let t = foreground_shells(4);
+        let mut folds = Folds::default();
+        folds.open.insert(0);
+        assert!(rows(&t, &folds, &no_children(), 0).contains(&Row::Run(0, 0)));
+        assert!(child_steps(&t, &folds, (2, 3), false).contains(&Step::Run(0, 0)));
+        let folded_shape = shape(&t, &folds, &no_children(), Row::Run(0, 0));
+        folds.runs.insert(Key::top(0, 0));
+        folds.runs.insert(Key::child((2, 3), 0, 0));
+        let expanded = rows(&t, &folds, &no_children(), 0);
+        let child = child_steps(&t, &folds, (2, 3), false);
+        for i in 0..4 {
+            assert!(expanded.contains(&Row::Nested(0, i)));
+            assert!(child.contains(&Step::Nested(0, i)));
+            let process = t.shells.process((0, i)).unwrap();
+            assert_eq!(process.observations[0].output.as_deref(), Some("exact\n"));
+        }
+        assert_ne!(
+            folded_shape,
+            shape(&t, &folds, &no_children(), Row::Run(0, 0))
+        );
+    }
+
+    #[test]
+    fn mixed_foreground_shell_experiment_and_file_calls_share_runs() {
+        let mut events = foreground_events(4);
+        let mut experiment = serde_json::to_value(&events[4]).unwrap();
+        experiment["message"]["tool_calls"][0]["name"] = "experiment".into();
+        events[4] = serde_json::from_value(experiment).unwrap();
+        let mut file = serde_json::to_value(&events[6]).unwrap();
+        file["message"]["tool_calls"][0]["name"] = "read_file".into();
+        events[6] = serde_json::from_value(file).unwrap();
+        let t = Transcript::from_events(&events);
+        let mut folds = Folds::default();
+        folds.open.insert(0);
+        assert!(rows(&t, &folds, &no_children(), 0).contains(&Row::Run(0, 0)));
+        assert!(child_steps(&t, &folds, (2, 3), false).contains(&Step::Run(0, 0)));
+    }
+
+    #[test]
+    fn shell_grouping_requires_structured_success_and_origin_evidence() {
+        for scenario in [
+            "pending",
+            "failed",
+            "interrupted",
+            "skipped",
+            "attachment",
+            "missing",
+            "nonzero",
+            "background",
+            "failed-tests",
+            "poll",
+            "stop",
+            "list",
+            "unknown",
+            "invalid-action",
+            "not-origin",
+        ] {
+            let mut t = foreground_shells(4);
+            if scenario == "not-origin" {
+                t.shells = Transcript::default().shells;
+            }
+            let Entry::Turn(turn) = &mut t.entries[0] else {
+                unreachable!()
+            };
+            let Item::Tool(tool) = &mut turn.items[1] else {
+                unreachable!()
+            };
+            match scenario {
+                "pending" => tool.result = None,
+                "poll" | "stop" | "list" | "unknown" => {
+                    tool.call.arguments["action"] = scenario.into();
+                }
+                "invalid-action" => tool.call.arguments["action"] = serde_json::Value::Null,
+                "not-origin" => {}
+                _ => {
+                    let r = tool.result.as_mut().unwrap();
+                    match scenario {
+                        "failed" => r.failed = true,
+                        "interrupted" => r.interrupted = true,
+                        "skipped" => r.skipped = true,
+                        "attachment" => r.attachments = Some(Box::default()),
+                        "missing" => r.facts = None,
+                        "nonzero" => {
+                            r.facts.as_mut().unwrap().shell.as_mut().unwrap().exit_code = Some(1);
+                        }
+                        "background" => {
+                            r.facts.as_mut().unwrap().shell.as_mut().unwrap().background = true;
+                        }
+                        "failed-tests" => {
+                            r.facts.as_mut().unwrap().tests = Some(
+                                serde_json::from_value(serde_json::json!({"totals":{"failed":1}}))
+                                    .unwrap(),
+                            );
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            }
+            let mut folds = Folds::default();
+            folds.open.insert(0);
+            assert!(
+                !rows(&t, &folds, &no_children(), 0)
+                    .iter()
+                    .any(|r| matches!(r, Row::Run(..))),
+                "{scenario}"
+            );
+            assert!(
+                !child_steps(&t, &folds, (2, 3), false)
+                    .iter()
+                    .any(|r| matches!(r, Step::Run(..))),
+                "child {scenario}"
+            );
+        }
+    }
+
+    #[test]
+    fn observed_running_shells_never_group_even_with_completed_success_facts() {
+        let mut events = foreground_events(4);
+        let mut value = serde_json::to_value(&events[5]).unwrap();
+        value["message"]["text"] =
+            serde_json::json!(r#"{"id":"sh1","running":true,"exit_code":0,"output":"exact\n"}"#);
+        value["message"].as_object_mut().unwrap().remove("facts");
+        events[5] = serde_json::from_value(value).unwrap();
+        let mut t = Transcript::from_events(&events);
+        let original = foreground_shells(4);
+        let Entry::Turn(original_turn) = &original.entries[0] else {
+            unreachable!()
+        };
+        let Item::Tool(original_tool) = &original_turn.items[1] else {
+            unreachable!()
+        };
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            unreachable!()
+        };
+        let Item::Tool(tool) = &mut turn.items[1] else {
+            unreachable!()
+        };
+        tool.result.as_mut().unwrap().facts = original_tool.result.as_ref().unwrap().facts.clone();
+        let mut folds = Folds::default();
+        folds.open.insert(0);
+        assert!(
+            !rows(&t, &folds, &no_children(), 0)
+                .iter()
+                .any(|r| matches!(r, Row::Run(..)))
+        );
+    }
+
+    #[test]
+    fn consumed_polls_are_hard_group_boundaries() {
+        let mut events = foreground_events(7);
+        let mut call = serde_json::to_value(&events[8]).unwrap();
+        call["message"]["tool_calls"][0]["arguments"] =
+            serde_json::json!({"action":"poll", "id":"sh0"});
+        events[8] = serde_json::from_value(call).unwrap();
+        let mut result = serde_json::to_value(&events[9]).unwrap();
+        result["message"]["text"] =
+            serde_json::json!(r#"{"id":"sh0","running":false,"exit_code":0,"output":""}"#);
+        result["message"]["facts"]["shell"]["id"] = "sh0".into();
+        events[9] = serde_json::from_value(result).unwrap();
+        let t = Transcript::from_events(&events);
+        let mut folds = Folds::default();
+        folds.open.insert(0);
+        assert!(super::super::terminal::consumed(
+            &t,
+            &folds,
+            Key::top(0, 3),
+            false
+        ));
+        assert!(
+            !rows(&t, &folds, &no_children(), 0)
+                .iter()
+                .any(|r| matches!(r, Row::Run(..)))
+        );
+    }
+
     fn failure_tool() -> ev_protocol::ToolCallItem {
         let t = Transcript::from_events(&fixture::diff_session(1, 1));
         let Item::Tool(mut tool) = t.turns().next().unwrap().items[1].clone() else {
@@ -1230,7 +1479,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_and_experiment_never_join_runs_or_parse_output_for_grouping() {
+    fn shell_and_experiment_without_facts_never_group_or_parse_output() {
         for name in ["shell", "experiment"] {
             let mut t = Transcript::from_events(&fixture::diff_session(1, 1));
             let Entry::Turn(turn) = &mut t.entries[0] else {
@@ -1243,10 +1492,13 @@ mod tests {
             })
             .to_string();
             turn.items = vec![Item::Tool(tool); 8];
+            let Entry::Turn(turn) = &t.entries[0] else {
+                unreachable!()
+            };
             let views = ToolCache::default();
             let key = Key::top(0, 0);
-            assert_eq!(find_run_with(turn, &views, key, |_| true), None);
-            assert_eq!(run_end_with(turn, &views, key), 0);
+            assert_eq!(find_run_with(&t, turn, &views, key, |_| true), None);
+            assert_eq!(run_end_with(&t, turn, &views, key), 0);
             assert!(views.failures.borrow().is_empty());
             let mut folds = Folds::default();
             folds.open.insert(0);

@@ -212,7 +212,12 @@ impl SessionView {
 
     /// A run of calls that starts at `key`, as one line.
     fn run_card(&self, ix: usize, turn: &Turn, key: Key, view: &Entity<Self>) -> AnyElement {
-        let end = run_end_with(turn, &self.tool_views, key);
+        let end = run_end_with(
+            self.shell_transcript(key).expect("run transcript"),
+            turn,
+            &self.tool_views,
+            key,
+        );
         let mut failed = 0;
         let calls: Vec<_> = turn.items[key.item..end]
             .iter()
@@ -229,7 +234,7 @@ impl SessionView {
                 _ => None,
             })
             .collect();
-        let running = turn.end.is_none() && end == turn.items.len();
+        let running = calls.iter().any(|call| call.result.is_none());
         let open = self.folds.runs.contains(&key);
         cards::run(
             ix,
