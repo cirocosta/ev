@@ -345,3 +345,57 @@ fn distinct_milestones_share_evidence_and_amend_without_losing_identity() {
     assert_eq!((timeline[0].id.as_str(), timeline[0].seq), ("first:0", 4));
     assert_eq!((timeline[1].id.as_str(), timeline[1].seq), ("first:1", 2));
 }
+
+#[test]
+fn observation_owner_guards_preserve_closed_retry_identity() {
+    for extra in [
+        json!({"parent":{"session":"22222222222222222222222222222222","call":"delegate"}}),
+        json!({"companion":{"root":"22222222222222222222222222222222"}}),
+    ] {
+        let mut header = json!({"id":ROOT,"cwd":"/work"});
+        for (key, value) in extra.as_object().unwrap() {
+            header[key] = value.clone();
+        }
+        let mut state = State::default();
+        state.apply(&event(1, "session", header)).unwrap();
+        assert!(state.session.parent.is_some() || state.session.companion.is_some());
+        source(&mut state, 2);
+        assert_eq!(
+            state
+                .apply(&event(
+                    3,
+                    "observation",
+                    observation(0, 2, "first", "first:0")
+                ))
+                .unwrap_err()
+                .to_string(),
+            "event 3: invalid observation owner"
+        );
+    }
+    let mut state = state();
+    let first = observation(0, 2, "first", "first:0");
+    state
+        .apply(&event(3, "observation", first.clone()))
+        .unwrap();
+    state.apply(&event(4, "close", json!({}))).unwrap();
+    assert!(state.closed);
+    state
+        .apply(&event(5, "observation", first.clone()))
+        .unwrap();
+    let mut changed = first;
+    changed["label"]["summary"] = json!("changed");
+    assert_eq!(
+        state
+            .apply(&event(6, "observation", changed))
+            .unwrap_err()
+            .to_string(),
+        "event 6: exchange identity reused"
+    );
+    assert_eq!(
+        state
+            .apply(&event(6, "observation", observation(2, 2, "new", "new:0")))
+            .unwrap_err()
+            .to_string(),
+        "event 6: invalid observation owner"
+    );
+}

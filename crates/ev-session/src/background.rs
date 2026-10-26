@@ -344,8 +344,7 @@ impl Background {
                 if !self.policy("background")?.0 {
                     break;
                 }
-                // children are labelled only on request, so their volume
-                // does not drain the shared background budget.
+                // only roots own observation companions.
                 if info["parent"].is_object()
                     || info["archive"].is_object()
                     || text(info, "status") == "closed"
@@ -718,11 +717,11 @@ fn observation_eligible(owner: &Inner) -> Result<()> {
     if let Some(error) = &owner.broken {
         return Err(error.clone());
     }
-    // a companion labels its root; labelling one would start a companion
-    // of a companion.
-    if s.session["companion"].is_object() {
+    // only roots own observation companions.
+    let header = &s.view.session;
+    if header.companion.is_some() || header.parent.is_some() {
         return Err(SessionError::conflict(
-            "AI title and summary refresh is not supported for companion sessions",
+            "AI title and summary refresh is supported only for root sessions",
         ));
     }
     Ok(())

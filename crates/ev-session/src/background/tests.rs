@@ -125,51 +125,132 @@ fn cleanup(root: PathBuf, manager: Arc<Manager>, background: Arc<Background>) {
     fs::remove_dir_all(root).unwrap();
 }
 
+fn add_source(session: &Session) {
+    let mut owner = lock(&session.inner);
+    session
+        .append(
+            &mut owner,
+            "input",
+            "input",
+            json!({"id":new_id(),"mode":"queue","text":"build a thing"}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+}
+fn general_project_session(manager: &Manager) -> Arc<Session> {
+    let project = ev_protocol::WorkProject {
+        id: new_id(),
+        name: "work".into(),
+        description: None,
+        archived: false,
+    };
+    manager
+        .work_projects()
+        .unwrap()
+        .put(project.clone(), None)
+        .unwrap();
+    let session = manager
+        .create_general_in_project(
+            &new_id(),
+            vec![],
+            Settings {
+                provider: "test".into(),
+                permissions: "full-access".into(),
+                ..Default::default()
+            },
+            Some(&project.id),
+        )
+        .unwrap();
+    assert!(lock(&session.inner).state.view.session.general);
+    assert_eq!(
+        lock(&session.inner)
+            .state
+            .view
+            .session
+            .project_id
+            .as_deref(),
+        Some(project.id.as_str())
+    );
+    add_source(&session);
+    session
+}
+fn child_session(manager: &Manager, root: &Path) -> Arc<Session> {
+    let parent = source_session(manager, root);
+    let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"test","permissions":"full-access"},"parent":{"session":text(&parent.info(),"id"),"call":"delegate"}}), vec![]).unwrap();
+    assert!(lock(&session.inner).state.view.session.parent.is_some());
+    add_source(&session);
+    session
+}
 #[test]
-fn refresh_labels_general_and_child_sessions() {
+fn refresh_general_project_root_is_durable_and_idempotent() {
     let script = Script::new();
+    script.reply(&label_reply());
     let (root, manager, background) = fixture(script.clone(), 10);
-    for (field, value) in [
-        ("general", json!(true)),
-        ("parent", json!({"session":"root"})),
-    ] {
-        script.reply(&label_reply());
-        let session = source_session(&manager, &root);
-        let id = text(&session.info(), "id").to_owned();
-        lock(&session.inner).state.session[field] = value;
-        let label = background
+    let session = general_project_session(&manager);
+    let id = text(&session.info(), "id").to_owned();
+    let label = background
+        .refresh_label(&id, &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(label["title"], "Build a thing");
+    assert_eq!(
+        background
             .refresh_label(&id, &AtomicBool::new(false))
-            .unwrap_or_else(|e| panic!("{field}: {e}"));
-        assert_eq!(label["title"], "Build a thing", "{field}");
+            .unwrap(),
+        label
+    );
+    assert_eq!(lock(&script.requests).len(), 1);
+    let events = session.events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| text(e, "type") == "observation")
+            .count(),
+        1
+    );
+    let mut replay = AuthoritativeState::default();
+    for event in events {
+        replay.apply(&event).unwrap();
     }
-    assert_eq!(lock(&script.requests).len(), 2);
+    assert!(replay.view.session.general);
+    assert_eq!(replay.view.label.unwrap().title, "Build a thing");
     cleanup(root, manager, background);
 }
 #[test]
-fn refresh_refuses_companions_without_calling_a_provider() {
+fn refresh_refuses_children_and_companions_without_calling_a_provider() {
     let script = Script::new();
     let (root, manager, background) = fixture(script.clone(), 10);
-    let session = source_session(&manager, &root);
-    let id = text(&session.info(), "id").to_owned();
-    lock(&session.inner).state.session["companion"] = json!({"root":"root"});
-    let error = background
-        .refresh_label(&id, &AtomicBool::new(false))
-        .unwrap_err();
-    assert_eq!(error.code, crate::ErrorCode::Conflict, "{error}");
+    let child = child_session(&manager, &root);
+    let parent = source_session(&manager, &root);
+    let parent_id = text(&parent.info(), "id").to_owned();
+    let companion = manager.create_raw(json!({"id":ev_protocol::companion_id(&parent_id),"cwd":root,"settings":{"provider":"test","permissions":"full-access"},"companion":{"root":parent_id}}), vec![]).unwrap();
+    assert!(
+        lock(&companion.inner)
+            .state
+            .view
+            .session
+            .companion
+            .is_some()
+    );
+    for session in [child, companion] {
+        let error = background
+            .refresh_label(text(&session.info(), "id"), &AtomicBool::new(false))
+            .unwrap_err();
+        assert_eq!(error.code, crate::ErrorCode::Conflict, "{error}");
+    }
     assert!(lock(&script.requests).is_empty());
     cleanup(root, manager, background);
 }
 #[test]
-fn tick_labels_general_sessions_but_leaves_children_to_explicit_refresh() {
+fn tick_labels_general_roots_but_skips_children() {
     let script = Script::new();
     script.reply(&label_reply());
     let (root, manager, background) = fixture(script.clone(), 10);
-    let general = source_session(&manager, &root);
-    lock(&general.inner).state.session["general"] = json!(true);
-    let child = source_session(&manager, &root);
-    lock(&child.inner).state.session["parent"] = json!({"session":"root"});
+    let general = general_project_session(&manager);
+    let child = child_session(&manager, &root);
+    // the child's parent is a real ordinary root and is also eligible.
+    script.reply(&label_reply());
     background.tick(&AtomicBool::new(false)).unwrap();
-    assert_eq!(lock(&script.requests).len(), 1);
+    assert_eq!(lock(&script.requests).len(), 2);
     assert!(lock(&general.inner).state.view.label.is_some());
     assert!(lock(&child.inner).state.view.label.is_none());
     cleanup(root, manager, background);

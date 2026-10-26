@@ -288,7 +288,7 @@ impl State {
     }
 
     fn check_observation(&self, observation: &crate::Observation) -> Result<(), String> {
-        if self.session.general || self.closed {
+        if self.closed {
             return Err("invalid observation owner".into());
         }
         let base = self.label.as_ref().map_or(0, |label| label.through);
