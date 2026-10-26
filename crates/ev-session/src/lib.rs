@@ -758,7 +758,7 @@ pub struct Session {
     /// Held to free an idle pod; each pod tool call holds it shared.
     pod_freeing: std::sync::RwLock<()>,
     manager: Mutex<Option<ManagerLink>>,
-    observer_cancel: Arc<AtomicBool>,
+    observer_cancel: Arc<Signal>,
     /// A child's verified task tree for one turn.
     peer_tree: Mutex<Option<(String, peers::Tree)>>,
     /// Bumped, under `inner`, after a change `summarize` shows.
@@ -862,7 +862,7 @@ impl Session {
             memory_edits: Mutex::new(()),
             lifecycle: Mutex::new(()),
             manager: Mutex::new(Some(manager.downgrade())),
-            observer_cancel: Arc::new(AtomicBool::new(false)),
+            observer_cancel: Arc::default(),
             peer_tree: Mutex::new(None),
             summary_version: AtomicU64::new(0),
             summary: Mutex::new(None),
@@ -1177,7 +1177,7 @@ impl Session {
                         session: delegated.clone(),
                         client: format!("ev-parent-{delegated}"),
                     };
-                    remote.decide(&handle, decision.clone(), &self.observer_cancel)
+                    remote.decide(&handle, decision.clone(), self.observer_cancel.flag())
                 }
             }))
             .map_err(|_| SessionError::unavailable("delegated decision failed internally"))
@@ -1293,7 +1293,7 @@ impl Session {
     fn shutdown(&self) -> Result<()> {
         let mut owner = lock(&self.inner);
         owner.stopping = true;
-        self.observer_cancel.store(true, Ordering::Release);
+        self.observer_cancel.set();
         if let Some(cancel) = &owner.cancel {
             cancel.store(true, Ordering::Release);
         }
@@ -1513,6 +1513,46 @@ impl Session {
 /// How often a wait the session signals checks again for a cancel flag
 /// set without a signal; interrupts, closes, and storage failures signal.
 const RECHECK: Duration = Duration::from_millis(250);
+
+/// A cancel flag a worker can sleep on: setting it wakes every wait.
+#[derive(Default)]
+pub(crate) struct Signal {
+    flag: AtomicBool,
+    lock: Mutex<()>,
+    woken: Condvar,
+}
+impl Signal {
+    pub(crate) fn set(&self) {
+        self.flag.store(true, Ordering::Release);
+        // a wait holds the lock from its check until it sleeps.
+        let _waits = lock(&self.lock);
+        self.woken.notify_all();
+    }
+    pub(crate) fn is_set(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+    /// The flag, for calls that check it as they go.
+    pub(crate) fn flag(&self) -> &AtomicBool {
+        &self.flag
+    }
+    /// Wait up to `timeout` for the flag; whether it is set.
+    pub(crate) fn wait(&self, timeout: Duration) -> bool {
+        let until = std::time::Instant::now() + timeout;
+        let mut waits = lock(&self.lock);
+        while !self.is_set() {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            waits = self
+                .woken
+                .wait_timeout(waits, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        true
+    }
+}
 
 pub fn new_id() -> String {
     ev_store::random_id(16).expect("operating system random source")

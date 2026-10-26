@@ -16,6 +16,8 @@ pub(crate) const MAX_ACTIVE_CHILDREN: usize = 20;
 /// The longest pause between retries of a local child launch that failed
 /// for lack of a resource; the retries span under 4 s.
 const LAUNCH_RETRY: Duration = Duration::from_secs(2);
+/// How often a remote child's progress is asked for.
+const REMOTE_OBSERVE_EVERY: Duration = Duration::from_secs(1);
 
 pub(crate) struct ManagerLink {
     config: Weak<Config>,
@@ -585,14 +587,14 @@ impl Session {
             drop(session);
             let mut attempts = 0_u32;
             let handle = loop {
-                if cancel.load(Ordering::Acquire) {
+                if cancel.is_set() {
                     return;
                 }
                 match remote.launch(
                     text(&intent, "machine"),
                     description.clone(),
                     input.clone(),
-                    &cancel,
+                    cancel.flag(),
                 ) {
                     Ok(handle) => break handle,
                     Err(error) => {
@@ -623,17 +625,15 @@ impl Session {
                         ) {
                             return;
                         }
-                        for _ in 0..(10_u32 * 2_u32.pow(attempts.min(5))) {
-                            if cancel.load(Ordering::Acquire) {
-                                return;
-                            }
-                            thread::sleep(Duration::from_millis(100));
+                        let backoff = Duration::from_secs(1) * 2_u32.pow(attempts.min(5));
+                        if cancel.wait(backoff) {
+                            return;
                         }
                     }
                 }
             };
-            while !cancel.load(Ordering::Acquire) {
-                match remote.observe(&handle, &cancel) {
+            while !cancel.is_set() {
+                match remote.observe(&handle, cancel.flag()) {
                     Ok(info) => {
                         let Some(session) = weak.upgrade() else {
                             return;
@@ -689,11 +689,9 @@ impl Session {
                         }
                     }
                 }
-                for _ in 0..10 {
-                    if cancel.load(Ordering::Acquire) {
-                        return;
-                    }
-                    thread::sleep(Duration::from_millis(100));
+                // a close, unload, or shutdown sets the flag and wakes this.
+                if cancel.wait(REMOTE_OBSERVE_EVERY) {
+                    return;
                 }
             }
         });

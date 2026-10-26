@@ -900,7 +900,7 @@ impl Session {
         }
         owner.closing = true;
         owner.stopping = true;
-        self.observer_cancel.store(true, Ordering::Release);
+        self.observer_cancel.set();
         if let Some(cancel) = &owner.cancel {
             cancel.store(true, Ordering::Release);
         }

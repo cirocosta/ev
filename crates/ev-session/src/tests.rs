@@ -1928,3 +1928,23 @@ fn a_child_launch_refused_by_shutdown_stays_resumable() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_signal_wakes_its_waits_when_set() {
+    let signal = Arc::new(Signal::default());
+    assert!(!signal.wait(Duration::from_millis(20)));
+    let waiter = {
+        let signal = signal.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            (signal.wait(Duration::from_secs(30)), started.elapsed())
+        })
+    };
+    thread::sleep(Duration::from_millis(20));
+    signal.set();
+    let (woken, elapsed) = waiter.join().unwrap();
+    assert!(woken);
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    // a set flag ends a wait at once.
+    assert!(signal.wait(Duration::from_secs(30)));
+}

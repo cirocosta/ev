@@ -94,9 +94,7 @@ impl Manager {
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
             owner.unloaded = true;
             owner.stopping = true;
-            session
-                .observer_cancel
-                .store(true, std::sync::atomic::Ordering::Release);
+            session.observer_cancel.set();
             owner.journal.detach();
             lock(&self.environments).insert(id.to_owned(), owner.environment.clone());
             session.changed.notify_all();
