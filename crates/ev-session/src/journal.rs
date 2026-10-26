@@ -527,6 +527,7 @@ fn scan(
     let complete = memchr::memrchr(b'\n', &bytes).map_or(0, |last| last + 1);
     let mut ends = Vec::new();
     let mut start = 0;
+    let mut last = None;
     // one decoder over the whole lines keeps its scratch space from record to
     // record, and text checked once skips a UTF-8 check per string. A line it
     // cannot take as exactly one record goes to the line by line scan.
@@ -548,31 +549,36 @@ fn scan(
             {
                 break;
             }
+            last = event.get("seq").and_then(Value::as_u64);
             each(event, bytes.slice(start..line_end))?;
             ends.push(line_end as u64);
             start = line_end;
         }
     }
-    scan_lines(&bytes, start, ends, each)
+    scan_lines(&bytes, start, ends, last, each)
 }
 
-/// [`scan`] from byte `start`, decoding each line on its own.
+/// [`scan`] from byte `start`, decoding each line on its own; `last` is
+/// the sequence number of the record before it, when it has one.
 fn scan_lines(
     bytes: &Bytes,
     mut start: usize,
     mut ends: Vec<u64>,
+    mut last: Option<u64>,
     mut each: impl FnMut(Value, Bytes) -> Result<()>,
 ) -> Result<(Vec<u64>, u64)> {
     while let Some(newline) = memchr::memchr(b'\n', &bytes[start..]) {
         let end = start + newline + 1;
-        match serde_json::from_slice(&bytes[start..end]) {
+        match serde_json::from_slice::<Value>(&bytes[start..end]) {
             Ok(event) => {
+                last = event.get("seq").and_then(Value::as_u64);
                 each(event, bytes.slice(start..end))?;
                 ends.push(end as u64);
                 start = end;
             }
             // a damaged last record is torn, as one without its newline is.
             Err(_) if end == bytes.len() => break,
+            Err(_) if unsynced_hole(bytes, start, end, last) => break,
             Err(error) => {
                 return Err(SessionError::invalid(format!(
                     "line {}: {error}",
@@ -582,6 +588,48 @@ fn scan_lines(
         }
     }
     Ok((ends, start as u64))
+}
+
+/// Whether the damaged line `start..end` begins a tail that no sync made
+/// durable: an operating system crash can keep a later page of an unsynced
+/// write and lose an earlier one, which then reads as NUL bytes. A sync
+/// makes every earlier write durable, so a hole lies only in bytes written
+/// after the last sync, which nothing published. The line holds a NUL, which
+/// encoding never writes, and every later whole line is damaged the same way
+/// or is a record that continues the sequence after `last`, the sequence
+/// number of the record before the hole. Anything else is damage.
+fn unsynced_hole(bytes: &[u8], start: usize, end: usize, last: Option<u64>) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Seq {
+        seq: u64,
+    }
+    let Some(last) = last else {
+        return false;
+    };
+    if memchr::memchr(0, &bytes[start..end]).is_none() {
+        return false;
+    }
+    // the hole holds part of the record after `last` at least.
+    let mut next = last + 2;
+    let mut contiguous = false;
+    let mut start = end;
+    while let Some(newline) = memchr::memchr(b'\n', &bytes[start..]) {
+        let line = &bytes[start..=start + newline];
+        start += newline + 1;
+        if memchr::memchr(0, line).is_some() {
+            contiguous = false;
+            continue;
+        }
+        let Ok(Seq { seq }) = serde_json::from_slice(line) else {
+            return false;
+        };
+        if seq < next || (contiguous && seq != next) {
+            return false;
+        }
+        next = seq + 1;
+        contiguous = true;
+    }
+    true
 }
 
 #[cfg(all(test, feature = "perf"))]
@@ -1032,8 +1080,59 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn a_nul_hole_in_unsynced_bytes_is_a_torn_tail_but_other_damage_is_not() {
+        let dir = std::env::temp_dir().join(format!("ev-journal-hole-{}", crate::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        let record =
+            |seq: u64| format!("{}\n", serde_json::json!({"seq":seq,"text":"x".repeat(40)}));
+        // a page lost inside record 3: NULs over its middle, its end kept.
+        let mut hole = record(3).into_bytes();
+        hole[5..30].fill(0);
+        let hole = String::from_utf8(hole).unwrap();
+        let nuls = |n: usize| format!("{}\n", "\0".repeat(n));
+        let base = format!("{}{}", record(1), record(2));
+        let cases = [
+            // the hole, then the group's later records.
+            (format!("{base}{hole}{}{}", record(4), record(5)), Some(2)),
+            // a hole over a newline: the next record is further on.
+            (format!("{base}{hole}{}", record(5)), Some(2)),
+            // holes with records between them, and a torn last record.
+            (
+                format!("{base}{hole}{}{}{}", record(4), nuls(9), &record(7)[..9]),
+                Some(2),
+            ),
+            (format!("{base}{}", nuls(30)), Some(2)),
+            (format!("{base}{hole}"), Some(2)),
+            // a gap, a repeat, or a line that is not a record is damage.
+            (format!("{base}{hole}{}{}", record(4), record(6)), None),
+            (format!("{base}{hole}{}", record(2)), None),
+            (format!("{base}{hole}hello\n{}", record(5)), None),
+            (format!("{base}{hole}{{\"x\":1}}\n"), None),
+            // damage without a NUL stays an error, as does a hole after
+            // records without sequence numbers.
+            (format!("{base}invalid\n{}", record(4)), None),
+            (format!("{{\"t\":1}}\n{hole}{}", record(4)), None),
+        ];
+        for (n, (journal, kept)) in cases.into_iter().enumerate() {
+            let path = dir.join(format!("{n}.jsonl"));
+            std::fs::write(&path, &journal).unwrap();
+            // a viewer of an unloaded journal stops where a load truncates.
+            let read = Journal::read_after(&path, 0).map(|(_, next)| next);
+            match (Journal::open(&path), kept) {
+                (Ok(journal), Some(kept)) => {
+                    assert_eq!(journal.len(), kept, "case {n}");
+                    assert_eq!(std::fs::read(&path).unwrap(), base.as_bytes(), "case {n}");
+                    assert_eq!(read.unwrap(), kept as u64, "case {n}");
+                }
+                (Err(error), None) => assert_eq!(error.code, ErrorCode::Invalid, "case {n}"),
+                (got, want) => panic!("case {n}: {:?} for {want:?}", got.map(|j| j.len())),
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn streamed_scan_matches_the_line_by_line_scan() {
-        let cases: [&[u8]; 17] = [
+        let cases: [&[u8]; 19] = [
             b"",
             b"{\"seq\":1}\n",
             b"{\"seq\":1}\n{\"seq\":2",
@@ -1051,6 +1150,8 @@ mod tests {
             b"{\"seq\":1}\n{\"t\":\"\xc3\"}\n",
             b"1\n\"x\"\n[1,2]\nnull\n",
             b"{\"n\":123456789012345678901234567890,\"f\":1.5e300}\n",
+            b"{\"seq\":1}\n{\"seq\":2}\n\0\0\n{\"seq\":4}\n",
+            b"{\"seq\":1}\n\0\0\n{\"seq\":2}\n",
         ];
         let path = std::env::temp_dir().join(format!("ev-journal-scan-{}", crate::new_id()));
         for bytes in cases {
@@ -1062,10 +1163,16 @@ mod tests {
             })
             .map_err(|e| e.message);
             let mut lined = Vec::new();
-            let expected = scan_lines(&Bytes::from_static(bytes), 0, Vec::new(), |event, _| {
-                lined.push(event);
-                Ok(())
-            })
+            let expected = scan_lines(
+                &Bytes::from_static(bytes),
+                0,
+                Vec::new(),
+                None,
+                |event, _| {
+                    lined.push(event);
+                    Ok(())
+                },
+            )
             .map_err(|e| e.message);
             let shown = String::from_utf8_lossy(bytes);
             assert_eq!(scanned, expected, "{shown:?}");

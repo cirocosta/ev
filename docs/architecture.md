@@ -121,12 +121,17 @@ earlier record.
 
 On restart, replay reconstructs state and recovery accounts for unfinished work.
 A torn terminal record can be removed; interior journal corruption is an error.
-A crash before a group's sync can keep only the start of the group. A load keeps
-its whole records and removes a torn last one, as after single appends, and a
-reader of an unloaded journal stops at the same record. Nothing was published
-or executed from an unsynced group, and each of its records was admitted
-against the ones before it, so what remains is a state that single appends
-could also leave.
+A crash before a group's sync can keep only part of the group. An operating
+system crash can even keep a later page of an unsynced write and lose an
+earlier one, whose bytes then read as NULs, which encoding never writes. A
+damaged line that holds a NUL is a torn tail when every later line is damaged
+the same way or is a record that continues the sequence: a sync makes every
+earlier write durable, so such a hole lies only in bytes that nothing
+published. A load keeps the records before the first damaged line and removes
+the rest, and a reader of an unloaded journal stops at the same record. Any
+other damage before the end is an error. Each record of a group was admitted
+against the ones before it, so the records kept are a state that single
+appends could also leave.
 Interrupted turns and undelivered work receive explicit recovery transitions.
 Loading a session can perform recovery, so reading history is not a substitute
 for copying files behind an active writer.
