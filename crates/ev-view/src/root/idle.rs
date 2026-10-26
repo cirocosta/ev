@@ -978,7 +978,7 @@ fn maximum_question_notification() -> ev_client::Notification {
 
 /// The protocol's maximum supporting copy must not enter the answer layout.
 #[test]
-fn maximum_question_context_keeps_all_answers_stationary() {
+fn maximum_question_copy_keeps_all_answers_stationary() {
     let mut cx = TestAppContext::single();
     let (root, cx) = window(&mut cx, Vec::new(), true);
     cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(1400.)));
@@ -1007,34 +1007,30 @@ fn maximum_question_context_keeps_all_answers_stationary() {
         .iter()
         .map(|id| cx.debug_bounds(id).expect("every answer drew"))
         .collect::<Vec<_>>();
-    let trigger = cx.debug_bounds("context-trigger").expect("context trigger");
+    let text = cx
+        .debug_bounds("toast-question/mac/maximum-question")
+        .unwrap();
     let selected = root.read_with(cx, |root, _| root.selected.clone());
-    cx.simulate_mouse_move(trigger.center(), None, Modifiers::default());
-    cx.simulate_click(trigger.center(), Modifiers::default());
+    cx.simulate_mouse_move(text.center(), None, Modifiers::default());
+    cx.executor().advance_clock(Duration::from_millis(600));
     cx.run_until_parked();
     cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear();
     });
-    let panel = cx
-        .debug_bounds("context-panel")
-        .unwrap_or_else(|| panic!("context did not open at {trigger:?}"));
-    let viewport = cx.update(|window, _| window.viewport_size());
-    assert!(panel.left() >= gpui::px(0.) && panel.right() <= viewport.width);
-    assert!(panel.top() >= gpui::px(0.) && panel.bottom() <= viewport.height);
-    assert!(panel.size.height <= gpui::px(360.));
+    assert!(cx.debug_bounds("context-trigger").is_none());
+    assert!(cx.debug_bounds("context-panel").is_none());
     for (id, before) in selectors.iter().zip(before) {
         assert_eq!(
             cx.debug_bounds(id).unwrap(),
             before,
-            "context moved answer {id}"
+            "hovering the question moved answer {id}"
         );
     }
-    assert_eq!(cx.debug_bounds("context-trigger").unwrap(), trigger);
     assert_eq!(
         root.read_with(cx, |root, _| root.selected.clone()),
         selected,
-        "context navigated to the session"
+        "hovering the question navigated to the session"
     );
     assert_eq!(toasts.read_with(cx, |t, _| t.len()), 1);
     cx.simulate_keystrokes("escape");
@@ -1094,7 +1090,8 @@ fn complex_question_toasts_offer_a_complete_inline_form() {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("toasts").is_some());
-        assert!(cx.debug_bounds("context-trigger").is_some());
+        assert!(cx.debug_bounds("context-trigger").is_none());
+        assert!(cx.debug_bounds("context-panel").is_none());
         let option = cx
             .debug_bounds("toast/mac/complex-question/0")
             .expect("complex questions offer inline choices");
@@ -1118,8 +1115,8 @@ fn complex_question_toasts_offer_a_complete_inline_form() {
             );
         }
         let open = cx
-            .debug_bounds("toast-open/mac/complex-question")
-            .expect("open to answer action");
+            .debug_bounds("toast-question/mac/complex-question")
+            .expect("actual question text opens the session");
         cx.simulate_click(open.center(), Modifiers::default());
         cx.run_until_parked();
         assert_eq!(
