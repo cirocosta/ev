@@ -554,7 +554,7 @@ impl Root {
                 };
                 let project = project_labels
                     .entry(projects.key(s))
-                    .or_insert_with_key(|key| super::listing::project_name(key));
+                    .or_insert_with_key(|key| self.project_label(key));
                 let mut detail = String::with_capacity(project.len() + machine.len() + 4);
                 detail.push_str(project);
                 detail.push_str(" · ");

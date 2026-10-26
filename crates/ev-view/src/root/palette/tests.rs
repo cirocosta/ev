@@ -501,7 +501,10 @@ fn listing_candidates_use_navigation_recency_and_human_project_context(
             ..Default::default()
         });
         sessions[0].cwd = "/managed/01234567890123456789".into();
-        root.machines = Ok(super::super::fixture::listing(sessions.into_iter()));
+        let mut machines = super::super::fixture::listing(sessions.into_iter());
+        // the catalog names the explicit project; no remote or directory does.
+        machines[0].work_projects = Ok(super::super::fixture::work_projects());
+        root.machines = Ok(machines);
         root.tab_used = vec![
             ("mac".into(), format!("{:032x}", 6)),
             ("mac".into(), format!("{:032x}", 8)),
