@@ -2,6 +2,11 @@
 
 use std::time::Duration;
 
+/// How long a window keeps its clock after it last drew a changed scene:
+/// updates that stream in between refreshes keep one clock, as input
+/// does, and a quiet window stops it soon after.
+pub(super) const DRAW_GRACE: Duration = Duration::from_millis(250);
+
 pub(super) struct InputFrames {
     pub keep_clock_running: bool,
     pub present: bool,
@@ -110,10 +115,64 @@ mod clock_tests {
         cx.update(|window, _| {
             let old = Instant::now() - Duration::from_secs(1);
             window.last_input_timestamp.set(old);
+            window.last_draw_timestamp.set(old);
         });
         assert!(cx.simulate_vsync(), "the clock ran until now");
         assert!(!cx.simulate_vsync(), "an idle window stopped its clock");
         cx.simulate_event(ScrollWheelEvent::default());
         assert_eq!(cx.frame_clock_starts(), 1, "input started it again");
+    }
+}
+
+#[cfg(test)]
+mod draw_clock_tests {
+    use crate::{
+        self as gpui, Context, IntoElement, Render, Styled as _, TestAppContext, Window, div,
+    };
+    use std::time::{Duration, Instant};
+
+    struct Feed;
+
+    impl Render for Feed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    /// A streamed answer changes the window every other refresh with no
+    /// input: restarting the clock between its updates would show each
+    /// one a refresh late.
+    #[gpui::test]
+    fn a_stream_of_updates_keeps_one_clock(cx: &mut TestAppContext) {
+        let (feed, cx) = cx.add_window_view(|_, _| Feed);
+        cx.update(|window, _| {
+            let old = Instant::now() - Duration::from_secs(2);
+            window.last_input_timestamp.set(old);
+        });
+        feed.update(cx, |_, cx| cx.notify());
+        while cx.simulate_vsync() {}
+        let before = cx.frame_clock_starts();
+        for _ in 0..60 {
+            feed.update(cx, |_, cx| cx.notify());
+            cx.simulate_vsync();
+            cx.simulate_vsync();
+        }
+        assert_eq!(
+            cx.frame_clock_starts() - before,
+            1,
+            "one start for the stream"
+        );
+    }
+
+    #[gpui::test]
+    fn the_clock_stops_once_drawing_is_old(cx: &mut TestAppContext) {
+        let (feed, cx) = cx.add_window_view(|_, _| Feed);
+        let old = Instant::now() - Duration::from_secs(2);
+        cx.update(|window, _| window.last_input_timestamp.set(old));
+        feed.update(cx, |_, cx| cx.notify());
+        assert!(cx.simulate_vsync(), "the update drew");
+        cx.update(|window, _| window.last_draw_timestamp.set(old));
+        assert!(cx.simulate_vsync(), "the clock ran until now");
+        assert!(!cx.simulate_vsync(), "a quiet window stopped its clock");
     }
 }

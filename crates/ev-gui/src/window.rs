@@ -896,6 +896,8 @@ pub struct Window {
     /// The animation clock when this frame began.
     pub(crate) animation_now: u32,
     pub(crate) last_input_timestamp: Rc<Cell<Instant>>,
+    /// When the window last drew a changed scene.
+    pub(crate) last_draw_timestamp: Rc<Cell<Instant>>,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
     pub(crate) focus: Option<FocusId>,
@@ -1026,6 +1028,7 @@ impl Window {
         let fade_until = Rc::new(Cell::new(0_u32));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let last_input_timestamp = Rc::new(Cell::new(Instant::now()));
+        let last_draw_timestamp = Rc::new(Cell::new(Instant::now()));
 
         platform_window
             .request_decorations(window_decorations.unwrap_or(WindowDecorations::Server));
@@ -1056,6 +1059,7 @@ impl Window {
             let needs_present = needs_present.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let last_input_timestamp = last_input_timestamp.clone();
+            let last_draw_timestamp = last_draw_timestamp.clone();
             let fade_until = fade_until.clone();
             move |request_frame_options| {
                 let due = next_frame_callbacks.take();
@@ -1107,11 +1111,14 @@ impl Window {
                     })
                     .log_err();
 
-                // keep the clock while changes, callbacks or recent input need it.
+                // keep the clock while changes, callbacks, recent input or
+                // recently drawn changes need it: restarting it between
+                // streamed updates shows each a refresh late.
                 invalidator.is_dirty()
                     || !next_frame_callbacks.borrow().is_empty()
                     || needs_present.get()
                     || input.keep_clock_running
+                    || last_draw_timestamp.get().elapsed() < input_frames::DRAW_GRACE
                     || crate::animation_clock() < fade_until.get()
             }
         }));
@@ -1301,6 +1308,7 @@ impl Window {
             glyph_reveal: None,
             animation_now: 0,
             last_input_timestamp,
+            last_draw_timestamp: last_draw_timestamp.clone(),
             refreshing: false,
             activation_observers: SubscriberSet::new(),
             focus: None,
@@ -1975,6 +1983,7 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        self.last_draw_timestamp.set(Instant::now());
         self.animation_now = crate::animation_clock();
         self.invalidate_entities();
         cx.entities.clear_accessed();
