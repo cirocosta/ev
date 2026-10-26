@@ -1,6 +1,7 @@
 //! Session-owned process groups. Observations consume buffered output.
 use crate::{Result, ToolError};
-use ev_protocol::ShellFacts;
+use ev_protocol::{ShellFacts, ShellLifecycle, ShellPhase};
+
 use nix::poll::{PollFd, PollFlags, poll};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
@@ -15,6 +16,40 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+/// Synchronous durable admission; invoked without shell locks.
+pub type LifecycleSink = Arc<dyn Fn(ShellLifecycle) -> Result<()> + Send + Sync>;
+
+#[derive(Default)]
+struct Publication {
+    decision: Mutex<Option<bool>>,
+    changed: Condvar,
+}
+impl Publication {
+    fn release(&self, publish: bool) {
+        let mut decision = self
+            .decision
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if decision.is_none() {
+            *decision = Some(publish);
+        }
+        self.changed.notify_all();
+    }
+    fn wait(&self) -> bool {
+        let mut decision = self
+            .decision
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while decision.is_none() {
+            decision = self
+                .changed
+                .wait(decision)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        decision.unwrap()
+    }
+}
 
 const MAX_ACTIVE: usize = 8;
 const MAX_RETAINED: usize = 32;
@@ -90,6 +125,7 @@ struct Process {
     /// signal; the waiter only observes its exit.
     child: Arc<Mutex<Option<Child>>>,
     stopped: Mutex<bool>,
+    publication: Arc<Publication>,
 }
 struct Registry {
     next: u64,
@@ -100,6 +136,7 @@ struct Registry {
 pub struct Manager {
     registry: Mutex<Registry>,
     environment: BTreeMap<String, String>,
+    sink: Option<LifecycleSink>,
     /// Counts shells starting and exiting, for summaries that show how
     /// many run.
     changes: Arc<AtomicU64>,
@@ -113,8 +150,12 @@ impl Manager {
                 processes: VecDeque::new(),
             }),
             environment,
+            sink: None,
             changes: Arc::default(),
         }
+    }
+    pub fn set_lifecycle_sink(&mut self, sink: LifecycleSink) {
+        self.sink = Some(sink);
     }
     /// Count starts and exits in `changes` instead.
     pub fn count_changes(&mut self, changes: Arc<AtomicU64>) {
@@ -136,6 +177,18 @@ impl Manager {
         wait: Duration,
         cancelled: &AtomicBool,
     ) -> Result<Observation> {
+        self.run_with_call(command, directory, wait, cancelled, "unattributed")
+    }
+    pub fn run_with_call(
+        &self,
+        command: &str,
+        directory: &Path,
+        wait: Duration,
+        cancelled: &AtomicBool,
+        call_id: &str,
+    ) -> Result<Observation> {
+        // eviction cleanup can join a waiter appending through the sink.
+        let mut evicted = Vec::new();
         let process = {
             let mut registry = self
                 .registry
@@ -157,23 +210,43 @@ impl Manager {
                 let Some(index) = registry.processes.iter().position(|p| !p.running()) else {
                     break;
                 };
-                registry.processes.remove(index);
+                evicted.push(registry.processes.remove(index).expect("existing process"));
             }
             registry.next = registry
                 .next
                 .checked_add(1)
                 .ok_or_else(|| ToolError("shell handles exhausted".into()))?;
-            let process = Arc::new(Process::spawn(
+            let process = Arc::new(Process::spawn_tracked(
                 format!("sh{}", registry.next),
                 command,
                 directory,
                 &self.environment,
                 self.changes.clone(),
+                self.sink.clone(),
             )?);
             registry.processes.push_back(process.clone());
             self.changes.fetch_add(1, Ordering::Release);
             process
         };
+        drop(evicted);
+        let start = ShellLifecycle {
+            id: process.id.clone(),
+            time: process.started_wall,
+            phase: ShellPhase::Started {
+                call_id: call_id.into(),
+                command: command.into(),
+                cwd: directory.display().to_string(),
+                pid: u32::try_from(process.pid.as_raw()).expect("positive pid"),
+            },
+        };
+        let published = self.sink.as_ref().map_or(Ok(()), |sink| sink(start));
+        process.publication.release(published.is_ok());
+        if let Err(error) = published {
+            process.stop(true);
+            return Err(ToolError(format!(
+                "shell spawned but start recording failed; effects may have occurred: {error}"
+            )));
+        }
         Ok(process.observe(wait, cancelled))
     }
     pub fn poll(&self, id: &str, wait: Duration, cancelled: &AtomicBool) -> Result<Observation> {
@@ -181,6 +254,13 @@ impl Manager {
     }
     pub fn stop(&self, id: &str, force: bool, cancelled: &AtomicBool) -> Result<Observation> {
         let process = self.get(id)?;
+        if let Some(sink) = &self.sink {
+            sink(ShellLifecycle {
+                id: process.id.clone(),
+                time: chrono::Utc::now().into(),
+                phase: ShellPhase::StopRequested { force },
+            })?;
+        }
         process.stop(force);
         Ok(process.observe(Duration::ZERO, cancelled))
     }
@@ -221,7 +301,7 @@ impl Manager {
                     .0
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.exit_code.is_some() && state.output.is_empty() && !state.truncated
+                state.ended.is_some() && state.output.is_empty() && !state.truncated
             })
     }
     /// Wake every observation so it sees a cancel flag set since it began
@@ -262,7 +342,20 @@ impl Manager {
         };
         thread::scope(|scope| {
             for process in processes {
-                scope.spawn(move || process.stop(false));
+                let sink = self.sink.clone();
+                scope.spawn(move || {
+                    if process.running() {
+                        if let Some(sink) = sink {
+                            let _ = sink(ShellLifecycle {
+                                id: process.id.clone(),
+                                time: chrono::Utc::now().into(),
+                                phase: ShellPhase::StopRequested { force: false },
+                            });
+                        }
+                    }
+                    // mandatory cleanup must proceed even when durable recording failed.
+                    process.stop(false);
+                });
             }
         });
     }
@@ -321,6 +414,7 @@ impl Drop for SpawnGuard {
     }
 }
 impl Process {
+    #[cfg(test)]
     fn spawn(
         id: String,
         command: &str,
@@ -328,12 +422,25 @@ impl Process {
         environment: &BTreeMap<String, String>,
         changes: Arc<AtomicU64>,
     ) -> Result<Self> {
-        Self::spawn_with(id, command, directory, environment, changes, |job| {
+        let process = Self::spawn_tracked(id, command, directory, environment, changes, None)?;
+        process.publication.release(true);
+        Ok(process)
+    }
+    fn spawn_tracked(
+        id: String,
+        command: &str,
+        directory: &Path,
+        environment: &BTreeMap<String, String>,
+        changes: Arc<AtomicU64>,
+        sink: Option<LifecycleSink>,
+    ) -> Result<Self> {
+        Self::spawn_with_sink(id, command, directory, environment, changes, sink, |job| {
             thread::Builder::new()
                 .name("ev-shell-wait".into())
                 .spawn(job)
         })
     }
+    #[cfg(test)]
     fn spawn_with(
         id: String,
         command: &str,
@@ -342,6 +449,30 @@ impl Process {
         changes: Arc<AtomicU64>,
         start_waiter: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
     ) -> Result<Self> {
+        let process = Self::spawn_with_sink(
+            id,
+            command,
+            directory,
+            environment,
+            changes,
+            None,
+            start_waiter,
+        )?;
+        process.publication.release(true);
+        Ok(process)
+    }
+    fn spawn_with_sink(
+        id: String,
+        command: &str,
+        directory: &Path,
+        environment: &BTreeMap<String, String>,
+        changes: Arc<AtomicU64>,
+        sink: Option<LifecycleSink>,
+        start_waiter: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
+    ) -> Result<Self> {
+        let started = Instant::now();
+        let started_wall = chrono::Utc::now().into();
+        let publication = Arc::new(Publication::default());
         let (reader, writer) = std::io::pipe()?;
         let child = Command::new(program("bash", directory, environment))
             .args(["-c", command])
@@ -380,17 +511,43 @@ impl Process {
                 .spawn(move || read_output(reader, &output_state))?,
         );
         let exit_state = state.clone();
+        let gate = publication.clone();
+        let exit_id = id.clone();
         let waiter = start_waiter(Box::new(move || {
             // observe exit without reaping: the leader anchors ownership of the
             // process-group id until `stop` sends its final group signal, and
             // a finished shell then keeps no thread.
             let exit = wait_exit(pid);
+            let ended = Instant::now();
+            let time = chrono::Utc::now().into();
+            if gate.wait() {
+                if let Some(sink) = sink {
+                    let phase = match &exit {
+                        Ok(code) => ShellPhase::Exited {
+                            duration_ms: u64::try_from(
+                                ended.saturating_duration_since(started).as_millis(),
+                            )
+                            .unwrap_or(u64::MAX),
+                            exit_code: *code,
+                        },
+                        Err(reason) => ShellPhase::TrackingLost {
+                            reason: reason.clone(),
+                        },
+                    };
+                    // failure fences the session through its normal append path.
+                    let _ = sink(ShellLifecycle {
+                        id: exit_id,
+                        time,
+                        phase,
+                    });
+                }
+            }
             let mut state = exit_state
                 .0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.exit_code = Some(exit);
-            state.ended = Some(Instant::now());
+            state.exit_code = exit.ok();
+            state.ended = Some(ended);
             changes.fetch_add(1, Ordering::Release);
             exit_state.1.notify_all();
         }))?;
@@ -401,8 +558,9 @@ impl Process {
             command: command.into(),
             dir: directory.display().to_string(),
             pid,
-            started: Instant::now(),
-            started_wall: chrono::Utc::now().into(),
+            started,
+            started_wall,
+            publication,
             state,
             observation: Mutex::new(()),
             threads: Mutex::new(vec![output_reader, waiter]),
@@ -415,7 +573,7 @@ impl Process {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .exit_code
+            .ended
             .is_none()
     }
     fn observe(&self, wait: Duration, cancelled: &AtomicBool) -> Observation {
@@ -429,7 +587,7 @@ impl Process {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while state.exit_code.is_none()
+        while state.ended.is_none()
             && Instant::now() < deadline
             && !cancelled.load(Ordering::Acquire)
         {
@@ -445,7 +603,7 @@ impl Process {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
-        if state.exit_code.is_some() && !state.drained {
+        if state.ended.is_some() && !state.drained {
             state = self
                 .state
                 .1
@@ -462,7 +620,7 @@ impl Process {
         let output = String::from_utf8_lossy(&bytes).into_owned();
         Observation {
             id: self.id.clone(),
-            running: state.exit_code.is_none(),
+            running: state.ended.is_none(),
             exit_code: state.exit_code,
             output,
             output_bytes,
@@ -492,7 +650,7 @@ impl Process {
             drop(
                 self.state
                     .1
-                    .wait_timeout_while(state, Duration::from_secs(2), |s| s.exit_code.is_none())
+                    .wait_timeout_while(state, Duration::from_secs(2), |s| s.ended.is_none())
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
         }
@@ -505,12 +663,13 @@ impl Process {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stop_reader = Some(Instant::now());
         self.state.1.notify_all();
-        for thread in self
-            .threads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .drain(..)
-        {
+        let threads = std::mem::take(
+            &mut *self
+                .threads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for thread in threads {
             let _ = thread.join();
         }
         if let Some(mut child) = self
@@ -527,6 +686,7 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
+        self.publication.release(false);
         self.stop(false);
     }
 }
@@ -578,7 +738,7 @@ fn read_output(mut reader: std::io::PipeReader, output_state: &(Mutex<State>, Co
     output_state.1.notify_all();
 }
 
-fn wait_exit(pid: Pid) -> i64 {
+fn wait_exit(pid: Pid) -> std::result::Result<i64, String> {
     use rustix::process::{WaitId, WaitIdOptions, waitid};
     let pid = rustix::process::Pid::from_raw(pid.as_raw()).expect("spawned child PID is positive");
     loop {
@@ -587,14 +747,15 @@ fn wait_exit(pid: Pid) -> i64 {
             WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
         ) {
             Ok(Some(status)) => {
-                return i64::from(
-                    status
-                        .exit_status()
-                        .unwrap_or_else(|| -status.terminating_signal().unwrap_or(1)),
-                );
+                return status
+                    .exit_status()
+                    .map(i64::from)
+                    .or_else(|| status.terminating_signal().map(|signal| -i64::from(signal)))
+                    .ok_or_else(|| "waitid returned an unknown exit status".into());
             }
             Err(rustix::io::Errno::INTR) => {}
-            _ => return -1,
+            Err(error) => return Err(format!("waitid failed: {error}")),
+            Ok(None) => return Err("waitid returned no exit status".into()),
         }
     }
 }
@@ -623,6 +784,115 @@ pub fn program(name: &str, directory: &Path, environment: &BTreeMap<String, Stri
 #[cfg(test)]
 mod construction_tests {
     use super::*;
+
+    #[test]
+    fn lifecycle_waitid_error_is_unknown_not_a_signal_exit() {
+        assert!(wait_exit(Pid::this()).is_err());
+    }
+
+    fn tracked(sink: impl Fn(ShellLifecycle) -> Result<()> + Send + Sync + 'static) -> Manager {
+        let mut manager = Manager::new(BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]));
+        manager.set_lifecycle_sink(Arc::new(sink));
+        manager
+    }
+    #[test]
+    fn lifecycle_exit_is_autonomous_ordered_and_duration_is_frozen() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorded = events.clone();
+        let manager = tracked(move |event| {
+            recorded.lock().unwrap().push(event);
+            Ok(())
+        });
+        let cancel = AtomicBool::new(false);
+        for _ in 0..20 {
+            manager
+                .run_with_call("exit 7", Path::new("/"), Duration::ZERO, &cancel, "origin")
+                .unwrap();
+            // no poll causes publication: wait solely on the recording sink.
+            let until = Instant::now() + Duration::from_secs(3);
+            loop {
+                let events = events.lock().unwrap();
+                if events.len() % 2 == 0 {
+                    break;
+                }
+                assert!(Instant::now() < until);
+                drop(events);
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let records = events.lock().unwrap().clone();
+        assert_eq!(records.len(), 40);
+        for pair in records.chunks_exact(2) {
+            assert_eq!(pair[0].id, pair[1].id);
+            assert!(
+                matches!(&pair[0].phase, ShellPhase::Started { call_id, .. } if call_id == "origin")
+            );
+            assert!(matches!(
+                pair[1].phase,
+                ShellPhase::Exited { exit_code: 7, .. }
+            ));
+        }
+        let id = &records[0].id;
+        let first = manager.poll(id, Duration::ZERO, &cancel).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let later = manager.poll(id, Duration::ZERO, &cancel).unwrap();
+        assert_eq!(first.elapsed, later.elapsed);
+        let ShellPhase::Exited { duration_ms, .. } = records[1].phase else {
+            panic!()
+        };
+        assert_eq!(duration_ms, first.elapsed.as_millis() as u64);
+    }
+    #[test]
+    fn lifecycle_failed_explicit_stop_rejects_signal_but_cleanup_still_runs() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorded = events.clone();
+        let manager = tracked(move |event| {
+            recorded.lock().unwrap().push(event.clone());
+            if matches!(event.phase, ShellPhase::StopRequested { .. }) {
+                return Err(ToolError("disk failed".into()));
+            }
+            Ok(())
+        });
+        let cancel = AtomicBool::new(false);
+        let id = manager
+            .run("sleep 30", Path::new("/"), Duration::ZERO, &cancel)
+            .unwrap()
+            .id;
+        assert!(manager.stop(&id, true, &cancel).is_err());
+        assert!(manager.get(&id).unwrap().running());
+        manager.close();
+        assert!(!manager.get(&id).unwrap().running());
+        let events = events.lock().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.phase, ShellPhase::Exited { exit_code, .. } if exit_code < 0))
+        );
+    }
+    #[test]
+    fn lifecycle_sink_failure_can_reenter_wake_without_deadlocking_cleanup() {
+        let manager: Arc<Manager> = Arc::new_cyclic(|weak: &std::sync::Weak<Manager>| {
+            let weak = weak.clone();
+            tracked(move |_event| {
+                weak.upgrade().unwrap().wake();
+                Err(ToolError("journal failed".into()))
+            })
+        });
+        let result = manager.run(
+            "sleep 30",
+            Path::new("/"),
+            Duration::ZERO,
+            &AtomicBool::new(false),
+        );
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("effects may have occurred")
+        );
+        assert!(!manager.list()[0].running);
+        manager.close();
+    }
 
     fn completed_process(command: &str) -> Process {
         let environment = BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]);

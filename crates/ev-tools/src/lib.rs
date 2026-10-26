@@ -169,6 +169,11 @@ impl ToolSet {
     pub fn directory(&self) -> &Path {
         &self.directory
     }
+    #[must_use]
+    pub fn with_shell_lifecycle(mut self, sink: shell::LifecycleSink) -> Self {
+        self.shells.set_lifecycle_sink(sink);
+        self
+    }
     pub fn shells(&self) -> &shell::Manager {
         &self.shells
     }
@@ -541,7 +546,7 @@ impl ToolSet {
                     &args.resource,
                 )?))
             }
-            "shell" => self.run_shell(&shell_args(&call.arguments)?, cancelled),
+            "shell" => self.run_shell(&shell_args(&call.arguments)?, cancelled, &call.id),
             "experiment" => {
                 let a: ExperimentArgs = decode(&call.arguments)?;
                 a.validate()?;
@@ -554,6 +559,7 @@ impl ToolSet {
                         ..ShellArgs::default()
                     },
                     cancelled,
+                    &call.id,
                 )
             }
             _ => self
@@ -566,7 +572,12 @@ impl ToolSet {
                 ),
         }
     }
-    fn run_shell(&self, a: &ShellArgs, cancelled: &AtomicBool) -> Result<ToolResult> {
+    fn run_shell(
+        &self,
+        a: &ShellArgs,
+        cancelled: &AtomicBool,
+        call_id: &str,
+    ) -> Result<ToolResult> {
         validate_shell(a)?;
         let wait = std::time::Duration::from_millis(a.yield_ms.unwrap_or(10000).min(30000));
         if a.action == "list" {
@@ -575,11 +586,12 @@ impl ToolSet {
             )?));
         }
         let observation = match a.action.as_str() {
-            "run" => self.shells.run(
+            "run" => self.shells.run_with_call(
                 &a.command,
                 &resolve(&self.directory, &a.cwd),
                 wait,
                 cancelled,
+                call_id,
             )?,
             "poll" => self.shells.poll(&a.id, wait, cancelled)?,
             "stop" => self.shells.stop(&a.id, a.force, cancelled)?,
