@@ -771,17 +771,21 @@ impl<'a> Ui<'a> {
             self.controller.clone_from(&live.controller);
             self.activity.clone_from(&live.status.activity);
         }
-        self.live = true;
+        // a stream sends a live frame after each replay; the first one
+        // shows what waits for an answer, and later events show the rest.
+        let first = !std::mem::replace(&mut self.live, true);
         for line in self.replay.take(&self.session.id) {
             self.print(&line)?;
         }
-        if let Some(approval) = &self.approval {
-            self.print(&format!(
-                "{} requests approval: {}",
-                approval.tool, approval.effect
-            ))?;
+        if first {
+            if let Some(approval) = &self.approval {
+                self.print(&format!(
+                    "{} requests approval: {}",
+                    approval.tool, approval.effect
+                ))?;
+            }
+            self.print_question()?;
         }
-        self.print_question()?;
         if let Some(prompt) = self.initial.take() {
             self.submit(&prompt, "queue")?;
         }
