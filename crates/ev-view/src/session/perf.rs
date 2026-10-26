@@ -26,6 +26,19 @@ pub const CASES: &[Case] = &[
     Case::new("mcp.collapsed", 8_333, |cx| mcp_frames(cx, false, false)),
     Case::new("mcp.expanded", 16_667, |cx| mcp_frames(cx, true, false)),
     Case::new("mcp.pending", 8_333, |cx| mcp_frames(cx, false, true)),
+    // scroll real file-output previews, plus unchanged presentation controls.
+    Case::new("output.compact", 8_333, |cx| {
+        output_frames(cx, 200, true, false)
+    }),
+    Case::new("output.short", 8_333, |cx| {
+        output_frames(cx, 12, true, false)
+    }),
+    Case::new("output.folded", 8_333, |cx| {
+        output_frames(cx, 200, false, false)
+    }),
+    Case::new("output.full", 16_667, |cx| {
+        output_frames(cx, 200, true, true)
+    }),
     // opening a long session should feel instant.
     Case::new("model.load", 150_000, load),
     // the replay that opening it feeds the view: fold, rows and summary.
@@ -2472,6 +2485,109 @@ fn mcp_frames(cx: &mut App, expanded: bool, pending: bool) -> Vec<Sample> {
     frames
 }
 
+/// Scrolls the same synthetic reads with compact, short, folded or full output.
+fn output_frames(cx: &mut App, lines: usize, expanded: bool, full: bool) -> Vec<Sample> {
+    let view = session_view(cx, &super::fixture::output_session(lines));
+    view.update(cx, |view, _| {
+        for (entry, value) in view.transcript.entries.iter().enumerate() {
+            let Entry::Turn(turn) = value else { continue };
+            for (item, value) in turn.items.iter().enumerate() {
+                if matches!(value, Item::Tool(_)) {
+                    let key = Key::top(entry, item);
+                    view.folds.runs.insert(key);
+                    if expanded {
+                        view.folds.calls.insert(key);
+                    }
+                    if full {
+                        view.folds.full.insert(key);
+                    }
+                }
+            }
+        }
+        view.relayout(true);
+        // saved sessions normally open at their last question; this workload
+        // starts at the end so the first upward wheel steps actually move.
+        view.opening = super::listing::Opening::Applied;
+        view.at_tail.set(false);
+        view.list.scroll_to(gpui::ListOffset {
+            item_ix: view.rows.len(),
+            offset_in_item: px(0.),
+        });
+    });
+    let window = bench::window(cx, |_, _| view);
+    bench::render(cx, window);
+    let mut moving = 0;
+    let mut cards = rustc_hash::FxHashSet::default();
+    let frames = (0..120)
+        .map(|index| {
+            let before = window
+                .update(cx, |view, _, cx| {
+                    let before = view.list.logical_scroll_top();
+                    view.scroll_transcript(px(if index < 60 { -90. } else { 90. }), cx);
+                    before
+                })
+                .unwrap();
+            let sample = bench::render(cx, window);
+            // validate the exercised viewport outside the frame timer.
+            window
+                .update(cx, |view, _, _| {
+                    let after = view.list.logical_scroll_top();
+                    moving += usize::from(
+                        before.item_ix != after.item_ix
+                            || before.offset_in_item != after.offset_in_item,
+                    );
+                    let viewport = view.list.viewport_bounds();
+                    for ix in after.item_ix..view.rows.len() {
+                        let Some(bounds) = view.list.bounds_for_item(ix) else {
+                            break;
+                        };
+                        if bounds.top() >= viewport.bottom() {
+                            break;
+                        }
+                        if bounds.bottom() > viewport.top()
+                            && let (Row::Item(entry, item) | Row::Nested(entry, item), _) =
+                                view.rows[ix]
+                        {
+                            if !matches!(view.transcript.entries.get(entry), Some(Entry::Turn(turn))
+                            if matches!(turn.items.get(item), Some(Item::Tool(_))))
+                            {
+                                continue;
+                            }
+                            let key = Key::top(entry, item);
+                            assert_eq!(view.folds.calls.contains(&key), expanded);
+                            assert_eq!(view.folds.full.contains(&key), full);
+                            cards.insert((entry, item));
+                        }
+                    }
+                })
+                .unwrap();
+            sample
+        })
+        .collect();
+    if lines == 200 && expanded && !full {
+        assert!(
+            moving >= 100,
+            "compact fixture moved only {moving}/120 frames"
+        );
+        assert!(
+            cards.len() >= 3,
+            "compact fixture visited only {} cards",
+            cards.len()
+        );
+    }
+    let (viewport, scale) = window
+        .update(cx, |view, window, _| {
+            (view.list.viewport_bounds(), window.scale_factor())
+        })
+        .unwrap();
+    eprintln!(
+        "output fixture: lines={lines} expanded={expanded} full={full} moving={moving}/120 cards={} viewport={viewport:?} scale={scale}",
+        cards.len()
+    );
+    bench::close(cx, window);
+    frames
+}
+
 /// Appends many durable observations while the real terminal tail stays bounded.
 fn terminal_append(cx: &mut App) -> Vec<Sample> {
     let events: Vec<Event> =
@@ -2503,6 +2619,34 @@ fn terminal_append(cx: &mut App) -> Vec<Sample> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn output_fixture_exercises_hidden_lines_without_byte_truncation() {
+        let events = super::super::fixture::output_session(200);
+        let transcript = ev_protocol::Transcript::from_events(events.iter());
+        let results: Vec<_> = transcript
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let ev_protocol::Entry::Turn(turn) = entry else {
+                    return None;
+                };
+                Some(turn.items.iter().filter_map(|item| {
+                    let ev_protocol::Item::Tool(tool) = item else {
+                        return None;
+                    };
+                    assert_eq!(tool.call.name, "read_file");
+                    tool.result.as_ref()
+                }))
+            })
+            .flatten()
+            .collect();
+        assert_eq!(results.len(), 20);
+        for result in results {
+            assert_eq!(result.text.lines().count(), 200);
+            assert!(result.text.len() < 20_000);
+        }
+    }
+
     #[test]
     fn long_session_folds_every_shell_result() {
         let events = super::long();

@@ -194,6 +194,45 @@ pub fn image_size(t: usize) -> (u32, u32) {
     ][t % 5]
 }
 
+/// File reads whose compact previews hide most of each ordinary-sized result.
+#[cfg(feature = "perf")]
+pub fn output_session(lines: usize) -> Vec<Event> {
+    use std::fmt::Write as _;
+
+    let mut values = vec![
+        json!({"type":"session","session":{"id":"0a17","cwd":"/synthetic",
+            "settings":{"model":"fixture","permissions":"full-access"}}}),
+        json!({"type":"turn.start","turn_start":{"id":"output-turn"}}),
+        json!({"type":"message","message":{"role":"user","text":"Read these files."}}),
+    ];
+    for file in 0..20 {
+        let id = format!("read-{file}");
+        let text = (0..lines).fold(String::new(), |mut text, line| {
+            writeln!(
+                text,
+                "{line}: file {file}: an ordinary source line with distinct numbered content"
+            )
+            .unwrap();
+            text
+        });
+        values.push(json!({"type":"message","message":{"role":"assistant",
+            "tool_calls":[{"id":id,"name":"read_file","arguments":{
+                "path":format!("/synthetic/file{file}.rs"),"line_count":lines}}]}}));
+        values.push(json!({"type":"message","message":{"role":"tool",
+            "tool_call_id":id,"text":text}}));
+    }
+    values.push(json!({"type":"turn.end","turn_end":{"id":"output-turn","status":"done"}}));
+    values
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut value)| {
+            value["seq"] = json!(index + 1);
+            value["time"] = json!("2026-10-20T12:00:00Z");
+            serde_json::from_value(value).expect("synthetic output event")
+        })
+        .collect()
+}
+
 /// Synthetic MCP investigation, optionally left waiting for approval.
 /// `result_bytes` exercises bounded inspection without real service data.
 pub fn mcp_session(result_bytes: usize, pending: bool) -> Vec<Event> {
