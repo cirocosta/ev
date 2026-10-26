@@ -290,6 +290,27 @@ mod tests {
     }
 
     #[test]
+    fn explicit_archive_reentry_reuses_its_action_handlers() {
+        let mut cx = TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..6).map(fixture::session)));
+            root
+        });
+        root.update(&mut cx, |root, cx| {
+            root.show_archive(None, cx);
+            let original = root.page_events.clone();
+            root.select_tab(&("mac".into(), format!("{:032x}", 5)), cx);
+            root.show_archive(None, cx);
+            assert!(Rc::ptr_eq(&root.page_events, &original));
+            root.traverse_history(false, cx);
+            root.traverse_history(true, cx);
+            assert!(Rc::ptr_eq(&root.page_events, &original));
+        });
+    }
+
+    #[test]
     fn completed_setup_replaces_both_history_branches() {
         let mut history = History::default();
         let setup = || Visit {
