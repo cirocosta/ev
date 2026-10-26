@@ -511,6 +511,20 @@ pub(crate) fn session_view(cx: &mut App, events: &[Event]) -> Entity<SessionView
     })
 }
 
+/// Start the offline cadence fixture at a stable end position, not its last question.
+pub(crate) fn cadence_view(cx: &mut App, events: &[Event]) -> Entity<SessionView> {
+    let view = session_view(cx, events);
+    view.update(cx, |view, _| {
+        view.opening = super::listing::Opening::Applied;
+        view.at_tail.set(false);
+        view.list.scroll_to(gpui::ListOffset {
+            item_ix: view.rows.len(),
+            offset_in_item: px(0.),
+        });
+    });
+    view
+}
+
 fn open(cx: &mut App, events: &[Event]) -> WindowHandle<SessionView> {
     let view = session_view(cx, events);
     bench::window(cx, |_, _| view)
