@@ -84,6 +84,11 @@ fn program_rows_stay_one_line_and_keep_status_at_narrow_and_wide_widths(cx: &mut
             assert_eq!(bounds.size.height, px(24.));
             assert!(bounds.right() <= px(width));
         }
+        let timing = cx
+            .debug_bounds("activity-timing")
+            .expect("completed program duration");
+        let row = cx.debug_bounds("activity-tool-0-2").unwrap();
+        assert!(timing.left() >= row.left() && timing.right() <= row.right());
         assert!(cx.debug_bounds("program-source-body").is_none());
         assert!(cx.debug_bounds("program-value-body").is_none());
     }
@@ -112,6 +117,16 @@ fn program_source_and_value_replace_one_body_and_copy_exact_originals(cx: &mut T
     );
     click(cx, "program-full-source");
     assert!(cx.debug_bounds("activity-tool-0-3").unwrap().top() > folded);
+    key(cx, "enter");
+    assert_eq!(
+        cx.debug_bounds("activity-tool-0-3").unwrap().top(),
+        folded,
+        "Full source activation must toggle only once across key down and up"
+    );
+    key(cx, "space");
+    assert!(cx.debug_bounds("activity-tool-0-3").unwrap().top() > folded);
+    key(cx, "space");
+    assert_eq!(cx.debug_bounds("activity-tool-0-3").unwrap().top(), folded);
     click(cx, "program-value-mode");
     assert!(cx.debug_bounds("program-value-body").is_some());
     click(cx, "program-copy");
