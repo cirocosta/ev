@@ -570,14 +570,18 @@ fn session_primary(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
                     settings.provider.as_str(),
                     settings.model.as_str(),
                     settings.effort.as_str(),
-                    "·",
-                    settings.permissions.as_str(),
                 ]
                 .into_iter()
                 .filter(|p| !p.is_empty())
                 .collect::<Vec<_>>()
                 .join(" "),
             )
+            .into_any_element(),
+        div()
+            .debug_selector(|| "session-permissions".into())
+            .text_xs()
+            .text_color(theme::faint())
+            .child(format!("Permissions: {}", settings.permissions))
             .into_any_element(),
     ]);
     rows

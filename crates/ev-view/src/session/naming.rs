@@ -473,6 +473,7 @@ mod tests {
             view.transcript.state.session.id = id.into();
             view.transcript.state.session.created = "2026-10-18T10:00:00Z".parse().ok();
             view.transcript.state.session.settings.model = "long-model-setting-".repeat(10);
+            view.transcript.state.session.settings.permissions = "full-access".into();
             view.label = Some(ev_client::Label {
                 title: "A long session title with useful context ".repeat(6),
                 description: "The goal remains below the overview".into(),
@@ -497,6 +498,7 @@ mod tests {
             "session-state",
             "session-workspace",
             "session-settings",
+            "session-permissions",
             "section-Session details",
         ] {
             let row = cx.debug_bounds(selector).unwrap();
@@ -505,6 +507,9 @@ mod tests {
             assert!(row.top() >= bottom, "{selector} overlaps its predecessor");
             bottom = row.bottom();
         }
+        let permissions = cx.debug_bounds("session-permissions").unwrap();
+        assert!(permissions.size.height > px(0.));
+        assert!(permissions.bottom() < px(1800.));
         assert!(cx.debug_bounds("session-id").is_none());
         assert!(cx.debug_bounds("section-Title").is_none());
         assert!(cx.debug_bounds("section-Session").is_none());
