@@ -539,33 +539,38 @@ impl Manager {
         self.generation.load(Ordering::Acquire)
     }
     pub fn describe(&self, id: &str) -> Result<Value> {
-        validate_id(id)?;
+        self.describe_kept(id)
+            .unwrap_or_else(|| self.describe_folded(id))
+    }
+    /// A loaded session's summary, or the one kept for the journal as it
+    /// is now. `None` when only a fold can tell, without reading the
+    /// journal's metadata when nothing is kept for it.
+    fn describe_kept(&self, id: &str) -> Option<Result<Value>> {
+        if let Err(error) = validate_id(id) {
+            return Some(Err(error));
+        }
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
-            return Ok(session.info());
+            return Some(Ok(session.info()));
         }
-        let metadata = fs::symlink_metadata(self.path(id)).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                SessionError::not_found()
-            } else {
-                e.into()
-            }
-        })?;
-        if !metadata.is_file() {
-            return Err(SessionError::invalid(
-                "session journal must be a regular file",
-            ));
+        if !lock(&self.peeks).map.contains_key(id) {
+            return None;
         }
-        let stamp = stamp(&metadata);
-        let peeked = lock(&self.peeks)
+        let stamp = match journal_stamp(&self.path(id)) {
+            Ok(stamp) => stamp,
+            Err(error) => return Some(Err(error)),
+        };
+        let mut summary = lock(&self.peeks)
             .map
             .get(id)
             .filter(|(previous, _)| previous == &stamp)
-            .map(|(_, summary)| summary.clone());
-        if let Some(mut summary) = peeked {
-            // the viewers following it without keeping it loaded.
-            summary["watchers"] = json!(self.dormancy.watchers(id));
-            return Ok(summary);
-        }
+            .map(|(_, summary)| summary.clone())?;
+        // the viewers following it without keeping it loaded.
+        summary["watchers"] = json!(self.dormancy.watchers(id));
+        Some(Ok(summary))
+    }
+    /// Fold the journal of `id` into its summary, and keep it.
+    fn describe_folded(&self, id: &str) -> Result<Value> {
+        let stamp = journal_stamp(&self.path(id))?;
         let mut state = AuthoritativeState::default();
         Journal::fold(&self.path(id), |event, _| {
             state
@@ -632,37 +637,49 @@ impl Manager {
         ids.sort();
         Ok(ids)
     }
-    /// Describe sessions in `ids` order on a few threads: a summary that is
-    /// not cached decodes and folds the whole journal, which is CPU bound
-    /// (1000 cold journals: 242 ms on one thread, 84 on 4, 61 on 8).
+    /// Describe sessions in `ids` order. Kept summaries are served on this
+    /// thread; the rest fold their journals on a few threads, since a fold
+    /// decodes the whole journal and is CPU bound (1000 cold journals:
+    /// 242 ms on one thread, 84 on 4, 61 on 8). A warm listing starts no
+    /// threads, and a cold one reads no metadata before its workers do.
     fn describe_all(&self, ids: &[String]) -> Vec<Result<Value>> {
+        let mut described = Vec::with_capacity(ids.len());
+        let mut cold = Vec::new();
+        for (index, id) in ids.iter().enumerate() {
+            let kept = self.describe_kept(id);
+            if kept.is_none() {
+                cold.push(index);
+            }
+            described.push(kept);
+        }
         let workers = std::thread::available_parallelism()
             .map_or(1, std::num::NonZero::get)
             .min(8)
-            .min(ids.len());
-        if workers <= 1 {
-            return ids.iter().map(|id| self.describe(id)).collect();
-        }
+            .min(cold.len());
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let mut described: Vec<_> = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..workers)
-                .map(|_| {
-                    scope.spawn(|| {
-                        let mut described = Vec::new();
-                        while let Some(id) = ids.get(next.fetch_add(1, Ordering::Relaxed)) {
-                            described.push((id, self.describe(id)));
-                        }
-                        described
-                    })
-                })
-                .collect();
-            workers
-                .into_iter()
-                .flat_map(|worker| worker.join().expect("describe worker"))
-                .collect()
+        let fold = || {
+            let mut folded = Vec::new();
+            while let Some(&index) = cold.get(next.fetch_add(1, Ordering::Relaxed)) {
+                folded.push((index, self.describe(&ids[index])));
+            }
+            folded
+        };
+        let folded = std::thread::scope(|scope| {
+            // this thread folds too, so one cold journal starts no thread.
+            let helpers: Vec<_> = (1..workers).map(|_| scope.spawn(fold)).collect();
+            let mut folded = fold();
+            for helper in helpers {
+                folded.extend(helper.join().expect("describe worker"));
+            }
+            folded
         });
-        described.sort_by_key(|(id, _)| *id);
-        described.into_iter().map(|(_, result)| result).collect()
+        for (index, result) in folded {
+            described[index] = Some(result);
+        }
+        described
+            .into_iter()
+            .map(|result| result.expect("every journal described"))
+            .collect()
     }
     /// Keep the listing summary of loaded session `id` for when it is
     /// not loaded: `state` is folded from the journal as it is now, so
@@ -1842,6 +1859,23 @@ fn open_journal(path: &Path) -> Result<(Journal, AuthoritativeState)> {
             .map_err(|e| SessionError::invalid(e.to_string()))
     })?;
     Ok((journal, state))
+}
+
+/// The stamp of the journal at `path`, which must be a regular file.
+fn journal_stamp(path: &Path) -> Result<String> {
+    let metadata = fs::symlink_metadata(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            SessionError::not_found()
+        } else {
+            e.into()
+        }
+    })?;
+    if !metadata.is_file() {
+        return Err(SessionError::invalid(
+            "session journal must be a regular file",
+        ));
+    }
+    Ok(stamp(&metadata))
 }
 
 /// What identifies a journal's contents for the summary cache: a write
