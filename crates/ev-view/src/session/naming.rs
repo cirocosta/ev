@@ -441,6 +441,104 @@ mod tests {
         });
     }
 
+    fn assert_clipboard(cx: &mut gpui::VisualTestContext, expected: &str) {
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some(expected)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn overview_keeps_primary_context_when_details_are_closed(cx: &mut gpui::TestAppContext) {
+        let id = "6299687de3c2110123456789abcdef0123";
+        let path = format!("/work/{}/checkout", "very-long-workspace/".repeat(8));
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut panes = crate::layout::Panes::default();
+            panes.inspector = 220.;
+            cx.set_global(panes);
+            let (_, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "machine-with-a-long-name".into(),
+                id.into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.transcript.state.session.cwd.clone_from(&path);
+            view.transcript.state.session.id = id.into();
+            view.transcript.state.session.created = "2026-10-18T10:00:00Z".parse().ok();
+            view.transcript.state.session.settings.model = "long-model-setting-".repeat(10);
+            view.label = Some(ev_client::Label {
+                title: "A long session title with useful context ".repeat(6),
+                description: "The goal remains below the overview".into(),
+                summary: "Summary remains below the goal".into(),
+                ..Default::default()
+            });
+            view.transcript.state.plan = Some(ev_protocol::Plan {
+                title: "The plan remains below the summary".into(),
+                ..Default::default()
+            });
+            view.connection =
+                super::super::Connection::Lost("A long connection status ".repeat(20));
+            view.replayed = true;
+            view
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(1800.)));
+        redraw(cx);
+        let overview = cx.debug_bounds("inspector-overview").unwrap();
+        let mut bottom = overview.top();
+        for selector in [
+            "inspector-title",
+            "session-state",
+            "session-workspace",
+            "session-settings",
+            "section-Session details",
+        ] {
+            let row = cx.debug_bounds(selector).unwrap();
+            assert!(row.left() >= overview.left() - px(8.), "{selector}");
+            assert!(row.right() <= overview.right() + px(8.), "{selector}");
+            assert!(row.top() >= bottom, "{selector} overlaps its predecessor");
+            bottom = row.bottom();
+        }
+        assert!(cx.debug_bounds("session-id").is_none());
+        assert!(cx.debug_bounds("section-Title").is_none());
+        assert!(cx.debug_bounds("section-Session").is_none());
+        for selector in ["inspector-description", "plan-summary", "plan-title"] {
+            let row = cx.debug_bounds(selector).unwrap();
+            assert!(row.top() >= bottom, "{selector} is out of order");
+            bottom = row.bottom();
+        }
+        let workspace = cx.debug_bounds("session-workspace").unwrap();
+        cx.simulate_click(workspace.center(), gpui::Modifiers::default());
+        assert_clipboard(cx, &path);
+        let details = cx.debug_bounds("section-Session details").unwrap();
+        cx.simulate_click(details.center(), gpui::Modifiers::default());
+        redraw(cx);
+        view.read_with(cx, |v, _| {
+            assert!(!v.closed_sections.contains("Session details"));
+            assert!(v.naming.is_none());
+        });
+        let bounds = cx.debug_bounds("session-id").unwrap();
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()))
+        });
+        cx.simulate_click(
+            gpui::point(bounds.left() + px(2.), bounds.top() + px(5.)),
+            gpui::Modifiers::default(),
+        );
+        assert_clipboard(cx, "unchanged");
+        cx.simulate_click(
+            gpui::point(bounds.left() + px(8.), bounds.bottom() - px(4.)),
+            gpui::Modifiers::default(),
+        );
+        assert_clipboard(cx, id);
+    }
+
     #[test]
     fn a_person_s_names_win_and_measure_no_row() {
         let mut cx = gpui::TestAppContext::single();

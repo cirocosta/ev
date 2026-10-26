@@ -20,7 +20,13 @@ use crate::theme;
 
 /// The sections that start folded. The rest read top down: what the
 /// session is for, where it stands and runs, then its plan.
-pub const FOLDED: [&str; 4] = ["Linked sessions", "Tools", "Files", "Skills"];
+pub const FOLDED: [&str; 5] = [
+    "Session details",
+    "Linked sessions",
+    "Tools",
+    "Files",
+    "Skills",
+];
 
 /// The skills one group lists before it counts the rest, so a huge
 /// catalog stays a short panel.
@@ -49,6 +55,7 @@ impl Section<'_> {
         let open = !self.closed.contains(title);
         let view = self.view.clone();
         let header = row_button(ElementId::Name(format!("section-{title}").into()), 24.)
+            .debug_selector(move || format!("section-{title}"))
             .text_xs()
             .text_color(theme::muted())
             .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_section(title, cx)))
@@ -139,6 +146,7 @@ fn state(status: &Status) -> AnyElement {
         .text_color(theme::muted())
         .child(gpui::StyledText::new(line).with_highlights([word]));
     div()
+        .debug_selector(|| "session-state".into())
         .flex()
         .items_start()
         .min_w_0()
@@ -233,9 +241,18 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
         .flex_col()
         .min_w_0()
         .gap_5()
-        .child(section.make("Title", None, || {
-            metadata(Field::Title, Some(&d.title), d.naming, view)
-        }))
+        .child(
+            div()
+                .debug_selector(|| "inspector-overview".into())
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .text_size(px(13.))
+                .children(metadata(Field::Title, Some(&d.title), d.naming, view))
+                .children(session_primary(d, voice))
+                .child(section.make("Session details", None, || session_details(d))),
+        )
         .child(section.make("Goal", None, || goal(d, view)))
         .children({
             d.label
@@ -261,7 +278,6 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
                 .as_ref()
                 .map(|plan| section.make("Plan", None, || plan_rows(plan, false))),
         )
-        .child(section.make("Session", None, || session(d, voice)))
         .child(section.make(
             "Instructions",
             Some(d.transcript.instructions().1.len()).filter(|n| *n > 0),
@@ -414,6 +430,8 @@ fn metadata(
         ];
     };
     let text = clickable(field.noun())
+        .min_w_0()
+        .overflow_hidden()
         .debug_selector(move || format!("inspector-{}", field.noun()))
         .mx(px(-6.))
         .px(px(6.))
@@ -533,7 +551,7 @@ pub(crate) fn recent_milestones(
     milestones
 }
 
-fn session(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
+fn session_primary(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
     let s = &d.transcript.state;
     let settings = &s.session.settings;
     let mut rows = vec![state(d.status)];
@@ -541,22 +559,34 @@ fn session(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
     rows.extend([
         fact(Icon::Server, d.machine.to_string()),
         workspace(&s.session.cwd),
-        note(
-            [
-                settings.provider.as_str(),
-                settings.model.as_str(),
-                settings.effort.as_str(),
-                "·",
-                settings.permissions.as_str(),
-            ]
-            .into_iter()
-            .filter(|p| !p.is_empty())
-            .collect::<Vec<_>>()
-            .join(" "),
-        ),
+        div()
+            .debug_selector(|| "session-settings".into())
+            .min_w_0()
+            .line_clamp(3)
+            .text_xs()
+            .text_color(theme::faint())
+            .child(
+                [
+                    settings.provider.as_str(),
+                    settings.model.as_str(),
+                    settings.effort.as_str(),
+                    "·",
+                    settings.permissions.as_str(),
+                ]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+            )
+            .into_any_element(),
     ]);
-    rows.push(session_identity(&s.session));
-    // the turns and tokens, once in a line under the bar.
+    rows
+}
+
+fn session_details(d: &Details) -> Vec<AnyElement> {
+    let s = &d.transcript.state;
+    let mut rows = vec![session_identity(&s.session)];
+    // usage stays secondary to the session's live context.
     let turns = d.transcript.turns().count();
     if turns > 0 {
         let mut line = format!(
