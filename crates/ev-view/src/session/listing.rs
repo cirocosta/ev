@@ -396,6 +396,8 @@ impl SessionView {
     /// Selects a program body explicitly; selecting the current mode is idempotent.
     pub(crate) fn inspect_program(&mut self, key: Key, source: bool, cx: &mut Context<Self>) {
         self.folds.calls.insert(key);
+        self.want_tool_thumbs();
+        self.load_thumbs(cx);
         if source {
             self.folds.raw.insert(key);
         } else {
