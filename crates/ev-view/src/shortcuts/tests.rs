@@ -88,11 +88,12 @@ fn sidebar_shortcuts_have_configurable_application_defaults() {
 #[test]
 fn defaults_unbind_reset_and_conflicts() {
     assert!(model::validate(&Overrides::new()).is_ok());
+    let send = CATALOG.iter().find(|e| e.id == "composer.send").unwrap();
     let mut values = Overrides::new();
     values.insert("composer.send".into(), None);
-    assert_eq!(model::effective(&CATALOG[6], &values), None);
+    assert_eq!(model::effective(send, &values), None);
     values.remove("composer.send");
-    assert_eq!(model::effective(&CATALOG[6], &values), Some("enter"));
+    assert_eq!(model::effective(send, &values), Some("enter"));
     values.insert("composer.send".into(), Some("cmd-q".into()));
     assert!(model::validate(&values).unwrap_err().contains("conflicts"));
     values.insert("composer.send".into(), Some("cmd-c".into()));

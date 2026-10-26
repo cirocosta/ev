@@ -214,8 +214,9 @@ mod tests {
     fn effective_labels_follow_overrides_and_unbinding() {
         let mut values = Overrides::new();
         assert_eq!(key_with("composer.send", &values).as_deref(), Some("Enter"));
+        assert_eq!(key_with("app.voice", &values), None);
         assert_eq!(
-            key_with("app.voice", &values).as_deref(),
+            key_with("app.file_preview", &values).as_deref(),
             Some("Cmd-Shift-V")
         );
         values.insert("composer.send".into(), Some("ctrl-shift-enter".into()));

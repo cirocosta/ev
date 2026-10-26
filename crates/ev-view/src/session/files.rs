@@ -596,6 +596,19 @@ impl SessionView {
         }
     }
 
+    /// The Preview and Edit control, for a Markdown file on screen.
+    pub(crate) fn toggle_file_preview(&mut self, cx: &mut Context<Self>) {
+        if self.files.visible
+            && self
+                .files
+                .target
+                .as_ref()
+                .is_some_and(|t| markdown_file(&t.path))
+        {
+            self.set_file_preview(!self.files.preview, cx);
+        }
+    }
+
     fn set_file_preview(&mut self, preview: bool, cx: &mut Context<Self>) {
         self.files.preview = preview
             && self
@@ -2552,6 +2565,40 @@ mod tests {
             );
             assert!(v.dirty_file(cx));
         });
+    }
+
+    #[gpui::test]
+    fn command_shift_v_toggles_markdown_preview_like_its_control(cx: &mut gpui::TestAppContext) {
+        let shortcuts = crate::shortcuts::bindings(&std::collections::BTreeMap::default());
+        cx.update(|cx| cx.bind_keys(shortcuts));
+        let view = view(cx);
+        view.update(cx, |v, cx| {
+            v.surface_mode(true, true, cx);
+            v.files.target.as_mut().unwrap().path = "docs/README.md".into();
+        });
+        let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let editor = view.read(cx).files.editor.clone().unwrap();
+            editor.read(cx).focus(window, cx);
+        });
+        cx.simulate_keystrokes("cmd-shift-v");
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert!(v.files.preview));
+        // preview takes the focus; the same keys return to the editor.
+        cx.simulate_keystrokes("cmd-shift-v");
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| {
+            assert!(!v.files.preview);
+            assert_eq!(v.files.editor.as_ref().unwrap().read(cx).text(), "draft");
+        });
+        // only Markdown has a preview.
+        view.update(cx, |v, _| {
+            v.files.target.as_mut().unwrap().path = "src/main.rs".into();
+        });
+        cx.simulate_keystrokes("cmd-shift-v");
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert!(!v.files.preview));
     }
 
     #[gpui::test]

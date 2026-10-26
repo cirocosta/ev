@@ -9,6 +9,8 @@ use crate::editor::Editor;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, Global, Subscription, Window, div, prelude::*,
 };
+#[cfg(test)]
+pub(crate) use model::bindings;
 use model::{CATALOG, Overrides};
 
 struct Shared(Entity<Owner>);

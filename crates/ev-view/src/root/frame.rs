@@ -124,6 +124,17 @@ impl Root {
                     }
                 }),
             )
+            .on_action(
+                cx.listener(|root, _: &crate::session::ToggleFilePreview, _, cx| {
+                    if let Some(session) = root
+                        .session
+                        .as_ref()
+                        .filter(|_| root.page.is_none() && !root.settings.visible)
+                    {
+                        session.update(cx, crate::session::SessionView::toggle_file_preview);
+                    }
+                }),
+            )
             .on_action(cx.listener(|root, _: &crate::voice::ToggleVoice, _, cx| {
                 if let Some(session) = root
                     .session
@@ -188,6 +199,7 @@ impl Root {
             super::TogglePalette, super::OpenFilePicker, super::NextNeedingYou,
             crate::session::ToggleChanges, crate::session::OpenExplorer,
             crate::session::FindFeed, crate::voice::ToggleVoice,
+            crate::session::ToggleFilePreview,
         )
     }
 

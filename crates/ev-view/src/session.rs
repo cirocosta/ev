@@ -27,7 +27,10 @@ use crate::summary;
 use crate::theme;
 use crate::timeline;
 
-gpui::actions!(ev_view, [ToggleChanges, OpenExplorer, FindFeed]);
+gpui::actions!(
+    ev_view,
+    [ToggleChanges, ToggleFilePreview, OpenExplorer, FindFeed]
+);
 
 pub fn search_bindings() -> Vec<gpui::KeyBinding> {
     vec![gpui::KeyBinding::new("cmd-f", FindFeed, None)]
@@ -633,6 +636,9 @@ impl SessionView {
             }))
             .on_action(cx.listener(|view, _: &ToggleChanges, window, cx| {
                 view.toggle_changes(window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &ToggleFilePreview, _, cx| {
+                view.toggle_file_preview(cx);
             }))
             .on_action(cx.listener(|view, _: &crate::voice::ToggleVoice, _, cx| {
                 view.toggle_voice(cx);

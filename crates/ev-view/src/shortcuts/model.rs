@@ -59,11 +59,20 @@ pub const CATALOG: &[Entry] = &[
         "cmd-r",
         crate::layout::ToggleInspector
     ),
+    // voice has no default key; only dictation keeps one, held left
+    // Option-Space, which the composer handles itself.
+    Entry {
+        id: "app.voice",
+        name: "Start or End Voice",
+        default: None,
+        composer: false,
+        binding: |key| KeyBinding::new(key, crate::voice::ToggleVoice, None),
+    },
     entry!(
-        "app.voice",
-        "Start or End Voice",
+        "app.file_preview",
+        "Toggle File Preview",
         "cmd-shift-v",
-        crate::voice::ToggleVoice
+        crate::session::ToggleFilePreview
     ),
     entry!(
         "composer.send",

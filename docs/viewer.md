@@ -208,10 +208,11 @@ See [File read activity and editor changes](viewer-activity.md#file-read-activit
 for blue filename read counts and Git HEAD-based editor markers.
 
 Markdown files open in Preview with serif headings, larger sans-serif prose, and
-a centered reading column. Tables and diagrams have a wider measure; nested tables
-stay within their list or quote, with horizontal scrolling when needed. Code
-fences retain syntax colors and show their language above the source. This
-presentation follows the light or dark theme without changing conversation text.
+a centered reading column; Cmd-Shift-V switches between Preview and Edit. Tables
+and diagrams have a wider measure; nested tables stay within their list or quote,
+with horizontal scrolling when needed. Code fences retain syntax colors and show
+their language above the source. This presentation follows the light or dark
+theme without changing conversation text.
 
 The text editor has a small Vim-style command set. Press `i` to insert text and
 Escape to return to normal mode. Use Cmd-S to save. The editor also supports
@@ -271,9 +272,8 @@ Goals and planning appear in the session workflow. `/goal` opens the goal contro
 `/plan` changes the planning workflow. Availability depends on the server. See
 [Automation](automation.md) for goal behavior and configuration.
 
-Use `/voice` or Cmd-Shift-V to start or end a voice conversation with the session.
-Voice and message dictation have separate setup and permission requirements; see
-[Voice](voice.md).
+Use `/voice` to start or end a voice conversation. Voice and message dictation
+have separate setup and permission requirements; see [Voice](voice.md).
 
 ## Check machines and running commands
 
