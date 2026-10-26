@@ -4,8 +4,8 @@ use crate::journal::AppendClass;
 mod task;
 
 use crate::{
-    Arc, AtomicBool, Config, Decision, Duration, HashMap, Inner, Input, Manager, Mutex, Ordering,
-    Parent, RemoteHandle, Result, Session, SessionError, Value, json, lock, text,
+    Arc, AtomicBool, BTreeMap, Config, Decision, Duration, HashMap, Inner, Input, Manager, Mutex,
+    Ordering, Parent, RemoteHandle, Result, Session, SessionError, Value, json, lock, text,
 };
 use ev_protocol::model::ToolCall;
 use sha2::{Digest as _, Sha256};
@@ -25,6 +25,7 @@ pub(crate) struct ManagerLink {
     peeks: Weak<Mutex<crate::summaries::Peeks>>,
     listing: Weak<Mutex<()>>,
     compute: Weak<crate::pods::Listing>,
+    environments: Weak<Mutex<HashMap<String, BTreeMap<String, String>>>>,
 }
 impl ManagerLink {
     fn upgrade(&self) -> Option<Manager> {
@@ -36,6 +37,7 @@ impl ManagerLink {
             peeks: self.peeks.upgrade()?,
             listing: self.listing.upgrade()?,
             compute: self.compute.upgrade()?,
+            environments: self.environments.upgrade()?,
         })
     }
 }
@@ -49,6 +51,7 @@ impl Manager {
             peeks: Arc::downgrade(&self.peeks),
             listing: Arc::downgrade(&self.listing),
             compute: Arc::downgrade(&self.compute),
+            environments: Arc::downgrade(&self.environments),
         }
     }
 }

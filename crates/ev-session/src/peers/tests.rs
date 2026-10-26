@@ -858,7 +858,7 @@ fn unloads_racing_mail_keep_every_receipt() {
         let unloads = scope.spawn(|| {
             let mut unloaded = 0;
             while !stop.load(Ordering::Acquire) {
-                unloaded += manager.unload_idle(Duration::ZERO);
+                unloaded += manager.unload_idle(Duration::ZERO).len();
                 thread::yield_now();
             }
             unloaded

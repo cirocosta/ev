@@ -1466,3 +1466,72 @@ fn a_label_not_yet_due_leaves_its_session_unloaded() {
     assert!(lock(&script.requests).is_empty());
     cleanup(root, manager, background);
 }
+
+#[test]
+fn ticks_unload_settled_sessions_and_leave_them_unloaded() {
+    let script = Script::new();
+    let root = std::env::temp_dir().join(format!("ev-background-test-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let mut config = Config::new(root.join("sessions"));
+    config.config_directory = root.join("home");
+    config.user_home = root.clone();
+    config.runtime = Some(Arc::new(script.clone()));
+    config.unload_after = Duration::ZERO;
+    let manager = Arc::new(Manager::open(config).unwrap());
+    let background = Background::with_config(
+        manager.clone(),
+        Arc::new(Jobs::open(root.join("routines.json")).unwrap()),
+        Arc::new(Store::new(root.join("results"))),
+        BackgroundConfig {
+            policy: Some(Arc::new(|role| Ok((role != "decisions", 10)))),
+            wait: Duration::ZERO,
+            ..Default::default()
+        },
+    );
+    // a finished turn, which the label pass then observes.
+    {
+        let session = manager
+            .create(
+                &new_id(),
+                root.to_str().unwrap(),
+                vec![],
+                Settings {
+                    provider: "test".into(),
+                    permissions: "full-access".into(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        session
+            .submit("client", crate::tests::input("hello"))
+            .unwrap();
+        crate::tests::wait(|| {
+            text(&session.info(), "status") == "idle" && session.info()["ended"].is_object()
+        });
+    }
+    let workflow = new_id();
+    background
+        .jobs
+        .put(job(&root, &workflow), background.now())
+        .unwrap();
+    let run = background
+        .run_workflow(&workflow, &AtomicBool::new(false))
+        .unwrap();
+    let routine = manager.get(text(&run, "session")).unwrap();
+    crate::tests::wait(|| text(&routine.info(), "status") == "idle");
+    drop(routine);
+    let tick = || background.tick(&AtomicBool::new(false)).unwrap();
+    crate::tests::wait(|| {
+        tick();
+        lock(&manager.sessions).is_empty()
+    });
+    let requests = lock(&script.requests).len();
+    // nothing is due: later ticks load nothing and call no model.
+    for _ in 0..3 {
+        tick();
+        assert!(lock(&manager.sessions).is_empty());
+    }
+    assert_eq!(lock(&script.requests).len(), requests);
+    cleanup(root, manager, background);
+}

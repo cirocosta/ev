@@ -18,7 +18,7 @@ fn idle_fixture() -> (PathBuf, Manager, String, Vec<Value>) {
 fn unloader(manager: &Manager, stop: &AtomicBool) -> usize {
     let mut unloaded = 0;
     while !stop.load(Ordering::Acquire) {
-        unloaded += manager.unload_idle(Duration::ZERO);
+        unloaded += manager.unload_idle(Duration::ZERO).len();
         thread::yield_now();
     }
     unloaded
@@ -39,10 +39,14 @@ fn kinds(events: &[Value], kind: &str) -> usize {
 fn an_idle_session_unloads_and_reloads_without_recovery() {
     let (root, manager, id, before) = idle_fixture();
     let held = manager.get(&id).unwrap();
-    assert_eq!(manager.unload_idle(Duration::ZERO), 0, "a caller holds it");
+    assert_eq!(
+        manager.unload_idle(Duration::ZERO).len(),
+        0,
+        "a caller holds it"
+    );
     drop(held);
     // the finished turn's worker may still hold the session briefly.
-    wait(|| manager.unload_idle(Duration::ZERO) == 1);
+    wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
     assert!(!lock(&manager.sessions).contains_key(&id));
     // the writer lock and descriptor are released.
     drop(Journal::open(&manager.path(&id)).unwrap());
@@ -73,7 +77,7 @@ fn busy_or_recent_sessions_stay_loaded() {
     let weak = Arc::downgrade(&session);
     drop(session);
     // the turn's worker holds the session; a running turn stays loaded.
-    assert_eq!(manager.unload_idle(Duration::ZERO), 0);
+    assert_eq!(manager.unload_idle(Duration::ZERO).len(), 0);
     script.release.store(true, Ordering::Release);
     wait(|| {
         weak.upgrade()
@@ -82,11 +86,11 @@ fn busy_or_recent_sessions_stay_loaded() {
     // a subscriber keeps it loaded without holding it.
     let subscription = manager.get(&id).unwrap().subscribe(0, "").unwrap();
     thread::sleep(Duration::from_millis(20));
-    assert_eq!(manager.unload_idle(Duration::ZERO), 0);
+    assert_eq!(manager.unload_idle(Duration::ZERO).len(), 0);
     drop(subscription);
     // activity since the bound keeps it loaded.
-    assert_eq!(manager.unload_idle(Duration::from_secs(3600)), 0);
-    wait(|| manager.unload_idle(Duration::ZERO) == 1);
+    assert_eq!(manager.unload_idle(Duration::from_secs(3600)).len(), 0);
+    wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -190,5 +194,335 @@ fn unloads_racing_subscriptions_keep_subscribers_on_the_loaded_session() {
     assert!(unloaded > 0, "the race never unloaded");
     assert_eq!(manager.get(&id).unwrap().events().len(), before.len() + 200);
     manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn settings() -> Settings {
+    Settings {
+        provider: "test".into(),
+        model: "test-model".into(),
+        permissions: "full-access".into(),
+        ..Settings::default()
+    }
+}
+
+#[test]
+fn a_reload_keeps_the_environment_the_session_was_created_with() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let id = new_id();
+    let created = manager
+        .create(
+            &id,
+            root.to_str().unwrap(),
+            vec!["PATH=/usr/bin:/bin".into(), "EV_UNLOAD_TEST=kept".into()],
+            settings(),
+            None,
+        )
+        .unwrap();
+    let environment = lock(&created.inner).environment.clone();
+    drop((created, session));
+    wait(|| {
+        manager.unload_idle(Duration::ZERO);
+        !lock(&manager.sessions).contains_key(&id)
+    });
+    let reloaded = manager.get(&id).unwrap();
+    // not the server's own environment.
+    assert_eq!(lock(&reloaded.inner).environment, environment);
+    assert!(!lock(&manager.environments).contains_key(&id));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_shell_with_unread_output_keeps_its_session_loaded() {
+    let (root, manager, id, _) = idle_fixture();
+    let session = manager.get(&id).unwrap();
+    let tools = session.toolset();
+    let call = |arguments: Value| ToolCall {
+        id: new_id(),
+        name: "shell".into(),
+        arguments,
+    };
+    let started = tools.execute(
+        &call(json!({"action":"run","command":"sleep 0.2; printf unread","yield_ms":0})),
+        &AtomicBool::new(false),
+    );
+    let shell: Value = serde_json::from_str(&started.text).unwrap();
+    wait(|| tools.shell_list().iter().all(|shell| !shell.running));
+    drop(session);
+    thread::sleep(Duration::from_millis(20));
+    assert_eq!(manager.unload_idle(Duration::ZERO).len(), 0);
+    let polled = tools.execute(
+        &call(json!({"action":"poll","id":shell["id"],"yield_ms":0})),
+        &AtomicBool::new(false),
+    );
+    assert!(polled.text.contains("unread"), "{}", polled.text);
+    drop(tools);
+    wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+struct Held(AtomicBool);
+impl ev_tools::ToolExtension for Held {
+    fn specs(&self) -> Vec<ev_protocol::model::ToolSpec> {
+        Vec::new()
+    }
+    fn effect(&self, _: &ToolCall) -> Option<ev_tools::Result<Option<String>>> {
+        None
+    }
+    fn execute(&self, _: &ToolCall, _: &AtomicBool) -> Option<ev_tools::ToolResult> {
+        None
+    }
+    fn in_use(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+#[test]
+fn an_open_integration_keeps_its_session_loaded() {
+    let root = std::env::temp_dir().join(format!("ev-unload-held-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let held = Arc::new(Held(AtomicBool::new(true)));
+    let mut config = private_config(root.join("sessions"));
+    let extension = held.clone();
+    config.tool_extensions = Some(Arc::new(move |_| {
+        vec![extension.clone() as Arc<dyn ev_tools::ToolExtension>]
+    }));
+    let manager = Manager::open(config).unwrap();
+    let id = new_id();
+    drop(
+        manager
+            .create(&id, root.to_str().unwrap(), vec![], settings(), None)
+            .unwrap()
+            .toolset(),
+    );
+    assert_eq!(manager.unload_idle(Duration::ZERO).len(), 0);
+    held.0.store(false, Ordering::Release);
+    assert_eq!(manager.unload_idle(Duration::ZERO), [id]);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A change that keeps a session from being idle.
+type Gate = dyn Fn(&Session, &mut Inner);
+
+#[test]
+fn each_idle_gate_keeps_a_session_loaded() {
+    let (root, manager, _session) = fixture(&Script::new(vec![]));
+    let cases: Vec<(&str, Box<Gate>)> = vec![
+        ("unloaded", Box::new(|_, o| o.unloaded = true)),
+        ("stopping", Box::new(|_, o| o.stopping = true)),
+        ("closing", Box::new(|_, o| o.closing = true)),
+        ("saving", Box::new(|_, o| o.saving = true)),
+        ("auditing", Box::new(|_, o| o.auditing = true)),
+        ("forwarding", Box::new(|_, o| o.forwarding = true)),
+        (
+            "broken",
+            Box::new(|_, o| o.broken = Some(SessionError::unavailable("x"))),
+        ),
+        (
+            "turn worker",
+            Box::new(|_, o| o.cancel = Some(Arc::default())),
+        ),
+        (
+            "side question",
+            Box::new(|_, o| o.side_cancel = Some(Arc::default())),
+        ),
+        (
+            "cleanup",
+            Box::new(|_, o| o.resource_cleanup = ResourceCleanup::Running),
+        ),
+        (
+            "subscriber",
+            Box::new(|_, o| drop(o.subscribers.insert(0, flume::bounded(1).0))),
+        ),
+        ("turn", Box::new(|_, o| o.state.turn = Some("t".into()))),
+        (
+            "queued input",
+            Box::new(|s, o| {
+                s.append(
+                    o,
+                    "input",
+                    "input",
+                    json!({"id":new_id(),"mode":"queue","text":"later"}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+            }),
+        ),
+        (
+            "voice",
+            Box::new(|_, o| o.state.voice_live = Some(json!({}))),
+        ),
+        (
+            "child",
+            Box::new(|_, o| {
+                o.state.view.delegations.push(ev_protocol::DelegationState {
+                    status: "running".into(),
+                    ..Default::default()
+                });
+            }),
+        ),
+        (
+            "working goal",
+            Box::new(|_, o| {
+                o.state.view.goal = Some(ev_protocol::Goal {
+                    status: "working".into(),
+                    ..Default::default()
+                });
+            }),
+        ),
+        (
+            "bug report",
+            Box::new(|_, o| o.state.bug_reports.push(json!({"phase":"queued"}))),
+        ),
+        (
+            "workspace",
+            Box::new(|_, o| o.state.workspace = Some(json!({"ready":false}))),
+        ),
+        (
+            "workflow input",
+            Box::new(|_, o| o.state.session["routine"] = json!({"input":{"id":new_id()}})),
+        ),
+        ("pod", Box::new(|_, o| o.state.session["pod"] = json!({}))),
+    ];
+    for (gate, close) in cases {
+        let id = new_id();
+        let session = manager
+            .create(&id, root.to_str().unwrap(), vec![], settings(), None)
+            .unwrap();
+        let mut owner = lock(&session.inner);
+        assert!(session.idle(&owner, Duration::ZERO), "{gate}: idle before");
+        close(&session, &mut owner);
+        assert!(!session.idle(&owner, Duration::ZERO), "{gate}");
+        // a shutdown would wait for the work these gates stand for.
+        lock(&manager.sessions).remove(&id);
+    }
+    let session = manager
+        .create(&new_id(), root.to_str().unwrap(), vec![], settings(), None)
+        .unwrap();
+    assert!(
+        !session.idle(&lock(&session.inner), Duration::from_secs(3600)),
+        "recent"
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_unloaded_session_object_writes_nothing() {
+    let (root, manager, id, _) = idle_fixture();
+    let session = manager.get(&id).unwrap();
+    let before = fs::read(manager.path(&id)).unwrap();
+    {
+        // what an unload leaves for a reference upgraded after its check.
+        let mut owner = lock(&session.inner);
+        owner.unloaded = true;
+        owner.stopping = true;
+        owner.journal.detach();
+    }
+    let closed = |result: Result<()>| assert_eq!(result.unwrap_err().code, ErrorCode::Closed);
+    closed(session.set_meta("client", title(0)));
+    closed(session.claim("client"));
+    {
+        let mut owner = lock(&session.inner);
+        closed(session.append(&mut owner, "meta", "meta", json!({}), AppendClass::Normal));
+        closed(session.repair_storage(&mut owner));
+    }
+    closed(session.subscribe(0, "").map(drop));
+    assert_eq!(fs::read(manager.path(&id)).unwrap(), before);
+    // another owner may open the journal.
+    drop(Journal::open(&manager.path(&id)).unwrap());
+    lock(&manager.sessions).remove(&id);
+    drop(session);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn weak_references_upgraded_across_unloads_write_nothing_stale() {
+    let (root, manager, id, before) = idle_fixture();
+    let stop = AtomicBool::new(false);
+    let (written, unloaded) = thread::scope(|scope| {
+        let unloads = scope.spawn(|| unloader(&manager, &stop));
+        let mut written = 0;
+        let mut weak = Arc::downgrade(&manager.get(&id).unwrap());
+        for n in 0..400 {
+            let Some(session) = weak.upgrade() else {
+                weak = Arc::downgrade(&manager.get(&id).unwrap());
+                continue;
+            };
+            match session.set_meta("client", title(n)) {
+                Ok(()) => written += 1,
+                Err(error) => assert_eq!(error.code, ErrorCode::Closed, "{error:?}"),
+            }
+            if let Err(error) = session.subscribe(0, "") {
+                assert_eq!(error.code, ErrorCode::Closed, "{error:?}");
+            }
+            drop(session);
+            thread::yield_now();
+        }
+        stop.store(true, Ordering::Release);
+        (written, unloads.join().unwrap())
+    });
+    assert!(unloaded > 0, "the race never unloaded");
+    let events = manager.get(&id).unwrap().events();
+    assert_eq!(events.len(), before.len() + written);
+    assert_eq!(kinds(&events, "meta"), written);
+    for (n, event) in events.iter().enumerate() {
+        assert_eq!(event["seq"].as_u64(), Some(n as u64 + 1));
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_session_unloaded_again_lists_its_new_summary() {
+    let (root, manager, id, _) = idle_fixture();
+    wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
+    manager
+        .get(&id)
+        .unwrap()
+        .set_meta("client", title(7))
+        .unwrap();
+    wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
+    let listed = manager.describe(&id).unwrap();
+    assert_eq!(listed["meta"]["title"]["text"], "title 7");
+    lock(&manager.peeks).map.clear();
+    assert_eq!(manager.describe(&id).unwrap(), listed);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn sweeps_alongside_lifecycle_work_and_shutdown() {
+    let (root, manager, id, before) = idle_fixture();
+    let message = before
+        .iter()
+        .find(|e| text(e, "type") == "message")
+        .and_then(|e| e["seq"].as_u64())
+        .unwrap();
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let unloads = scope.spawn(|| unloader(&manager, &stop));
+        for _ in 0..10 {
+            let fork = new_id();
+            drop(manager.fork(&id, &fork, message).unwrap());
+            manager.archive(&fork, "client", false, false).unwrap();
+            manager.delete(&fork).unwrap();
+            assert_eq!(
+                manager.describe(&fork).unwrap_err().code,
+                ErrorCode::NotFound
+            );
+            assert_eq!(manager.get(&id).unwrap().events(), before);
+        }
+        // shutdown while the sweep runs: later sweeps unload nothing.
+        manager.shutdown().unwrap();
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(manager.unload_idle(Duration::ZERO), [] as [String; 0]);
+        stop.store(true, Ordering::Release);
+        unloads.join().unwrap();
+    });
     fs::remove_dir_all(root).unwrap();
 }

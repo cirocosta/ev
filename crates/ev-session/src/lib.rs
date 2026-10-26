@@ -145,6 +145,10 @@ pub struct Manager {
     listing: Arc<Mutex<()>>,
     /// The last `ev compute` listing, and the checks it runs.
     compute: Arc<pods::Listing>,
+    /// The environments of sessions unloaded while idle: a session's
+    /// journal does not keep its environment, which can hold secrets, so a
+    /// reload takes it from here. A restart loses it, as before.
+    environments: Arc<Mutex<HashMap<String, BTreeMap<String, String>>>>,
 }
 impl Manager {
     pub fn open(mut config: Config) -> Result<Self> {
@@ -166,6 +170,7 @@ impl Manager {
             peeks: Arc::new(Mutex::new(peeks)),
             listing: Arc::default(),
             compute: Arc::default(),
+            environments: Arc::default(),
         };
         manager.recover_lifecycle()?;
         // finish volume creations and removals a crash interrupted; later
@@ -458,10 +463,17 @@ impl Manager {
             fs::remove_file(self.path(id))?;
             return Err(SessionError::not_found());
         }
+        // a session unloaded while idle keeps the environment it had.
+        let environment = lock(&self.environments)
+            .get(id)
+            .map_or_else(|| std::env::vars().collect(), Clone::clone);
         let session = Session::new(
             self.config.clone(),
             journal,
-            std::env::vars().map(|(k, v)| format!("{k}={v}")).collect(),
+            environment
+                .into_iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect(),
         );
         *lock(&session.manager) = Some(self.downgrade());
         {
@@ -486,6 +498,7 @@ impl Manager {
     /// bug reports.
     fn publish_loaded(&self, id: &str, session: &Arc<Session>) -> Result<()> {
         lock(&self.sessions).insert(id.to_owned(), session.clone());
+        lock(&self.environments).remove(id);
         session.resume_delegations();
         if let Some(service) = &self.config.bugs {
             service.resume(session)?;
@@ -1371,6 +1384,9 @@ impl Session {
             });
     }
     pub(crate) fn repair_storage(&self, owner: &mut Inner) -> Result<()> {
+        if owner.unloaded {
+            return Err(SessionError::closed());
+        }
         if owner.cancel.is_some() || owner.side_cancel.is_some() || owner.auditing || owner.saving {
             return Err(SessionError::conflict(
                 "the session is stopping after a storage failure; retry once it settles",
@@ -1607,6 +1623,7 @@ fn summarize(
         ),
     );
     object.insert("turn".into(), json!(state.turn.as_deref().unwrap_or("")));
+    object.insert("queued".into(), json!(state.queue().len()));
     object.insert("activity".into(), json!(activity));
     for field in ["model", "effort"] {
         object.insert(field.into(), state.session["settings"][field].clone());

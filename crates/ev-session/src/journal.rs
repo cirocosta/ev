@@ -347,7 +347,9 @@ impl Journal {
     /// Release the writer lock and close the file, so another owner may
     /// open the journal; later writes and reads fail.
     pub fn detach(&mut self) {
-        let _ = self.storage.unlock();
+        if let Err(error) = self.storage.unlock() {
+            eprintln!("ev: releasing an unloaded session's journal lock: {error}");
+        }
         self.storage = Box::new(Detached);
     }
     pub fn close(&mut self) -> Result<()> {

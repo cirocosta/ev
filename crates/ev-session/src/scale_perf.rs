@@ -361,7 +361,7 @@ fn created(sessions: u64) {
 fn unload_all(case: &str, manager: &Manager, before: Snapshot) {
     let loaded = lock(&manager.sessions).len();
     let started = Instant::now();
-    let unloaded = manager.unload_idle(Duration::ZERO);
+    let unloaded = manager.unload_idle(Duration::ZERO).len();
     let took = started.elapsed();
     let after = snapshot();
     let heap = after.live - before.live;
@@ -760,11 +760,11 @@ fn turns(parents: u64, children: usize) -> Viewers {
     // once nothing holds them, every session is idle; a finished turn's
     // worker may still hold its session for a moment.
     drop(sessions);
-    let mut unloaded = manager.unload_idle(Duration::ZERO);
+    let mut unloaded = manager.unload_idle(Duration::ZERO).len();
     let settle = Instant::now();
     while !lock(&manager.sessions).is_empty() && settle.elapsed() < Duration::from_secs(2) {
         thread::sleep(Duration::from_millis(5));
-        unloaded += manager.unload_idle(Duration::ZERO);
+        unloaded += manager.unload_idle(Duration::ZERO).len();
     }
     let left = lock(&manager.sessions).len();
     let left_heap = alloc::live() - empty.live;

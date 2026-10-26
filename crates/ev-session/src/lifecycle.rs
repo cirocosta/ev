@@ -434,6 +434,8 @@ impl Manager {
         if !valid_id(id) {
             return Err(SessionError::not_found());
         }
+        // a deleted session never loads again with the environment it had.
+        lock(&self.environments).remove(id);
         let loaded = match self.get(id) {
             Ok(session) => Some(session),
             Err(error) if error.code == ErrorCode::NotFound => return Ok(()),

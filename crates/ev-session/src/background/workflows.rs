@@ -62,6 +62,14 @@ impl Background {
             if text(&info["routine"], "id") != id || text(&info, "status") == "closed" {
                 continue;
             }
+            // a settled run needs no load: its summary shows no turn, no
+            // queued input, and no undelivered workflow input.
+            if text(&info, "turn").is_empty()
+                && info["queued"].as_u64() == Some(0)
+                && info["workflow_pending"] == false
+            {
+                continue;
+            }
             let session = self.manager.get(text(&info, "id"))?;
             let owner = lock(&session.inner);
             if text(&owner.state.session["routine"], "id") != id || owner.state.closed {

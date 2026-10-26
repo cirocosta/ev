@@ -343,9 +343,17 @@ impl Background {
     }
     fn tick_scheduled(&self, cancel: &AtomicBool) -> Result<()> {
         self.check_cancel(cancel)?;
-        self.manager.unload_idle(self.manager.config.unload_after);
+        let unloaded = self.manager.unload_idle(self.manager.config.unload_after);
         self.manager.resume_bug_reports()?;
         let _slot = self.acquire(&self.slot, cancel)?;
+        // the slot keeps observers out while unloaded sessions' companion
+        // journals close; the next observation opens them again.
+        {
+            let mut companions = lock(&self.companions);
+            for id in &unloaded {
+                companions.remove(id);
+            }
+        }
         self.recover_workflows(cancel)?;
         let sessions = self.manager.list()?;
         if self.policy("background")?.0 {

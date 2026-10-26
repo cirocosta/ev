@@ -10,8 +10,11 @@
 //! unloaded under that lock: an unloaded session appends, publishes, and
 //! subscribes nothing, which covers a weak reference upgraded after the
 //! check. Its journal releases the writer lock and descriptor before the
-//! reservation ends, so the next load opens the journal itself.
+//! reservation ends, so the next load opens the journal itself. The
+//! session's environment, which its journal does not keep, waits in the
+//! manager for that load.
 use crate::{Arc, Duration, Inner, Manager, Session, lock, operations, text};
+use std::sync::{MutexGuard, TryLockError};
 
 /// How long a loaded session stays idle before the background sweep
 /// unloads it. Loading a 10k-record journal again takes about 50 ms, so
@@ -20,15 +23,22 @@ use crate::{Arc, Duration, Inner, Manager, Session, lock, operations, text};
 pub const UNLOAD_AFTER: Duration = Duration::from_mins(10);
 
 impl Manager {
-    /// Unload the loaded sessions idle for at least `idle`; returns how
-    /// many it unloaded.
-    pub fn unload_idle(&self, idle: Duration) -> usize {
+    /// Unload the loaded sessions idle for at least `idle`; returns the
+    /// ids it unloaded.
+    pub fn unload_idle(&self, idle: Duration) -> Vec<String> {
+        // a busy or recent session is skipped without reserving its id.
         let candidates: Vec<String> = lock(&self.sessions)
             .iter()
-            .filter(|(_, session)| Arc::strong_count(session) == 1)
+            .filter(|(_, session)| {
+                Arc::strong_count(session) == 1
+                    && try_lock(session).is_some_and(|(owner, _)| session.idle(&owner, idle))
+            })
             .map(|(id, _)| id.clone())
             .collect();
-        candidates.iter().filter(|id| self.unload(id, idle)).count()
+        candidates
+            .into_iter()
+            .filter(|id| self.unload(id, idle))
+            .collect()
     }
 
     /// Unload session `id` if it is loaded and idle for at least `idle`.
@@ -47,7 +57,13 @@ impl Manager {
         let unloaded = self.unload_reserved(id, idle, &running);
         drop(running);
         drop(reservation);
-        unloaded
+        let Some(session) = unloaded else {
+            return false;
+        };
+        // closing integrations can be slow; the journal is already
+        // released, so it needs no slot and holds no fence back.
+        let _ = session.close_resources(lock(&session.inner));
+        true
     }
 
     fn unload_reserved(
@@ -55,56 +71,61 @@ impl Manager {
         id: &str,
         idle: Duration,
         _running: &operations::Running<'_>,
-    ) -> bool {
+    ) -> Option<Arc<Session>> {
         if self.stopped.load(std::sync::atomic::Ordering::Acquire) {
-            return false;
+            return None;
         }
         let mut sessions = lock(&self.sessions);
         // the map's reference and this one: no caller of `get` holds it.
-        let Some(session) = sessions
+        let session = sessions
             .get(id)
             .filter(|session| Arc::strong_count(session) == 1)
-            .cloned()
-        else {
-            return false;
+            .cloned()?;
+        let summary = {
+            // a busy session is not idle; never wait for it while running.
+            let (mut owner, poisoned) = try_lock(&session)?;
+            // a weak reference upgraded since the map check counts too.
+            if Arc::strong_count(&session) != 2 || !session.idle(&owner, idle) {
+                return None;
+            }
+            sessions.remove(id);
+            drop(sessions);
+            owner.unloaded = true;
+            owner.stopping = true;
+            session
+                .observer_cancel
+                .store(true, std::sync::atomic::Ordering::Release);
+            owner.journal.detach();
+            lock(&self.environments).insert(id.to_owned(), owner.environment.clone());
+            session.changed.notify_all();
+            // a poisoned lock may hold a half-applied change: let a listing
+            // fold the journal instead.
+            (!poisoned)
+                .then(|| std::fs::symlink_metadata(self.path(id)).ok())
+                .flatten()
+                .map(|metadata| {
+                    (
+                        crate::stamp(&metadata),
+                        crate::summarize(&owner.state, "", 0, "", false),
+                    )
+                })
         };
-        // a busy session is not idle; never wait for it while running.
-        let owner = match session.inner.try_lock() {
-            Ok(owner) => Some(owner),
-            Err(std::sync::TryLockError::Poisoned(error)) => Some(error.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
-        };
-        // a weak reference upgraded since the map check counts too.
-        let Some(mut owner) =
-            owner.filter(|owner| Arc::strong_count(&session) == 2 && session.idle(owner, idle))
-        else {
-            return false;
-        };
-        sessions.remove(id);
-        drop(sessions);
-        owner.unloaded = true;
-        owner.stopping = true;
-        session
-            .observer_cancel
-            .store(true, std::sync::atomic::Ordering::Release);
-        owner.journal.detach();
-        let summary = std::fs::symlink_metadata(self.path(id))
-            .ok()
-            .map(|metadata| {
-                (
-                    crate::stamp(&metadata),
-                    crate::summarize(&owner.state, "", 0, "", false),
-                )
-            });
-        // closes the tools' shells and integrations, as shutdown does.
-        let _ = session.close_resources(owner);
         if let Some(summary) = summary {
             // listings describe it without folding the journal again.
             let mut peeks = lock(&self.peeks);
             peeks.map.insert(id.to_owned(), summary);
             peeks.changed = true;
         }
-        true
+        Some(session)
+    }
+}
+
+/// The session's lock if it is free, and whether it was poisoned.
+fn try_lock(session: &Session) -> Option<(MutexGuard<'_, Inner>, bool)> {
+    match session.inner.try_lock() {
+        Ok(owner) => Some((owner, false)),
+        Err(TryLockError::Poisoned(error)) => Some((error.into_inner(), true)),
+        Err(TryLockError::WouldBlock) => None,
     }
 }
 
@@ -113,8 +134,9 @@ impl Session {
     /// it loads again: no turn, side question, audit, or forwarded
     /// decision; no subscriber; no queued input or unstarted workflow; no
     /// running child; no live voice, working goal, or pending bug report;
-    /// no running shell; no pod; and no activity for `idle`.
-    fn idle(&self, owner: &Inner, idle: Duration) -> bool {
+    /// no shell running or with output not yet read; no open browser or
+    /// desktop; no pod; and no activity for `idle`.
+    pub(crate) fn idle(&self, owner: &Inner, idle: Duration) -> bool {
         let state = &owner.state;
         let quiet = !owner.unloaded
             && !owner.stopping
@@ -159,6 +181,6 @@ impl Session {
             && self
                 .tools
                 .get()
-                .is_none_or(|tools| tools.shell_list().iter().all(|shell| !shell.running))
+                .is_none_or(|tools| tools.shells_settled() && !tools.in_use())
     }
 }
