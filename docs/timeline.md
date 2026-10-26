@@ -35,9 +35,12 @@ details collapsed. Process time does not add to Slice busy, tools, or graph time
   independently of tool results or later polls. The measured endpoint is start
   plus monotonic elapsed duration, not the exit event's wall time. Details retain
   the detected-exit wall time and exit code (including negative signal codes).
+  These are server-captured elapsed measurements through shell-leader exit
+  detection, not kernel-exact timestamps or proof that every descendant exited.
 - Start, exit, stop request, and tracking-loss markers are labeled separately
-  from shorter poll-observation ticks. A stop request is neutral only if it
-  precedes detected exit; an unexpected nonzero exit is shown as failure.
+  from shorter poll-observation ticks. A completed process is treated as a
+  requested stop only if the request precedes detected exit; an unexpected
+  nonzero exit is shown as failure.
 - Unresolved processes stop at their last trustworthy running evidence (or
   start). Their end is explicitly unknown/offline, not confirmed running now.
   Tracking loss has its own marker; coverage never extends to a restart merely
@@ -50,8 +53,10 @@ details collapsed. Process time does not add to Slice busy, tools, or graph time
 
 Select a process, its launch, a poll, or lifecycle marker to outline related
 activity quietly; the selected item has a stronger outline. Relationships use
-source-session and originating-call identity, never timestamp proximity. **Show
-in transcript** on a process opens its launch; on a poll it opens that poll.
+source-session and originating-call identity, never timestamp proximity. Returned
+process handles disambiguate reused call IDs; ambiguous origins without a handle
+remain unlinked rather than guessing. **Show in transcript** on a process opens
+its known launch; on a poll it opens that poll.
 Child activity retains **Show parent call** fallback. Markers support **Zoom**
 without adding permanent connector lines.
 

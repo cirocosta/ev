@@ -72,6 +72,8 @@ pub struct Identity {
     pub owner: Option<(usize, usize)>,
     /// Native lifecycle ids reserve a u64 shell number, even before a call resolves.
     pub process: Option<u64>,
+    /// Ordinal within one marker kind, stable as other lifecycle phases arrive.
+    pub marker: Option<usize>,
     pub item: Option<(usize, usize)>,
     pub start: i64,
     pub kind: Kind,
@@ -602,6 +604,7 @@ fn turn_node(
     Node {
         id: Identity {
             process: None,
+            marker: None,
             owner: within,
             item: None,
             start: ms(turn.start),
@@ -752,6 +755,7 @@ fn step_node(
     let mut node = Node {
         id: Identity {
             process: None,
+            marker: None,
             owner: within,
             item: step.item.map(|i| (entry, i)),
             start: self::ms(step.start),
@@ -1796,6 +1800,7 @@ mod tests {
         let node = |from, to, children| Node {
             id: Identity {
                 process: None,
+                marker: None,
                 owner: None,
                 item: None,
                 start: 0,

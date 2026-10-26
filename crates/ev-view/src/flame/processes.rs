@@ -53,11 +53,18 @@ fn tool(t: &Transcript, at: (usize, usize)) -> Option<&ToolCallItem> {
 fn collect_in(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec<Process>) {
     // resolve lifecycle origins once, including calls whose result has not arrived.
     let mut calls = HashMap::new();
+    let mut handles = HashMap::new();
     for (entry, e) in t.entries.iter().enumerate() {
         if let Entry::Turn(turn) = e {
             for (item, value) in turn.items.iter().enumerate() {
                 if let Item::Tool(tool) = value {
-                    calls.insert(tool.call.id.as_str(), (entry, item));
+                    calls
+                        .entry(tool.call.id.as_str())
+                        .or_insert_with(Vec::new)
+                        .push((entry, item));
+                    if let Some(process) = t.shells.process((entry, item)) {
+                        handles.insert(process.id.as_str(), process.origin);
+                    }
                 }
             }
         }
@@ -68,7 +75,22 @@ fn collect_in(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec<Proce
         .map(|p| p.id.as_str())
         .collect();
     for life in t.state.shell_processes.values() {
-        let origin = calls.get(life.call_id.as_str()).copied();
+        // call ids may repeat in later turns. A returned process handle is
+        // authoritative; without one, link only an unambiguous call identity.
+        let origin = handles.get(life.id.as_str()).copied().or_else(|| {
+            calls
+                .get(life.call_id.as_str())
+                .and_then(|locations| match locations.as_slice() {
+                    [at] if t
+                        .shells
+                        .process(*at)
+                        .is_none_or(|p| p.id.is_empty() || p.id == life.id) =>
+                    {
+                        Some(*at)
+                    }
+                    _ => None,
+                })
+        });
         let observed = origin.and_then(|at| t.shells.process(at));
         let background = backgrounds.contains(life.id.as_str());
         // completed foreground calls already have an invocation span. Unresolved
@@ -248,6 +270,15 @@ pub(super) fn append(chart: &mut Chart, processes: Vec<Process>) {
     chart.process_heading = Some(heading);
     chart.rows.push(Vec::new());
     let first_row = heading + 1;
+    let mut invocations = HashMap::new();
+    for span in &chart.spans {
+        if let Some(item) = span.id.item {
+            invocations
+                .entry((span.id.owner, item))
+                .or_insert_with(Vec::new)
+                .push(span.id);
+        }
+    }
     let mut frontier = Vec::new();
     for p in processes {
         let (start, end) = (chart.at_time(p.start), chart.at_time(p.end));
@@ -267,16 +298,15 @@ pub(super) fn append(chart: &mut Chart, processes: Vec<Process>) {
         let process_id = p.id.strip_prefix("sh").and_then(|n| n.parse().ok());
         let id = Identity {
             process: process_id,
+            marker: None,
             owner: p.owner,
             item: p.origin,
             start: p.start,
             kind: Kind::Process,
         };
         let mut group = vec![id];
-        for span in &chart.spans {
-            if span.id.owner == p.owner && p.origin.is_some() && span.id.item == p.origin {
-                group.push(span.id);
-            }
+        if let Some(origin) = p.origin.and_then(|at| invocations.get(&(p.owner, at))) {
+            group.extend(origin.iter().copied());
         }
         chart.rows[row].push(chart.spans.len());
         chart.times.push((p.start, p.end));
@@ -291,21 +321,23 @@ pub(super) fn append(chart: &mut Chart, processes: Vec<Process>) {
             target: p.owner.is_none().then_some(p.origin).flatten(),
             call: None,
         });
+        let mut ordinals = HashMap::new();
         for (time, kind, detail, failed, target) in p.markers {
+            let ordinal = ordinals.entry(kind).or_insert(0);
             let marker_id = Identity {
                 process: process_id,
+                marker: Some(*ordinal),
                 owner: p.owner,
                 item: target,
                 start: time,
                 kind,
             };
+            *ordinal += 1;
             group.push(marker_id);
-            if kind == Kind::Observation {
-                for span in &chart.spans {
-                    if span.id.owner == p.owner && target.is_some() && span.id.item == target {
-                        group.push(span.id);
-                    }
-                }
+            if kind == Kind::Observation
+                && let Some(call) = target.and_then(|at| invocations.get(&(p.owner, at)))
+            {
+                group.extend(call.iter().copied());
             }
             chart.markers.push(Marker {
                 row,

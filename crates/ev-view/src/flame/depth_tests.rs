@@ -519,7 +519,18 @@ fn lost_and_offline_are_unknown_and_stop_after_exit_is_not_intentional() {
 
 #[test]
 fn before_result_lifecycle_is_visible_but_foreground_completion_is_not_duplicated() {
-    let mut t = fixture();
+    let mut all = events();
+    for event in &mut all {
+        if let Some(message) = &mut event.message
+            && message.tool_call_id == "verify-build"
+        {
+            message.text =
+                serde_json::json!({"id":"sh99","running":false,"exit_code":0,"output":"done"})
+                    .to_string();
+            message.facts = None;
+        }
+    }
+    let mut t = Transcript::from_events(&all);
     t.state.shell_processes.clear();
     let (at, call_id, started) = t
         .entries
@@ -546,13 +557,18 @@ fn before_result_lifecycle_is_visible_but_foreground_completion_is_not_duplicate
             .iter()
             .any(|s| s.label.starts_with("sh99"))
     );
-    let Entry::Turn(turn) = &mut t.entries[at.0] else {
-        panic!()
-    };
-    let Item::Tool(tool) = &mut turn.items[at.1] else {
-        panic!()
-    };
-    tool.result = None;
+    let life = t.state.shell_processes["sh99"].clone();
+    let before_result = all
+        .iter()
+        .position(|event| {
+            event
+                .message
+                .as_ref()
+                .is_some_and(|m| m.tool_call_id == "verify-build")
+        })
+        .unwrap();
+    let mut t = Transcript::from_events(&all[..before_result]);
+    t.state.shell_processes.insert("sh99".into(), life);
     let chart = built(&t, false, None).chart;
     let process = chart
         .spans
@@ -612,4 +628,118 @@ fn simultaneous_unresolved_processes_have_distinct_selection_identity() {
         .unwrap();
     assert!(chart.related(chart.spans[0].id, marker.id));
     assert!(!chart.related(chart.spans[1].id, marker.id));
+}
+
+#[test]
+fn reused_call_ids_keep_handle_proven_origins_and_ambiguous_lifetimes() {
+    let mut t = fixture();
+    let background = t.shells.observed_backgrounds().next().unwrap();
+    let (origin, id) = (background.origin, background.id.clone());
+    let Entry::Turn(turn) = &t.entries[origin.0] else {
+        panic!()
+    };
+    let Item::Tool(call) = &turn.items[origin.1] else {
+        panic!()
+    };
+    let (call_id, started) = (call.call.id.clone(), call.time);
+    lifecycle_only(&mut t, &id, ms(started), Some(100));
+    t.state.shell_processes.get_mut(&id).unwrap().call_id = call_id.clone();
+    let later = t
+        .entries
+        .iter_mut()
+        .enumerate()
+        .skip(origin.0 + 1)
+        .find_map(|(_, e)| {
+            let Entry::Turn(turn) = e else { return None };
+            turn.items.iter_mut().find_map(|item| match item {
+                Item::Tool(tool) => Some(tool),
+                _ => None,
+            })
+        })
+        .expect("fixture has a later tool call");
+    later.call.id = call_id;
+    let chart = built(&t, false, None).chart;
+    let process = chart
+        .spans
+        .iter()
+        .find(|s| s.kind == Kind::Process && s.label.starts_with(&id))
+        .unwrap();
+    assert_eq!(
+        process.target,
+        Some(origin),
+        "the returned handle proves the original call"
+    );
+
+    let mut ambiguous = Transcript::default();
+    let values = [
+        serde_json::json!({"type":"session","session":{"id":"test"}}),
+        serde_json::json!({"type":"turn.start","turn_start":{"id":"first"}}),
+        serde_json::json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"same","name":"shell","arguments":{"command":"sleep 1"}}]}}),
+        serde_json::json!({"type":"message","message":{"role":"tool","tool_call_id":"same","text":"{}"}}),
+        serde_json::json!({"type":"turn.end","turn_end":{"id":"first","status":"done"}}),
+        serde_json::json!({"type":"turn.start","turn_start":{"id":"second"}}),
+        serde_json::json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"same","name":"shell","arguments":{"command":"sleep 2"}}]}}),
+        serde_json::json!({"type":"message","message":{"role":"tool","tool_call_id":"same","text":"{}"}}),
+        serde_json::json!({"type":"turn.end","turn_end":{"id":"second","status":"done"}}),
+    ];
+    for (i, mut value) in values.into_iter().enumerate() {
+        value["seq"] = serde_json::json!(i + 1);
+        value["time"] = serde_json::json!(started + chrono::Duration::seconds(i as i64));
+        ambiguous.push(&serde_json::from_value(value).unwrap());
+    }
+    lifecycle_only(&mut ambiguous, "sh99", ms(started), Some(100));
+    ambiguous
+        .state
+        .shell_processes
+        .get_mut("sh99")
+        .unwrap()
+        .call_id = "same".into();
+    let chart = built(&ambiguous, false, None).chart;
+    let process = chart
+        .spans
+        .iter()
+        .find(|s| s.kind == Kind::Process)
+        .expect("ambiguity must not hide evidence");
+    assert_eq!(process.target, None, "do not guess between reused call ids");
+}
+
+#[test]
+fn stop_markers_in_one_millisecond_keep_distinct_identity() {
+    let mut t = Transcript::default();
+    let base = ms(events()[0].time);
+    lifecycle_only(&mut t, "sh1", base, None);
+    let life = t.state.shell_processes.get_mut("sh1").unwrap();
+    for force in [false, true] {
+        life.stop_requests.push(ev_protocol::ShellStopRequest {
+            time: time(base + 10),
+            force,
+        });
+    }
+    let chart = built(&t, false, None).chart;
+    let stops: Vec<_> = chart
+        .markers
+        .iter()
+        .filter(|m| m.id.kind == Kind::ProcessStop)
+        .collect();
+    assert_eq!(stops.len(), 2);
+    assert_ne!(stops[0].id, stops[1].id);
+    assert!(!stops[0].detail.contains("force"));
+    assert!(stops[1].detail.contains("force"));
+    let identities: Vec<_> = stops.iter().map(|m| m.id).collect();
+    t.state.shell_processes.get_mut("sh1").unwrap().end = Some(ev_protocol::ShellEnd::Exited {
+        time: time(base + 20),
+        duration_ms: 20,
+        exit_code: -15,
+    });
+    let completed = built(&t, false, None).chart;
+    let after: Vec<_> = completed
+        .markers
+        .iter()
+        .filter(|m| m.id.kind == Kind::ProcessStop)
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(
+        identities, after,
+        "exit arrival must not renumber stop markers"
+    );
 }
