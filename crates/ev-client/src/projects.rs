@@ -26,6 +26,10 @@ pub struct ProjectCreate {
     /// the catalog does not move a retry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// The organizational project the session belongs to; none leaves it
+    /// ungrouped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub settings: ev_protocol::Settings,
 }
 
@@ -67,6 +71,7 @@ impl Client {
             repository: target.repository_key.clone(),
             endpoint_hash: target.endpoint_hash.clone(),
             base: Some(target.base_branch.clone()),
+            project_id: None,
             settings: info.defaults,
         })
     }
@@ -315,6 +320,27 @@ mod tests {
     }
 
     #[test]
+    fn project_id_is_sent_only_when_known() {
+        let mut request = ProjectCreate {
+            id: "id".into(),
+            alias: "a".into(),
+            repository: "host/repo".into(),
+            endpoint_hash: "pin".into(),
+            base: None,
+            project_id: None,
+            settings: ev_protocol::Settings::default(),
+        };
+        let plain = serde_json::to_value(&request).unwrap();
+        assert!(plain.get("project_id").is_none());
+        request.project_id = Some("a".repeat(32));
+        let grouped = serde_json::to_value(&request).unwrap();
+        assert_eq!(grouped["project_id"], "a".repeat(32));
+        // requests saved before the field existed still load.
+        let saved: ProjectCreate = serde_json::from_value(plain).unwrap();
+        assert_eq!(saved.project_id, None);
+    }
+
+    #[test]
     fn ready_from_a_different_target_is_rejected() {
         let result = concat!(
             "{\"type\":\"result\",\"result\":{\"id\":\"id\",\"cwd\":\"/w\",\"status\":\"idle\",\"updated\":\"2026-10-19T00:00:00Z\",",
@@ -328,6 +354,7 @@ mod tests {
             repository: "host/repo".into(),
             endpoint_hash: "pin".into(),
             base: None,
+            project_id: None,
             settings: ev_protocol::Settings::default(),
         };
         assert!(
@@ -352,6 +379,7 @@ mod tests {
             repository: "host/repo".into(),
             endpoint_hash: "pin".into(),
             base: None,
+            project_id: None,
             settings: ev_protocol::Settings::default(),
         };
         let errors = [
