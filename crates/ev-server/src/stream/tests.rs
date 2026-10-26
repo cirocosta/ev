@@ -186,3 +186,65 @@ async fn waiting_live_frames_leave_in_fewer_writes() {
     drop(witness);
     app.sessions.shutdown().unwrap();
 }
+
+/// The durable records in `bytes`, one line each, without live frames.
+fn records(bytes: &[u8]) -> Vec<Vec<u8>> {
+    bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .filter(|line| {
+            serde_json::from_slice::<Value>(line).is_ok_and(|v| v["seq"].as_u64().unwrap_or(0) > 0)
+        })
+        .map(<[u8]>::to_vec)
+        .collect()
+}
+
+/// Read `body` until it carries `count` records.
+async fn read_records(body: &mut Body, received: &mut Vec<u8>, count: usize) {
+    while records(received).len() < count {
+        let frame = tokio::time::timeout(Duration::from_secs(5), body.frame())
+            .await
+            .expect("stream frame")
+            .unwrap()
+            .unwrap();
+        if let Ok(data) = frame.into_data() {
+            received.extend_from_slice(&data);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_follows_an_unloaded_session_across_loads_without_loading_it() {
+    let (root, app, session) = fixture();
+    let id = session_id();
+    drop(session);
+    let unload = |app: &App| {
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while app.sessions.unload_idle(Duration::ZERO).is_empty() {
+            assert!(
+                std::time::Instant::now() < until,
+                "the session stayed loaded"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    unload(&app);
+    let response = events(app.clone(), id.clone(), 0, None).await.unwrap();
+    let mut body = response.into_body();
+    let mut received = Vec::new();
+    let count = records(&journal(&root)).len();
+    read_records(&mut body, &mut received, count).await;
+    // the viewer read the journal; the session stays unloaded.
+    assert_eq!(app.sessions.loaded_infos().len(), 0);
+    for round in 0..3 {
+        let session = app.sessions.get(&id).unwrap();
+        title(&session, &format!("round {round}"));
+        drop(session);
+        let journaled = records(&journal(&root));
+        read_records(&mut body, &mut received, journaled.len()).await;
+        assert_eq!(records(&received), journaled);
+        // the viewer does not keep it loaded.
+        unload(&app);
+    }
+    drop(body);
+    app.sessions.shutdown().unwrap();
+}

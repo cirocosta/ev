@@ -151,11 +151,51 @@ fn bench_server_stream_open() {
             &samples,
         );
         drop(session);
+        // a viewer opening a session idle long enough to have unloaded.
+        let samples = unloaded(&rt, &app, &id, bytes.len(), budget);
+        perf::report(
+            "stream.open",
+            &format!("{case} local, unloaded"),
+            count,
+            size,
+            &samples,
+        );
         app.sessions.shutdown().unwrap();
         drop(app);
         std::fs::remove_file(directory.join(format!("{id}.jsonl"))).unwrap();
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Open after unloading the session each time, as a viewer opens one
+/// idle long enough to have unloaded.
+fn unloaded(
+    rt: &tokio::runtime::Runtime,
+    app: &App,
+    id: &str,
+    journal: usize,
+    budget: Duration,
+) -> Vec<Sample> {
+    let samples = perf::repeat(1, 5, budget, || {
+        while !app.sessions.loaded_infos().is_empty() {
+            app.sessions.unload_idle(Duration::ZERO);
+        }
+        let timer = Timer::start();
+        let received = rt.block_on(async {
+            let response = super::events(app.clone(), id.to_owned(), 0, None)
+                .await
+                .unwrap();
+            replayed(response.into_body(), journal).await
+        });
+        let sample = timer.stop();
+        assert!(received > journal);
+        sample
+    });
+    assert!(
+        app.sessions.loaded_infos().is_empty(),
+        "the viewer loaded it"
+    );
+    samples
 }
 
 /// Open through the network router with gzip, as a remote viewer does.
