@@ -502,13 +502,18 @@ impl Background {
         let companion = self.companion(id)?;
         let mut companion = self.acquire(&companion, cancel)?;
         if companion.broken {
-            let (recovered, line) = companion.journal.retry()?.ok_or_else(|| {
-                SessionError::unavailable("companion storage failed; restart before retrying")
-            })?;
-            companion
-                .state
-                .apply_line(&recovered, &line)
-                .map_err(|error| SessionError::invalid(error.to_string()))?;
+            let recovered = companion.journal.retry()?;
+            if recovered.is_empty() {
+                return Err(SessionError::unavailable(
+                    "companion storage failed; restart before retrying",
+                ));
+            }
+            for (event, line) in recovered {
+                companion
+                    .state
+                    .apply_line(&event, &line)
+                    .map_err(|error| SessionError::invalid(error.to_string()))?;
+            }
             companion.broken = false;
         }
         if let Some(exchange) = companion

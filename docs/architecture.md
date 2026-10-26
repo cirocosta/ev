@@ -97,12 +97,20 @@ The prepared transition and encoded record borrow the same immutable event.
 The journal retains its own raw record after persistence. This makes execution
 and subscriber updates depend on a successful durable append.
 
+Some records are admitted together in one step, with no effect between them,
+such as the results of one read group. They share one write and one sync.
+Each record is admitted against the state that the earlier records leave. The
+owner holds its mutex until the sync completes, and only then publishes each
+record in order. If a record is refused, the records before it are still
+written, and the step fails as it would at that record.
+
 An I/O error can leave an uncertain write. The journal keeps the exact pending
-bytes; the owner fences further execution and publication. Repair truncates to
-the last acknowledged prefix and retries those bytes before advancing state.
-A successful acknowledgement and a lost connection therefore have different
-meanings. [The HTTP API](http-api.md) explains which client retries have safe
-identities.
+bytes, of one record or of a whole group. The owner fences further execution
+and publication, and its state again holds only the durable records. Repair
+truncates to the last acknowledged prefix and retries those bytes as one unit
+before advancing state. A successful acknowledgement and a lost connection
+therefore have different meanings. [The HTTP API](http-api.md) explains which
+client retries have safe identities.
 
 A synced record survives a crash of ev and of the operating system. On Linux,
 the journal syncs with `fsync`. On macOS, it uses a plain `fsync` instead of
@@ -113,6 +121,12 @@ earlier record.
 
 On restart, replay reconstructs state and recovery accounts for unfinished work.
 A torn terminal record can be removed; interior journal corruption is an error.
+A crash before a group's sync can keep only the start of the group. A load keeps
+its whole records and removes a torn last one, as after single appends, and a
+reader of an unloaded journal stops at the same record. Nothing was published
+or executed from an unsynced group, and each of its records was admitted
+against the ones before it, so what remains is a state that single appends
+could also leave.
 Interrupted turns and undelivered work receive explicit recovery transitions.
 Loading a session can perform recovery, so reading history is not a substitute
 for copying files behind an active writer.

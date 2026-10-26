@@ -109,9 +109,13 @@ pub(crate) struct Journal {
     /// The file offset where each record ends, so replay can copy the
     /// journaled bytes instead of cloning and encoding records again.
     ends: Vec<u64>,
-    pending: Option<Bytes>,
+    /// The records of an uncertain write, one or a group, in order.
+    pending: Option<Vec<Bytes>>,
     #[cfg(test)]
     fail_sync: bool,
+    /// Successful syncs of written records.
+    #[cfg(test)]
+    pub(crate) syncs: usize,
 }
 impl Drop for Journal {
     fn drop(&mut self) {
@@ -151,6 +155,8 @@ impl Journal {
             pending: None,
             #[cfg(test)]
             fail_sync: false,
+            #[cfg(test)]
+            syncs: 0,
         })
     }
     pub fn snapshot(path: &Path) -> Result<Vec<Value>> {
@@ -274,6 +280,8 @@ impl Journal {
             pending: None,
             #[cfg(test)]
             fail_sync: false,
+            #[cfg(test)]
+            syncs: 0,
         })
     }
     pub fn encode_checked<'event>(
@@ -290,7 +298,17 @@ impl Journal {
         })
     }
     fn check_capacity(&self, length: usize, class: AppendClass) -> Result<()> {
-        if self.size + length as u64 > class.limit() {
+        self.check_capacity_after(0, length, class)
+    }
+    /// Whether a record of `length` bytes fits after `before` bytes not
+    /// yet written, as the next record of a group.
+    pub(crate) fn check_capacity_after(
+        &self,
+        before: u64,
+        length: usize,
+        class: AppendClass,
+    ) -> Result<()> {
+        if self.size + before + length as u64 > class.limit() {
             return Err(SessionError::conflict(
                 "the session log reached its size limit; start a new session",
             ));
@@ -310,34 +328,59 @@ impl Journal {
     pub fn append_encoded(&mut self, record: EncodedRecord<'_>) -> Result<Bytes> {
         self.check_pending()?;
         self.check_capacity(record.bytes.len(), record.class)?;
-        self.commit(record.bytes)
+        let mut lines = self.commit(vec![record.bytes])?;
+        Ok(lines.pop().expect("one record"))
+    }
+    /// Write `lines`, records [`encode`] encoded that one step admits
+    /// together, with one write and one sync, then hand them back. Each
+    /// must fit after the ones before it. A failure leaves the whole group
+    /// pending, so [`Self::retry`] writes it again as a unit.
+    pub fn append_lines(&mut self, lines: Vec<Bytes>, class: AppendClass) -> Result<Vec<Bytes>> {
+        self.check_pending()?;
+        let mut before = 0;
+        for line in &lines {
+            self.check_capacity_after(before, line.len(), class)?;
+            before += line.len() as u64;
+        }
+        self.commit(lines)
     }
     pub fn append(&mut self, event: &Value, class: AppendClass) -> Result<()> {
         self.check_pending()?;
         let bytes = Bytes::from(encode(event)?);
         self.check_capacity(bytes.len(), class)?;
-        self.commit(bytes).map(drop)
+        self.commit(vec![bytes]).map(drop)
     }
-    fn commit(&mut self, bytes: Bytes) -> Result<Bytes> {
-        self.pending = Some(bytes);
-        let written = self.write_pending()?;
-        self.lines.push(written.clone());
-        self.ends.push(self.size);
-        Ok(written)
+    fn commit(&mut self, records: Vec<Bytes>) -> Result<Vec<Bytes>> {
+        self.pending = Some(records);
+        self.write_pending()
     }
-    /// Write and sync the pending bytes; they leave `pending` only once
-    /// durable.
-    fn write_pending(&mut self) -> Result<Bytes> {
-        let bytes = self.pending.as_ref().expect("pending record");
-        self.storage.write_all(bytes)?;
+    /// Write and sync the pending records, then keep them; they leave
+    /// `pending` only once durable.
+    fn write_pending(&mut self) -> Result<Vec<Bytes>> {
+        let records = self.pending.as_ref().expect("pending record");
+        if let [record] = records.as_slice() {
+            self.storage.write_all(record)?;
+        } else {
+            // one write for the group: its lines reach the file in order.
+            self.storage.write_all(&records.concat())?;
+        }
         // every admitted command is durable before execution or publication.
         #[cfg(test)]
         if std::mem::take(&mut self.fail_sync) {
             return Err(std::io::Error::other("injected sync failure").into());
         }
         self.storage.sync()?;
-        self.size += bytes.len() as u64;
-        Ok(self.pending.take().expect("pending record"))
+        #[cfg(test)]
+        {
+            self.syncs += 1;
+        }
+        let records = self.pending.take().expect("pending record");
+        for line in &records {
+            self.size += line.len() as u64;
+            self.lines.push(line.clone());
+            self.ends.push(self.size);
+        }
+        Ok(records)
     }
     #[cfg(test)]
     pub fn fail_next_sync(&mut self) {
@@ -346,18 +389,20 @@ impl Journal {
     pub fn pending(&self) -> bool {
         self.pending.is_some()
     }
-    /// Replace an uncertain write with the exact pending bytes; returns the
-    /// record and the bytes now durable.
-    pub fn retry(&mut self) -> Result<Option<(Arc<Value>, Bytes)>> {
-        let Some(bytes) = self.pending.as_ref() else {
-            return Ok(None);
+    /// Replace an uncertain write with the exact pending bytes, one record
+    /// or a whole group; returns each record now durable with its line, in
+    /// order, and none when nothing was pending.
+    pub fn retry(&mut self) -> Result<Vec<(Arc<Value>, Bytes)>> {
+        let Some(records) = self.pending.as_ref() else {
+            return Ok(Vec::new());
         };
-        let event = Arc::new(serde_json::from_slice::<Value>(bytes)?);
+        let events = records
+            .iter()
+            .map(|line| Ok(Arc::new(serde_json::from_slice::<Value>(line)?)))
+            .collect::<Result<Vec<_>>>()?;
         self.storage.truncate(self.size)?;
-        let written = self.write_pending()?;
-        self.lines.push(written.clone());
-        self.ends.push(self.size);
-        Ok(Some((event, written)))
+        let lines = self.write_pending()?;
+        Ok(events.into_iter().zip(lines).collect())
     }
     /// Each record's journaled line, newline included.
     pub fn lines(&self) -> &[Bytes] {
@@ -554,9 +599,12 @@ mod tests {
         bytes: Arc<Mutex<Vec<u8>>>,
         fail_sync: bool,
         fail_write_after: Option<usize>,
+        /// Each write and sync asked of the storage, in order.
+        calls: Arc<Mutex<Vec<&'static str>>>,
     }
     impl Write for FaultFile {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.calls.lock().unwrap().push("write");
             let length = match self.fail_write_after {
                 Some(0) => {
                     self.fail_write_after = None;
@@ -588,6 +636,7 @@ mod tests {
             Ok(())
         }
         fn sync(&mut self) -> io::Result<()> {
+            self.calls.lock().unwrap().push("sync");
             if self.fail_sync {
                 self.fail_sync = false;
                 Err(io::Error::other("injected sync failure"))
@@ -608,6 +657,7 @@ mod tests {
             ends: Vec::new(),
             pending: None,
             fail_sync: false,
+            syncs: 0,
         }
     }
     #[test]
@@ -620,12 +670,14 @@ mod tests {
                 bytes: bytes.clone(),
                 fail_sync: false,
                 fail_write_after: None,
+                calls: Arc::default(),
             }),
             size: MAX_LOG_BYTES - record_size,
             lines: Vec::new(),
             ends: Vec::new(),
             pending: None,
             fail_sync: false,
+            syncs: 0,
         };
         let encoded = journal.encode_checked(&event, AppendClass::Normal).unwrap();
         journal.append_encoded(encoded).unwrap();
@@ -728,9 +780,12 @@ mod tests {
             assert!(journal.append_encoded(encoded).is_err());
             assert_eq!(journal.size, 0);
             assert_eq!(journal.len(), 0);
-            assert_eq!(journal.pending.as_ref().unwrap(), &encoded_bytes);
+            assert_eq!(
+                journal.pending.as_ref().unwrap(),
+                std::slice::from_ref(&encoded_bytes)
+            );
             Arc::make_mut(&mut event)["text"] = serde_json::json!("changed after failed write");
-            let (retried, written) = journal.retry().unwrap().unwrap();
+            let [(retried, written)]: [_; 1] = journal.retry().unwrap().try_into().unwrap();
             assert_eq!(*retried, expected);
             // the retried bytes, not a new encoding of the changed value.
             assert_eq!(written, encoded_bytes);
@@ -740,6 +795,171 @@ mod tests {
             assert_eq!(journal.size, u64::try_from(encoded_bytes.len()).unwrap());
             assert!(!journal.pending());
         }
+    }
+    fn group(seqs: std::ops::RangeInclusive<u64>) -> Vec<Bytes> {
+        seqs.map(|seq| {
+            Bytes::from(
+                encode(&serde_json::json!({"seq":seq,"type":"future","text":"line\nbreak"}))
+                    .unwrap(),
+            )
+        })
+        .collect()
+    }
+    #[test]
+    fn a_group_is_one_write_and_one_sync_and_retries_as_a_unit() {
+        let lines = group(2..=4);
+        let whole: Vec<u8> = lines.concat();
+        let events: Vec<Value> = lines.iter().map(|line| decode(line)).collect();
+        // a write torn inside the group's second record, a write that fails
+        // before any byte, and a failed sync after the whole group.
+        for (fail_write_after, fail_sync) in [
+            (Some(lines[0].len() + 9), false),
+            (Some(0), false),
+            (None, true),
+        ] {
+            let storage = FaultFile::default();
+            let (bytes, calls) = (storage.bytes.clone(), storage.calls.clone());
+            let mut journal = memory_journal(0, storage);
+            journal
+                .append(
+                    &serde_json::json!({"seq":1,"type":"before"}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+            let prefix = bytes.lock().unwrap().clone();
+            calls.lock().unwrap().clear();
+            journal
+                .append_lines(lines.clone(), AppendClass::Normal)
+                .unwrap();
+            assert_eq!(*calls.lock().unwrap(), ["write", "sync"]);
+            assert_eq!(journal.len(), 4);
+            assert_eq!(journal.replay_bytes(1).unwrap(), whole);
+            assert_eq!(journal.replay_bytes(3).unwrap(), lines[2]);
+            assert_eq!(
+                journal.ends()[1..],
+                [
+                    prefix.len() as u64 + lines[0].len() as u64,
+                    prefix.len() as u64 + (lines[0].len() + lines[1].len()) as u64,
+                    (prefix.len() + whole.len()) as u64,
+                ]
+            );
+
+            // the next group fails: none of it counts until all of it is durable.
+            let durable = bytes.lock().unwrap().clone();
+            let next = group(5..=7);
+            journal.storage = Box::new(FaultFile {
+                bytes: bytes.clone(),
+                fail_sync,
+                fail_write_after,
+                calls: calls.clone(),
+            });
+            assert!(
+                journal
+                    .append_lines(next.clone(), AppendClass::Normal)
+                    .is_err()
+            );
+            assert_eq!(journal.len(), 4);
+            assert_eq!(journal.size, durable.len() as u64);
+            assert_eq!(journal.pending.as_deref(), Some(next.as_slice()));
+            // another append waits for the repair.
+            assert_eq!(
+                journal
+                    .append_lines(group(5..=5), AppendClass::Normal)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Unavailable
+            );
+            let retried = journal.retry().unwrap();
+            assert_eq!(
+                retried
+                    .iter()
+                    .map(|(event, _)| Value::clone(event))
+                    .collect::<Vec<_>>(),
+                next.iter().map(|line| decode(line)).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                retried
+                    .iter()
+                    .map(|(_, line)| line.clone())
+                    .collect::<Vec<_>>(),
+                next
+            );
+            let mut expected = durable.clone();
+            expected.extend_from_slice(&next.concat());
+            assert_eq!(*bytes.lock().unwrap(), expected);
+            assert_eq!(journal.len(), 7);
+            assert_eq!(journal.records(1).take(3).collect::<Vec<_>>(), events);
+            assert!(!journal.pending());
+        }
+    }
+    #[test]
+    fn a_group_checks_capacity_in_order_and_writes_nothing_past_it() {
+        let storage = FaultFile::default();
+        let bytes = storage.bytes.clone();
+        let lines = group(1..=3);
+        let mut journal = memory_journal(
+            MAX_LOG_BYTES - (lines[0].len() + lines[1].len()) as u64,
+            storage,
+        );
+        let error = journal
+            .append_lines(lines.clone(), AppendClass::Normal)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert!(bytes.lock().unwrap().is_empty());
+        assert_eq!(journal.len(), 0);
+        assert!(!journal.pending());
+        journal
+            .append_lines(lines, AppendClass::Finalization)
+            .unwrap();
+        assert_eq!(journal.len(), 3);
+    }
+    #[test]
+    fn a_crash_inside_a_group_reopens_at_its_last_whole_record() {
+        let dir = std::env::temp_dir().join(format!("ev-journal-group-{}", crate::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        let lines = group(2..=4);
+        let first = encode(&serde_json::json!({"seq":1,"type":"before"})).unwrap();
+        let whole = [first.clone(), lines.concat()].concat();
+        let cut =
+            |n: usize| (first.len() + lines[..n].iter().map(Bytes::len).sum::<usize>()) as u64;
+        // what a crash between the group's write and its sync can leave: no
+        // byte of it, a cut inside a record or between records, or all of it.
+        for (size, kept) in [
+            (cut(0), 1),
+            (cut(1) - 1, 1),
+            (cut(1), 2),
+            (cut(2) + 5, 3),
+            (cut(3) - 1, 3),
+            (cut(3), 4),
+        ] {
+            let path = dir.join(format!("{size}.jsonl"));
+            let mut journal = Journal::create(&path).unwrap();
+            journal
+                .append(&decode(&first), AppendClass::Normal)
+                .unwrap();
+            journal
+                .append_lines(lines.clone(), AppendClass::Normal)
+                .unwrap();
+            drop(journal);
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len(size)
+                .unwrap();
+            let reopened = Journal::open(&path).unwrap();
+            assert_eq!(reopened.len(), kept, "cut at {size}");
+            assert_eq!(reopened.size, cut(kept - 1), "cut at {size}");
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                whole[..usize::try_from(reopened.size).unwrap()]
+            );
+            // the records kept are the group's first ones, in order.
+            for (n, record) in reopened.records(0).enumerate() {
+                assert_eq!(record["seq"], n as u64 + 1);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn appended_lines_are_kept_as_written_and_decode_on_read() {
@@ -763,6 +983,7 @@ mod tests {
                 bytes: bytes.clone(),
                 fail_sync: true,
                 fail_write_after: None,
+                calls: Arc::default(),
             }),
             size: 0,
             lines: Vec::new(),
@@ -770,6 +991,7 @@ mod tests {
             pending: None,
             #[cfg(test)]
             fail_sync: false,
+            syncs: 0,
         };
         let event =
             Arc::new(serde_json::json!({"seq":1,"type":"session","future":{"secret":"preserved"}}));
@@ -777,7 +999,7 @@ mod tests {
         assert_eq!(journal.len(), 0);
         assert!(journal.pending());
         assert!(journal.append(&event, AppendClass::Normal).is_err());
-        let (retried, written) = journal.retry().unwrap().unwrap();
+        let [(retried, written)]: [_; 1] = journal.retry().unwrap().try_into().unwrap();
         assert_eq!(retried, event);
         assert_eq!(written, encode(&event).unwrap());
         assert_eq!(
@@ -912,6 +1134,7 @@ mod ownership_tests {
             pending: None,
             #[cfg(test)]
             fail_sync: false,
+            syncs: 0,
         };
         assert!(Journal::open(&path).is_err());
         drop(journal);

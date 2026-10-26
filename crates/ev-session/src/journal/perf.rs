@@ -85,6 +85,7 @@ fn journal(storage: Box<dyn Storage>) -> Journal {
         ends: Vec::new(),
         pending: None,
         fail_sync: false,
+        syncs: 0,
     }
 }
 

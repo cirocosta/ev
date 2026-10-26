@@ -250,6 +250,94 @@ fn viewers_follow_loads_appends_and_unloads_without_gaps() {
 }
 
 #[test]
+fn viewers_follow_grouped_turns_across_unloads_without_gaps() {
+    // each turn opens with a group and records a read group of two results.
+    let turns = 40;
+    let replies = (0..turns)
+        .flat_map(|turn| {
+            let call = |n: usize| ToolCall {
+                id: format!("call_{turn}_{n}"),
+                name: "read_file".into(),
+                arguments: json!({"path": format!("{n}.txt")}),
+            };
+            [
+                Message {
+                    role: "assistant".into(),
+                    tool_calls: vec![call(0), call(1)],
+                    ..Message::default()
+                },
+                Message {
+                    role: "assistant".into(),
+                    text: "read".into(),
+                    ..Message::default()
+                },
+            ]
+        })
+        .collect();
+    let (root, manager, session) = fixture(&Script::new(replies));
+    for n in 0..2 {
+        fs::write(root.join(format!("{n}.txt")), "text\n").unwrap();
+    }
+    let id = text(&session.info(), "id").to_owned();
+    drop(session);
+    let stop = AtomicBool::new(false);
+    let progress: Vec<Arc<std::sync::atomic::AtomicU64>> = (0..2).map(|_| Arc::default()).collect();
+    let followers = thread::scope(|scope| {
+        let followers: Vec<_> = progress
+            .iter()
+            .map(|progress| {
+                let progress = progress.clone();
+                scope.spawn(|| follow(&manager, &id, &stop, progress))
+            })
+            .collect();
+        let stopping = Stop(&stop);
+        for turn in 1..=turns {
+            let session = manager.get(&id).unwrap();
+            session
+                .submit("client", input(&format!("turn {turn}")))
+                .unwrap();
+            wait(|| {
+                text(&session.info(), "status") == "idle"
+                    && session
+                        .events()
+                        .iter()
+                        .filter(|e| text(e, "type") == "turn.end")
+                        .count()
+                        == turn
+            });
+            let last = session.info()["last_seq"].as_u64().unwrap();
+            wait(|| {
+                progress
+                    .iter()
+                    .all(|progress| progress.load(Ordering::Acquire) >= last)
+            });
+            drop(session);
+            if turn % 2 == 0 {
+                // the worker may still hold the session briefly.
+                wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
+            }
+        }
+        drop(stopping);
+        followers
+            .into_iter()
+            .map(|f| f.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let journal = lines(&fs::read(manager.path(&id)).unwrap());
+    let results = journal
+        .iter()
+        .filter(|line| serde_json::from_slice::<Value>(line).unwrap()["message"]["role"] == "tool")
+        .count();
+    assert_eq!(results, 2 * turns);
+    for followed in followers {
+        assert_eq!(followed.records, journal);
+        assert!(followed.dormant > 0, "{} attaches", followed.attaches);
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn deleting_a_session_wakes_its_waiting_viewers() {
     let (root, manager, id) = unloaded();
     manager.get(&id).unwrap().close("client").unwrap();

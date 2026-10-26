@@ -885,10 +885,14 @@ impl Session {
                         })
                         .collect::<Vec<_>>()
                 });
-                // output consumption can finish while cancellation arrives; retain every observation.
-                for (call, result) in calls[first..end].iter().zip(results) {
-                    self.record_tool(call, result)?;
-                }
+                // output consumption can finish while cancellation arrives;
+                // retain every observation, in one write for the group.
+                let messages = calls[first..end]
+                    .iter()
+                    .zip(results)
+                    .map(|(call, result)| ("message", "message", tool_message(call, result)))
+                    .collect();
+                self.append_group(&mut lock(&self.inner), messages, AppendClass::Normal)?;
                 first = end;
                 continue;
             }
@@ -953,13 +957,7 @@ impl Session {
         })
     }
     fn record_tool(&self, call: &ToolCall, result: ev_tools::ToolResult) -> Result<()> {
-        let ev_tools::ToolResult {
-            text,
-            failed,
-            facts,
-            attachments,
-        } = result;
-        self.record(json!({"role":"tool","tool_call_id":call.id,"text":Value::String(text),"failed":failed,"facts":facts,"attachments":attachments}))
+        self.record(tool_message(call, result))
     }
     pub fn record(&self, message: Value) -> Result<()> {
         self.record_with_sequence(message).map(|_| ())
@@ -1179,6 +1177,17 @@ impl Session {
         )
     }
 }
+/// The message that records a tool call's result.
+fn tool_message(call: &ToolCall, result: ev_tools::ToolResult) -> Value {
+    let ev_tools::ToolResult {
+        text,
+        failed,
+        facts,
+        attachments,
+    } = result;
+    json!({"role":"tool","tool_call_id":call.id,"text":Value::String(text),"failed":failed,"facts":facts,"attachments":attachments})
+}
+
 fn question_spec() -> ToolSpec {
     ToolSpec {name:"ask".into(),description:"Ask the user one to four focused questions and wait. Options are suggestions; the user can always enter free text.".into(),parameters:json!({"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","properties":{"question":{"type":"string","maxLength":500},"hint":{"type":"string","maxLength":4000},"multiple":{"type":"boolean"},"options":{"type":"array","minItems":2,"maxItems":5,"items":{"type":"object","properties":{"title":{"type":"string","maxLength":100},"description":{"type":"string","maxLength":1000},"recommended":{"type":"boolean"}},"required":["title"]}}},"required":["question","options"]}}},"required":["questions"]})}
 }

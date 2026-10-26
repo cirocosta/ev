@@ -1437,15 +1437,7 @@ impl Session {
         let line = match owner.journal.append_encoded(encoded) {
             Ok(line) => line,
             Err(error) => {
-                if owner.journal.pending() {
-                    owner.broken = Some(error.clone());
-                    if let Some(cancel) = &owner.cancel {
-                        cancel.store(true, Ordering::Release);
-                    }
-                    // waits for a decision or an answer end on a break.
-                    self.changed.notify_all();
-                    self.wake_tools();
-                }
+                self.write_failed(owner, &error);
                 return Err(error);
             }
         };
@@ -1456,12 +1448,127 @@ impl Session {
         self.summary_changed();
         self.publish(owner, event, line);
         self.changed.notify_all();
+        self.notify_changed(owner, kind);
+        Ok(())
+    }
+    /// Append the records one step admits back to back, with one write and
+    /// one sync, as `append` would one by one: each is admitted against the
+    /// state the ones before it leave, and nothing is published or acted
+    /// on before the whole group is durable. A record that is refused ends
+    /// the group: the ones before it are still written, and its error is
+    /// returned. If the write fails, the session holds the whole group as
+    /// its uncertain write and its state is that of the durable records.
+    pub(crate) fn append_group(
+        &self,
+        owner: &mut Inner,
+        records: Vec<(&str, &str, Value)>,
+        class: AppendClass,
+    ) -> Result<()> {
+        if records.len() < 2 {
+            for (kind, payload, value) in records {
+                self.append(owner, kind, payload, value, class)?;
+            }
+            return Ok(());
+        }
+        if let Some(error) = &owner.broken {
+            return Err(error.clone());
+        }
+        if owner.unloaded {
+            return Err(SessionError::closed());
+        }
+        owner.active = std::time::Instant::now();
+        let mut admitted = Vec::with_capacity(records.len());
+        let mut encoded = Vec::with_capacity(records.len());
+        let mut before = 0;
+        let mut refused = None;
+        // a transition that failed after admission may have changed state.
+        let mut damaged = false;
+        for (kind, payload, value) in records {
+            let mut event = json!({"seq":owner.state.last_seq+1,"time":now(),"type":kind});
+            if !payload.is_empty() {
+                event[payload] = value;
+            }
+            let event = Arc::new(event);
+            // the group's own bytes count against the size limit.
+            let line = match journal::encode(&event).map(bytes::Bytes::from) {
+                Ok(line) => line,
+                Err(error) => {
+                    refused = Some(error);
+                    break;
+                }
+            };
+            if let Err(error) = owner
+                .journal
+                .check_capacity_after(before, line.len(), class)
+            {
+                refused = Some(error);
+                break;
+            }
+            let prepared = match owner.state.prepare_line(&event, &line) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    refused = Some(SessionError::invalid(error.to_string()));
+                    break;
+                }
+            };
+            // later records are admitted against this one's transition, which
+            // the owner's mutex hides until the group is durable.
+            if let Err(error) = owner.state.apply_prepared(prepared) {
+                refused = Some(SessionError::invalid(error.to_string()));
+                damaged = true;
+                break;
+            }
+            before += line.len() as u64;
+            encoded.push(line);
+            admitted.push((kind, event));
+        }
+        if admitted.is_empty() {
+            if damaged {
+                owner.state = durable_state(&owner.journal)?;
+            }
+            return Err(refused.expect("a refused record"));
+        }
+        let lines = match owner.journal.append_lines(encoded, class) {
+            Ok(lines) => lines,
+            Err(error) => {
+                self.write_failed(owner, &error);
+                // the state again holds only durable records; repair applies
+                // the group once it is.
+                owner.state = durable_state(&owner.journal)?;
+                return Err(error);
+            }
+        };
+        if damaged {
+            owner.state = durable_state(&owner.journal)?;
+        }
+        self.summary_changed();
+        for ((_, event), line) in admitted.iter().zip(lines) {
+            self.publish(owner, Arc::clone(event), line);
+        }
+        self.changed.notify_all();
+        for (kind, _) in &admitted {
+            self.notify_changed(owner, kind);
+        }
+        refused.map_or(Ok(()), Err)
+    }
+    /// Fence the session after a write that may have reached the file.
+    fn write_failed(&self, owner: &mut Inner, error: &SessionError) {
+        if owner.journal.pending() {
+            owner.broken = Some(error.clone());
+            if let Some(cancel) = &owner.cancel {
+                cancel.store(true, Ordering::Release);
+            }
+            // waits for a decision or an answer end on a break.
+            self.changed.notify_all();
+            self.wake_tools();
+        }
+    }
+    fn notify_changed(&self, owner: &Inner, kind: &str) {
         if let Some(callback) = &self.config.changed {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 callback(text(&owner.state.session, "id"), kind);
             }));
         }
-        Ok(())
     }
     /// Publish a transient frame, encoded once for every subscriber.
     fn broadcast(&self, owner: &mut Inner, frame: Value) {
@@ -1506,7 +1613,9 @@ impl Session {
         }
         let cause = owner.broken.clone();
         let interrupted_turn = owner.state.turn.is_some();
-        if let Some((event, line)) = owner.journal.retry()? {
+        // a group repairs as a unit: all of its records, then each applied
+        // and published in order.
+        for (event, line) in owner.journal.retry()? {
             owner
                 .state
                 .apply_line(&event, &line)
@@ -1642,6 +1751,18 @@ fn frame(kind: &str, key: &str, value: Value) -> Value {
     let mut frame = json!({"time":now(),"type":kind});
     frame[key] = value;
     frame
+}
+
+/// The authority `journal`'s durable records fold into, as a load builds
+/// it: a failed group write leaves state ahead of them.
+fn durable_state(journal: &Journal) -> Result<AuthoritativeState> {
+    let mut state = AuthoritativeState::default();
+    for line in journal.lines() {
+        state
+            .apply_line(&journal::decode(line), line)
+            .map_err(|e| SessionError::invalid(e.to_string()))?;
+    }
+    Ok(state)
 }
 
 /// Open the journal at `path` and fold its records into a new authority,

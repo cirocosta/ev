@@ -1,5 +1,6 @@
 mod attach;
 mod codemode;
+mod groups;
 mod listing;
 mod requests;
 mod unload;
