@@ -11,6 +11,9 @@ const LIMIT: usize = 32;
 #[derive(Clone)]
 pub(super) enum Destination {
     Home,
+    /// the directory form: Back shows the live page the window refreshes,
+    /// never a replaced one kept alive by history.
+    Directory,
     Machine(String),
     Memory(String),
     Session(Key),
@@ -104,6 +107,7 @@ impl Root {
     fn visit(&self, cx: &gpui::App) -> Visit {
         let destination = match &self.page {
             Some(Page::NewSession(_)) => Destination::Home,
+            Some(Page::Directory(_)) => Destination::Directory,
             Some(Page::Machine(page)) => Destination::Machine(page.read(cx).machine.clone()),
             Some(Page::Memory(page)) => Destination::Memory(page.read(cx).key.clone()),
             Some(Page::Starting(view)) => self
@@ -223,6 +227,7 @@ impl Root {
         self.hide_settings(cx);
         match target.destination {
             Destination::Home => self.show_new_session(cx),
+            Destination::Directory => self.show_directory(cx),
             Destination::Machine(name) => self.show_machine(&name, cx),
             Destination::Memory(key) => self.show_memory(&key, cx),
             Destination::Session(key) => self.select_tab(&key, cx),
@@ -307,6 +312,40 @@ mod tests {
             root.traverse_history(false, cx);
             root.traverse_history(true, cx);
             assert!(Rc::ptr_eq(&root.page_events, &original));
+        });
+    }
+
+    #[test]
+    fn directory_visits_return_to_the_live_page() {
+        let mut cx = TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..6).map(fixture::session)));
+            root
+        });
+        root.update(&mut cx, |root, cx| {
+            let session = ("mac".into(), format!("{:032x}", 5));
+            root.show_directory(cx);
+            let replaced = root.directory_session.clone().unwrap();
+            root.select_tab(&session, cx);
+            // an untouched form is replaced by a fresh one.
+            root.show_directory(cx);
+            assert_ne!(root.directory_session.as_ref(), Some(&replaced));
+            root.select_tab(&session, cx);
+            for _ in 0..3 {
+                root.traverse_history(false, cx);
+            }
+            let Some(Page::Directory(shown)) = &root.page else {
+                panic!("back must return to the directory form");
+            };
+            // refresh_directory_places reaches only the tracked form.
+            assert_eq!(root.directory_session.as_ref(), Some(shown));
+            assert_ne!(shown, &replaced);
+            assert!(
+                root.history.page_events(replaced.entity_id()).is_none(),
+                "history must not keep the replaced form's handlers"
+            );
         });
     }
 
