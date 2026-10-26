@@ -9,4 +9,4 @@
 {"seq": 9, "time": "2026-10-25T12:00:00Z", "type": "message", "message": {"role": "assistant", "tool_calls": [{"id": "p2", "name": "codemode", "arguments": {"source": "(let rows (json \"not json\") (len rows))"}}]}}
 {"seq": 10, "time": "2026-10-25T12:00:00Z", "type": "message", "message": {"role": "tool", "tool_call_id": "p2", "text": "line 1, column 11: expected a JSON value\ncodemode failed: started=0 completed=0; earlier effects remain, so do not rerun the whole program blindly.", "failed": true}}
 {"seq": 11, "time": "2026-10-25T12:00:00Z", "type": "message", "message": {"role": "assistant", "text": "The returned text, structured result, and failure above are illustrative. Open (\u2026) to inspect source; Source and Value share one body."}}
-{"seq": 12, "time": "2026-10-25T12:00:00Z", "type": "turn.end", "turn_end": {"reason": "done"}}
+{"seq": 12, "time": "2026-10-25T12:00:00Z", "type": "turn.end", "turn_end": {"id": "t1", "status": "done"}}

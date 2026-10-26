@@ -305,6 +305,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn program_fixture_completes_an_admitted_turn() {
+        let mut state = ev_protocol::State::default();
+        for line in include_str!("terminal_demo/programs.jsonl").lines() {
+            let event: Event = serde_json::from_str(line).unwrap();
+            state.apply(&event).unwrap();
+        }
+        assert!(state.turn.is_none());
+    }
+
+    #[test]
     fn timeline_replay_does_not_append_the_terminal_only_study() {
         let timeline = events(true);
         assert_eq!(

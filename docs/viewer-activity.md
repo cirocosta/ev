@@ -35,6 +35,11 @@ is not a judgment about whether the evaluator accepted the program.
 
 `ev-view program-demo` opens an offline synthetic feed for native visual review.
 It does not execute its example programs or connect to a session server.
+Native macOS captures show the [compact rows](images/programs/compact.png),
+[folded source](images/programs/source.png),
+[structured value](images/programs/value.png), and
+[narrow inspection](images/programs/narrow.png). Their values and durations are
+synthetic fixtures, not measurements.
 
 ## Machine health and running commands
 
