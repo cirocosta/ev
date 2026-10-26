@@ -64,7 +64,11 @@ fn window(
         root.update(cx, |root, _| {
             root.archives.insert(Archive::Projects(None));
             for p in 0..PROJECTS {
-                let group = Group::project(format!("github.com/x/project-{p}"));
+                let group = Group::project(format!(
+                    "{}{}",
+                    super::listing::PROJECT_PREFIX,
+                    super::fixture::project_id(p)
+                ));
                 root.archives.insert(Archive::Sessions(group.clone()));
                 root.opened.insert(group);
             }
@@ -106,13 +110,13 @@ fn organizational_project_without_sessions_renders_and_can_start(cx: &mut TestAp
 
 #[gpui::test]
 fn sidebar_session_rows_have_no_workspace_labels(cx: &mut TestAppContext) {
-    let repo = "github.com/x/ev";
+    let project = "e".repeat(32);
     let mut first = session(5);
-    first.repo = repo.into();
+    first.project_id = Some(project.clone());
     first.cwd = "/work/one/checkout".into();
     first.title.clear();
     let mut second = session(7);
-    second.repo = repo.into();
+    second.project_id = Some(project.clone());
     second.cwd = "/remote/checkout".into();
     second.title.clear();
     let mut machines = listing(std::iter::once(first));
@@ -124,7 +128,10 @@ fn sidebar_session_rows_have_no_workspace_labels(cx: &mut TestAppContext) {
 
     let (root, cx) = window(cx, machines, false);
     root.update(cx, |root, cx| {
-        root.opened.insert(Group::project(repo.into()));
+        root.opened.insert(Group::project(format!(
+            "{}{project}",
+            super::listing::PROJECT_PREFIX
+        )));
         root.replace();
         cx.notify();
     });
@@ -1682,7 +1689,10 @@ fn one_reachable_machine_still_allows_creation(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn listing_invalidates_creation_facts_cached_behind_a_page(cx: &mut TestAppContext) {
-    let (root, cx) = window(cx, listing(std::iter::once(session(5))), false);
+    // only a cataloged organizational project offers a creation destination.
+    let mut machines = listing(std::iter::once(session(5)));
+    machines[0].work_projects = Ok(super::fixture::work_projects());
+    let (root, cx) = window(cx, machines, false);
     root.update(cx, |root, cx| {
         root.replace();
         root.show_directory(cx);

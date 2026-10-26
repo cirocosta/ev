@@ -1410,22 +1410,26 @@ mod tests {
     }
 
     #[test]
-    fn conversation_page_keeps_project_metadata_from_other_pages() {
+    fn conversation_page_ignores_repository_and_directory_metadata() {
         let mut sessions = conversations(26);
         for session in &mut sessions {
             session.cwd = "/checkout".into();
         }
+        // another page's remote once named this page's project.
         sessions[25].repo = "github.com/owner/repository".into();
         let page = session_page(&sessions, 0);
         let groups = machine_projects("local", &sessions, &page, &[]);
         assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].0, "owner/repository");
+        assert_eq!(groups[0].0, "Unassigned");
         assert_eq!(groups[0].1.len(), 25);
     }
 
     #[test]
     fn conversation_pages_select_recent_sessions_across_projects() {
         let mut sessions = conversations(26);
+        for (i, session) in sessions.iter_mut().enumerate() {
+            session.project_id = Some(format!("{:032x}", i % 3));
+        }
         sessions[25].updated += chrono::Duration::seconds(1);
         let page = session_page(&sessions, 0);
         assert_eq!(page[0].id, "025");

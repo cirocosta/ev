@@ -12,6 +12,23 @@ pub const PROJECTS: usize = 24;
 #[cfg(feature = "perf")]
 const MACHINES: [&str; 3] = ["mac", "xps", "gcp-tokyo-01"];
 
+/// The id of the organizational project fixture project `p` stands for.
+pub fn project_id(p: usize) -> String {
+    format!("{:032x}", 0xc0de_0000 + p)
+}
+
+/// The organizational catalog naming every fixture project.
+pub fn work_projects() -> Vec<ev_client::WorkProject> {
+    (0..PROJECTS)
+        .map(|p| ev_client::WorkProject {
+            id: project_id(p),
+            name: format!("x/project-{p}"),
+            description: None,
+            archived: false,
+        })
+        .collect()
+}
+
 pub fn at(minutes_ago: i64) -> ev_protocol::Time {
     (chrono::Utc::now() - chrono::Duration::minutes(minutes_ago)).fixed_offset()
 }
@@ -31,6 +48,8 @@ pub fn session(i: usize) -> SessionInfo {
         "id": format!("{i:032x}"),
         "cwd": format!("/Users/x/workspace/project-{}", i % PROJECTS),
         "repo": format!("github.com/x/project-{}", i % PROJECTS),
+        // only an explicit association files a session under a project.
+        "project_id": project_id(i % PROJECTS),
         "title": format!("Session {i} with a title long enough to truncate in the sidebar"),
         "status": status,
         "created": at(ended),

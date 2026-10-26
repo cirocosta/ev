@@ -570,6 +570,8 @@ fn backdrop() -> gpui::Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::root::PROJECT_PREFIX;
+
     fn target(machine: &str, id: &str, parent: Option<&str>, status: &str) -> Target {
         let session = serde_json::from_value(serde_json::json!({
             "id": id, "cwd": "/tmp", "status": status, "updated": "2026-01-01T00:00:00Z",
@@ -981,20 +983,27 @@ mod tests {
                 cx,
             );
             let sessions = [
-                ("configured", "host/a", None, "closed"),
-                ("archived", "host/b", None, "closed"),
-                ("live-parent", "host/c", None, "idle"),
-                ("nested", "host/b", Some("live-parent"), "closed"),
+                ("configured", "a", None, "closed"),
+                ("archived", "b", None, "closed"),
+                ("live-parent", "c", None, "idle"),
+                ("nested", "b", Some("live-parent"), "closed"),
             ]
-            .map(|(id, repo, parent, status)| {
+            .map(|(id, project, parent, status)| {
                 let mut s = target("mac", id, parent, status).session;
-                s.repo = repo.into();
+                s.project_id = Some(project.into());
                 s
             });
             let mut machines = super::super::fixture::listing(sessions.into_iter());
-
+            // a cataloged project stays live after its sessions close.
+            machines[0].work_projects = Ok(vec![ev_client::WorkProject {
+                id: "a".into(),
+                name: "Configured".into(),
+                description: None,
+                archived: false,
+            }]);
             let mut remote = machines[0].clone();
             remote.server.machine = "remote".into();
+            remote.work_projects = Ok(vec![]);
             remote.sessions = Ok(vec![
                 target("remote", "child", Some("archived"), "closed").session,
             ]);
@@ -1008,7 +1017,7 @@ mod tests {
                     Archive::Projects(machine.clone()),
                     Archive::Sessions(super::super::sidebar::Group {
                         machine,
-                        key: "host/b".into(),
+                        key: format!("{PROJECT_PREFIX}b"),
                     }),
                 ] {
                     root.deletion = None;
@@ -1049,7 +1058,7 @@ mod tests {
             ]
             .map(|(id, parent, fork, status)| {
                 let mut s = target("mac", id, parent, status).session;
-                s.repo = "host/b".into();
+                s.project_id = Some("b".into());
                 s.fork = fork.map(|f: &str| ev_protocol::Fork {
                     session: f.into(),
                     seq: 1,
@@ -1060,7 +1069,7 @@ mod tests {
             root
         });
         root.update(cx, |root, cx| {
-            let group = Group::project("host/b".into());
+            let group = Group::project(format!("{PROJECT_PREFIX}b"));
             let archive = Archive::Sessions(group.clone());
             root.opened.insert(group);
             root.archives.insert(archive.clone());
