@@ -129,6 +129,15 @@ impl Root {
         }
     }
 
+    /// Runs `act` as a consequence of another action: what it selects is
+    /// no visit of its own.
+    pub(super) fn without_visits<R>(&mut self, act: impl FnOnce(&mut Self) -> R) -> R {
+        let restoring = std::mem::replace(&mut self.history.restoring, true);
+        let out = act(self);
+        self.history.restoring = restoring;
+        out
+    }
+
     pub(super) fn remember_navigation(&mut self, cx: &gpui::App) {
         if self.history.restoring {
             return;
@@ -223,7 +232,11 @@ impl Root {
             self.history.forward.push(current);
             target
         };
-        self.history.restoring = true;
+        self.without_visits(|root| root.restore(target, cx));
+        cx.notify();
+    }
+
+    fn restore(&mut self, target: Visit, cx: &mut Context<Self>) {
         self.hide_settings(cx);
         match target.destination {
             Destination::Home => self.show_new_session(cx),
@@ -248,8 +261,6 @@ impl Root {
         if target.settings {
             self.request_settings(cx);
         }
-        self.history.restoring = false;
-        cx.notify();
     }
 }
 

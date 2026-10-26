@@ -447,24 +447,23 @@ impl Root {
         self.tabs.remove(index);
         self.workbench.remove(key);
         self.tab_used.retain(|used| used != key);
-        let restoring = self.history.restoring;
-        self.history.restoring = true;
         if closes_selection {
             self.selected = None;
             self.session = None;
             self.composer_focus = None;
-            if let Some(neighbour) = neighbour {
-                self.select_tab(&neighbour, cx);
-            } else if let Some(visible) =
-                self.workbench.columns.iter().find_map(|c| c.active.clone())
-            {
-                self.select_tab(&visible, cx);
-            } else {
-                self.select_neighbour(index, cx);
-            }
-            self.focus_composer(cx);
+            self.without_visits(|root| {
+                if let Some(neighbour) = neighbour {
+                    root.select_tab(&neighbour, cx);
+                } else if let Some(visible) =
+                    root.workbench.columns.iter().find_map(|c| c.active.clone())
+                {
+                    root.select_tab(&visible, cx);
+                } else {
+                    root.select_neighbour(index, cx);
+                }
+                root.focus_composer(cx);
+            });
         }
-        self.history.restoring = restoring;
         // hidden local work still participates in quit and deletion safeguards.
         self.drop_hidden(None, cx);
         cx.notify();
@@ -569,10 +568,7 @@ impl Root {
             self.page_events = std::rc::Rc::default();
             // a page replaced the conversation used last: it comes back.
             if let Some(key) = self.tab_used.last().cloned() {
-                let restoring = self.history.restoring;
-                self.history.restoring = true;
-                self.select_tab(&key, cx);
-                self.history.restoring = restoring;
+                self.without_visits(|root| root.select_tab(&key, cx));
             }
         } else if let Some(session) = &self.session {
             session.update(cx, crate::session::SessionView::close_overlay);
@@ -659,19 +655,13 @@ pub(super) fn window_keys(
     on::<super::MoveBeside>(root, cx, Root::move_beside);
     on::<super::FocusNextPane>(root, cx, |r, cx| {
         if let Some(key) = r.workbench.adjacent(false) {
-            let restoring = r.history.restoring;
-            r.history.restoring = true;
-            r.select_tab(&key, cx);
-            r.history.restoring = restoring;
+            r.without_visits(|root| root.select_tab(&key, cx));
             r.focus_composer(cx);
         }
     });
     on::<super::FocusPreviousPane>(root, cx, |r, cx| {
         if let Some(key) = r.workbench.adjacent(true) {
-            let restoring = r.history.restoring;
-            r.history.restoring = true;
-            r.select_tab(&key, cx);
-            r.history.restoring = restoring;
+            r.without_visits(|root| root.select_tab(&key, cx));
             r.focus_composer(cx);
         }
     });

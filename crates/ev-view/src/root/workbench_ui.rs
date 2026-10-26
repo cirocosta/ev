@@ -260,10 +260,7 @@ impl Root {
         if self.selected.as_ref() == Some(key) {
             return;
         }
-        let restoring = self.history.restoring;
-        self.history.restoring = true;
-        self.select_tab(key, cx);
-        self.history.restoring = restoring;
+        self.without_visits(|root| root.select_tab(key, cx));
         // focus before the target handles the press, so editors and
         // selectable text can keep their own pointer behavior. prevent
         // the enclosing session's default focus from taking it back.
