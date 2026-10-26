@@ -1,18 +1,91 @@
 //! Derived audit decoration; session journals remain the source of session state.
 use crate::{App, api::ServerError};
+use axum::body::Bytes;
 use ev_protocol::{Goal, Time};
 use ev_store::routine::RunResult;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-pub(crate) fn sessions(app: &App) -> Result<Vec<Value>, ServerError> {
-    let enabled = app
+/// How long one listing answers requests while its generations stand.
+/// It bounds how long a change they miss, such as a journal another
+/// process wrote, goes unlisted.
+const MAX_AGE: Duration = Duration::from_secs(60);
+/// How long after a turn ends its verdict shows as checking.
+const CHECKING: chrono::Duration = chrono::Duration::minutes(10);
+
+/// The last listing's body and tag, derived from the sessions and kept
+/// while nothing it shows changed, so an unchanged poll costs no
+/// session locks, encoding, or hashing.
+#[derive(Default)]
+pub(crate) struct Cache(Mutex<Option<Listed>>);
+struct Listed {
+    key: Key,
+    until: Instant,
+    body: Bytes,
+    tag: String,
+}
+/// What a listing shows besides the time: changes move one of these.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Key {
+    sessions: u64,
+    results: u64,
+    decisions: bool,
+}
+
+/// The listing's JSON body and its strong tag.
+pub(crate) fn listing(app: &App) -> Result<(Bytes, String), ServerError> {
+    let decisions = app
         .providers
         .effective()
         .is_ok_and(|config| config.defaults.decisions.enabled);
+    // read before listing: a change after this moves the key again.
+    let key = Key {
+        sessions: app.sessions.listing_generation(),
+        results: app
+            .results
+            .version()
+            .map_err(|e| ServerError::internal(e.to_string()))?,
+        decisions,
+    };
+    // one listing at a time; the others wait for it and reuse it.
+    let mut listed = app
+        .listing
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(listed) = listed
+        .as_ref()
+        .filter(|listed| listed.key == key && Instant::now() < listed.until)
+    {
+        return Ok((listed.body.clone(), listed.tag.clone()));
+    }
+    let (infos, until) = sessions(app, decisions)?;
+    let mut body =
+        serde_json::to_vec(&json!(infos)).map_err(|e| ServerError::internal(e.to_string()))?;
+    body.push(b'\n');
+    let tag = format!("\"{:x}\"", Sha256::digest(&body));
+    let body = Bytes::from(body);
+    *listed = Some(Listed {
+        key,
+        until,
+        body: body.clone(),
+        tag: tag.clone(),
+    });
+    Ok((body, tag))
+}
+/// The decorated summaries, and when the same sessions could list
+/// differently by time alone.
+pub(crate) fn sessions(app: &App, enabled: bool) -> Result<(Vec<Value>, Instant), ServerError> {
+    let started = Instant::now();
     let now = chrono::Utc::now().fixed_offset();
     let mut infos = app.sessions.list()?;
-    app.repositories.decorate(&mut infos);
-    infos
+    let mut until = started + MAX_AGE;
+    if let Some(due) = app.repositories.decorate(&mut infos) {
+        until = until.min(due);
+    }
+    let infos = infos
         .into_iter()
         .map(|mut info| {
             let id = info["id"].as_str().unwrap_or_default();
@@ -20,9 +93,18 @@ pub(crate) fn sessions(app: &App) -> Result<Vec<Value>, ServerError> {
             if let Some(verdict) = verdict(&info, result.as_ref(), enabled, now) {
                 info["jev"] = verdict;
             }
-            Ok(info)
+            if let Some(ended) = info["ended"]["time"]
+                .as_str()
+                .and_then(|time| Time::parse_from_rfc3339(time).ok())
+                && let Ok(left) = (ended + CHECKING - now).to_std()
+            {
+                // a checking verdict lapses then.
+                until = until.min(started + left);
+            }
+            info
         })
-        .collect()
+        .collect();
+    Ok((infos, until))
 }
 pub(crate) fn verdict(
     info: &Value,
@@ -69,7 +151,7 @@ pub(crate) fn verdict(
     let time = ended["time"]
         .as_str()
         .and_then(|time| Time::parse_from_rfc3339(time).ok())?;
-    (now.signed_duration_since(time) <= chrono::Duration::minutes(10)).then(checking)
+    (now.signed_duration_since(time) <= CHECKING).then(checking)
 }
 #[cfg(all(test, feature = "perf"))]
 mod perf;

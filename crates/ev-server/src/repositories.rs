@@ -4,16 +4,22 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+/// How long an origin stays cached before a listing reads it again.
+const REFRESH: Duration = Duration::from_secs(300);
+
 #[derive(Default)]
 pub(crate) struct Cache(Mutex<HashMap<String, (Instant, String)>>);
 impl Cache {
-    pub fn decorate(&self, infos: &mut [Value]) {
+    /// Set each info's `repo` from its cwd's origin. Returns when the
+    /// next decoration of the same infos may differ: once an origin is
+    /// due, or now when some were left for a later one.
+    pub fn decorate(&self, infos: &mut [Value]) -> Option<Instant> {
         let mut cache = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut unique = BTreeSet::new();
-        let due = infos
+        let mut due = infos
             .iter()
             .filter(|info| !info["workspace"].is_object())
             .filter_map(|info| info["cwd"].as_str())
@@ -22,11 +28,13 @@ impl Cache {
             .filter(|cwd| {
                 cache
                     .get(*cwd)
-                    .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(300))
+                    .is_none_or(|(at, _)| at.elapsed() >= REFRESH)
             })
-            .take(16)
+            .take(17)
             .map(str::to_owned)
             .collect::<Vec<_>>();
+        let deferred = due.len() > 16;
+        due.truncate(16);
         let handle = tokio::runtime::Handle::current();
         let refreshed = std::thread::scope(|scope| {
             let workers = due
@@ -66,14 +74,18 @@ impl Cache {
             }
             cache.insert(cwd, (Instant::now(), repo));
         }
+        let mut next = deferred.then(Instant::now);
         for info in infos
             .iter_mut()
             .filter(|info| !info["workspace"].is_object())
         {
-            if let Some((_, repo)) = info["cwd"].as_str().and_then(|cwd| cache.get(cwd)) {
+            if let Some((at, repo)) = info["cwd"].as_str().and_then(|cwd| cache.get(cwd)) {
                 info["repo"] = json!(repo);
+                let due = *at + REFRESH;
+                next = Some(next.map_or(due, |next| next.min(due)));
             }
         }
+        next
     }
 }
 #[cfg(test)]

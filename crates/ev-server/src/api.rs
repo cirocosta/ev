@@ -9,7 +9,6 @@ use ev_protocol::{Answer, Change, Decision, Input, MetaChange, Parent, Settings}
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::App;
@@ -425,7 +424,8 @@ fn dispatch(
         ("GET", ["v1", "models"]) => Ok(json_response(app.providers.catalog()?)),
         ("GET", ["v1", "sessions"]) => {
             require_client(client)?;
-            tagged_response(&json!(crate::listing::sessions(app)?), headers)
+            let (body, tag) = crate::listing::listing(app)?;
+            tagged_response(body, &tag, headers)
         }
         ("POST", ["v1", "sessions"]) => create(app, client, body),
         ("POST", ["v1", "shutdown"]) => {
@@ -943,11 +943,11 @@ fn bytes_response(data: Vec<u8>, mime: &'static str, cache: &'static str) -> Res
     )
         .into_response()
 }
-fn tagged_response(value: &Value, headers: &HeaderMap) -> Result<Response, ServerError> {
-    let mut bytes = serde_json::to_vec(value).map_err(|e| ServerError::internal(e.to_string()))?;
-    bytes.push(b'\n');
-    let digest = Sha256::digest(&bytes);
-    let tag = format!("\"{digest:x}\"");
+fn tagged_response(
+    body: axum::body::Bytes,
+    tag: &str,
+    headers: &HeaderMap,
+) -> Result<Response, ServerError> {
     let matched = headers
         .get("If-None-Match")
         .and_then(|h| h.to_str().ok())
@@ -960,11 +960,11 @@ fn tagged_response(value: &Value, headers: &HeaderMap) -> Result<Response, Serve
     let mut response = if matched {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        ([("Content-Type", "application/json")], bytes).into_response()
+        ([("Content-Type", "application/json")], body).into_response()
     };
     response.headers_mut().insert(
         "ETag",
-        HeaderValue::from_str(&tag).map_err(|e| ServerError::internal(e.to_string()))?,
+        HeaderValue::from_str(tag).map_err(|e| ServerError::internal(e.to_string()))?,
     );
     Ok(response)
 }
@@ -1637,6 +1637,72 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_kept_listing_answers_until_something_it_shows_changes() {
+        const ID: &str = "0123456789abcdef0123456789abcdef";
+        let (root, app) = fixture(true);
+        let poll = |tag: &str| {
+            let request = Request::builder()
+                .uri("/v1/sessions")
+                .header("X-Ev-Client", "test")
+                .header("If-None-Match", tag)
+                .body(Body::empty())
+                .unwrap();
+            let app = app.clone();
+            async move {
+                let response = crate::router(app).oneshot(request).await.unwrap();
+                let status = response.status();
+                let tag = response.headers()["ETag"].to_str().unwrap().to_owned();
+                let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+                (status, tag, body)
+            }
+        };
+        let (_, mut tag, _) = poll("\"none\"").await;
+        let changes: [&dyn Fn(); 3] = [
+            &|| {
+                let cwd = root.path().to_str().unwrap();
+                app.sessions
+                    .create(
+                        ID,
+                        cwd,
+                        Vec::new(),
+                        Settings {
+                            permissions: "ask".into(),
+                            ..Settings::default()
+                        },
+                        None,
+                    )
+                    .unwrap();
+            },
+            &|| app.sessions.get(ID).unwrap().claim("viewer").unwrap(),
+            // an unloaded session lists the summary it left.
+            &|| {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while app
+                    .sessions
+                    .unload_idle(std::time::Duration::ZERO)
+                    .is_empty()
+                {
+                    assert!(std::time::Instant::now() < until);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            },
+        ];
+        for change in changes {
+            assert_eq!(poll(&tag).await.0, StatusCode::NOT_MODIFIED);
+            change();
+            let (status, next, body) = poll(&tag).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_ne!(next, tag);
+            // the body is the one a listing built now shows.
+            let (fresh, _) = crate::listing::sessions(&app, false).unwrap();
+            let mut expected = serde_json::to_vec(&json!(fresh)).unwrap();
+            expected.push(b'\n');
+            assert_eq!(body, expected);
+            tag = next;
+        }
+        app.sessions.shutdown().unwrap();
     }
     #[tokio::test]
     async fn matches_recorded_go_session_http_contract() {

@@ -2,6 +2,7 @@
 //! deterministic journals (`make server-perf`).
 use crate::App;
 use crate::stream::perf::{app, request, runtime};
+use axum::http::StatusCode;
 use ev_session::perf::{self, Mix, Timer};
 use http_body_util::BodyExt as _;
 use std::hint::black_box;
@@ -24,16 +25,6 @@ fn bench_server_session_listing() {
     let tail = perf::encode(&records[1..]);
     let each = (perf::encode(&records[..1]).len() + tail.len()) as u64;
     let mut written = 0;
-    let get = |app: &App| {
-        rt.block_on(async {
-            let response = crate::router(app.clone())
-                .oneshot(request("/v1/sessions", false))
-                .await
-                .unwrap();
-            assert!(response.status().is_success());
-            response.into_body().collect().await.unwrap().to_bytes()
-        })
-    };
     for sessions in [100, 1000] {
         while written < sessions {
             written += 1;
@@ -51,7 +42,7 @@ fn bench_server_session_listing() {
             let _ = std::fs::remove_file(&summaries);
             let app = app(&root);
             let timer = Timer::start();
-            let body = get(&app);
+            let body = get(&rt, &app);
             let sample = timer.stop();
             let listed: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(listed.as_array().unwrap().len() as u64, sessions);
@@ -68,7 +59,7 @@ fn bench_server_session_listing() {
         let samples = perf::repeat(0, 5, budget, || {
             let app = app(&root);
             let timer = Timer::start();
-            black_box(get(&app));
+            black_box(get(&rt, &app));
             timer.stop()
         });
         perf::report(
@@ -80,10 +71,10 @@ fn bench_server_session_listing() {
         );
 
         let app = app(&root);
-        get(&app);
+        get(&rt, &app);
         let samples = perf::repeat(2, 10, budget, || {
             let timer = Timer::start();
-            black_box(get(&app));
+            black_box(get(&rt, &app));
             timer.stop()
         });
         perf::report(
@@ -105,6 +96,126 @@ fn bench_server_session_listing() {
             size,
             &samples,
         );
+
+        conditional(&rt, &app, sessions, size, budget);
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+fn get(rt: &tokio::runtime::Runtime, app: &App) -> axum::body::Bytes {
+    rt.block_on(async {
+        let response = crate::router(app.clone())
+            .oneshot(request("/v1/sessions", false))
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        response.into_body().collect().await.unwrap().to_bytes()
+    })
+}
+
+/// A viewer's poll: the status and the tag it gets back.
+fn poll(rt: &tokio::runtime::Runtime, app: &App, tag: &str) -> (StatusCode, String) {
+    rt.block_on(async {
+        let mut request = request("/v1/sessions", false);
+        request
+            .headers_mut()
+            .insert("If-None-Match", tag.parse().unwrap());
+        let response = crate::router(app.clone()).oneshot(request).await.unwrap();
+        let status = response.status();
+        let tag = response.headers()["ETag"].to_str().unwrap().to_owned();
+        black_box(response.into_body().collect().await.unwrap().to_bytes());
+        (status, tag)
+    })
+}
+
+/// Polls with the tag of the last listing: unchanged, with every
+/// session loaded, and with one changing between polls.
+fn conditional(
+    rt: &tokio::runtime::Runtime,
+    app: &App,
+    sessions: u64,
+    size: u64,
+    budget: Duration,
+) {
+    let (_, tag) = poll(rt, app, "\"none\"");
+    let samples = perf::repeat(2, 10, budget, || {
+        let timer = Timer::start();
+        let (status, _) = poll(rt, app, &tag);
+        let sample = timer.stop();
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        sample
+    });
+    perf::report(
+        "listing.route",
+        &format!("{sessions} unchanged, 304"),
+        sessions,
+        size,
+        &samples,
+    );
+
+    // every session loaded, as while viewers follow them.
+    let loaded: Vec<_> = (1..=sessions)
+        .map(|n| app.sessions.get(&perf::id(n)).unwrap())
+        .collect();
+    get(rt, app);
+    let samples = perf::repeat(2, 10, budget, || {
+        let timer = Timer::start();
+        black_box(get(rt, app));
+        timer.stop()
+    });
+    perf::report(
+        "listing.route",
+        &format!("{sessions} loaded"),
+        sessions,
+        size,
+        &samples,
+    );
+    let (_, tag) = poll(rt, app, "\"none\"");
+    let samples = perf::repeat(2, 10, budget, || {
+        let timer = Timer::start();
+        let (status, _) = poll(rt, app, &tag);
+        let sample = timer.stop();
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        sample
+    });
+    perf::report(
+        "listing.route",
+        &format!("{sessions} loaded, 304"),
+        sessions,
+        size,
+        &samples,
+    );
+    let samples = perf::repeat(2, 10, budget, || {
+        let timer = Timer::start();
+        black_box(app.sessions.list().unwrap());
+        timer.stop()
+    });
+    perf::report(
+        "listing.manager",
+        &format!("{sessions} loaded Manager::list"),
+        sessions,
+        size,
+        &samples,
+    );
+    // one session changes between polls, as one active session does.
+    let mut tag = poll(rt, app, "\"none\"").1;
+    let mut client = 0;
+    let samples = perf::repeat(2, 10, budget, || {
+        client += 1;
+        loaded[0].claim(&format!("perf-{}", client % 2)).unwrap();
+        let timer = Timer::start();
+        let (status, next) = poll(rt, app, &tag);
+        let sample = timer.stop();
+        assert_eq!(status, StatusCode::OK);
+        tag = next;
+        sample
+    });
+    perf::report(
+        "listing.route",
+        &format!("{sessions} loaded, one changed"),
+        sessions,
+        size,
+        &samples,
+    );
+    drop(loaded);
 }
