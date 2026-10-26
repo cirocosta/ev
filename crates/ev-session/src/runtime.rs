@@ -704,7 +704,10 @@ impl Session {
             let timed_out = &timed_out;
             scope.spawn(move || {
                 loop {
-                    match receiver.recv_timeout(Duration::from_millis(25)) {
+                    // the deadline, or a recheck for an interrupt: this
+                    // flag has no signal of its own.
+                    let wait = deadline.saturating_sub(clock.elapsed()).min(crate::RECHECK);
+                    match receiver.recv_timeout(wait) {
                         Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                             if cancel.load(Ordering::Acquire) || clock.elapsed() >= deadline {
