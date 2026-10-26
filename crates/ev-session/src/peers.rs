@@ -64,13 +64,73 @@ impl Tree {
     }
 }
 
+/// What passive reads folded from unloaded journals, by session id, with
+/// the journal stamp each came from: paging through an unloaded session
+/// folds its journal once, not once a page. A changed journal has
+/// another stamp and is folded again.
+#[derive(Default)]
+pub(crate) struct Passive {
+    state: std::sync::Mutex<Folds>,
+}
+#[derive(Default)]
+struct Folds {
+    by_id: std::collections::HashMap<String, (String, std::sync::Arc<Folded>)>,
+    /// Ids in the order they were folded, oldest first.
+    order: std::collections::VecDeque<String>,
+    bytes: usize,
+    /// Journals folded, for tests.
+    count: u64,
+}
+/// One unloaded journal as a passive read sees it.
+pub(crate) struct Folded {
+    summary: PeerSummary,
+    lines: Vec<Bytes>,
+    bytes: usize,
+}
+/// The journal bytes passive reads keep; older folds go first.
+const PASSIVE_BYTES: usize = 64 << 20;
+impl Passive {
+    fn get(&self, id: &str, stamp: &str) -> Option<std::sync::Arc<Folded>> {
+        let folds = lock(&self.state);
+        let (kept, folded) = folds.by_id.get(id)?;
+        (kept == stamp).then(|| folded.clone())
+    }
+    fn insert(&self, id: &str, stamp: String, folded: std::sync::Arc<Folded>) {
+        let mut folds = lock(&self.state);
+        folds.count += 1;
+        if folded.bytes > PASSIVE_BYTES {
+            return;
+        }
+        if let Some((_, old)) = folds.by_id.remove(id) {
+            folds.bytes -= old.bytes;
+            folds.order.retain(|kept| kept != id);
+        }
+        while folds.bytes + folded.bytes > PASSIVE_BYTES
+            && let Some(oldest) = folds.order.pop_front()
+        {
+            if let Some((_, old)) = folds.by_id.remove(&oldest) {
+                folds.bytes -= old.bytes;
+            }
+        }
+        folds.bytes += folded.bytes;
+        folds.order.push_back(id.to_owned());
+        folds.by_id.insert(id.to_owned(), (stamp, folded));
+    }
+    #[cfg(test)]
+    pub(crate) fn folds(&self) -> u64 {
+        lock(&self.state).count
+    }
+    #[cfg(test)]
+    pub(crate) fn kept(&self) -> (usize, usize) {
+        let folds = lock(&self.state);
+        (folds.by_id.len(), folds.bytes)
+    }
+}
+
 impl Manager {
-    /// Reads committed state without loading or recovering an unloaded session.
-    fn passive<T>(
-        &self,
-        id: &str,
-        read: impl FnOnce(&AuthoritativeState, &[Bytes]) -> T,
-    ) -> Result<T> {
+    /// Reads committed state without loading or recovering an unloaded
+    /// session: its summary with delegation edges, and its records.
+    fn passive<T>(&self, id: &str, read: impl FnOnce(PeerSummary, &[Bytes]) -> T) -> Result<T> {
         validate_id(id)?;
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
             let owner = lock(&session.inner);
@@ -78,14 +138,22 @@ impl Manager {
                 return Err(SessionError::not_found());
             }
             // journal records exclude a write whose durability is uncertain.
-            return Ok(read(&owner.state, owner.journal.lines()));
+            return Ok(read(summary(&owner.state, true), owner.journal.lines()));
         }
-        if !self.path(id).is_file() {
+        let path = self.path(id);
+        let metadata = std::fs::symlink_metadata(&path).map_err(|_| SessionError::not_found())?;
+        if !metadata.is_file() {
             return Err(SessionError::not_found());
+        }
+        // taken before the fold: a write during it changes the stamp, so a
+        // later read folds again rather than reuse what this one saw.
+        let stamp = crate::stamp(&metadata);
+        if let Some(folded) = self.passive.get(id, &stamp) {
+            return Ok(read(folded.summary.clone(), &folded.lines));
         }
         let mut lines = Vec::new();
         let mut state = AuthoritativeState::default();
-        Journal::fold(&self.path(id), |event, line| {
+        Journal::fold(&path, |event, line| {
             state
                 .apply_line(&event, &line)
                 .map_err(|e| SessionError::invalid(e.to_string()))?;
@@ -96,7 +164,13 @@ impl Manager {
         if text(&state.session, "id") != id || state.delete.is_some() {
             return Err(SessionError::not_found());
         }
-        Ok(read(&state, &lines))
+        let folded = std::sync::Arc::new(Folded {
+            summary: summary(&state, true),
+            bytes: lines.iter().map(Bytes::len).sum(),
+            lines,
+        });
+        self.passive.insert(id, stamp, folded.clone());
+        Ok(read(folded.summary.clone(), &folded.lines))
     }
 
     /// One session's summary, delegation edges, and public records after
@@ -108,11 +182,11 @@ impl Manager {
             )));
         }
         let machine = machine_name(&self.config);
-        self.passive(id, |state, records| {
+        self.passive(id, |session, records| {
             let (records, next_after, has_more) = project(records, after, limit);
             PeerPage {
                 machine,
-                session: summary(state, true),
+                session,
                 records,
                 next_after,
                 has_more,

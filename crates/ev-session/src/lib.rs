@@ -158,6 +158,8 @@ pub struct Manager {
     dormancy: Arc<attach::Dormancy>,
     /// The local children parents follow, on threads they share.
     followers: Arc<delegation::Followers>,
+    /// What passive peer reads folded from unloaded journals.
+    passive: Arc<peers::Passive>,
 }
 impl Manager {
     pub fn open(mut config: Config) -> Result<Self> {
@@ -183,6 +185,7 @@ impl Manager {
             generation: Arc::default(),
             dormancy: Arc::default(),
             followers: Arc::default(),
+            passive: Arc::default(),
         };
         manager.recover_lifecycle()?;
         // finish volume creations and removals a crash interrupted; later

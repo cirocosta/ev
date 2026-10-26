@@ -1482,3 +1482,71 @@ fn an_approval_uses_one_snapshot_and_next_call_observes_policy_changes() {
     assert_eq!(result_of(&session, "next")["failed"], true);
     assert_eq!(kinds(&session, "approval").len(), 1);
 }
+
+#[test]
+fn unloaded_pages_fold_the_journal_once_until_it_changes() {
+    let fixture = Fixture::new();
+    let session = fixture.session("folded", &new_id(), None);
+    let id = id_of(&session);
+    for turn in 0..3 {
+        session
+            .submit("client", input(&format!("turn {turn}")))
+            .unwrap();
+        idle_after_turns(&session, turn + 1);
+    }
+    let pages = |manager: &Manager| {
+        let mut records = Vec::new();
+        let mut after = 0;
+        loop {
+            let page = manager.peer_page(&id, after, 2).unwrap();
+            records.extend(page.records);
+            after = page.next_after;
+            if !page.has_more {
+                return (page.session, records);
+            }
+        }
+    };
+    let loaded = pages(&fixture.manager);
+    drop(session);
+    wait(|| fixture.manager.unload_idle(Duration::ZERO).contains(&id));
+    let folds = fixture.manager.passive.folds();
+    let unloaded = pages(&fixture.manager);
+    // the same pages as the loaded session's, from one fold.
+    assert_eq!(
+        serde_json::to_value(&unloaded).unwrap(),
+        serde_json::to_value(&loaded).unwrap()
+    );
+    assert!(unloaded.1.len() >= 6);
+    assert_eq!(fixture.manager.passive.folds(), folds + 1);
+    let last = unloaded.0.last_seq;
+    fixture
+        .manager
+        .receive_mail(&mail(&new_id(), "k", &id, "hello"))
+        .unwrap();
+    let changed = fixture.manager.peer_page(&id, 0, 0).unwrap();
+    assert_eq!(changed.session.last_seq, last + 1);
+    assert_eq!(fixture.manager.passive.folds(), folds + 2);
+}
+
+#[test]
+fn passive_folds_keep_a_bounded_number_of_bytes() {
+    let passive = Passive::default();
+    let folded = |bytes| {
+        std::sync::Arc::new(Folded {
+            summary: PeerSummary::default(),
+            lines: Vec::new(),
+            bytes,
+        })
+    };
+    for id in ["a", "b", "c"] {
+        passive.insert(id, "1".into(), folded(PASSIVE_BYTES / 3 + 1));
+    }
+    let (kept, bytes) = passive.kept();
+    assert_eq!(kept, 2);
+    assert!(bytes <= PASSIVE_BYTES);
+    assert!(passive.get("a", "1").is_none());
+    assert!(passive.get("c", "1").is_some());
+    assert!(passive.get("c", "2").is_none());
+    passive.insert("huge", "1".into(), folded(PASSIVE_BYTES + 1));
+    assert!(passive.get("huge", "1").is_none());
+}

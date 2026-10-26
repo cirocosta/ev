@@ -35,6 +35,7 @@ pub(crate) struct ManagerLink {
     generation: Weak<std::sync::atomic::AtomicU64>,
     dormancy: Weak<crate::attach::Dormancy>,
     followers: Weak<Followers>,
+    passive: Weak<crate::peers::Passive>,
 }
 impl ManagerLink {
     pub(crate) fn upgrade(&self) -> Option<Manager> {
@@ -50,6 +51,7 @@ impl ManagerLink {
             generation: self.generation.upgrade()?,
             dormancy: self.dormancy.upgrade()?,
             followers: self.followers.upgrade()?,
+            passive: self.passive.upgrade()?,
         })
     }
 }
@@ -67,6 +69,7 @@ impl Manager {
             generation: Arc::downgrade(&self.generation),
             dormancy: Arc::downgrade(&self.dormancy),
             followers: Arc::downgrade(&self.followers),
+            passive: Arc::downgrade(&self.passive),
         }
     }
 }
