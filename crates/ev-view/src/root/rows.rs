@@ -155,7 +155,25 @@ impl Root {
                 .child(icons::icon(Icon::Bookmark, 11., theme::faint()))
         });
         let (hover, toggled) = (group.clone(), group.clone());
+        let drop_group = group.clone();
         let header = clickable(gpui::ElementId::Name(format!("project/{group}").into()))
+            .debug_selector(|| format!("project/{group}"))
+            .when(key.starts_with(super::listing::PROJECT_PREFIX), |row| {
+                row.on_drag(
+                    super::project::Drag::Project(
+                        key.trim_start_matches(super::listing::PROJECT_PREFIX)
+                            .to_owned(),
+                    ),
+                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                )
+                .on_drop(cx.listener(
+                    move |root, drag: &super::project::Drag, _, cx| {
+                        if let super::project::Drag::Session(key) = drag {
+                            root.drop_project_session(key, &drop_group, cx);
+                        }
+                    },
+                ))
+            })
             .on_hover(cx.listener(move |root, on: &bool, _, cx| {
                 if *on {
                     root.header_hover = Some(hover.clone());
@@ -401,6 +419,14 @@ impl Root {
             Side::Routines { open, count } => Self::routines_header(*open, *count, cx),
             Side::NewRoutine => Self::new_routine_row(cx),
             Side::ArchiveLibrary => section_row("Archive")
+                .on_drop(
+                    cx.listener(|root, drag: &super::project::Drag, _, cx| match drag {
+                        super::project::Drag::Session(key) => root.begin_archive_review(key, cx),
+                        super::project::Drag::Project(id) => {
+                            root.begin_project_archive(id.clone(), cx);
+                        }
+                    }),
+                )
                 .debug_selector(|| "archive-library".into())
                 .when(matches!(self.page, Some(Page::Archive(_))), |row| {
                     row.bg(theme::selected())
@@ -516,12 +542,19 @@ impl Root {
         } else {
             (!gone).then(|| Self::archive_button(&machine, &s.id, armed, cx))
         };
+        let drag_key = key.clone();
+        let draggable = s.parent.is_none() && s.routine.is_none() && s.aside.is_none() && !gone;
         let menu_key = key;
         let stale = self.stale(&machine);
         let voice = self.voice_mark(&s.id, cx);
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
             .debug_selector(|| format!("{machine}/{}", s.id))
             .group("session-row")
+            .when(draggable, |row| {
+                row.on_drag(super::project::Drag::Session(drag_key), |drag, _, _, cx| {
+                    cx.new(|_| drag.clone())
+                })
+            })
             .when(stale, |row| row.opacity(0.55))
             .relative()
             .flex()

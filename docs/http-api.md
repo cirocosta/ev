@@ -162,8 +162,12 @@ The Rust client provides `new_input_id()` for these request identities.
 | `POST /sessions/{id}/discard` | `{"input":"..."}`; discard an undelivered input. |
 | `POST /sessions/{id}/decide` | `{"approval":"...","approved":true}`; resolve an approval. |
 | `POST /sessions/{id}/answer` | `{"question":"...","answers":[{"text":"Use Rust"}]}`; one reply per query. |
+| `POST /sessions/{id}/project-association` | `{"request_id":"...","expected_revision":0,"project_id":"..."}`; durable grouping-only CAS. |
 | `POST /sessions/{id}/settings` | Change `provider`, `model`, or `effort`. |
 | `POST /sessions/{id}/close` | Archive; `{"keep_workspace":true}` retains a managed workspace. |
+
+Association responses separate acknowledged and current revisions. See
+[association protocol](projects.md#association-protocol) for retries and catalog compatibility.
 
 Retry a fork with the same target ID
 and boundary; a different request with that ID fails. To send an optional first

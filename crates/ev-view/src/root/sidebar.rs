@@ -329,8 +329,8 @@ impl Root {
             out.push(SideRow::new(INDENT, Side::NewDirectory));
             out.push(SideRow::new(INDENT, Side::ManageProjects));
         }
-        self.routine_rows(&all, &at, &mut out);
         out.push(SideRow::new(0., Side::ArchiveLibrary));
+        self.routine_rows(&all, &at, &mut out);
         if place == Some(&Reveal::Cluster) {
             found = Some(out.len());
         }
@@ -431,7 +431,9 @@ impl Root {
                 },
                 auto,
             };
-            out.push(SideRow::new(indent + INDENT, new));
+            if self.project_receives(&group.key, machine) {
+                out.push(SideRow::new(indent + INDENT, new));
+            }
             let archive = Archive::Sessions(group);
             self.session_rows(&members, forest.as_ref(), archive, indent + INDENT, at, out);
         }

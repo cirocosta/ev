@@ -10,6 +10,12 @@ struct Data {
     projects: BTreeMap<String, WorkProject>,
 }
 
+/// Keeps catalog mutations from retiring a target during durable admission.
+/// Drop immediately after admission; never retain through execution or provisioning.
+pub struct Admission {
+    _lock: std::fs::File,
+}
+
 #[derive(Clone, Debug)]
 pub struct Catalog {
     path: PathBuf,
@@ -71,6 +77,14 @@ impl Catalog {
             .remove(id)
             .ok_or_else(|| Error::NotFound("no such organizational project".into()))
     }
+    pub fn admit_active(&self, id: &str) -> Result<Admission> {
+        let lock = self.lock()?;
+        if self.get(id)?.archived {
+            return Err(invalid("archived projects cannot receive sessions"));
+        }
+        Ok(Admission { _lock: lock })
+    }
+
     pub fn put(&self, next: WorkProject, previous: Option<&WorkProject>) -> Result<()> {
         validate(&next)?;
         let _lock = self.lock()?;
@@ -115,6 +129,71 @@ fn validate(project: &WorkProject) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn active_admission_serializes_with_catalog_retirement() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(root.path().join("catalog/catalog.json"));
+        let active = WorkProject {
+            archived: false,
+            id: "a".repeat(32),
+            name: "Work".into(),
+            description: None,
+        };
+        catalog.put(active.clone(), None).unwrap();
+        let admission = catalog.admit_active(&active.id).unwrap();
+        let writer = catalog.clone();
+        let id = active.id.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let task = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            writer
+                .put(
+                    WorkProject {
+                        archived: true,
+                        ..active.clone()
+                    },
+                    Some(&active),
+                )
+                .unwrap();
+            done_tx.send(()).unwrap();
+        });
+        started_rx.recv().unwrap();
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_millis(50))
+                .is_err()
+        );
+        drop(admission);
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        task.join().unwrap();
+        assert!(catalog.admit_active(&id).is_err());
+    }
+
+    #[test]
+    fn catalog_archive_restore_preserves_identity_and_cas() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("catalog/catalog.json");
+        let catalog = Catalog::open(&path);
+        let active: WorkProject = serde_json::from_value(
+            serde_json::json!({"id":"a".repeat(32),"name":"Research","description":"keep"}),
+        )
+        .unwrap();
+        assert!(!active.archived);
+        catalog.put(active.clone(), None).unwrap();
+        let archived = WorkProject {
+            archived: true,
+            ..active.clone()
+        };
+        catalog.put(archived.clone(), Some(&active)).unwrap();
+        let reopened = Catalog::open(path);
+        assert_eq!(reopened.get(&active.id).unwrap(), archived);
+        assert!(reopened.put(active.clone(), Some(&active)).is_err());
+        reopened.put(active.clone(), Some(&archived)).unwrap();
+        assert_eq!(reopened.get(&active.id).unwrap(), active);
+    }
 
     #[test]
     fn retired_import_metadata_does_not_block_existing_catalogs() {
@@ -178,6 +257,7 @@ mod tests {
         let store = Catalog::open(&path);
         assert_eq!(store.list().unwrap(), []);
         let first = WorkProject {
+            archived: false,
             id: "a".repeat(32),
             name: "app".into(),
             description: None,

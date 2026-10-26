@@ -62,7 +62,7 @@ keep their existing shortcuts.
 repository field. Its **Repositories** page manages the compatibility Git
 resources used as inputs. Project names appear in the sidebar, including empty
 projects; a project's **New session** action inserts only its project mention.
-See [Projects](projects.md) for the existing CLI and managed-workspace workflows.
+See [Projects](projects.md#move-and-archive-a-project) for grouping, archival, and CLI workflows.
 
 Native macOS screenshots below use sample data in an isolated preview.
 
@@ -147,30 +147,8 @@ See [Sessions](sessions.md) and [Projects](projects.md) for those effects.
 
 ## Shell output
 
-Each shell process has one terminal surface. Its original command appears once;
-recorded `run`, `poll`, and `stop` observations append output there, including
-observations in later turns. The viewer does not poll or execute commands on its
-own. Output arrives at recorded observation boundaries, not as a live PTY.
-Independent processes keep separate terminals.
-
-The transcript is inline on a transparent background with a thin left rule and a
-compact command/status header. Actions sit behind a menu rather than alongside
-the output. There is no nested vertical scrolling, **Latest** control, or
-terminal-specific follow behavior; use the conversation's scrolling to read.
-
-The output preview is bounded to 12 lines and 1,600 UTF-8 bytes. Choose **Show
-more** to expand to the retained 16 KiB tail, then **Show less** to restore the
-preview. Expansion stays inline rather than opening a scrollable viewport.
-Truncated or unavailable output is explicitly marked; a running observation is
-labelled **Running when last observed**, not proof that it is still running.
-
-In the menu, **Copy transcript** copies the command and all available recorded
-output, not just the preview or retained tail. **Original observations** exposes
-the individual recorded tool calls and their results, with **Copy original
-result** for the exact result text. Errors,
-structured test results, and attachments remain visible as their own activity.
-Search temporarily exposes original calls; evidence links to a poll reveal that
-specific observation rather than silently redirecting to its command.
+See [Shell output](viewer-feed.md#shell-output) for consolidated terminals,
+recorded observations, output limits, and original results.
 
 ## Send, steer, and queue messages
 
@@ -201,39 +179,19 @@ the server's [provider configuration](providers.md).
 
 ## Follow the conversation and tool output
 
-The transcript shows messages, tool calls, results, and session activity. Open a
-tool card to inspect the work behind a summary. Shell output, file edits, browser
-observations, and other tools have different presentations; read the actual result
-when a summary does not explain a failure.
-
 See [Compact activity and long replies](viewer-feed.md) for command groups, timings, bounded replies, session results, and **Latest**.
 
 Use `/fold` to collapse turns and `/unfold` to expand them. `/timeline` toggles the
 [timeline](timeline.md). Follow a child-session activity link to inspect delegated work in its
 own session. See [Tools](tools.md) for execution and permission boundaries.
 
-Click a rendered Mermaid or SVG diagram in chat to inspect it in a window-sized
-preview. Choose **Close**, press Escape or Space, or click the backdrop to return
-to the same reading position and draft. **Source** switches to the original text
-without opening the preview. Preparing or failed SVGs are not clickable.
-
-To leave feedback, use a comment control beside supported transcript content or a
-diff location. Save the comment as a draft, then send the review from the message
-box. Text in the box becomes the review summary. Draft comments can be edited or
-deleted before sending; saving a comment alone does not submit the review.
+See [Inspect diagrams and leave feedback](viewer-feed.md#inspect-diagrams-and-leave-feedback)
+for window-sized previews and draft review comments.
 
 ## Search the conversation
 
-Press Cmd-F to open **Search this chat**. Type a term to search messages, review
-text, and tool output in the current conversation. Press Enter to keep the search.
-Search can find content inside folded turns and reveal the matching location.
-
-With transcript focus, `/` also opens search. After committing a search, use `n`
-for the next result and Shift-N for the previous result. Escape leaves search.
-These transcript keys do not apply while typing in the message box.
-
-Search is for the current conversation. Use Cmd-K to find a different session, or
-Cmd-P to find a workspace file.
+Use Cmd-F to search the current conversation. See
+[Search the conversation](viewer-feed.md#search-the-conversation) for navigation and folded results.
 
 ## Browse and edit files
 

@@ -38,13 +38,51 @@ General session requests (`POST /v1/sessions` with `general:true`), volume
 session requests, and Git project session requests (`POST /v1/project-sessions`)
 accept optional `project_id`. It must exist at first admission; retain it with
 the session ID across retries. The journal header records it, session summaries
-expose it, and forks inherit it. Retries of accepted sessions still work after
+expose the effective association, and forks inherit it at the chosen message boundary. Retries of accepted sessions still work after
 catalog deletion. A retry that names a different project, or omits it, is refused:
 a volume session's request identity hashes its ID, inputs, pod request, and
 `project_id` together. A session without `project_id` is ungrouped; the server
 does not infer a project from its repository.
 
 The catalog persists in `$EV_STATE/project-catalog/catalog.json`.
+
+## Move and archive a project
+
+Drag an open root normal conversation onto an organizational project on its
+executing machine to change grouping only. This does not change cwd, files,
+workspace ownership, instructions, memory identity, or provider resources.
+Children stay under their owner. Workflow runs cannot be moved.
+
+**Archive**, below Projects and above Workflows, accepts conversation drops to
+open the existing review. A project drop first fetches fresh listings from every
+known machine and shows a frozen scope. Unavailable listings block capture.
+Confirm that scope, then review each independent conversation separately; normal
+delegated descendants are cleaned up leaves first, but forks receive their own
+review. Dirty discard is confirmed for one named workspace at a time. Cancel between conversation reviews; an in-flight conversation cleanup must
+finish first. Already completed archives are not rolled back.
+
+The catalog is retired only after all frozen conversations complete. Empty
+projects require explicit catalog-only confirmation. This is not a global
+transaction: unknown machines and conversations created or reassociated after
+capture are outside the scope, and a catalog conflict can leave partial catalog
+retirement. Reload and confirm a new scope rather than overwriting concurrent
+edits. Catalog records retain `id`, name, and description with
+`archived:true`. **Manage projects** lists archived records and offers
+**Restore project**; restoring never restores deleted workspaces or reopens chats.
+
+### Association protocol
+
+Project association requires session controller admission and an active local
+catalog target. Children, workflow runs, and closed sessions refuse. Summaries
+include `project_revision` (zero before the first move). Only association events
+advance this revision; unrelated streaming does not conflict. Retain the exact
+request across a lost response. Changed content under the same identity and stale
+revisions refuse. An exact retry acknowledges the original `request` and
+`revision`, alongside `current_revision` and `current_project_id`; use the current
+values, never an old acknowledgement, to update presentation. The creation header
+is unchanged. Older servers without this endpoint return not found; clients must
+not substitute a local grouping override. Catalog archive/restore uses the existing
+full-record PUT CAS with `archived` (legacy omitted fields decode false).
 
 ## Configure a Git resource
 

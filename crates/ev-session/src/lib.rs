@@ -1901,11 +1901,11 @@ fn summarize(
     activity: &str,
     auditing: bool,
 ) -> Value {
-    let mut result = json!({"id":state.session["id"],"cwd":state.session["cwd"]});
+    let mut result = json!({"id":state.session["id"],"cwd":state.session["cwd"],
+        "project_id":state.view.effective_project_id(),"project_revision":state.view.project_revision});
     let object = result.as_object_mut().expect("session description");
     for field in [
         "general",
-        "project_id",
         "fork",
         "workspace",
         "volume",

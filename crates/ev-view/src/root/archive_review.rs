@@ -6,7 +6,7 @@ use ev_client::{ArchiveReview, Client};
 use gpui::{AppContext as _, Context, Entity, Focusable as _};
 
 #[derive(Clone)]
-struct Target {
+pub(super) struct Target {
     key: Key,
     client: Client,
     claim: bool,
@@ -41,7 +41,7 @@ impl Target {
     fn archive(self, owner: Option<&Key>, review: &ArchiveReview, force: bool) -> Outcome {
         let result = self.send(owner, review, force);
         // a failed response cannot tell whether approval reached the journal.
-        let stored = if Some(&self.key) == owner && result.is_err() {
+        let stored = if result.is_err() {
             self.client
                 .list()
                 .ok()
@@ -77,6 +77,31 @@ impl Target {
     }
 }
 
+fn archive_targets(
+    targets: Vec<Target>,
+    completed: &[Key],
+    review: &ArchiveReview,
+    discard_key: Option<&Key>,
+) -> Vec<Outcome> {
+    let owner = targets.last().map(|t| t.key.clone());
+    let mut outcomes = Vec::new();
+    for target in targets.into_iter().filter(|t| !completed.contains(&t.key)) {
+        let discard = discard_key == Some(&target.key);
+        let outcome = target.archive(owner.as_ref(), review, discard);
+        let stop = outcome.result.is_err()
+            && !outcome
+                .stored
+                .as_ref()
+                .is_some_and(|s| s.archive.as_ref().is_some_and(|a| a.complete));
+        outcomes.push(outcome);
+        // never archive an owner while a descendant's cleanup is unconfirmed.
+        if stop {
+            break;
+        }
+    }
+    outcomes
+}
+
 impl Root {
     fn reconcile_archive_readback(&mut self, key: &Key, stored: ev_client::SessionInfo) {
         if let Some(session) = self.listed_mut(key) {
@@ -101,6 +126,7 @@ impl Root {
             return false;
         }
         if self.archive_review.take().is_some() {
+            self.project_archive = None;
             self.archive_review_key = None;
             cx.notify();
         }
@@ -123,16 +149,29 @@ impl Root {
     }
 
     pub(super) fn begin_archive_review(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let tree = self.archive_tree(key);
+        self.begin_frozen_archive_review(key, tree, None, cx);
+    }
+
+    pub(super) fn begin_frozen_archive_review(
+        &mut self,
+        key: &Key,
+        tree: Vec<(Key, ev_client::SessionInfo)>,
+        clients: Option<&std::collections::HashMap<String, Client>>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.leave_archive_review(cx) {
             return;
         }
-        let Some(session) = self.listed(key).cloned() else {
+        let Some(session) = tree.iter().find(|(k, _)| k == key).map(|(_, s)| s.clone()) else {
             return;
         };
-        let tree = self.archive_tree(key);
         let mut targets = Vec::new();
         for (key, session) in tree.into_iter().rev() {
-            let Some(client) = self.client(&key.0) else {
+            let Some(client) = (match clients {
+                Some(clients) => clients.get(&key.0).cloned(),
+                None => self.client(&key.0),
+            }) else {
                 self.report(
                     "failed",
                     "Could not archive",
@@ -215,6 +254,7 @@ impl Root {
                 if !view.read(cx).working() {
                     self.archive_review = None;
                     self.archive_review_key = None;
+                    self.project_archive = None;
                     self.restore_archive_focus(cx);
                     cx.notify();
                 }
@@ -296,17 +336,29 @@ impl Root {
         review: &ArchiveReview,
         cx: &mut Context<Self>,
     ) -> Applied {
-        let mut applied = Applied::default();
+        let mut applied = Applied {
+            owner_known: outcomes.iter().all(|outcome| Some(&outcome.key) != owner),
+            ..Applied::default()
+        };
         for Outcome {
             key,
             result,
             stored,
         } in outcomes
         {
+            let complete = stored
+                .as_ref()
+                .is_some_and(|s| s.archive.as_ref().is_some_and(|a| a.complete));
             if let Some(stored) = stored {
-                applied.owner_known = true;
-                applied.stored_review.clone_from(&stored.review);
+                if Some(&key) == owner {
+                    applied.owner_known = true;
+                    applied.stored_review.clone_from(&stored.review);
+                }
                 self.reconcile_archive_readback(&key, stored);
+            }
+            if complete {
+                applied.completed.push(key);
+                continue;
             }
             match result {
                 Ok(()) => {
@@ -333,21 +385,15 @@ impl Root {
     ) {
         let owner = targets.last().map(|target| target.key.clone());
         let completed = view.read(cx).completed.clone();
-        let dirty_keys = view.read(cx).dirty_keys.clone();
+        let discard_key = force
+            .then(|| view.read(cx).dirty_keys.first().cloned())
+            .flatten();
         cx.spawn(async move |this, cx| {
             let approved = review.clone();
             let outcomes = cx
                 .background_executor()
                 .spawn(async move {
-                    let owner = targets.last().map(|t| t.key.clone());
-                    targets
-                        .into_iter()
-                        .filter(|t| !completed.contains(&t.key))
-                        .map(|t| {
-                            let discard = force && dirty_keys.contains(&t.key);
-                            t.archive(owner.as_ref(), &review, discard)
-                        })
-                        .collect::<Vec<_>>()
+                    archive_targets(targets, &completed, &review, discard_key.as_ref())
                 })
                 .await;
             let _ = this.update(cx, |root, cx| {
@@ -359,7 +405,9 @@ impl Root {
                     let show_record = root.archive_review_visible() || root.selected == owner;
                     root.archive_review = None;
                     root.archive_review_key = None;
-                    if show_record {
+                    if root.project_archive.is_some() {
+                        root.advance_project_archive(cx);
+                    } else if show_record {
                         root.show_archive(owner, cx);
                     } else {
                         root.refresh_archive_page(cx);
@@ -384,8 +432,103 @@ impl Root {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    pub(crate) fn stub(
+        responses: Vec<(u16, serde_json::Value)>,
+    ) -> (Client, std::thread::JoinHandle<Vec<serde_json::Value>>) {
+        use std::io::{BufRead as _, Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(
+            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "test",
+        );
+        let task = std::thread::spawn(move || {
+            let mut bodies = Vec::new();
+            for (status, body) in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                bodies.push(serde_json::from_slice(&bytes).unwrap_or_default());
+                let body = body.to_string();
+                write!(socket, "HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            bodies
+        });
+        (client, task)
+    }
+
+    #[test]
+    fn uncertain_descendant_readback_prevents_resending_completed_cleanup() {
+        let mut stored = serde_json::to_value(serde_json::json!({"id":"a".repeat(32),"cwd":"/tmp","status":"closed","updated":"2026-10-23T12:00:00Z","archive":{"complete":true,"keep_workspace":false}})).unwrap();
+        // real list decoding supplies all legacy defaults just as a normal listing does.
+        stored["title"] = serde_json::json!("");
+        let (client, task) = stub(vec![
+            (500, serde_json::json!({"error":"lost response"})),
+            (200, serde_json::json!([stored])),
+        ]);
+        let target = Target {
+            key: ("mac".into(), "a".repeat(32)),
+            client,
+            claim: false,
+        };
+        let outcome = target.archive(
+            Some(&("mac".into(), "b".repeat(32))),
+            &ArchiveReview::default(),
+            false,
+        );
+        assert!(outcome.result.is_err());
+        assert!(outcome.stored.unwrap().archive.unwrap().complete);
+        assert_eq!(task.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn dirty_discard_is_one_target_only_and_failure_stops_before_owner() {
+        let (client, task) = stub(vec![
+            (200, serde_json::json!({})),
+            (
+                409,
+                serde_json::json!({"code":"workspace_dirty","error":"dirty"}),
+            ),
+            (200, serde_json::json!([])),
+        ]);
+        let keys: Vec<Key> = ["leaf", "other", "root"]
+            .map(|id| ("mac".into(), id.into()))
+            .into();
+        let targets = keys
+            .iter()
+            .map(|key| Target {
+                key: key.clone(),
+                client: client.clone(),
+                claim: false,
+            })
+            .collect();
+        let outcomes = archive_targets(targets, &[], &ArchiveReview::default(), Some(&keys[0]));
+        assert_eq!(outcomes.len(), 2);
+        let bodies = task.join().unwrap();
+        assert_eq!(bodies[0]["force"], true);
+        assert_ne!(bodies[1]["force"], true);
+        assert!(bodies[0].get("review").is_none());
+        assert!(bodies[1].get("review").is_none());
+    }
 
     #[gpui::test]
     fn inspection_targets_dirty_workspace_and_discards_review(cx: &mut gpui::TestAppContext) {

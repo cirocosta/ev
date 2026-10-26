@@ -187,6 +187,8 @@ pub struct Event {
     #[serde(default)]
     pub session: Option<Box<Session>>,
     #[serde(default)]
+    pub project_association: Option<Box<ProjectAssociation>>,
+    #[serde(default)]
     pub delegation: Option<Box<DelegationChange>>,
     #[serde(default)]
     pub file_edit: Option<Box<FileEdit>>,
@@ -340,10 +342,30 @@ pub struct InstructionSource {
     pub text: String,
 }
 
+/// A retryable, compare-and-set organizational move, independent of execution.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectAssociation {
+    pub request_id: String,
+    pub expected_revision: u64,
+    pub project_id: String,
+}
+
+/// Acknowledges this request without disguising a later move as its result.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ProjectAssociationAck {
+    pub request: ProjectAssociation,
+    pub revision: u64,
+    pub current_revision: u64,
+    pub current_project_id: String,
+}
+
 /// An organizational project. Its identity is independent of Git resources.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkProject {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

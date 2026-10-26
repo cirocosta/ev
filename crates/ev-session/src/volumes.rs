@@ -91,8 +91,10 @@ impl Manager {
         let session = if let Some(session) = existing {
             session
         } else {
+            // reject placement before input or cluster discovery can have effects.
             if let Some(id) = &request.project_id {
-                self.work_projects()?.get(id).map_err(store_error)?;
+                let catalog = self.work_projects()?;
+                catalog.admit_active(id).map_err(store_error)?;
             }
             let inputs = self.resolve_inputs(&request.inputs, cancellation)?;
             // reach the cluster before anything is copied or recorded, and
@@ -140,6 +142,13 @@ impl Manager {
                 validate_history(&[
                     json!({"seq":1,"time":now(),"type":"session","session":description}),
                 ])?;
+                // inputs and pod discovery are slow; recheck only after both, then fence
+                // retirement through durable admission, not later materialization.
+                let _admission = request
+                    .project_id
+                    .as_deref()
+                    .map(|id| self.work_projects()?.admit_active(id).map_err(store_error))
+                    .transpose()?;
                 self.create_raw_locked(description, environment)?
             }
         };

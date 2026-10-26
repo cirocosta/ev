@@ -459,6 +459,7 @@ fn desktop_sdk_roundtrips_files_memory_catalog_routines_and_session_metadata() {
 
 fn desktop_work_projects(client: &Client) {
     let original = ev_client::WorkProject {
+        archived: false,
         id: ev_client::new_input_id(),
         name: "Research".into(),
         description: Some("No Git resource required".into()),

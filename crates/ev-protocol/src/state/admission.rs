@@ -35,6 +35,7 @@ impl State {
         match e.kind.as_str() {
             crate::TYPE_DELEGATION => self.check_delegation_event(e),
             TYPE_SESSION => Self::check_session_event(e),
+            "project.association" => self.check_project_association(e),
             crate::TYPE_FILE_EDIT => self.check_file_edit_event(e),
             TYPE_INPUT => self.check_input_event(e.input.as_ref()),
             TYPE_DISCARD => self.check_discard_event(e),

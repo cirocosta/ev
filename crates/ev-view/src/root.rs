@@ -35,6 +35,7 @@ mod palette;
 pub mod perf;
 mod place;
 mod project;
+mod project_archive;
 mod routines;
 mod rows;
 mod settings;
@@ -131,6 +132,8 @@ pub struct Root {
     archive_library: Option<Entity<crate::archives::Library>>,
     archive_review: Option<Entity<crate::archive_review::Review>>,
     archive_review_key: Option<Key>,
+    project_archive: Option<project_archive::Batch>,
+    project_moves: HashMap<Key, ev_protocol::ProjectAssociation>,
     session_events: HashMap<Key, Vec<Subscription>>,
     /// Open conversations in the order the reader opened them.
     tabs: Vec<Key>,
@@ -406,6 +409,10 @@ impl Root {
     }
 
     /// A window fed listings by `rx`, with `seen` as what it showed.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "assemble the root's independently owned UI state in one constructor"
+    )]
     fn with_feed(
         open: Option<String>,
         rx: async_channel::Receiver<Result<Vec<MachineSessions>, String>>,
@@ -443,6 +450,8 @@ impl Root {
             archive_library: None,
             archive_review: None,
             archive_review_key: None,
+            project_archive: None,
+            project_moves: HashMap::new(),
             session_events: HashMap::new(),
             tabs: Vec::new(),
             workbench: workbench::Workbench::default(),

@@ -530,6 +530,12 @@ impl AuthoritativeState {
         self.check_nested_open(raw, e)?;
         match e.kind.as_str() {
             "session" => check_session(payload(raw, "session")?),
+            "project.association" => {
+                if self.archive.is_some() || present(&self.session, "routine") {
+                    return Err("archived sessions and workflow runs cannot move projects".into());
+                }
+                self.view.check_project_association(e)
+            }
             "message" => return self.admit_message(payload(raw, "message")?).map(Some),
             "mail" => self.check_mail(payload(raw, "mail")?),
             "mail.sent" => self.check_mail_sent(payload(raw, "mail_sent")?),
@@ -1934,6 +1940,66 @@ mod tests {
     }
     fn start(s: &mut AuthoritativeState) {
         apply(s, "turn.start", "turn_start", json!({"id":"turn"}));
+    }
+
+    #[test]
+    fn project_association_projects_without_rewriting_header_and_rejects_identity_reuse() {
+        let mut s = state();
+        let original = s.session.clone();
+        let change =
+            json!({"request_id":"b".repeat(32),"expected_revision":0,"project_id":"c".repeat(32)});
+        apply(
+            &mut s,
+            "project.association",
+            "project_association",
+            change.clone(),
+        );
+        assert_eq!(s.session, original);
+        assert_eq!(s.view.session.project_id, None);
+        assert_eq!(s.view.effective_project_id(), Some("c".repeat(32).as_str()));
+        assert_eq!(s.view.project_revision, 1);
+        let before = s.clone();
+        let mut duplicate = change.clone();
+        duplicate["expected_revision"] = json!(1);
+        assert!(
+            s.apply(&event(
+                &s,
+                "project.association",
+                "project_association",
+                duplicate
+            ))
+            .is_err()
+        );
+        assert_eq!(s, before);
+        for bad in ["", "not-an-id", "DCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"] {
+            let mut invalid = change.clone();
+            invalid["project_id"] = json!(bad);
+            invalid["expected_revision"] = json!(1);
+            assert!(
+                s.apply(&event(
+                    &s,
+                    "project.association",
+                    "project_association",
+                    invalid
+                ))
+                .is_err()
+            );
+            assert_eq!(s, before);
+        }
+    }
+
+    #[test]
+    fn project_association_rejects_stale_revision() {
+        let mut s = state();
+        let invalid = event(
+            &s,
+            "project.association",
+            "project_association",
+            json!({"request_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expected_revision":1,"project_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}),
+        );
+        let before = s.clone();
+        assert!(s.apply(&invalid).is_err());
+        assert_eq!(s, before);
     }
 
     #[test]

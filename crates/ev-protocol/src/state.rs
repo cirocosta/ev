@@ -23,6 +23,10 @@ const TITLE_CHARS: usize = 80;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
     pub session: Session,
+    /// Effective grouping; the creation description is immutable.
+    pub project_association: Option<crate::ProjectAssociation>,
+    pub project_revision: u64,
+    pub project_requests: HashMap<String, crate::ProjectAssociation>,
     pub delegations: Vec<crate::DelegationState>,
     /// The start of the first input; `meta.title`, when set, wins.
     pub title: String,
@@ -92,6 +96,37 @@ impl fmt::Display for FoldError {
 impl std::error::Error for FoldError {}
 
 impl State {
+    pub fn effective_project_id(&self) -> Option<&str> {
+        self.project_association
+            .as_ref()
+            .map(|a| a.project_id.as_str())
+            .or(self.session.project_id.as_deref())
+    }
+
+    pub(super) fn check_project_association(&self, e: &Event) -> Result<(), String> {
+        let change = e
+            .project_association
+            .as_deref()
+            .ok_or("missing project association")?;
+        if self.closed
+            || self.session.parent.is_some()
+            || self.session.aside.is_some()
+            || self.session.companion.is_some()
+        {
+            return Err("only open root normal sessions can move projects".into());
+        }
+        if !valid_id(&change.request_id) || !valid_id(&change.project_id) {
+            return Err("association requires lowercase 32-hex request and project ids".into());
+        }
+        if change.expected_revision != self.project_revision || self.project_revision == u64::MAX {
+            return Err("project association revision changed".into());
+        }
+        if self.project_requests.contains_key(&change.request_id) {
+            return Err("project association request identity already used".into());
+        }
+        Ok(())
+    }
+
     /// Folds the next persisted event into the state. An inconsistent
     /// event leaves the state unchanged.
     pub fn apply(&mut self, e: &Event) -> Result<(), FoldError> {
@@ -110,6 +145,16 @@ impl State {
         let result = match e.kind.as_str() {
             crate::TYPE_DELEGATION => self.apply_delegation(e),
             TYPE_SESSION => self.apply_session(e),
+            "project.association" => self.check_project_association(e).map(|()| {
+                let change = e
+                    .project_association
+                    .as_deref()
+                    .expect("validated association");
+                self.project_requests
+                    .insert(change.request_id.clone(), change.clone());
+                self.project_association = Some(change.clone());
+                self.project_revision += 1;
+            }),
             crate::TYPE_FILE_EDIT => self.apply_file_edit(e),
             TYPE_INPUT => self.apply_input(
                 e.seq,
