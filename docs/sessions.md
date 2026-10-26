@@ -16,8 +16,8 @@ ev --permissions ask
 ev --permissions ask 'Explain this repository'
 ```
 
-Use `--cwd` to select another directory. For a managed repository checkout, use
-[Projects](projects.md). Use [Remote access](remote.md) to select another host.
+Use `--cwd` to select another directory. To copy an explicit Git checkout into
+a session-owned workspace, use [volume inputs](volumes.md). Use [Remote access](remote.md) to select another host.
 
 List sessions and resume one:
 
@@ -36,7 +36,6 @@ when needed:
 
 ```sh
 ev sessions --status running,approval,question --top-level
-ev sessions --project PROJECT_ALIAS
 ```
 
 Other supported statuses are `idle`, `closed`, and `provisioning`.

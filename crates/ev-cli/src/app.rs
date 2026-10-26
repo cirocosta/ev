@@ -1,7 +1,5 @@
-use std::fs::{self, File, OpenOptions};
 use std::io::{IsTerminal, Read, Write};
 use std::ops::ControlFlow;
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -11,7 +9,6 @@ use ev_protocol::{
     Answer, Decision, Input, TYPE_APPROVAL, TYPE_DISCARD, TYPE_LIVE, TYPE_MESSAGE, TYPE_QUESTION,
     TYPE_TURN_END,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::selection::single_line;
 use crate::{BUILD, Error, Result, args::Args, paths::Paths, terminal};
@@ -64,7 +61,6 @@ pub fn run(input: &[String]) -> Result<()> {
         "dictate" => crate::dictate::run(rest, &app.paths),
         "ask" => app.ask(rest),
         "sessions" => app.sessions(rest),
-        "projects" => app.projects(rest),
         "volumes" => app.volumes(rest),
         "machines" => app.machines(rest),
         "compute" => app.compute(rest),
@@ -181,9 +177,6 @@ impl App {
     }
 
     pub fn create(&self, client: &Client, args: &Args) -> Result<SessionInfo> {
-        if args.has("project") || args.has("project-retry") {
-            return self.create_project(client, args);
-        }
         if args.has("input") || args.pod() {
             return crate::volumes::create(client, args, self.local_client(client));
         }
@@ -238,7 +231,6 @@ impl App {
 
     fn ask(&self, input: &[String]) -> Result<()> {
         let args = Args::parse(input, &[], &[])?;
-        reject_project(&args, "ask")?;
         let mut prompt = args.words.join(" ");
         if prompt.is_empty() && !std::io::stdin().is_terminal() {
             stdin_prompt()?.trim().clone_into(&mut prompt);
@@ -264,11 +256,6 @@ impl App {
                     .into(),
             ));
         }
-        if args.has("base") || args.has("project-retry") {
-            return Err(Error::Usage(
-                "sessions accepts --project as a filter only".into(),
-            ));
-        }
         let statuses = args.get("status").split(',').collect::<Vec<_>>();
         if args.has("status")
             && statuses.iter().any(|status| {
@@ -286,18 +273,6 @@ impl App {
             return Err(Error::Usage("--status must be a comma-separated list of idle,running,approval,question,closed,provisioning".into()));
         }
         let client = self.connect(args.get("remote"))?;
-        let project = if args.get("project").is_empty() {
-            None
-        } else {
-            Some(
-                client
-                    .projects()?
-                    .into_iter()
-                    .find(|project| project.alias == args.get("project"))
-                    .ok_or_else(|| Error::Message("unknown project".into()))?
-                    .repository_key,
-            )
-        };
         let servers = if args.get("remote").is_empty() {
             ev_client::discover(&client)?
         } else {
@@ -323,7 +298,6 @@ impl App {
             for session in sessions {
                 if args.has("status") && !statuses.contains(&session.status.as_str())
                     || args.flag("top-level") && session.parent.is_some()
-                    || project.as_ref().is_some_and(|repo| repo != &session.repo)
                 {
                     continue;
                 }
@@ -346,36 +320,6 @@ impl App {
                     single_line(session.display_title())
                 );
             }
-        }
-        Ok(())
-    }
-
-    fn projects(&self, input: &[String]) -> Result<()> {
-        let args = Args::parse(input, &[], &[])?;
-        reject_project(&args, "projects")?;
-        if !matches!(args.words.as_slice(), [] | [_, _])
-            || args.words.first().is_some_and(|word| word != "show")
-        {
-            return Err(Error::Usage(
-                "projects accepts no arguments or show ALIAS".into(),
-            ));
-        }
-        let mut projects = self.connect(args.get("remote"))?.projects()?;
-        projects.sort_by(|left, right| left.alias.cmp(&right.alias));
-        let selected = args.words.get(1);
-        let mut found = false;
-        for project in projects
-            .into_iter()
-            .filter(|project| selected.is_none_or(|alias| alias == &project.alias))
-        {
-            println!(
-                "{}\t{}\t{}\t{}",
-                project.alias, project.repository, project.base_branch, project.repository_key
-            );
-            found = true;
-        }
-        if selected.is_some() && !found {
-            return Err(Error::Message("unknown project".into()));
         }
         Ok(())
     }
@@ -628,12 +572,7 @@ impl App {
     fn interactive(&self, command: &str, input: &[String]) -> Result<()> {
         let mut args = Args::parse(input, &[], &[])?;
         if command == "resume" {
-            reject_project(&args, "resume")?;
-        }
-        if !std::io::stdin().is_terminal() && (args.has("project") || args.has("project-retry")) {
-            return Err(Error::Usage(
-                "project creation requires an interactive terminal".into(),
-            ));
+            reject_creation(&args, "resume")?;
         }
         let (client, session, prompt) = if command == "resume" {
             if !terminal_available() {
@@ -732,85 +671,6 @@ impl App {
             Err(Error::Child(status.code().unwrap_or(1)))
         }
     }
-
-    fn create_project(&self, client: &Client, args: &Args) -> Result<SessionInfo> {
-        let root = self.paths.state.join("project-requests");
-        fs::create_dir_all(&root)?;
-        let identity = endpoint_identity(client.endpoint());
-        let request = if args.get("project-retry").is_empty() {
-            let project = client
-                .projects()?
-                .into_iter()
-                .find(|project| project.alias == args.get("project"))
-                .ok_or_else(|| Error::Message("unknown project".into()))?;
-            let mut request = client.project_request(&project)?;
-            project_settings(client, args, &mut request)?;
-            let saved = SavedProject {
-                endpoint: identity.clone(),
-                remote: args.get("remote").to_owned(),
-                request: request.clone(),
-            };
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(root.join(format!("{}.json", request.id)))?;
-            file.write_all(&serde_json::to_vec(&saved)?)?;
-            file.sync_all()?;
-            File::open(&root)?.sync_all()?;
-            File::open(&self.paths.state)?.sync_all()?;
-            request
-        } else {
-            let id = args.get("project-retry");
-            if !valid_id(id) {
-                return Err(Error::Usage("invalid project retry ID".into()));
-            }
-            let file = File::from(
-                rustix::fs::open(
-                    root.join(format!("{id}.json")),
-                    rustix::fs::OFlags::RDONLY
-                        | rustix::fs::OFlags::NOFOLLOW
-                        | rustix::fs::OFlags::NONBLOCK,
-                    rustix::fs::Mode::empty(),
-                )
-                .map_err(std::io::Error::from)?,
-            );
-            if !file.metadata()?.is_file() || file.metadata()?.len() > 64 << 10 {
-                return Err(Error::Message("invalid saved project request file".into()));
-            }
-            let saved: SavedProject = serde_json::from_reader(file.take((64 << 10) + 1))?;
-            if saved.endpoint != identity
-                || saved.remote != args.get("remote")
-                || saved.request.id != id
-            {
-                return Err(Error::Message(
-                    "project retry requires original endpoint, remote and request ID".into(),
-                ));
-            }
-            saved.request
-        };
-        eprintln!(
-            "ev: project request {}; retry with --project-retry {}",
-            request.id, request.id
-        );
-        Ok(client.create_project(&request, |progress| {
-            if let Some(message) = progress {
-                eprintln!("ev: {message}");
-            }
-            ControlFlow::Continue(())
-        })?)
-    }
-}
-
-fn project_settings(
-    client: &Client,
-    args: &Args,
-    request: &mut ev_client::ProjectCreate,
-) -> Result<()> {
-    if args.has("base") {
-        request.base = Some(args.get("base").to_owned());
-    }
-    session_settings(client, args, &mut request.settings)
 }
 
 /// Applies the session flags over the server's defaults.
@@ -855,21 +715,6 @@ pub(crate) fn session_settings(
     Ok(())
 }
 
-#[derive(Serialize, Deserialize)]
-struct SavedProject {
-    endpoint: String,
-    remote: String,
-    request: ev_client::ProjectCreate,
-}
-
-fn endpoint_identity(endpoint: &Endpoint) -> String {
-    match endpoint {
-        Endpoint::Socket(path) => format!("unix:{}", path.display()),
-        Endpoint::Tcp(address) => format!("http://{address}"),
-        Endpoint::Remote { url, .. } => url.clone(),
-    }
-}
-
 pub(crate) fn valid_id(id: &str) -> bool {
     id.len() == 32
         && id
@@ -900,23 +745,16 @@ pub(crate) fn no_words(args: &Args) -> Result<()> {
         Err(Error::Usage("unexpected positional arguments".into()))
     }
 }
-fn reject_project(args: &Args, command: &str) -> Result<()> {
-    if command != "ask"
-        && ["input", "id", "pod", "on", "image"]
-            .iter()
-            .any(|flag| args.has(flag))
+fn reject_creation(args: &Args, command: &str) -> Result<()> {
+    if ["input", "id", "pod", "on", "image"]
+        .iter()
+        .any(|flag| args.has(flag))
     {
         return Err(Error::Usage(format!(
             "--input, --pod, --on, --image and --id are unsupported for ev {command}"
         )));
     }
-    if args.has("project") || args.has("project-retry") || args.has("base") {
-        Err(Error::Usage(format!(
-            "project creation flags are unsupported for ev {command}"
-        )))
-    } else {
-        Ok(())
-    }
+    Ok(())
 }
 
 fn unattended_response(

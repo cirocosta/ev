@@ -53,7 +53,7 @@ selected commit, with `origin` set to the repository. Commits, branches, and
 the index of one session never affect another session.
 
 To run the session's tools in a Kubernetes pod, add `--pod CONTEXT`; see
-[pods](pods.md). `--input` excludes `--cwd` and `--project`. Session flags such as `--provider`,
+[pods](pods.md). `--input` excludes `--cwd`. Session flags such as `--provider`,
 `--model`, and `--permissions` work as usual.
 
 ## How creation works
@@ -230,6 +230,4 @@ derived from the endpoint, branch, commit, and checkout policy.
   `AGENTS.md` inside `api/` is not loaded automatically; it is loaded when the
   sole input is mounted at `.`.
 - The viewer shows a volume session's inputs and setup progress or failure.
-- `--project` sessions keep their own workspace model. See
-  [projects](projects.md).
 - Pulls have no size limit.

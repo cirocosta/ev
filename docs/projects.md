@@ -6,10 +6,9 @@ inputs or change repository-scoped memory. In the viewer, open **Projects** and
 choose **New project**. See [the session composer](viewer.md#start-with-a-prompt)
 for inline project mentions and optional inputs.
 
-Repositories are separate Git resources. The viewer's **Repositories** page
-manages them; the existing `ev projects` and `ev --project` commands below keep
-their Git-workspace behavior for compatibility. Use [volumes](volumes.md) to
-compose working copies of resources, folders, and previous volume outputs.
+Git repositories are optional creation-time [volume inputs](volumes.md),
+independent of organizational projects. Specify an endpoint and branch directly
+to copy a checkout, folder, or previous settled output into a new session.
 
 For work directly in an existing checkout, use `ev --cwd /absolute/path`.
 Tools run with the executing server account's access; copies are not OS sandboxes.
@@ -23,7 +22,6 @@ The native macOS form, with sample data in an isolated preview:
 Organizational projects group work independently of Git repositories. They have
 an immutable 32-lowercase-hex `id`, a `name`, and an optional `description`.
 Selecting one does not select a repository or change repository-scoped memory.
-The Git resource definitions and CLI workflows below remain compatible.
 
 Servers advertising `project-catalog` expose `GET /v1/project-catalog` and
 `GET /v1/project-catalog/{id}`. Create or edit with
@@ -121,62 +119,21 @@ workspace. Removing the definition leaves sessions and repository files intact.
 
 ## Start an isolated task
 
-Inspect the target before starting:
+Copy an explicit Git input into a session-owned volume:
 
 ```sh
-ev projects
-ev projects show app
-ev --project app --permissions ask
+ev --input .=git:https://example.com/app.git#main --permissions ask
 ```
 
-To select a different existing base branch:
+The executing server supplies Git credentials and provider defaults. Add
+`--remote NAME` to select another server. The endpoint and branch are part of
+the request identity; no saved repository alias is involved. The server pins the
+resolved commit before the session can execute. See [volumes](volumes.md) for
+multiple inputs, optional commit pins, retry safety, and lifetime rules.
 
-```sh
-ev --project app --base release/next --permissions ask
-```
-
-Project creation requires an interactive terminal. It does not work with
-`ev ask` or piped prompts. `--project` conflicts with `--cwd`, and `--base`
-requires `--project`.
-
-For another server, add `--remote NAME` to the inspection and creation commands.
-The same alias can identify different repositories on different servers.
-That server supplies the Git credentials, provider defaults, and workspace.
-See [remote machines](remote.md).
-
-Creation reports the session ID and provisioning progress. The workspace uses
-branch `ev/task/ID`. A new request fetches its selected base branch; a failed
-fetch does not silently fall back to an old cached revision. The session cannot
-execute until provisioning is ready.
-
-List project sessions with:
-
-```sh
-ev sessions --project app
-```
-
-## Resume or retry
-
-Resume a ready session with `ev resume SESSION_ID`, adding its original remote
-selection if needed. Do not add project-creation flags. Bare `ev resume` selects
-by the current directory, not a project alias. Terminal `/new` creates a session
-in the same directory; it does not provision another workspace.
-
-If creation fails or its response is lost, use the full ID from the printed retry
-command:
-
-```sh
-ev --project-retry FULL_SESSION_ID
-```
-
-Keep the original `--remote NAME` for a remote request. The client saves its
-request under `$EV_STATE/project-requests/`. Retry needs that saved request and
-cannot override the project, base, directory, provider, model, effort, or
-permissions. It preserves the original target and any selected commit.
-
-Retrying an already ready workspace verifies it without resetting local edits,
-the index, commits, or a changed branch. A lost response does not prove creation
-failed; inspect the session before starting a separate request.
+Resume with `ev resume SESSION_ID`, adding the original remote selection when
+needed. Bare `ev resume` selects by the current directory. Terminal `/new`
+creates a session in the same directory; it does not copy another workspace.
 
 ## Know what the workspace contains
 

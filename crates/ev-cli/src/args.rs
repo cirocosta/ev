@@ -9,9 +9,6 @@ const COMMON: &[&str] = &[
     "model",
     "effort",
     "permissions",
-    "project",
-    "base",
-    "project-retry",
     "input",
     "id",
     "pod",
@@ -117,23 +114,9 @@ impl Args {
                 "--permissions must be full-access or ask".into(),
             ));
         }
-        for name in ["project", "base", "project-retry"] {
-            if parsed.has(name) && parsed.get(name).is_empty() {
-                return Err(Error::Usage(format!("--{name} must not be empty")));
-            }
-        }
-        if !parsed.get("project").is_empty() && parsed.has("cwd") {
+        if parsed.has("input") && parsed.has("cwd") {
             return Err(Error::Usage(
-                "--project and --cwd are mutually exclusive".into(),
-            ));
-        }
-        if parsed.has("input")
-            && ["project", "project-retry", "cwd"]
-                .iter()
-                .any(|flag| parsed.has(flag))
-        {
-            return Err(Error::Usage(
-                "--input builds the session's own volume; it excludes --project and --cwd".into(),
+                "--input builds the session's own volume; it excludes --cwd".into(),
             ));
         }
         if parsed.has("pod") && parsed.has("on") {
@@ -144,14 +127,9 @@ impl Args {
         if parsed.has("on") {
             parsed.pod_request()?;
         }
-        if parsed.pod()
-            && ["project", "project-retry", "cwd"]
-                .iter()
-                .any(|flag| parsed.has(flag))
-        {
+        if parsed.pod() && parsed.has("cwd") {
             return Err(Error::Usage(
-                "--pod or --on runs the session in its own volume; it excludes --project and --cwd"
-                    .into(),
+                "--pod or --on runs the session in its own volume; it excludes --cwd".into(),
             ));
         }
         if parsed.has("image") && !parsed.pod() {
@@ -162,26 +140,6 @@ impl Args {
         if parsed.has("id") && !parsed.has("input") && !parsed.pod() {
             return Err(Error::Usage(
                 "--id retries a session with --input, --pod, or --on".into(),
-            ));
-        }
-        if parsed.has("base") && !parsed.has("project") {
-            return Err(Error::Usage("--base requires --project".into()));
-        }
-        if parsed.has("project-retry")
-            && [
-                "project",
-                "base",
-                "cwd",
-                "provider",
-                "model",
-                "effort",
-                "permissions",
-            ]
-            .iter()
-            .any(|flag| parsed.has(flag))
-        {
-            return Err(Error::Usage(
-                "--project-retry cannot override the saved request".into(),
             ));
         }
         Ok(())
@@ -287,13 +245,6 @@ mod tests {
     }
 
     #[test]
-    fn project_request_identity_cannot_be_overridden() {
-        assert!(parse(&["--project", "ev", "--cwd", "/tmp"]).is_err());
-        assert!(parse(&["--project-retry", "id", "--model", "model"]).is_err());
-        assert!(parse(&["--base", "main"]).is_err());
-    }
-
-    #[test]
     fn inputs_repeat_and_exclude_other_workspaces() {
         let args = parse(&[
             "--input",
@@ -306,7 +257,6 @@ mod tests {
             ["api=git:/srv/app#main", "web=git:/srv/site#main"]
         );
         assert!(parse(&["--input", "api=git:/srv/app#main", "--cwd", "/tmp"]).is_err());
-        assert!(parse(&["--input", "api=git:/srv/app#main", "--project", "app"]).is_err());
         assert!(parse(&["--id", "abc"]).is_err());
         assert!(parse(&["--pod", "kind-ev", "--cwd", "/tmp"]).is_err());
         assert!(parse(&["--image", "rust:1"]).is_err());
