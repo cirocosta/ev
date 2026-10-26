@@ -349,6 +349,7 @@ fn result(frame: &Value) -> Result<Usage, Error> {
         input_tokens: input,
         output_tokens: counts[1],
         cached_input_tokens: counts[2],
+        cache_write_tokens: counts[3],
         reasoning_tokens: reasoning,
         cost_usd: cost,
     };
@@ -571,6 +572,15 @@ mod tests {
         let failed=result(&json!({"type":"result","subtype":"error_max_turns","is_error":true,"usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":3},"total_cost_usd":0.5})).unwrap_err();
         assert_eq!(failed.usage().input_tokens, 8);
         assert_eq!(failed.usage().cost_usd, 0.5);
+        let usage = result(&json!({"subtype":"success","usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":30,"cache_creation_input_tokens":40}})).unwrap();
+        assert_eq!(
+            (
+                usage.input_tokens,
+                usage.cached_input_tokens,
+                usage.cache_write_tokens
+            ),
+            (75, 30, 40)
+        );
         assert!(result(&json!({"type":"result"})).is_err());
         assert!(result(&json!({"subtype":"success","usage":{"input_tokens":-1}})).is_err());
     }

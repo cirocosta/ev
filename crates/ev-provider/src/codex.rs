@@ -632,7 +632,7 @@ fn usage(value: &Value) -> Usage {
         reasoning_tokens: value["output_tokens_details"]["reasoning_tokens"]
             .as_i64()
             .unwrap_or_default(),
-        cost_usd: 0.0,
+        ..Usage::default()
     }
 }
 

@@ -1198,6 +1198,9 @@ pub struct Usage {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cached_input_tokens: i64,
+    /// Input tokens written to the provider's prompt cache, when it says.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cache_write_tokens: i64,
     pub reasoning_tokens: i64,
     pub cost_usd: f64,
 }
@@ -1207,6 +1210,7 @@ impl Usage {
         self.input_tokens += other.input_tokens;
         self.output_tokens += other.output_tokens;
         self.cached_input_tokens += other.cached_input_tokens;
+        self.cache_write_tokens += other.cache_write_tokens;
         self.reasoning_tokens += other.reasoning_tokens;
         self.cost_usd += other.cost_usd;
     }
@@ -1955,6 +1959,22 @@ mod tests {
         total.add(serde_json::from_str(r#"{"input_tokens":10,"output_tokens":2}"#).unwrap());
         assert_eq!((total.input_tokens, total.output_tokens), (174, 16));
         assert!((total.cost_usd - 0.000_014_936).abs() < 1e-12);
+    }
+
+    #[test]
+    fn cache_writes_are_kept_only_when_reported() {
+        let model = |text: &str| -> crate::model::Usage { serde_json::from_str(text).unwrap() };
+        let mut usage = model(r#"{"input_tokens":10,"output_tokens":1}"#);
+        // a record without cache writes keeps its bytes.
+        assert_eq!(
+            serde_json::to_string(&usage).unwrap(),
+            r#"{"input_tokens":10,"output_tokens":1}"#
+        );
+        usage.add(model(r#"{"input_tokens":5,"cache_write_tokens":4}"#));
+        let recorded = serde_json::to_string(&usage).unwrap();
+        assert!(recorded.contains(r#""cache_write_tokens":4"#), "{recorded}");
+        let presented: Usage = serde_json::from_str(&recorded).unwrap();
+        assert_eq!(presented.cache_write_tokens, 4);
     }
 
     /// The fast path must decode every time as chrono does, and leave

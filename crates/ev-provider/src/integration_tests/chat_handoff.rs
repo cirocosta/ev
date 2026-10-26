@@ -68,6 +68,7 @@ fn tokens() -> Usage {
         cached_input_tokens: 4,
         reasoning_tokens: 3,
         cost_usd: 0.25,
+        ..Usage::default()
     }
 }
 fn metered() -> String {

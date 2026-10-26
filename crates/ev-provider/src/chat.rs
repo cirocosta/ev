@@ -490,7 +490,16 @@ impl<'a> Stream<'a> {
     fn record_usage(&mut self, usage: &Value) -> Result<(), Error> {
         let input = count(usage, "prompt_tokens")?;
         let output = count(usage, "completion_tokens")?;
-        let cached = count(&usage["prompt_tokens_details"], "cached_tokens")?;
+        // OpenRouter reports cache use in the details; LiteLLM also
+        // passes Anthropic's own counts.
+        let cached = match count(&usage["prompt_tokens_details"], "cached_tokens")? {
+            0 => count(usage, "cache_read_input_tokens")?,
+            n => n,
+        };
+        let written = match count(&usage["prompt_tokens_details"], "cache_write_tokens")? {
+            0 => count(usage, "cache_creation_input_tokens")?,
+            n => n,
+        };
         let reasoning = count(&usage["completion_tokens_details"], "reasoning_tokens")?;
         let cost = usage["cost"].as_f64().unwrap_or_default();
         if !cost.is_finite() || cost < 0.0 {
@@ -502,6 +511,7 @@ impl<'a> Stream<'a> {
             input_tokens: input,
             output_tokens: output,
             cached_input_tokens: cached,
+            cache_write_tokens: written,
             reasoning_tokens: reasoning,
             cost_usd: cost,
         };
@@ -747,7 +757,7 @@ mod tests {
                     json!("tool_calls"),
                 ),
                 json!({"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":5,
-                    "prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":2},"cost":0.25}}),
+                    "prompt_tokens_details":{"cached_tokens":3,"cache_write_tokens":4},"completion_tokens_details":{"reasoning_tokens":2},"cost":0.25}}),
             ] {
                 state.consume(&serde_json::to_vec(&event).unwrap()).unwrap();
             }
@@ -795,6 +805,7 @@ mod tests {
                     input_tokens: 7,
                     output_tokens: 5,
                     cached_input_tokens: 3,
+                    cache_write_tokens: 4,
                     reasoning_tokens: 2,
                     cost_usd: 0.25
                 }

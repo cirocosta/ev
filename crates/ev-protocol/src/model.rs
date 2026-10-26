@@ -107,6 +107,13 @@ pub struct Usage {
         skip_serializing_if = "is_zero"
     )]
     pub cached_input_tokens: i64,
+    /// Input tokens the provider wrote to its prompt cache, when it says.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_default",
+        skip_serializing_if = "is_zero"
+    )]
+    pub cache_write_tokens: i64,
     #[serde(
         default,
         deserialize_with = "deserialize_default",
@@ -133,6 +140,7 @@ impl Usage {
         self.input_tokens += other.input_tokens;
         self.output_tokens += other.output_tokens;
         self.cached_input_tokens += other.cached_input_tokens;
+        self.cache_write_tokens += other.cache_write_tokens;
         self.reasoning_tokens += other.reasoning_tokens;
         self.cost_usd += other.cost_usd;
     }
