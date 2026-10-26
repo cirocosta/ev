@@ -54,7 +54,7 @@ cherry-pick `FETCH_HEAD`. To watch the pods, run
 ## Choose inputs and images
 
 ```sh
-ev --pod kind-ev --input api=app --input web=site
+ev --pod kind-ev --input api=git:https://example.com/app.git#main --input web=git:https://example.com/site.git#main
 ev --pod kind-ev --input .=dir:../other-checkout
 ev --pod kind-ev --image rust:1.90
 ev ask --pod kind-ev "Run the test suite and fix the first failure"

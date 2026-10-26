@@ -295,10 +295,18 @@ mod tests {
 
     #[test]
     fn inputs_repeat_and_exclude_other_workspaces() {
-        let args = parse(&["--input", "api=app", "--input=web=site@abc"]).unwrap();
-        assert_eq!(args.all("input"), ["api=app", "web=site@abc"]);
-        assert!(parse(&["--input", "api=app", "--cwd", "/tmp"]).is_err());
-        assert!(parse(&["--input", "api=app", "--project", "app"]).is_err());
+        let args = parse(&[
+            "--input",
+            "api=git:/srv/app#main",
+            "--input=web=git:/srv/site#main",
+        ])
+        .unwrap();
+        assert_eq!(
+            args.all("input"),
+            ["api=git:/srv/app#main", "web=git:/srv/site#main"]
+        );
+        assert!(parse(&["--input", "api=git:/srv/app#main", "--cwd", "/tmp"]).is_err());
+        assert!(parse(&["--input", "api=git:/srv/app#main", "--project", "app"]).is_err());
         assert!(parse(&["--id", "abc"]).is_err());
         assert!(parse(&["--pod", "kind-ev", "--cwd", "/tmp"]).is_err());
         assert!(parse(&["--image", "rust:1"]).is_err());

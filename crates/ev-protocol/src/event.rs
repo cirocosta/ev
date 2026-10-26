@@ -1784,21 +1784,18 @@ pub struct PodRequest {
 }
 
 /// One input, copied to `name` below the session volume (`.` for its root):
-/// a commit of a configured Git resource, a directory of a volume, or a
-/// directory on the server. A request names `resource` and an optional
-/// `commit`; the server records the resolved `commit` with the resource's
-/// `endpoint` and `branch`. Requests may supply those two fields as optional
-/// preconditions on the configured resource, never as alternate fetch targets.
+/// a Git repository at an explicit branch and optional commit, a directory of
+/// a volume, or a directory on the server. The server pins Git inputs to their
+/// resolved commit before recording the session. Inputs are creation-time copies,
+/// never live attachments.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct VolumeInput {
     pub name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    pub resource: String,
+    pub repository: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub commit: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub endpoint: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub branch: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -1811,12 +1808,13 @@ pub struct VolumeInput {
 }
 
 impl VolumeInput {
-    /// Parses `NAME=RESOURCE[@COMMIT]`, `NAME=volume:HANDLE[/PATH]` or
-    /// `NAME=dir:PATH`, keeping a `dir:` path as written.
+    /// Parses `NAME=git:ENDPOINT#BRANCH[#COMMIT]`,
+    /// `NAME=volume:HANDLE[/PATH]` or `NAME=dir:PATH`. A `dir:` path is kept
+    /// as written; Git's `@` characters are never treated as separators.
     pub fn parse(spec: &str) -> Result<Self, String> {
         let (name, source) = spec.split_once('=').ok_or_else(|| {
             format!(
-                "input {spec:?} needs NAME=RESOURCE[@COMMIT], NAME=volume:HANDLE[/PATH] or NAME=dir:PATH"
+                "input {spec:?} needs NAME=git:ENDPOINT#BRANCH[#COMMIT], NAME=volume:HANDLE[/PATH] or NAME=dir:PATH"
             )
         })?;
         let mut input = Self {
@@ -1834,12 +1832,27 @@ impl VolumeInput {
             let (handle, path) = volume.split_once('/').unwrap_or((volume, ""));
             input.volume = handle.into();
             input.path = path.trim_end_matches('/').into();
+        } else if let Some(git) = source.strip_prefix("git:") {
+            let mut parts = git.split('#');
+            input.repository = parts.next().unwrap_or_default().into();
+            input.branch = parts.next().unwrap_or_default().into();
+            if let Some(commit) = parts.next() {
+                if commit.len() != 40 || !commit.bytes().all(|c| c.is_ascii_hexdigit()) {
+                    return Err(format!(
+                        "input {spec:?} needs a full 40-character Git commit"
+                    ));
+                }
+                input.commit = commit.into();
+            }
+            if input.repository.is_empty() || input.branch.is_empty() || parts.next().is_some() {
+                return Err(format!("input {spec:?} needs git:ENDPOINT#BRANCH[#COMMIT]"));
+            }
         } else {
-            let (resource, commit) = source.split_once('@').unwrap_or((source, ""));
-            input.resource = resource.into();
-            input.commit = commit.into();
+            return Err(format!(
+                "input {spec:?} has an unknown source; use git:, volume: or dir:"
+            ));
         }
-        if input.name.is_empty() || (input.resource.is_empty() && input.volume.is_empty()) {
+        if input.name.is_empty() || (input.repository.is_empty() && input.volume.is_empty()) {
             return Err(format!("input {spec:?} is incomplete"));
         }
         Ok(input)

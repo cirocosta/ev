@@ -554,8 +554,7 @@ fn freeze(references: &[&Reference]) -> (Option<String>, Vec<VolumeInput>) {
         };
         match reference {
             Reference::Repository(p) => {
-                input.resource.clone_from(&p.alias);
-                input.endpoint.clone_from(&p.repository);
+                input.repository.clone_from(&p.repository);
                 input.branch.clone_from(&p.base_branch);
             }
             Reference::Folder(path) => input.directory.clone_from(path),
@@ -1013,7 +1012,7 @@ mod tests {
     }
 
     #[test]
-    fn repository_mentions_carry_selected_definition_preconditions() {
+    fn repository_mentions_freeze_explicit_git_inputs() {
         let repository = ConfiguredProject {
             alias: "api".into(),
             repository: "https://example.invalid/api.git".into(),
@@ -1022,8 +1021,7 @@ mod tests {
             endpoint_hash: "selected".into(),
         };
         let (_, inputs) = freeze(&[&Reference::Repository(repository.clone())]);
-        assert_eq!(inputs[0].resource, repository.alias);
-        assert_eq!(inputs[0].endpoint, repository.repository);
+        assert_eq!(inputs[0].repository, repository.repository);
         assert_eq!(inputs[0].branch, repository.base_branch);
     }
 

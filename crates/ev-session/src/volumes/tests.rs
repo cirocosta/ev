@@ -1,6 +1,5 @@
 use super::*;
 use crate::{Config, fs, new_id};
-use std::os::unix::fs::PermissionsExt as _;
 
 struct Fixture {
     root: PathBuf,
@@ -28,16 +27,6 @@ impl Fixture {
         fs::write(source.join("README"), "one\n").unwrap();
         git(&source, &["add", "README"]);
         git(&source, &["commit", "-qm", "one"]);
-        let settings = config.config_directory.join("settings.json");
-        fs::write(
-            &settings,
-            serde_json::to_vec(
-                &json!({"projects":{"app":{"repository":source,"base_branch":"main"}}}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
         Self {
             root,
             manager: Manager::open(config).unwrap(),
@@ -115,7 +104,7 @@ fn invalid_project_destination_never_resolves_or_materializes_inputs() {
     assert!(!fixture.root.join("managed").exists());
     for destination in [new_id(), project.id] {
         let result = fixture.manager.create_volumes(
-            json!({"id":new_id(),"project_id":destination,"inputs":[{"name":"app","resource":"app"}],"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
+            json!({"id":new_id(),"project_id":destination,"inputs":[{"name":"app","repository":fixture.source,"branch":"main"}],"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
             Vec::new(), false, &CancellationToken::new(), &|_| panic!("invalid placement must never provision"),
         );
         assert!(result.is_err());
@@ -128,47 +117,31 @@ fn invalid_project_destination_never_resolves_or_materializes_inputs() {
 }
 
 #[test]
-fn resource_preconditions_reject_retargeting_but_allow_recorded_retries() {
+fn explicit_git_targets_are_part_of_retry_identity() {
     let fixture = Fixture::new();
-    let inputs = json!([{"name":"api","resource":"app","endpoint":fixture.source,"branch":"main"}]);
+    let inputs = json!([{"name":"api","repository":fixture.source,"branch":"main"}]);
     let id = new_id();
     let session = fixture.create(&id, &inputs).unwrap();
-    let changed = fixture.root.join("changed");
-    fs::create_dir(&changed).unwrap();
-    git(&changed, &["init", "-q", "-b", "main"]);
-    fs::write(changed.join("README"), "other\n").unwrap();
-    git(&changed, &["add", "README"]);
-    git(&changed, &["commit", "-qm", "other"]);
-    let catalog = Catalog::open(
-        fixture
-            .manager
-            .config
-            .config_directory
-            .join("settings.json"),
-    )
-    .unwrap();
-    let previous = catalog.get("app").unwrap();
-    catalog
-        .put(
-            "app",
-            Definition {
-                repository: changed.to_string_lossy().into_owned(),
-                base_branch: "main".into(),
-            },
-            Some(previous),
-        )
-        .unwrap();
     assert!(Arc::ptr_eq(
         &session,
         &fixture.create(&id, &inputs).unwrap()
     ));
-    let error = fixture.create(&new_id(), &inputs).err().unwrap();
-    assert!(error.to_string().contains("changed"), "{error}");
-    let mut branch = inputs;
-    branch[0]["endpoint"] = json!(changed);
-    branch[0]["branch"] = json!("release");
-    let error = fixture.create(&new_id(), &branch).err().unwrap();
-    assert!(error.to_string().contains("changed"), "{error}");
+    for field in ["repository", "branch", "commit"] {
+        let mut changed = inputs.clone();
+        changed[0][field] = json!("different");
+        let error = fixture.create(&id, &changed).err().unwrap();
+        assert!(error.to_string().contains("different request"), "{error}");
+    }
+    // a new request uses the explicit source, without a settings catalog.
+    assert!(
+        !fixture
+            .manager
+            .config
+            .config_directory
+            .join("settings.json")
+            .exists()
+    );
+    assert!(fixture.create(&new_id(), &inputs).is_ok());
 }
 
 #[test]
@@ -176,10 +149,16 @@ fn sessions_from_one_version_share_its_volume_and_write_independently() {
     let fixture = Fixture::new();
     let (a, b) = (new_id(), new_id());
     let one = fixture
-        .create(&a, &json!([{"name":"api","resource":"app"}]))
+        .create(
+            &a,
+            &json!([{"name":"api","repository":fixture.source,"branch":"main"}]),
+        )
         .unwrap();
     let two = fixture
-        .create(&b, &json!([{"name":"api","resource":"app"}]))
+        .create(
+            &b,
+            &json!([{"name":"api","repository":fixture.source,"branch":"main"}]),
+        )
         .unwrap();
     assert!(lock(&one.inner).state.runnable());
     let commit = header(&one).inputs[0].commit.clone();
@@ -214,7 +193,10 @@ fn sessions_from_one_version_share_its_volume_and_write_independently() {
     fs::write(fixture.source.join("README"), "two\n").unwrap();
     git(&fixture.source, &["commit", "-qam", "two"]);
     let again = fixture
-        .create(&a, &json!([{"name":"api","resource":"app"}]))
+        .create(
+            &a,
+            &json!([{"name":"api","repository":fixture.source,"branch":"main"}]),
+        )
         .unwrap();
     assert!(Arc::ptr_eq(&again, &one));
     assert_eq!(header(&again).inputs[0].commit, commit);
@@ -222,13 +204,19 @@ fn sessions_from_one_version_share_its_volume_and_write_independently() {
     assert_eq!(fixture.manager.list_volumes().unwrap().len(), 3);
     assert!(
         fixture
-            .create(&a, &json!([{"name":"web","resource":"app"}]))
+            .create(
+                &a,
+                &json!([{"name":"web","repository":fixture.source,"branch":"main"}])
+            )
             .is_err()
     );
 
     // a new session sees the new commit; a pinned one sees the old.
     let newer = fixture
-        .create(&new_id(), &json!([{"name":".","resource":"app"}]))
+        .create(
+            &new_id(),
+            &json!([{"name":".","repository":fixture.source,"branch":"main"}]),
+        )
         .unwrap();
     assert_eq!(
         fs::read_to_string(cwd(&newer).join("README")).unwrap(),
@@ -239,13 +227,13 @@ fn sessions_from_one_version_share_its_volume_and_write_independently() {
         ev_store::project::normalize_repository(fixture.source.to_str().unwrap())
     );
     assert_eq!(
-        header(&newer).inputs[0].endpoint,
+        header(&newer).inputs[0].repository,
         fixture.source.to_str().unwrap()
     );
     let pinned = fixture
         .create(
             &new_id(),
-            &json!([{"name":"api","resource":"app","commit":commit}]),
+            &json!([{"name":"api","repository":fixture.source,"branch":"main","commit":commit}]),
         )
         .unwrap();
     assert_eq!(
@@ -258,13 +246,16 @@ fn sessions_from_one_version_share_its_volume_and_write_independently() {
 fn outputs_become_inputs_once_their_session_closes() {
     let fixture = Fixture::new();
     let producer = fixture
-        .create(&new_id(), &json!([{"name":"api","resource":"app"}]))
+        .create(
+            &new_id(),
+            &json!([{"name":"api","repository":fixture.source,"branch":"main"}]),
+        )
         .unwrap();
     fs::create_dir(cwd(&producer).join("report")).unwrap();
     fs::write(cwd(&producer).join("report/findings.md"), "found\n").unwrap();
     let volume = header(&producer).handle;
 
-    let input = json!([{"name":"previous","volume":volume,"path":"report"},{"name":"api","resource":"app"}]);
+    let input = json!([{"name":"previous","volume":volume,"path":"report"},{"name":"api","repository":fixture.source,"branch":"main"}]);
     let Err(error) = fixture.create(&new_id(), &input) else {
         panic!("a running session's volume is not an input");
     };
@@ -303,19 +294,25 @@ fn outputs_become_inputs_once_their_session_closes() {
 fn invalid_requests_record_nothing() {
     let fixture = Fixture::new();
     for inputs in [
-        json!([{"name":"api","resource":"missing"}]),
-        json!([{"name":"api","resource":"app","commit":"0".repeat(40)}]),
+        json!([{"name":"api","repository":"/missing","branch":"main"}]),
+        json!([{"name":"api","repository":fixture.source,"branch":"main","commit":"0".repeat(40)}]),
         json!([{"name":"api","volume":"a".repeat(32)}]),
         json!([{"name":"api"}]),
-        json!([{"name":"api","resource":"app","endpoint":"/elsewhere"}]),
-        json!([{"name":"../up","resource":"app"}]),
-        json!([{"name":"a","resource":"app"},{"name":"a","resource":"app"}]),
+        json!([{"name":"api","repository":fixture.source}]),
+        json!([{"name":"api","repository":fixture.source,"branch":"main","commit":"HEAD"}]),
+        json!([{"name":"api","repository":fixture.source,"branch":"main","volume":"a".repeat(32)}]),
+        json!([{"name":"api","directory":fixture.source,"branch":"main"}]),
+        json!([{"name":"api","directory":fixture.source,"commit":"a".repeat(40)}]),
+        json!([{"name":"api","directory":fixture.source,"path":"subdir"}]),
+        json!([{"name":"api","repository":"/elsewhere","branch":"main"}]),
+        json!([{"name":"../up","repository":fixture.source,"branch":"main"}]),
+        json!([{"name":"a","repository":fixture.source,"branch":"main"},{"name":"a","repository":fixture.source,"branch":"main"}]),
     ] {
         let id = new_id();
         assert!(fixture.create(&id, &inputs).is_err(), "{inputs}");
         assert!(!fixture.manager.path(&id).exists(), "{inputs}");
     }
-    // only the version volume pulled before the bad names were rejected.
+    // failures may retain only acquisition caches, never session volumes.
     assert!(
         fixture
             .manager
@@ -340,7 +337,10 @@ fn a_session_volume_lives_and_dies_with_its_session() {
     fixture.manager.delete(&id).unwrap();
     assert!(fixture.manager.get_volume(&volume).is_err());
     let version = fixture
-        .create(&new_id(), &json!([{"name":"api","resource":"app"}]))
+        .create(
+            &new_id(),
+            &json!([{"name":"api","repository":fixture.source,"branch":"main"}]),
+        )
         .unwrap();
     let cache = fixture
         .manager
@@ -359,7 +359,10 @@ fn forks_share_the_source_volume_and_keep_it_from_deletion() {
     let fixture = Fixture::new();
     let id = new_id();
     let source = fixture
-        .create(&id, &json!([{"name":"api","resource":"app"}]))
+        .create(
+            &id,
+            &json!([{"name":"api","repository":fixture.source,"branch":"main"}]),
+        )
         .unwrap();
     let boundary = {
         let mut owner = lock(&source.inner);

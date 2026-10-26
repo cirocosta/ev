@@ -23,6 +23,11 @@ impl Definition {
                 "project alias must be 1-64 ASCII letters, digits, dots, underscores or dashes, starting with a letter or digit",
             ));
         }
+        self.validate_source()
+    }
+
+    /// Validate an explicit Git acquisition target without a catalog alias.
+    pub fn validate_source(&self) -> Result<()> {
         if self.repository.len() > 8192 || self.base_branch.len() > 1024 {
             return Err(invalid(
                 "project repository or branch exceeds its size limit",

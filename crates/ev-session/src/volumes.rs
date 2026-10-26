@@ -12,7 +12,7 @@ use crate::{
     json, lock, now, text, valid_id, validate_id,
 };
 use ev_protocol::{SessionVolume, VolumeInput, valid_input_name};
-use ev_store::project::{Catalog, Definition, cached_version, normalize_repository, switch_branch};
+use ev_store::project::{Definition, cached_version, normalize_repository, switch_branch};
 use ev_store::volume::{Retired, Spec, Stage, Volume, Volumes};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -114,10 +114,10 @@ impl Manager {
                 let handle = Volumes::new_handle().map_err(store_error)?;
                 let cwd = self.volume_store()?.path(&handle);
                 let settings = self.project_settings(&request.settings)?;
-                // a sole checkout at the root groups with its repository.
+                // repository metadata does not imply organizational placement.
                 let repository = match inputs.as_slice() {
-                    [input] if input.name == "." && !input.endpoint.is_empty() => {
-                        Some(normalize_repository(&input.endpoint))
+                    [input] if input.name == "." && !input.repository.is_empty() => {
+                        Some(normalize_repository(&input.repository))
                     }
                     _ => None,
                 };
@@ -211,25 +211,41 @@ impl Manager {
                     "input names are unique letters, digits, dots, underscores or dashes, or . for a sole input",
                 ));
             }
-            if request.resource.is_empty()
-                && (!request.endpoint.is_empty() || !request.branch.is_empty())
-            {
-                return Err(SessionError::invalid(
-                    "only resource inputs accept endpoint and branch preconditions",
-                ));
+            if request.repository.is_empty() {
+                if !request.branch.is_empty() || !request.commit.is_empty() {
+                    return Err(SessionError::invalid(
+                        "only Git inputs accept a branch or commit",
+                    ));
+                }
+            } else {
+                Definition {
+                    repository: request.repository.clone(),
+                    base_branch: request.branch.clone(),
+                }
+                .validate_source()
+                .map_err(store_error)?;
+                if !request.commit.is_empty()
+                    && (request.commit.len() != 40
+                        || !request.commit.bytes().all(|c| c.is_ascii_hexdigit()))
+                {
+                    return Err(SessionError::invalid(
+                        "a Git commit is a full 40-character hexadecimal ID",
+                    ));
+                }
             }
-            let sources = [&request.resource, &request.volume, &request.directory]
+            if request.volume.is_empty() && !request.path.is_empty() {
+                return Err(SessionError::invalid("only volume inputs accept a path"));
+            }
+            let sources = [&request.repository, &request.volume, &request.directory]
                 .iter()
                 .filter(|source| !source.is_empty())
                 .count();
             if sources != 1 {
                 return Err(SessionError::invalid(
-                    "an input names one resource, volume or directory",
+                    "an input names one Git repository, volume or directory",
                 ));
             }
         }
-        let catalog = Catalog::open(self.config.config_directory.join("settings.json"))
-            .map_err(store_error)?;
         let provisioner = self.provisioner()?;
         let volumes = self.volume_store()?;
         let mut inputs = Vec::new();
@@ -255,10 +271,7 @@ impl Manager {
                 });
                 continue;
             }
-            if request.resource.is_empty() {
-                if !request.commit.is_empty() {
-                    return Err(SessionError::invalid("volume inputs have no commit"));
-                }
+            if request.repository.is_empty() {
                 let reader = volumes.reader(&request.volume).map_err(store_error)?;
                 self.check_settled(reader.volume())?;
                 reader
@@ -272,18 +285,10 @@ impl Manager {
                 });
                 continue;
             }
-            if !request.path.is_empty() {
-                return Err(SessionError::invalid("resource inputs have no path"));
-            }
-            let definition = catalog.get(&request.resource).map_err(store_error)?;
-            if (!request.endpoint.is_empty() && request.endpoint != definition.repository)
-                || (!request.branch.is_empty() && request.branch != definition.base_branch)
-            {
-                return Err(SessionError::conflict(format!(
-                    "resource {} changed; select the input again",
-                    request.resource
-                )));
-            }
+            let definition = Definition {
+                repository: request.repository.clone(),
+                base_branch: request.branch.clone(),
+            };
             // a pinned commit already pulled needs no fetch.
             let cached = !request.commit.is_empty()
                 && cached_version(&volumes, &definition, &request.commit)
@@ -302,9 +307,8 @@ impl Manager {
             run_project(provisioner.version_volume(&volumes, &definition, &commit, cancellation))?;
             inputs.push(VolumeInput {
                 name: request.name.clone(),
-                resource: request.resource.clone(),
+                repository: definition.repository,
                 commit,
-                endpoint: definition.repository,
                 branch: definition.base_branch,
                 ..VolumeInput::default()
             });
@@ -433,7 +437,7 @@ impl Manager {
                         .map_err(store_error)?;
                     continue;
                 }
-                if input.resource.is_empty() {
+                if input.repository.is_empty() {
                     let reader = volumes.reader(&input.volume).map_err(store_error)?;
                     self.check_settled(reader.volume())?;
                     staged
@@ -442,7 +446,7 @@ impl Manager {
                     continue;
                 }
                 let definition = Definition {
-                    repository: input.endpoint.clone(),
+                    repository: input.repository.clone(),
                     base_branch: input.branch.clone(),
                 };
                 let version = run_project(provisioner.version_volume(

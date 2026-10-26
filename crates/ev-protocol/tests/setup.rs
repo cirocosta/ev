@@ -272,14 +272,17 @@ fn volume_setup_shows_inputs_and_failure() {
         1,
         "session",
         json!({"id":"session","cwd":"/volumes/live/h/data","volume":{"handle":"h","inputs":[
-            {"name":"api","resource":"app","commit":"abc","endpoint":"/repo","branch":"main"},
+            {"name":"api","repository":"/repo","commit":"abc","branch":"main"},
             {"name":"notes","volume":"v","path":"report"}
         ]}}),
     ));
     let Entry::Setup(setup) = &transcript.entries[0] else {
         panic!("setup entry")
     };
-    assert_eq!(setup.repository, "api=app, notes=volume:v/report");
+    assert_eq!(
+        setup.repository,
+        "api=git:/repo#main, notes=volume:v/report"
+    );
     assert_eq!(setup.commit, "api@abc");
     assert_eq!(setup.branch, "ev/task/session");
     assert_eq!(setup.path, "/volumes/live/h/data");

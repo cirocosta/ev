@@ -750,12 +750,12 @@ impl Transcript {
             let describe = |input: &crate::VolumeInput| {
                 if !input.directory.is_empty() {
                     format!("{}=dir:{}", input.name, input.directory)
-                } else if input.resource.is_empty() {
+                } else if input.repository.is_empty() {
                     format!("{}=volume:{}/{}", input.name, input.volume, input.path)
                         .trim_end_matches('/')
                         .to_owned()
                 } else {
-                    format!("{}={}", input.name, input.resource)
+                    format!("{}=git:{}#{}", input.name, input.repository, input.branch)
                 }
             };
             let commits = volume

@@ -1497,7 +1497,7 @@ fn check_volume(s: &Value) -> Result<()> {
         let path = text(input, "path");
         let directory = text(input, "directory");
         if !directory.is_empty() {
-            if ["resource", "volume", "path", "commit", "endpoint", "branch"]
+            if ["repository", "volume", "path", "commit", "branch"]
                 .iter()
                 .any(|key| !text(input, key).is_empty())
                 || !clean_absolute(directory)
@@ -1506,17 +1506,18 @@ fn check_volume(s: &Value) -> Result<()> {
             }
             continue;
         }
-        let resource = !text(input, "resource").is_empty()
-            && !text(input, "endpoint").is_empty()
+        let git = !text(input, "repository").is_empty()
             && !text(input, "branch").is_empty()
             && hex(text(input, "commit"), 40)
             && text(input, "volume").is_empty()
             && path.is_empty();
-        let volume = text(input, "resource").is_empty()
+        let volume = text(input, "repository").is_empty()
+            && text(input, "branch").is_empty()
+            && text(input, "commit").is_empty()
             && (hex(text(input, "volume"), 32) || hex(text(input, "volume"), 64))
             && (path.is_empty() || clean_absolute(&format!("/{path}")));
-        if resource == volume {
-            return Err("an input names a resource version or a volume path".into());
+        if git == volume {
+            return Err("an input names a Git commit or a volume path".into());
         }
     }
     Ok(())
@@ -2546,15 +2547,15 @@ mod tests {
         let volume = "b".repeat(32);
         let cwd = format!("/state/volumes/live/{volume}/data");
         let header = |inputs: Value| json!({"id":id,"cwd":cwd,"volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":inputs}});
-        let api = json!({"name":"api","resource":"app","endpoint":"https://example.com/app.git","branch":"main","commit":"d".repeat(40)});
+        let api = json!({"name":"api","repository":"https://example.com/app.git","branch":"main","commit":"d".repeat(40)});
         let docs = json!({"name":"docs","volume":"e".repeat(64),"path":"site/docs"});
         for bad in [
             json!([api, api]),
             json!([{"name":".","volume":"e".repeat(32)}, docs]),
             json!([{"name":"a/b","volume":"e".repeat(32)}]),
             json!([{"name":"x","volume":"e".repeat(32),"path":"../up"}]),
-            json!([{"name":"x","resource":"app","endpoint":"r","branch":"main","commit":"short"}]),
-            json!([{"name":"x","resource":"app","endpoint":"r","branch":"main","commit":"d".repeat(40),"volume":"e".repeat(32)}]),
+            json!([{"name":"x","repository":"r","branch":"main","commit":"short"}]),
+            json!([{"name":"x","repository":"r","branch":"main","commit":"d".repeat(40),"volume":"e".repeat(32)}]),
         ] {
             let mut s = AuthoritativeState::default();
             assert!(

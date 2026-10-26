@@ -7,23 +7,22 @@ after the session closes as its output. Many sessions can start from the same
 commit. Each one gets an independent, writable copy that shares file data with
 the others where the filesystem supports it.
 
-The model follows Concourse: configured projects act as **resources**, a
-commit of a resource is a **version**, and the directories a session starts
-from are its **inputs**. The store follows Concourse's baggageclaim.
+Git inputs name an endpoint and branch directly, without saved aliases. A
+commit is a **version**, and the directories a session starts from are its
+**inputs**. The store follows Concourse's baggageclaim.
 
 Tools still run with the server account's access. A volume is a directory, not
 an OS sandbox.
 
 ## Start a session from inputs
 
-Configure the repository as a [project](projects.md) on the executing server.
-Each project is a Git resource: its repository and base branch. Then name one
-or more inputs:
+Name one or more creation-time inputs. Git endpoints are fetched by the
+executing server; no repository catalog is required:
 
 ```sh
-ev --input api=app
-ev --input api=app --input web=site --permissions ask
-ev ask --input api=app "Summarize the open TODOs in api/"
+ev --input api=git:https://example.com/app.git#main
+ev --input api=git:https://example.com/app.git#main --input web=git:https://example.com/site.git#main --permissions ask
+ev ask --input api=git:https://example.com/app.git#main "Summarize the open TODOs in api/"
 ```
 
 `--input NAME=SOURCE` copies the source to `NAME/` below the session's
@@ -32,18 +31,22 @@ the agent create there sit next to the inputs. Use `.` as the name of a sole
 input to make the root itself the checkout:
 
 ```sh
-ev --input .=app
+ev --input .=git:https://example.com/app.git#main
 ```
 
 The input sources are:
 
 | Source | Meaning |
 | --- | --- |
-| `RESOURCE` | The branch tip of a configured project, resolved when the session is created. |
-| `RESOURCE@COMMIT` | A full 40-character commit in the history of the resource's branch. |
+| `git:ENDPOINT#BRANCH` | The branch tip of an explicit Git endpoint, resolved at creation. |
+| `git:ENDPOINT#BRANCH#COMMIT` | A full 40-character commit in the history of that branch. |
 | `volume:HANDLE` | A copy of another volume. |
 | `volume:HANDLE/PATH` | A copy of one directory of another volume. |
 | `dir:PATH` | A copy of a directory on the server, without what Git ignores; local callers only. |
+
+Quote Git specifications when your shell requires it. The `#` separators
+leave SSH endpoints such as `git@host:owner/repo.git` intact. Endpoints and
+branches containing `#` must use the separate HTTP fields instead.
 
 Each Git input has its own `.git`, on branch `ev/task/SESSION_ID` at the
 selected commit, with `origin` set to the repository. Commits, branches, and
@@ -55,7 +58,7 @@ To run the session's tools in a Kubernetes pod, add `--pod CONTEXT`; see
 
 ## How creation works
 
-1. The server fetches each resource's branch into its acquisition cache and
+1. The server fetches each Git input's branch into its acquisition cache and
    resolves the commit.
 2. For each commit it ensures one **version volume**: a checked-out copy of
    that commit. The server makes it once and shares it between all sessions
@@ -70,7 +73,7 @@ Creation prints the session ID before it sends the request. If the command
 fails or loses its connection, run the same command again with `--id`:
 
 ```sh
-ev --id 0123456789abcdef0123456789abcdef --input api=app
+ev --id 0123456789abcdef0123456789abcdef --input api=git:https://example.com/app.git#main
 ```
 
 A retry with the same ID and inputs resumes the recorded session. It keeps the
@@ -80,7 +83,7 @@ it was recorded with. The same ID with different inputs is refused.
 
 Creation also prints the session's volume handle and directory.
 
-A failed resource fetch or an invalid input records nothing. The server can
+A failed Git fetch or an invalid input records nothing. The server can
 keep version volumes that it pulled before the failure; they are caches.
 
 ## Copy-on-write
@@ -116,7 +119,7 @@ its directories, as an input of a new session:
 
 ```sh
 ev volumes
-ev --input previous=volume:HANDLE/report --input api=app
+ev --input previous=volume:HANDLE/report --input api=git:https://example.com/app.git#main
 ```
 
 The server refuses to copy or export a volume while any open session works in
@@ -172,7 +175,7 @@ All paths start with `/v1`.
 
 | Method and path | Request or result |
 | --- | --- |
-| `POST /volume-sessions` | `{"id":"...","inputs":[{"name":"api","resource":"app"}],"settings":{...}}`; NDJSON progress, then the session. |
+| `POST /volume-sessions` | `{"id":"...","inputs":[{"name":"api","repository":"https://example.com/app.git","branch":"main"}],"settings":{...}}`; NDJSON progress, then the session. |
 | `GET /volumes` | `{"volumes":[...]}` |
 | `GET /volumes/{handle}` | One volume, with its `path` and `labels`. |
 | `DELETE /volumes/{handle}` | Removes a volume that no session owns. |
@@ -184,13 +187,12 @@ A pod request adds `"pod":{"context":"NAME","image":"IMAGE"}`; see
 [pods](pods.md). Instead of `context`, `"on":{"KEY":"VALUE"}` asks the
 server to choose a pool by its labels, the first match in the byte order of
 pool names, so uppercase names sort first. See
-[pod clusters](pod-clusters.md#choose-a-pool-by-labels). An input object has `name` and either `resource` with an
-optional full `commit`, `volume` with an optional `path`, or `directory`, an
-absolute path on the server. The server records each
-resource input with its resolved `commit`, `endpoint`, and `branch`. A request
-may supply `endpoint` or `branch` as a precondition on that resource definition;
-a mismatch is refused, never used as an alternate fetch target. Omit both to
-resolve the current definition. Optional `project_id` associates the session
+[pod clusters](pod-clusters.md#choose-a-pool-by-labels). An input object has `name` and either `repository` (the Git endpoint)
+with a required `branch` and optional full `commit`, `volume` with an optional
+`path`, or `directory`, an absolute path on the server. These sources are
+mutually exclusive. The server records each Git input with its resolved commit
+before composing the session volume. There is no alias lookup or live attachment.
+Optional `project_id` associates the session
 with an organizational [project](projects.md), independently of its inputs.
 A volume object has `handle`, `copy_mode`
 (`reflink` or `copy` for copied inputs, `none` for files written directly), `labels`, `created`, and `path`. The session
@@ -227,8 +229,7 @@ derived from the endpoint, branch, commit, and checkout policy.
 - Repository instructions are discovered at the volume root only. An
   `AGENTS.md` inside `api/` is not loaded automatically; it is loaded when the
   sole input is mounted at `.`.
-- The viewer shows a volume session's inputs and setup progress or failure,
-  but has no controls to create one.
+- The viewer shows a volume session's inputs and setup progress or failure.
 - `--project` sessions keep their own workspace model. See
   [projects](projects.md).
 - Pulls have no size limit.

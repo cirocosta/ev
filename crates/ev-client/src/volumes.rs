@@ -196,14 +196,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn inputs_parse_resources_and_volume_paths() {
-        let input = VolumeInput::parse("api=app@abc").unwrap();
-        assert_eq!(
-            (input.resource.as_str(), input.commit.as_str()),
-            ("app", "abc")
-        );
-        let input = VolumeInput::parse(".=app").unwrap();
+    fn inputs_parse_explicit_git_and_volume_paths() {
+        let commit = "a".repeat(40);
+        for repository in [
+            "https://example.com/app.git",
+            "git@example.com:app.git",
+            "ssh://git@example.com/app.git",
+            "/srv/app",
+        ] {
+            let input =
+                VolumeInput::parse(&format!("api=git:{repository}#feature/work#{commit}")).unwrap();
+            assert_eq!(input.repository, repository);
+            assert_eq!(input.branch, "feature/work");
+            assert_eq!(input.commit, commit);
+        }
+        let input = VolumeInput::parse(".=git:git@example.com:app.git#main").unwrap();
         assert_eq!((input.name.as_str(), input.commit.as_str()), (".", ""));
+        assert_eq!(input.repository, "git@example.com:app.git");
         let input = VolumeInput::parse("docs=volume:ab12/site/docs/").unwrap();
         assert_eq!(
             (input.volume.as_str(), input.path.as_str()),
@@ -211,9 +220,24 @@ mod tests {
         );
         let input = VolumeInput::parse(".=dir:src").unwrap();
         assert_eq!(input.directory, "src");
-        for bad in ["api", "=app", "api=", "api=volume:", "api=dir:"] {
+        for bad in [
+            "api",
+            "=app",
+            "api=",
+            "api=app",
+            "api=app@abc",
+            "api=volume:",
+            "api=dir:",
+            "api=git:",
+            "api=git:/repo",
+            "api=git:/repo#",
+            "api=git:#main",
+            "api=git:/repo#main#",
+            "api=git:/repo#main#short",
+        ] {
             assert!(VolumeInput::parse(bad).is_err(), "{bad}");
         }
+        assert!(VolumeInput::parse(&format!("api=git:/repo#main#{commit}#extra")).is_err());
     }
 
     #[test]
