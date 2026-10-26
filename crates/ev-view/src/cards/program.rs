@@ -53,7 +53,7 @@ fn header(
         .min_w_0()
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
         .child(chevron(expanded))
-        .child(mark(status, call_icon(tool)))
+        .child(mark(status, tool_icon(&tool.call.name)))
         .child(div().flex_none().child("program"))
         .child(
             control(key, "program-open-source", view, true)

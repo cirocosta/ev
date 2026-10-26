@@ -593,8 +593,7 @@ impl SideRow {
             | (Side::New { group: a, .. }, Side::New { group: b, .. }) => a == b,
             (Side::Archived { archive: a, .. }, Side::Archived { archive: b, .. }) => a == b,
             (Side::Projects { .. }, Side::Projects { .. })
-            | (Side::Cluster { .. }, Side::Cluster { .. })
-            | (Side::Routines { .. }, Side::Routines { .. }) => true,
+            | (Side::Cluster { .. }, Side::Cluster { .. }) => true,
             _ => self.side == other.side,
         }
     }
