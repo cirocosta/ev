@@ -322,6 +322,7 @@ fn loaded(mix: Mix, events: usize, sessions: u64) {
     if let Some(error) = failure {
         println!("   load {} failed: {error}", times.len() + 1);
     }
+    unload_all(&format!("{mix:?} {count} records get"), &manager, before);
     manager.shutdown().unwrap();
     drop(manager);
     fs::remove_dir_all(root).unwrap();
@@ -349,9 +350,33 @@ fn created(sessions: u64) {
     let after = snapshot();
     let each = fs::metadata(manager.path(&perf::id(1))).unwrap().len();
     report_loaded("new session create", &times, each, total, before, after);
+    unload_all("new session create", &manager, before);
     manager.shutdown().unwrap();
     drop(manager);
     fs::remove_dir_all(root).unwrap();
+}
+
+/// Unload every idle session of `manager` and report what the loaded
+/// sessions still hold beyond `before`.
+fn unload_all(case: &str, manager: &Manager, before: Snapshot) {
+    let loaded = lock(&manager.sessions).len();
+    let started = Instant::now();
+    let unloaded = manager.unload_idle(Duration::ZERO);
+    let took = started.elapsed();
+    let after = snapshot();
+    let heap = after.live - before.live;
+    let fds = after.usage.fds.saturating_sub(before.usage.fds);
+    println!(
+        "   unload_idle: {unloaded} of {loaded} in {}; heap left {}, fds left {fds}",
+        ms(took),
+        signed_size(heap),
+    );
+    println!(
+        "EV_BENCH {}",
+        json!({"workload": "scale.unload", "case": case, "loaded": loaded,
+            "unloaded": unloaded, "ns_total": nanos(took), "heap_left": heap,
+            "fds_left": fds})
+    );
 }
 
 fn report_loaded(
@@ -732,6 +757,18 @@ fn turns(parents: u64, children: usize) -> Viewers {
         100,
     );
 
+    // once nothing holds them, every session is idle; a finished turn's
+    // worker may still hold its session for a moment.
+    drop(sessions);
+    let mut unloaded = manager.unload_idle(Duration::ZERO);
+    let settle = Instant::now();
+    while !lock(&manager.sessions).is_empty() && settle.elapsed() < Duration::from_secs(2) {
+        thread::sleep(Duration::from_millis(5));
+        unloaded += manager.unload_idle(Duration::ZERO);
+    }
+    let left = lock(&manager.sessions).len();
+    let left_heap = alloc::live() - empty.live;
+
     let turns = parent_turns.len() + child_turns.len();
     for times in [&mut parent_turns, &mut child_turns, &mut launches] {
         times.sort_unstable();
@@ -761,6 +798,8 @@ fn turns(parents: u64, children: usize) -> Viewers {
             "children_each": children, "sessions": ids.len(), "turns": turns,
             "loaded": loaded, "loaded_series_100ms": loaded_series,
             "heap_retained": retained, "heap_retained_per_session": per(retained, loaded),
+            "unloaded": unloaded, "loaded_after_unload": left,
+            "heap_after_unload": left_heap,
             "records": records, "model_latency_ns": nanos(LATENCY),
             "ns_wall": nanos(wall), "ns_wall_polled": nanos(polled),
             "ns_parent_turn_p50": nanos(rank(&parent_turns, 50)),
@@ -777,8 +816,12 @@ fn turns(parents: u64, children: usize) -> Viewers {
             "rss_before": base.usage.rss, "rss_peak": peak_rss,
             "heap_before": base.live, "heap_peak": peak_heap})
     );
+    println!(
+        "{:<12} unload_idle: {unloaded} unloaded, {left} left loaded, heap left {}",
+        "",
+        signed_size(left_heap)
+    );
     manager.shutdown().unwrap();
-    drop(sessions);
     drop(manager);
     fs::remove_dir_all(root).unwrap();
     let mut list = list;

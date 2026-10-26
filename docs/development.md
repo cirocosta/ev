@@ -167,16 +167,18 @@ make server-scale
 ```
 
 This runs the ignored `bench_server_scale_` tests of `ev-session`. The first
-loads 100 and 1000 sessions of about 400 KB each, or creates new ones. It reports
-load or create latency and resident memory, live heap bytes, open descriptors,
-and threads added per loaded session. It also times the steps of one create.
-The second test starts S parent turns at once with a scripted provider.
-Each parent starts M children through the `subagent` tool. It reports wall time,
-turn and child launch latency, journal syncs, and waits for the manager's
-operation lock. It also reports peak threads, resident memory, and heap. While
-the turns run, two threads time `Manager::list` and stream opens. Counters exist
-only with the `perf` feature. Each case takes under a minute, and syncs dominate
-on macOS.
+loads 100 and 1000 sessions of about 400 KB each, a few of 10k records, or
+creates new ones. It reports load or create latency and resident memory, live
+heap bytes, open descriptors, and threads added per loaded session. Then it
+unloads them all and reports the heap and descriptors left. It also times the
+steps of one create. The second test starts S parent turns at once with a
+scripted provider. Each parent starts M children through the `subagent` tool.
+It reports wall time, turn and child launch latency, journal syncs, and waits
+for the manager's operation lock. It also reports peak threads, resident memory,
+and heap, and the live heap per loaded session once the turns end and after
+unloading. While the turns run, two threads time `Manager::list` and stream
+opens. Counters exist only with the `perf` feature. Each case takes under a
+minute, and syncs dominate on macOS.
 
 ## Platform checks
 
