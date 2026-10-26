@@ -336,12 +336,18 @@ impl SessionView {
 
     /// defaults are sticky for this visit; a new answer never folds one being read.
     pub(super) fn auto_expand_answer(&mut self, key: Key) {
+        let previous = self.folds.latest.replace(key);
         self.folds.auto_full.insert(key);
         if let Some(search) = &mut self.feed_search {
             search.auto_expand_answer(key);
         }
         if let Some(reading) = &mut self.search_restore {
+            reading.folds.latest = Some(key);
             reading.folds.auto_full.insert(key);
+        }
+        if let Some(previous) = previous.filter(|previous| *previous != key) {
+            // the former latest answer regains its ordinary disclosure footer.
+            self.relayout_from(false, previous.row_entry());
         }
     }
 
@@ -370,7 +376,7 @@ impl SessionView {
     }
 
     pub fn toggle_full(&mut self, key: Key, cx: &mut Context<Self>) {
-        if self.text_fold_locked(key) {
+        if self.folds.latest == Some(key) || self.text_fold_locked(key) {
             return;
         }
         if self.folds.auto_full.contains(&key) {

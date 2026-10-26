@@ -22,26 +22,6 @@ impl Disclosure {
         self
     }
 }
-pub(crate) fn less(key: Key, view: &Entity<SessionView>) -> AnyElement {
-    let mouse = view.clone();
-    let keyboard = view.clone();
-    link_button(hashed("stream-less", key))
-        .debug_selector(|| "stream-less".into())
-        .focusable()
-        .tab_index(0)
-        .on_key_down(move |event, _, cx| {
-            if setup_toggle_key(&event.keystroke.key) {
-                cx.stop_propagation();
-                keyboard.update(cx, |v, cx| v.toggle_full(key, cx));
-            }
-        })
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            mouse.update(cx, |v, cx| v.toggle_full(key, cx));
-        })
-        .child("View less")
-        .into_any_element()
-}
 pub(crate) fn markdown(
     key: Key,
     full: bool,

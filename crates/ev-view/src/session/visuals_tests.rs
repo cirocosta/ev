@@ -88,33 +88,33 @@ fn feed_wheel(cx: &mut VisualTestContext, delta: f32) {
 }
 
 #[gpui::test]
-fn latest_answer_starts_expanded_and_can_be_explicitly_collapsed(cx: &mut TestAppContext) {
+fn latest_answer_is_expanded_without_disclosure_controls(cx: &mut TestAppContext) {
     let text = "A paragraph in the latest answer.\n\n".repeat(40);
     let (view, cx) = session(cx, &text);
-    assert!(
-        cx.debug_bounds("answer-clip").unwrap().size.height > px(cards::disclosure::CAP),
-        "the latest answer must not start with a bounded preview"
-    );
+    assert!(cx.debug_bounds("answer-clip").unwrap().size.height > px(cards::disclosure::CAP));
+    assert!(cx.debug_bounds("answer-more").is_none());
     view.update(cx, |view, cx| view.toggle_full(Key::top(0, 0), cx));
     draw(cx);
-    draw(cx);
-    assert_eq!(
-        cx.debug_bounds("answer-clip").unwrap().size.height,
-        px(cards::disclosure::CAP)
+    view.read_with(cx, |view, _| assert!(view.folds.text_full(Key::top(0, 0))));
+    assert!(cx.debug_bounds("answer-more").is_none());
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.start","turn_start":{"id":"next"}}),
     );
     feed_event(
         &view,
         cx,
-        json!({"type":"status","status":{"activity":"idle"}}),
-    );
-    draw(cx);
-    assert_eq!(
-        cx.debug_bounds("answer-clip").unwrap().size.height,
-        px(cards::disclosure::CAP)
+        json!({"type":"message","message":{"role":"assistant","text":"Next answer"}}),
     );
     view.update(cx, |view, cx| view.toggle_full(Key::top(0, 0), cx));
-    draw(cx);
-    assert!(cx.debug_bounds("answer-clip").unwrap().size.height > px(cards::disclosure::CAP));
+    view.read_with(cx, |view, _| {
+        assert!(
+            !view.folds.text_full(Key::top(0, 0)),
+            "older answers still fold"
+        );
+        assert!(view.folds.text_full(Key::top(1, 0)));
+    });
 }
 
 #[gpui::test]
@@ -342,7 +342,7 @@ fn replay_only_opens_latest_and_live_answers_remain_open(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn explicit_stream_preview_survives_finalization_and_local_restore(cx: &mut TestAppContext) {
+fn latest_stream_stays_expanded_through_finalization_and_local_restore(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Initial answer.");
     feed_event(
         &view,
@@ -373,11 +373,11 @@ fn explicit_stream_preview_survives_finalization_and_local_restore(cx: &mut Test
         json!({"type":"text","text":{"turn":"next","offset":offset,"delta":"A final paragraph.\n\n"}}),
     );
     view.read_with(cx, |view, _| {
-        assert!(!view.folds.text_full(key));
+        assert!(view.folds.text_full(key));
         assert!(
             view.rows
                 .iter()
-                .any(|(row, _)| *row == Row::Stream(1, usize::MAX))
+                .any(|(row, _)| matches!(row, Row::Stream(1, part) if *part != usize::MAX))
         );
     });
     feed_event(
@@ -391,7 +391,7 @@ fn explicit_stream_preview_survives_finalization_and_local_restore(cx: &mut Test
         json!({"type":"turn.end","turn_end":{"id":"next","status":"done"}}),
     );
     let saved = view.read_with(cx, |view, cx| {
-        assert!(!view.folds.text_full(key));
+        assert!(view.folds.text_full(key));
         let (local, _) = view.capture_local(cx);
         serde_json::to_value(local).unwrap()
     });
@@ -399,7 +399,7 @@ fn explicit_stream_preview_survives_finalization_and_local_restore(cx: &mut Test
     let local: super::local::LocalState = serde_json::from_value(saved).unwrap();
     assert!(local.folds.auto_full.is_empty());
     view.update(cx, |view, cx| view.restore_local(local, "unsent draft", cx));
-    view.read_with(cx, |view, _| assert!(!view.folds.text_full(key)));
+    view.read_with(cx, |view, _| assert!(view.folds.text_full(key)));
 }
 
 #[gpui::test]
@@ -428,7 +428,7 @@ fn answers_arriving_during_search_keep_their_reading_defaults(cx: &mut TestAppCo
     }
     view.read_with(cx, |view, _| {
         assert!(view.feed_search.is_none());
-        assert!(!view.folds.text_full(Key::top(0, 0)));
+        assert!(view.folds.text_full(Key::top(0, 0)));
         assert!(view.folds.text_full(Key::top(1, 0)));
     });
 }

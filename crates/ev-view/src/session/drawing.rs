@@ -304,9 +304,16 @@ impl SessionView {
                 } else {
                     self.child_markdown(key, &blocks, &diagrams)
                 };
-                let markdown =
+                let markdown = if self.folds.latest == Some(key) {
+                    div()
+                        .w_full()
+                        .debug_selector(|| "answer-clip".into())
+                        .child(markdown)
+                        .into_any_element()
+                } else {
                     cards::disclosure::markdown(key, self.folds.text_full(key), markdown, view)
-                        .into_any_element();
+                        .into_any_element()
+                };
                 let fork = self.fork_button(ix, key, view);
                 let card = cards::assistant(ix, text, markdown, *interrupted, fork);
                 if key.call.is_none() {
@@ -530,14 +537,6 @@ impl SessionView {
         } else {
             cards::assistant(ix, &self.streamed.text, markdown, false, None)
         };
-        if part == kept.len().saturating_sub(usize::from(tail.is_empty()))
-            && let Some(key) = stream_key(&self.transcript)
-        {
-            return div()
-                .child(card)
-                .child(cards::disclosure::less(key, view))
-                .into_any_element();
-        }
         card
     }
 

@@ -61,9 +61,12 @@ pub(super) struct State {
 
 impl State {
     pub(super) fn auto_expand_answer(&mut self, key: super::Key) {
+        self.original.folds.latest = Some(key);
         self.original.folds.auto_full.insert(key);
+        self.edit_origin.folds.latest = Some(key);
         self.edit_origin.folds.auto_full.insert(key);
         if let Some(checkpoint) = &mut self.committed {
+            checkpoint.reading.folds.latest = Some(key);
             checkpoint.reading.folds.auto_full.insert(key);
         }
     }

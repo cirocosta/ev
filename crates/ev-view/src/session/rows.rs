@@ -119,6 +119,9 @@ pub(crate) struct Folds {
     pub(super) preview: rustc_hash::FxHashSet<Key>,
     #[serde(skip)]
     pub(super) auto_full: rustc_hash::FxHashSet<Key>,
+    /// the newest answer is never a collapsible preview.
+    #[serde(skip)]
+    pub(super) latest: Option<Key>,
     /// Structured results shown as raw output, or programs shown as source,
     /// independently of the text cap.
     pub(super) raw: rustc_hash::FxHashSet<Key>,
@@ -137,7 +140,9 @@ pub(crate) struct Folds {
 
 impl Folds {
     pub(super) fn text_full(&self, key: Key) -> bool {
-        self.full.contains(&key) || (self.auto_full.contains(&key) && !self.preview.contains(&key))
+        self.latest == Some(key)
+            || self.full.contains(&key)
+            || (self.auto_full.contains(&key) && !self.preview.contains(&key))
     }
 
     pub(super) fn plan_open(&self, turn: &Turn, key: Key) -> bool {
@@ -1307,13 +1312,10 @@ fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
         Some(Item::User { .. }) => u64::from(folds.full.contains(&key)),
         Some(Item::Memory { .. }) => u64::from(folds.calls.contains(&key)),
         // a diagram shown as source is as tall as its source.
-        Some(Item::Assistant { .. }) => folds
-            .sources
-            .iter()
-            .filter(|(k, _)| *k == key)
-            .fold(u64::from(folds.text_full(key)), |shape, &(_, hash)| {
-                shape ^ hash
-            }),
+        Some(Item::Assistant { .. }) => folds.sources.iter().filter(|(k, _)| *k == key).fold(
+            u64::from(folds.text_full(key)) | (u64::from(folds.latest == Some(key)) << 1),
+            |shape, &(_, hash)| shape ^ hash,
+        ),
         _ => 0,
     }
 }

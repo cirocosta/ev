@@ -200,19 +200,16 @@ fn latest_control(entity: &Entity<SessionView>) -> AnyElement {
                 .child(
                     crate::cards::clickable("jump-to-latest")
                         .debug_selector(|| "jump-to-latest".into())
-                        .h(px(28.))
-                        .px_3()
+                        .size(px(28.))
                         .flex()
                         .items_center()
-                        .gap_1p5()
-                        .rounded_full()
+                        .justify_center()
+                        .rounded_md()
                         .border_1()
-                        .border_color(crate::theme::border())
-                        .shadow_sm()
-                        .bg(crate::theme::raised())
-                        .text_size(px(12.))
-                        .text_color(crate::theme::muted())
-                        .hover(|button| button.text_color(crate::theme::text()))
+                        .border_color(gpui::transparent_black())
+                        .bg(crate::theme::ground())
+                        .hover(|button| button.bg(crate::theme::hover()))
+                        .tooltip(|_, cx| cx.new(|_| crate::cards::Tip("Jump to latest")).into())
                         .focusable()
                         .tab_index(0)
                         .focus(|button| button.border_color(crate::theme::accent()))
@@ -239,10 +236,9 @@ fn latest_control(entity: &Entity<SessionView>) -> AnyElement {
                         })
                         .child(crate::icons::icon(
                             crate::icons::Icon::ChevronDown,
-                            12.,
+                            14.,
                             crate::theme::muted(),
-                        ))
-                        .child("Latest"),
+                        )),
                 ),
         )
         .into_any_element()

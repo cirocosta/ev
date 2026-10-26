@@ -333,7 +333,7 @@ fn whole_replay_preserves_latest_answer_defaults_and_live_collapse() {
                 event(json!({"type":"message","message":{"role":"assistant","text":"stream done"}}), count as u64 + 5),
                 event(json!({"type":"turn.end","turn_end":{"id":"next","status":"done"}}), count as u64 + 6),
             ], cx);
-            assert!(!view.folds.text_full(Key::top(1, 0)));
+            assert!(view.folds.text_full(Key::top(1, 0)));
             assert!(view.folds.text_full(Key::top(0, count - 1)));
         });
     }
