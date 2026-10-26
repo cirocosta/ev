@@ -188,27 +188,33 @@ impl Session {
         request: &ev_provider::Request,
         cancel: &AtomicBool,
     ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
+        let linked = AtomicBool::new(false);
+        let finished = AtomicBool::new(false);
         std::thread::scope(|scope| {
-            let linked = Arc::new(AtomicBool::new(self.repair_interrupted(cancel)));
-            let watcher = linked.clone();
-            let (done, receive) = std::sync::mpsc::channel::<()>();
-            scope.spawn(move || {
-                loop {
-                    if self.repair_interrupted(cancel) {
-                        watcher.store(true, Ordering::Release);
+            // interrupts and steering input signal `changed`; the recheck
+            // covers a flag set without a signal.
+            scope.spawn(|| {
+                let mut owner = lock(&self.inner);
+                while !finished.load(Ordering::Acquire) {
+                    if cancel.load(Ordering::Acquire) || crate::runtime::steering(&owner) {
+                        linked.store(true, Ordering::Release);
+                        drop(owner);
                         ev_provider::wake_cancelled();
                         return;
                     }
-                    match receive.recv_timeout(std::time::Duration::from_millis(10)) {
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                        _ => return,
-                    }
+                    owner = self
+                        .changed
+                        .wait_timeout(owner, crate::RECHECK)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .0;
                 }
             });
-            let response = provider.complete(request, &linked, &mut |_| {});
-            // disconnection also ends the watcher while unwinding a provider panic.
-            drop(done);
-            response
+            // also ends the watcher while unwinding a provider panic.
+            let _finish = Finish(self, &finished);
+            if self.repair_interrupted(cancel) {
+                linked.store(true, Ordering::Release);
+            }
+            provider.complete(request, &linked, &mut |_| {})
         })
     }
     fn repair_interrupted(&self, cancel: &AtomicBool) -> bool {
@@ -223,6 +229,16 @@ impl Session {
             repair,
             AppendClass::Normal,
         )
+    }
+}
+/// Ends a repair's watcher: it checks `finished` under the session's lock
+/// before each wait.
+struct Finish<'a>(&'a Session, &'a AtomicBool);
+impl Drop for Finish<'_> {
+    fn drop(&mut self) {
+        self.1.store(true, Ordering::Release);
+        let _owner = lock(&self.0.inner);
+        self.0.changed.notify_all();
     }
 }
 fn bounded(value: &str, limit: usize) -> &str {

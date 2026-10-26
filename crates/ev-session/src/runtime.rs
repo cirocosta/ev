@@ -174,11 +174,7 @@ impl Session {
         Ok(!inputs.is_empty() || delivered || mail)
     }
     pub(crate) fn pending_steer(&self) -> bool {
-        lock(&self.inner)
-            .state
-            .queue()
-            .iter()
-            .any(|i| i.mode == "steer")
+        steering(&lock(&self.inner))
     }
     pub(crate) fn toolset(self: &Arc<Self>) -> Arc<ev_tools::ToolSet> {
         let (cwd, environment, id, skills) = {
@@ -981,6 +977,16 @@ impl Session {
         required: bool,
         cancel: &AtomicBool,
     ) -> Result<bool> {
+        self.approve_any(call, effect, required, &[cancel])
+    }
+    /// Waits for a person's decision until any of `cancels` is set.
+    pub(crate) fn approve_any(
+        &self,
+        call: &ToolCall,
+        effect: &str,
+        required: bool,
+        cancels: &[&AtomicBool],
+    ) -> Result<bool> {
         let mut owner = lock(&self.inner);
         owner.decision = None;
         let mut approval =
@@ -995,7 +1001,9 @@ impl Session {
             approval,
             AppendClass::Normal,
         )?;
-        while owner.decision.is_none() && !cancel.load(Ordering::Acquire) && owner.broken.is_none()
+        while owner.decision.is_none()
+            && !cancels.iter().any(|cancel| cancel.load(Ordering::Acquire))
+            && owner.broken.is_none()
         {
             owner = self
                 .changed
@@ -1168,6 +1176,10 @@ impl Session {
             AppendClass::Finalization,
         )
     }
+}
+/// Whether steering input waits to interrupt the turn's current work.
+pub(crate) fn steering(owner: &Inner) -> bool {
+    owner.state.queue().iter().any(|i| i.mode == "steer")
 }
 /// The message that delivers a queued input.
 fn input_message(input: &Input) -> Value {

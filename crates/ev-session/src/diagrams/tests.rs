@@ -322,7 +322,7 @@ fn steering_cancels_a_blocked_repair_without_cancelling_the_main_turn() {
     let fixture = Fixture::new(INVALID);
     let (entered, receive) = std::sync::mpsc::sync_channel(1);
     let main_cancel = AtomicBool::new(false);
-    std::thread::scope(|scope| {
+    let latency = std::thread::scope(|scope| {
         let worker = scope.spawn(|| {
             fixture.session.repair_diagrams(
                 &Blocking(entered),
@@ -336,6 +336,7 @@ fn steering_cancels_a_blocked_repair_without_cancelling_the_main_turn() {
         receive
             .recv_timeout(std::time::Duration::from_secs(10))
             .unwrap();
+        let start = std::time::Instant::now();
         fixture
             .session
             .append(
@@ -352,7 +353,13 @@ fn steering_cancels_a_blocked_repair_without_cancelling_the_main_turn() {
             )
             .unwrap();
         worker.join().unwrap().unwrap();
+        start.elapsed()
     });
     assert!(!main_cancel.load(Ordering::Acquire));
     assert_eq!(fixture.outcomes().last().unwrap()["status"], "stopped");
+    // the append's signal wakes the repair's watcher, not its recheck.
+    assert!(
+        latency < std::time::Duration::from_millis(100),
+        "{latency:?}"
+    );
 }

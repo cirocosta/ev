@@ -1369,6 +1369,72 @@ fn prompt_sync_failure_prevents_provider_dispatch_and_prompt_dedup_is_per_turn()
 
 #[cfg(unix)]
 #[test]
+fn an_interrupt_ends_a_hosted_claude_approval_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("ev-hosted-approval-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let executable = root.join("claude-fixture");
+    fs::write(&executable,r#"#!/bin/sh
+IFS= read -r initialize
+printf '%s\n' '{"type":"control_response","response":{"request_id":"ev-initialize","subtype":"success"}}'
+IFS= read -r request
+printf '%s\n' '{"type":"control_request","request_id":"approval","request":{"subtype":"hook_callback","callback_id":"ev-before-tool","tool_use_id":"c","input":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{}}}}'
+sleep 30
+"#).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    config.claude_executable = Some(executable);
+    let manager = Manager::open(config).unwrap();
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec!["PATH=/usr/bin:/bin".into()],
+            Settings {
+                provider: "claude".into(),
+                model: "claude-sonnet-5-5".into(),
+                effort: "medium".into(),
+                permissions: "ask".into(),
+            },
+            None,
+        )
+        .unwrap();
+    let count = |kind: &str| {
+        session
+            .events()
+            .iter()
+            .filter(|e| text(e, "type") == kind)
+            .count()
+    };
+    // the adapter sets the approval's own flag just after the interrupt
+    // wakes the wait, so only some rounds would wait for the recheck.
+    for round in 1..=5 {
+        session.submit("client", input("read a file")).unwrap();
+        wait(|| count("approval") == round);
+        let start = Instant::now();
+        session.interrupt("client", "").unwrap();
+        while count("turn.end") < round {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "the turn did not end"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        // the turn's cancel wakes the wait, not the 250 ms recheck.
+        let latency = start.elapsed();
+        assert!(latency < Duration::from_millis(200), "{latency:?}");
+        done(&session);
+    }
+    for end in session.events().iter().filter_map(|e| e.get("turn_end")) {
+        assert_eq!(end["status"], "interrupted");
+        assert_eq!(end["error"], "");
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
 fn hosted_claude_consumes_steering_in_one_turn_with_captured_native_policy() {
     use std::os::unix::fs::PermissionsExt;
     let root = std::env::temp_dir().join(format!("ev-hosted-steering-{}", new_id()));

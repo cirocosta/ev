@@ -8,6 +8,9 @@ struct ClaudeHost<'a> {
     session: &'a Arc<Session>,
     settings: &'a Settings,
     sources: Vec<Value>,
+    /// The turn's cancel, which an interrupt sets and signals before the
+    /// adapter sets an approval's own flag.
+    turn: &'a AtomicBool,
 }
 impl ev_provider::claude::Host for ClaudeHost<'_> {
     fn progress(&mut self, progress: Progress) {
@@ -47,7 +50,12 @@ impl ev_provider::claude::Host for ClaudeHost<'_> {
             return Ok(true);
         }
         self.session
-            .approve(call, &format!("run Claude tool {}", call.name), cancel)
+            .approve_any(
+                call,
+                &format!("run Claude tool {}", call.name),
+                false,
+                &[cancel, self.turn],
+            )
             .map_err(|error| ev_provider::Error::Protocol(error.to_string()))
     }
 }
@@ -76,6 +84,7 @@ impl Session {
             session: self,
             settings,
             sources: Vec::new(),
+            turn: cancel,
         };
         let mut usage = Usage::default();
         loop {
