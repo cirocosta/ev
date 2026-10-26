@@ -155,7 +155,15 @@ make view-perf
 ```
 
 Real frame benchmarks require a quiet macOS GUI session. Linux headless tests do
-not establish real font or frame performance. Include the performance table and
-any `UNVERIFIED` result in the PR. Do not raise budgets to hide a regression.
+not establish real font or frame performance. Frame execution time also does not
+establish delivery cadence: for scrolling complaints, capture consecutive frame
+start times during continuous wheel input in a visible window. Compare the same
+input rate, display, window geometry, and feed position; check missed refresh
+slots even when individual frames are fast. Keep post-input clock activity
+bounded, and do not present unchanged scenes on fixed-refresh displays merely to
+keep the clock running.
+
+Include the performance table and any `UNVERIFIED` result in the PR. Do not raise
+budgets to hide a regression.
 `make view-perf-baseline` changes the expected baseline only for an intentional,
 explained change. The baseline remains at [perf-baseline.json](perf-baseline.json).
