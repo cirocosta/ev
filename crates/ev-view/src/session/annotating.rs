@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gpui::{AppContext as _, Context, Entity, Subscription, Window};
+use gpui::{AppContext as _, Context, Entity, Subscription};
 
 use super::SessionView;
 use crate::annotation::{
@@ -31,18 +31,7 @@ impl SessionView {
         self.attaching.markup.is_some()
     }
 
-    #[cfg(test)]
-    pub(super) fn annotate_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.annotate_with(Tool::Arrow, Color::Red, window, cx);
-    }
-
-    pub(super) fn annotate_with(
-        &mut self,
-        tool: Tool,
-        color: Color,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn start_markup(&mut self, cx: &mut Context<Self>) {
         if self.attaching.markup.is_some() || self.submitting.is_some() {
             return;
         }
@@ -60,7 +49,7 @@ impl SessionView {
         let image = image.clone();
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(image, width, height, cx);
-            editor.inline(tool, color);
+            editor.inline(Tool::Arrow, Color::Red);
             editor
         });
         self.attaching.next_markup += 1;
@@ -69,7 +58,7 @@ impl SessionView {
             EditorEvent::Cancel => view.cancel_markup(editor_id, cx),
             EditorEvent::Save(shapes) => view.save_markup(editor_id, shapes.clone(), cx),
         });
-        editor.read(cx).focus(window);
+        self.attaching.refocus_preview = true;
         let toolbar = cx.new(|cx| Toolbar::new(editor.clone(), cx));
         self.attaching.markup = Some(Markup {
             toolbar,
@@ -89,8 +78,8 @@ impl SessionView {
             .as_ref()
             .is_some_and(|m| m.editor_id == editor_id)
         {
-            self.attaching.markup = None;
-            self.attaching.refocus_preview = true;
+            self.attaching.free_preview(cx);
+            self.refocus = super::naming::Refocus::Box;
             cx.notify();
         }
     }

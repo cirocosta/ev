@@ -167,11 +167,11 @@ async fn open_pending(view: &Entity<SessionView>, cx: &mut VisualTestContext) ->
     .await;
     cx.run_until_parked();
     for selector in [
-        "preview-Arrow",
-        "preview-Rectangle",
-        "preview-Red",
-        "preview-Blue",
-        "preview-Yellow",
+        "annotation-Arrow",
+        "annotation-Rectangle",
+        "annotation-Red",
+        "annotation-Blue",
+        "annotation-Yellow",
     ] {
         assert!(
             cx.debug_bounds(selector).is_some(),
@@ -184,6 +184,9 @@ async fn open_pending(view: &Entity<SessionView>, cx: &mut VisualTestContext) ->
         .debug_bounds("preview-panel")
         .expect("opaque modal panel");
     let caption = cx.debug_bounds("preview-caption").unwrap();
+    let tools = cx.debug_bounds("annotation-Arrow").unwrap();
+    assert!(tools.bottom() <= before.top(), "tools belong in the header");
+    assert!(cx.debug_bounds("preview-Arrow").is_none());
     assert!(panel.left() <= before.left() && panel.right() >= before.right());
     assert!(panel.top() <= caption.top() && panel.bottom() >= before.bottom());
     click(cx, "preview-caption");
@@ -193,10 +196,16 @@ async fn open_pending(view: &Entity<SessionView>, cx: &mut VisualTestContext) ->
             "caption click stays inside modal"
         );
     });
-    click(cx, "preview-Arrow");
     assert_eq!(cx.debug_bounds("preview-image").unwrap().size, before.size);
     assert!(cx.debug_bounds("preview").is_some());
     assert!(cx.debug_bounds("annotation-overlay").is_none());
+    cx.simulate_keystrokes("r");
+    cx.simulate_keystrokes("space");
+    assert!(
+        cx.debug_bounds("preview").is_some(),
+        "initial editor owns keys"
+    );
+    cx.simulate_keystrokes("a");
     key
 }
 
@@ -264,18 +273,19 @@ async fn annotation_tools_stay_in_preview_and_empty_apply_does_not_upload(cx: &m
     click(cx, "annotation-Apply");
     cx.run_until_parked();
     view.read_with(cx, |v, _| {
-        assert!(v.attaching.markup.is_none());
+        assert!(v.attaching.markup.is_some(), "empty Apply stays disabled");
         assert_eq!(v.attaching.preview.as_ref().unwrap().target, Some(key));
         assert_eq!(
             v.attaching.pending[1].state,
             Upload::Ready(attachment("original"))
         );
     });
-    assert!(cx.debug_bounds("preview-Rectangle").is_some());
-    click(cx, "preview-Rectangle");
+    assert!(cx.debug_bounds("annotation-Rectangle").is_some());
     click(cx, "annotation-Cancel");
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("preview-Arrow").is_some());
+    view.read_with(cx, |v, _| {
+        assert!(v.attaching.preview.is_none());
+        assert!(v.attaching.markup.is_none());
+    });
     assert!(cx.debug_bounds("annotation-overlay").is_none());
     assert!(
         !requests
@@ -367,6 +377,10 @@ async fn failed_upload_keeps_original_and_the_same_editable_markup(cx: &mut Test
         );
         assert!(v.attaching.preview.is_some());
     });
+    assert!(
+        cx.debug_bounds("annotation-error").is_some(),
+        "save errors remain visible"
+    );
     let (_, first) = request(
         &requests,
         "POST /v1/sessions/annotation-session/blobs HTTP/1.1",
@@ -386,13 +400,14 @@ async fn failed_upload_keeps_original_and_the_same_editable_markup(cx: &mut Test
 async fn canceled_save_cannot_replace_a_reopened_editor(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
-    open_pending(&view, cx).await;
+    let key = open_pending(&view, cx).await;
     view.update(cx, |v, cx| {
         let id = v.attaching.markup.as_ref().unwrap().editor_id;
         arm(v, 100);
         v.cancel_markup(id, cx);
     });
-    cx.update(|window, cx| view.update(cx, |v, cx| v.annotate_preview(window, cx)));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.preview_pending(key, window, cx)));
+    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
     view.update(cx, |v, cx| {
         let reopened = v.attaching.markup.as_ref().unwrap().editor_id;
         v.markup_saved(100, Ok(saved("stale")), cx);
@@ -439,7 +454,6 @@ async fn sent_image_annotation_creates_a_copy(cx: &mut TestAppContext) {
             .is_some_and(|p| p.source.is_some())
     })
     .await;
-    cx.update(|window, cx| view.update(cx, |v, cx| v.annotate_preview(window, cx)));
     view.update(cx, |v, cx| {
         assert!(v.attaching.markup.as_ref().unwrap().target.is_none());
         arm(v, 100);
@@ -563,7 +577,6 @@ async fn remote_child_source_saves_to_the_displaying_parent(cx: &mut TestAppCont
         &remote_requests,
         "GET /v1/sessions/child-session/blobs/remote-original HTTP/1.1",
     );
-    click(cx, "preview-Arrow");
     stroke(cx);
     click(cx, "annotation-Apply");
     wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
@@ -634,16 +647,16 @@ fn assert_search(view: &Entity<SessionView>, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-async fn cancel_annotation_preserves_search_and_preview(cx: &mut TestAppContext) {
+async fn cancel_annotation_preserves_search_and_closes_preview(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
     start_search(&view, cx);
-    let key = open_pending(&view, cx).await;
+    open_pending(&view, cx).await;
     click(cx, "annotation-Cancel");
     assert_search(&view, cx);
     view.read_with(cx, |v, _| {
         assert!(v.attaching.markup.is_none());
-        assert_eq!(v.attaching.preview.as_ref().unwrap().target, Some(key));
+        assert!(v.attaching.preview.is_none());
         assert_eq!(
             v.attaching.pending[1].state,
             Upload::Ready(attachment("original"))
@@ -712,7 +725,7 @@ async fn annotation_blocks_pane_entrypoints(cx: &mut TestAppContext, searching: 
     if searching {
         start_search(&view, cx);
     }
-    open_pending(&view, cx).await;
+    let key = open_pending(&view, cx).await;
     for entrypoint in 0..5 {
         let inspector_open = cx.read(|cx| crate::layout::Panes::of(cx).inspector_open);
         let explorer_files = view.read_with(cx, |v, _| v.exploring.files);
@@ -746,7 +759,8 @@ async fn annotation_blocks_pane_entrypoints(cx: &mut TestAppContext, searching: 
             view.read_with(cx, |v, _| v.feed_search.is_some()),
             searching
         );
-        cx.update(|window, cx| view.update(cx, |v, cx| v.annotate_preview(window, cx)));
+        cx.update(|window, cx| view.update(cx, |v, cx| v.preview_pending(key, window, cx)));
+        wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
     }
 }
 
@@ -801,4 +815,62 @@ fn annotation_copy_preserves_interrupted_uploads(cx: &mut TestAppContext) {
             Upload::Ready(attachment("copy"))
         );
     });
+}
+
+#[gpui::test]
+async fn decoded_upload_becomes_editable_without_reopening(cx: &mut TestAppContext) {
+    let (client, _requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    let key = view.update(cx, |v, _| {
+        v.restore_attachments(&[attachment("uploading")]);
+        v.attaching.pending[0].key
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.preview_pending(key, window, cx);
+            v.attaching.pending[0].state = Upload::Uploading(50);
+        });
+    });
+    wait_for(&view, cx, |v| {
+        v.attaching
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.source.is_some())
+    })
+    .await;
+    view.read_with(cx, |v, _| assert!(v.attaching.markup.is_none()));
+    let source = view.read_with(cx, |v, _| {
+        v.attaching
+            .preview
+            .as_ref()
+            .unwrap()
+            .source
+            .clone()
+            .unwrap()
+    });
+    view.update(cx, |v, cx| {
+        v.attaching.pending[0].state = Upload::Ready(attachment("uploaded"));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert!(
+            v.attaching.markup.is_some(),
+            "ready upload must gain tools without reopening"
+        );
+        assert!(Arc::ptr_eq(
+            v.attaching
+                .preview
+                .as_ref()
+                .unwrap()
+                .source
+                .as_ref()
+                .unwrap(),
+            &source
+        ));
+    });
+    assert!(cx.debug_bounds("annotation-Arrow").is_some());
+    stroke(cx);
+    click(cx, "annotation-Apply");
+    wait_for(&view, cx, |v| v.attaching.preview.is_none()).await;
 }
