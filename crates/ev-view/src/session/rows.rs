@@ -408,6 +408,8 @@ pub(super) struct ToolView {
     pub machines: Option<Vec<tools::Machine>>,
     pub browser: Option<tools::BrowserSnapshot>,
     pub sessions: Option<tools::SessionResult>,
+    /// The readable coordination summary, parsed once rather than per frame.
+    pub coordination: Option<String>,
 }
 
 /// The tool that asks the reader questions.
@@ -777,6 +779,7 @@ pub(super) fn tool_view_with(
                 machines: tools::machines(&tool.call, result),
                 browser: tools::browser_snapshot(&tool.call, result),
                 sessions: tools::session_result(&tool.call, result),
+                coordination: tools::coordination_summary(&tool.call, result),
             })
         })
         .clone()

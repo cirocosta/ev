@@ -772,6 +772,10 @@ pub enum Listing<'a> {
     Program {
         source: bool,
     },
+    /// A coordination call's readable summary; the full view is its output.
+    Coordination {
+        summary: &'a str,
+    },
     Sessions {
         result: &'a tools::SessionResult,
         raw: bool,
@@ -799,7 +803,7 @@ impl Listing<'_> {
         view: &Entity<SessionView>,
     ) -> (Div, bool) {
         match self {
-            Listing::Program { .. } => (div(), false),
+            Listing::Program { .. } | Listing::Coordination { .. } => (div(), false),
             Listing::Machines { rows, raw } => (machine_body(key, rows, raw, view), raw),
             Listing::Browser { snapshot, raw } => (browser::body(key, snapshot, raw, view), raw),
             Listing::Sessions { result, raw } => {
@@ -808,6 +812,24 @@ impl Listing<'_> {
             Listing::Memory { raw } => (memory_detail::body(tool, key, row, full, raw, view), raw),
         }
     }
+}
+
+/// A coordination call's summary, with the footer that shows its output.
+fn coordination(
+    summary: &str,
+    row: usize,
+    show_all: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> Div {
+    div()
+        .ml(px(DISCLOSURE_WIDTH + MARK_WIDTH))
+        .my_1()
+        .pl_3()
+        .border_l_1()
+        .border_color(theme::border())
+        .text_size(px(theme::ACTIVITY_TEXT))
+        .text_color(theme::muted())
+        .child(crate::selection::plain(summary.to_owned()))
+        .child(output_footer(row, false, show_all))
 }
 
 pub fn tool(
@@ -898,21 +920,12 @@ pub fn tool(
         let show_all = move |_: &mut gpui::Window, cx: &mut gpui::App| {
             more.update(cx, |v, cx| v.toggle_full(key, cx));
         };
-        card = if !shown.full
-            && let Some(summary) = tools::coordination_summary(&tool.call, result)
-        {
-            card.child(
-                div()
-                    .ml(px(DISCLOSURE_WIDTH + MARK_WIDTH))
-                    .my_1()
-                    .pl_3()
-                    .border_l_1()
-                    .border_color(theme::border())
-                    .text_size(px(theme::ACTIVITY_TEXT))
-                    .text_color(theme::muted())
-                    .child(crate::selection::plain(summary))
-                    .child(output_footer(row, false, show_all)),
-            )
+        card = if let Some(Listing::Coordination { summary }) = listing {
+            if shown.full {
+                card.child(expanded_body(body, row, true, show_all))
+            } else {
+                card.child(coordination(summary, row, show_all))
+            }
         } else if let Some(listing) = listing {
             let (summary, raw) = listing.body(key, tool, row, shown.full, view);
             card.child(summary).when(raw, |card| {

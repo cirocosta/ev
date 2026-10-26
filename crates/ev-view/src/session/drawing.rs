@@ -906,6 +906,9 @@ fn tool_listing<'a>(
     if matches!(shown.body, tools::Body::Program(_)) {
         return Some(cards::Listing::Program { source: raw });
     }
+    if let Some(summary) = &shown.coordination {
+        return Some(cards::Listing::Coordination { summary });
+    }
     shown
         .machines
         .as_deref()

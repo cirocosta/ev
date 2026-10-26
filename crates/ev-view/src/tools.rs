@@ -367,7 +367,8 @@ pub(crate) fn coordination_summary(call: &ToolCall, result: Option<&ToolResult>)
                 match value.as_ref().and_then(|v| v.get("receipts")).and_then(serde_json::Value::as_array) {
                     Some(receipts) if !receipts.is_empty() => {
                         let accepted = receipts.iter().filter(|r| r.get("status").and_then(serde_json::Value::as_str) == Some("accepted")).count();
-                        let expected = call.arguments.get("recipients").and_then(serde_json::Value::as_array).map_or(0, Vec::len);
+                        // without a recipients list, the receipts are what was addressed.
+                        let expected = call.arguments.get("recipients").and_then(serde_json::Value::as_array).map_or(receipts.len(), Vec::len);
                         if !result.failed && accepted == expected && receipts.len() == expected {
                             "Accepted - not confirmed read or completed.".into()
                         } else {
@@ -1336,6 +1337,16 @@ mod tests {
             coordination_summary(&send, Some(&rejected))
                 .unwrap()
                 .contains("Accepted 0 of 1")
+        );
+        let unaddressed = call("session_send", json!({"text":"Review the changes"}));
+        let partial = result(
+            r#"{"receipts":[{"status":"accepted"},{"status":"rejected"}]}"#,
+            true,
+        );
+        assert!(
+            coordination_summary(&unaddressed, Some(&partial))
+                .unwrap()
+                .contains("Accepted 1 of 2")
         );
     }
 
