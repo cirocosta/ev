@@ -2,56 +2,82 @@
 //! Manager shares. A child mostly waits, for a launch slot or for its
 //! session to record something; a thread for each would keep a stack
 //! per child for that wait, a thousand for fifty parents of twenty.
+//!
+//! Remote children keep a thread each (`follow_remote`): they poll another
+//! server. Every followed child is observed once a second together, a
+//! small herd this leaves as it is.
 use super::task::Task;
 use crate::{
     Arc, Duration, ErrorCode, HashMap, Input, Manager, Mutex, Ordering, Parent, Result, Session,
     SessionError, Value, lock, text,
 };
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Condvar, Weak};
 use std::thread;
 use std::time::Instant;
 
-/// The most threads that launch and observe children at once. A launch
-/// holds one for about 100 ms of process starts and syncs, so a burst of
-/// launches takes longer on fewer: 25 parents of 20 children launch in
-/// 1.08x the time of a thread each on 32, 1.4x on 16 (Linux).
+/// The most threads that launch and observe children at once.
 pub(crate) const WORKERS: usize = 32;
+/// The most launches in flight. A launch waits for the Manager's
+/// admissions, behind a fork or another fence, then for one of its slots;
+/// the threads left over keep observing children meanwhile.
+const LAUNCHING: usize = crate::operations::WORKERS;
 /// How often every followed child is observed, whether or not it recorded
 /// anything: a parent's own changes, such as an approval it forwards,
 /// do not signal.
 const SWEEP: Duration = Duration::from_secs(1);
 /// How long a thread with nothing to do stays for more.
 const IDLE: Duration = Duration::from_secs(5);
+/// The first wait before a launch that failed for lack of a resource is
+/// tried again; each later one doubles, up to `LAUNCH_RETRY`.
+const FIRST_RETRY: Duration = Duration::from_millis(250);
+/// How long `stop` waits for the threads to finish their current work.
+const STOP_WAIT: Duration = Duration::from_secs(10);
 
 /// The children a Manager's parents follow.
 #[derive(Default)]
 pub(crate) struct Followers {
     state: Mutex<State>,
     work: Condvar,
+    /// Signalled when a thread exits.
+    exited: Condvar,
 }
 #[derive(Default)]
 struct State {
-    /// Delegations not launched yet, in the order they were made.
+    /// Delegations to launch, in the order they were made.
     launches: VecDeque<Launch>,
+    /// Launches that failed for lack of a resource, until their retry.
+    retries: Vec<Launch>,
+    launching: usize,
     /// Running children by id.
     follows: HashMap<String, Slot>,
     /// Children that recorded something since they were last observed.
     dirty: VecDeque<String>,
+    /// Parents whose children a thread observes now: one thread a parent,
+    /// so a parent slow to lock or to sync holds one thread, not all.
+    observing: HashSet<String>,
     workers: usize,
     /// The most workers that ran at once.
     peak: usize,
-    /// Workers waiting for work.
+    /// Threads waiting for work, and of them those already woken.
     waiting: usize,
+    woken: usize,
     next_sweep: Option<Instant>,
+    stopped: bool,
+    /// `IDLE`, or a test's.
+    idle: Option<Duration>,
 }
 struct Launch {
     parent: Weak<Session>,
     intent: Value,
+    /// The wait before the next try, once one failed.
+    delay: Duration,
+    ready: Option<Instant>,
 }
 pub(crate) struct Follow {
     parent: Weak<Session>,
+    parent_id: String,
     child: Arc<Session>,
     id: String,
     task: Task,
@@ -66,17 +92,31 @@ enum Slot {
         again: bool,
     },
 }
+/// What a launch came to.
+enum Started {
+    Following(Follow),
+    Retry(Launch),
+    Over,
+}
 
 impl Followers {
     /// Launch the child `intent` names for `parent`, then follow it until
     /// its task has an outcome.
     pub(crate) fn launch(self: &Arc<Self>, parent: Weak<Session>, intent: Value) {
         let mut state = lock(&self.state);
-        state.launches.push_back(Launch { parent, intent });
+        if state.stopped {
+            return;
+        }
+        state.launches.push_back(Launch {
+            parent,
+            intent,
+            delay: FIRST_RETRY,
+            ready: None,
+        });
         self.offer(&mut state);
     }
     /// `child` recorded something: observe it again.
-    pub(crate) fn touch(&self, child: &str) {
+    pub(crate) fn touch(self: &Arc<Self>, child: &str) {
         let mut state = lock(&self.state);
         let State { follows, dirty, .. } = &mut *state;
         match follows.get_mut(child) {
@@ -86,20 +126,54 @@ impl Followers {
             }) => {
                 *marked = true;
                 dirty.push_back(child.to_owned());
-                self.work.notify_one();
+                self.offer(&mut state);
             }
             Some(Slot::Observing { again }) => *again = true,
             _ => {}
         }
     }
-    /// Wake a waiting worker for new work, or start one while fewer run
-    /// than `WORKERS`.
+    /// Stop: drop what waits, let each thread finish what it does, and
+    /// wait for them to exit, so nothing they do outlives the Manager.
+    pub(crate) fn stop(&self) {
+        let mut state = lock(&self.state);
+        state.stopped = true;
+        state.launches.clear();
+        state.retries.clear();
+        state.dirty.clear();
+        let follows: Vec<_> = state.follows.drain().collect();
+        self.work.notify_all();
+        let deadline = Instant::now() + STOP_WAIT;
+        while state.workers > 0 {
+            let now = Instant::now();
+            if now >= deadline {
+                eprintln!(
+                    "ev subagents: {} threads still running at shutdown",
+                    state.workers
+                );
+                break;
+            }
+            state = self
+                .exited
+                .wait_timeout(state, deadline - now)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        drop(state);
+        for (_, slot) in follows {
+            if let Slot::Waiting { follow, .. } = slot {
+                follow.child.clear_follower();
+            }
+        }
+    }
+    /// One more thing to do: wake a waiting thread that is not woken yet,
+    /// or start one while fewer than `WORKERS` run.
     fn offer(self: &Arc<Self>, state: &mut State) {
-        if state.waiting > 0 {
+        if state.waiting > state.woken {
+            state.woken += 1;
             self.work.notify_one();
             return;
         }
-        if state.workers >= WORKERS {
+        if state.stopped || state.workers >= WORKERS {
             return;
         }
         let followers = self.clone();
@@ -114,88 +188,54 @@ impl Followers {
     fn work(self: Arc<Self>) {
         let mut state = lock(&self.state);
         loop {
-            // observations first: they are short, and a launch can wait.
-            if let Some(id) = state.dirty.pop_front() {
-                let Some(slot @ Slot::Waiting { .. }) = state.follows.get_mut(&id) else {
-                    continue;
-                };
-                let Slot::Waiting { mut follow, .. } =
-                    std::mem::replace(slot, Slot::Observing { again: false })
-                else {
-                    unreachable!("the slot was waiting");
-                };
-                drop(state);
-                // a panic ends this follow, not the thread the others share.
-                let finished =
-                    catch_unwind(AssertUnwindSafe(|| observe(&mut follow))).unwrap_or(true);
-                state = lock(&self.state);
-                let again = matches!(
-                    state.follows.get(&id),
-                    Some(Slot::Observing { again: true })
-                );
-                if finished {
-                    state.follows.remove(&id);
-                } else {
-                    if again {
-                        state.dirty.push_back(id.clone());
-                    }
-                    state.follows.insert(
-                        id,
-                        Slot::Waiting {
-                            follow,
-                            dirty: again,
-                        },
-                    );
-                }
-                continue;
+            if state.stopped {
+                break;
             }
-            if let Some(launch) = state.launches.pop_front() {
+            // observations first: they are short, and a launch can wait.
+            if let Some(batch) = take_batch(&mut state) {
                 drop(state);
-                let follow = catch_unwind(AssertUnwindSafe(|| start(launch))).unwrap_or(None);
+                let parent = batch.parent_id.clone();
+                let observed = observe_batch(batch);
                 state = lock(&self.state);
-                if let Some(follow) = follow {
-                    let id = follow.id.clone();
-                    // a parent that loads again follows its children again.
-                    if !state.follows.contains_key(&id) {
-                        follow.child.follow_with(&self, &id);
-                        state.dirty.push_back(id.clone());
-                        state.follows.insert(
-                            id,
-                            Slot::Waiting {
-                                follow: Box::new(follow),
-                                dirty: true,
-                            },
-                        );
-                        state
-                            .next_sweep
-                            .get_or_insert_with(|| Instant::now() + SWEEP);
-                    }
+                let ended = self.observed(&mut state, &parent, observed);
+                drop(state);
+                for child in ended {
+                    child.clear_follower();
                 }
+                state = lock(&self.state);
                 continue;
             }
             let now = Instant::now();
-            if let Some(sweep) = state.next_sweep
-                && sweep <= now
+            let State {
+                retries, launches, ..
+            } = &mut *state;
+            for launch in retries.extract_if(.., |l| l.ready.is_some_and(|ready| ready <= now)) {
+                launches.push_back(launch);
+            }
+            if state.launching < LAUNCHING
+                && let Some(launch) = state.launches.pop_front()
             {
-                if state.follows.is_empty() {
-                    state.next_sweep = None;
-                } else {
-                    state.next_sweep = Some(now + SWEEP);
-                    let State { follows, dirty, .. } = &mut *state;
-                    for (id, slot) in follows.iter_mut() {
-                        if let Slot::Waiting {
-                            dirty: marked @ false,
-                            ..
-                        } = slot
-                        {
-                            *marked = true;
-                            dirty.push_back(id.clone());
-                        }
-                    }
+                state.launching += 1;
+                drop(state);
+                let started = start_guarded(launch);
+                state = lock(&self.state);
+                state.launching -= 1;
+                match started {
+                    Started::Following(follow) => self.register(&mut state, follow),
+                    Started::Retry(launch) if !state.stopped => state.retries.push(launch),
+                    Started::Retry(_) | Started::Over => {}
                 }
                 continue;
             }
-            let wait = state.next_sweep.map_or(IDLE, |sweep| sweep - now);
+            if let Some(sweep) = state.next_sweep
+                && sweep <= now
+            {
+                self.sweep(&mut state, now);
+                continue;
+            }
+            let retry = state.retries.iter().filter_map(|l| l.ready).min();
+            let until = [state.next_sweep, retry].into_iter().flatten().min();
+            let wait = until.map_or(state.idle.unwrap_or(IDLE), |until| until - now);
             state.waiting += 1;
             let (next, timeout) = self
                 .work
@@ -203,32 +243,188 @@ impl Followers {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state = next;
             state.waiting -= 1;
+            state.woken = state.woken.saturating_sub(1).min(state.waiting);
             if timeout.timed_out()
                 && state.next_sweep.is_none()
                 && state.launches.is_empty()
+                && state.retries.is_empty()
                 && state.dirty.is_empty()
             {
-                state.workers -= 1;
-                return;
+                break;
             }
         }
+        state.workers -= 1;
+        self.exited.notify_all();
     }
+    /// Put back the follows a batch of `parent` observed; the children
+    /// whose following is over.
+    fn observed(
+        self: &Arc<Self>,
+        state: &mut State,
+        parent: &str,
+        observed: Vec<(Follow, bool)>,
+    ) -> Vec<Arc<Session>> {
+        state.observing.remove(parent);
+        let mut ended = Vec::new();
+        for (follow, finished) in observed {
+            let id = follow.id.clone();
+            let again = matches!(
+                state.follows.get(&id),
+                Some(Slot::Observing { again: true })
+            );
+            if finished || state.stopped {
+                state.follows.remove(&id);
+                ended.push(follow.child);
+            } else {
+                if again {
+                    state.dirty.push_back(id.clone());
+                }
+                state.follows.insert(
+                    id,
+                    Slot::Waiting {
+                        follow: Box::new(follow),
+                        dirty: again,
+                    },
+                );
+            }
+        }
+        // children of this parent that recorded meanwhile wait for a thread.
+        if !state.dirty.is_empty() {
+            self.offer(state);
+        }
+        ended
+    }
+    /// Mark every followed child to be observed.
+    fn sweep(self: &Arc<Self>, state: &mut State, now: Instant) {
+        if state.follows.is_empty() {
+            state.next_sweep = None;
+            return;
+        }
+        state.next_sweep = Some(now + SWEEP);
+        let State { follows, dirty, .. } = &mut *state;
+        for (id, slot) in follows.iter_mut() {
+            if let Slot::Waiting {
+                dirty: marked @ false,
+                ..
+            } = slot
+            {
+                *marked = true;
+                dirty.push_back(id.clone());
+            }
+        }
+        // other parents' children can be observed beside this.
+        for _ in 1..state.dirty.len().min(WORKERS) {
+            self.offer(state);
+        }
+    }
+    /// Follow a child just launched; observe it at once, since it may
+    /// have finished before anything could signal it.
+    fn register(self: &Arc<Self>, state: &mut State, follow: Follow) {
+        if state.stopped {
+            return;
+        }
+        let id = follow.id.clone();
+        // a parent that loads again follows its children again; a follow
+        // of a parent gone or replaced gives way.
+        let current = match state.follows.get(&id) {
+            Some(Slot::Waiting {
+                follow: existing, ..
+            }) => existing.parent.strong_count() > 0 && existing.parent_id == follow.parent_id,
+            Some(Slot::Observing { .. }) => true,
+            None => false,
+        };
+        if current {
+            return;
+        }
+        follow.child.follow_with(self, &id);
+        state.dirty.retain(|dirty| dirty != &id);
+        state.dirty.push_back(id.clone());
+        state.follows.insert(
+            id,
+            Slot::Waiting {
+                follow: Box::new(follow),
+                dirty: true,
+            },
+        );
+        state
+            .next_sweep
+            .get_or_insert_with(|| Instant::now() + SWEEP);
+        self.offer(state);
+    }
+}
+
+/// The dirty children of one parent no thread observes now.
+struct Batch {
+    parent_id: String,
+    follows: Vec<Follow>,
+}
+fn take_batch(state: &mut State) -> Option<Batch> {
+    let State {
+        dirty,
+        follows,
+        observing,
+        ..
+    } = state;
+    let mut parent = None;
+    let mut taken = Vec::new();
+    let mut kept = VecDeque::with_capacity(dirty.len());
+    for id in dirty.drain(..) {
+        let Some(slot @ Slot::Waiting { .. }) = follows.get_mut(&id) else {
+            continue;
+        };
+        let Slot::Waiting { follow, .. } = &*slot else {
+            unreachable!("the slot was waiting");
+        };
+        let busy = observing.contains(&follow.parent_id);
+        let same = parent
+            .as_ref()
+            .is_none_or(|p: &String| p == &follow.parent_id);
+        if busy || !same {
+            kept.push_back(id);
+            continue;
+        }
+        parent.get_or_insert_with(|| follow.parent_id.clone());
+        let Slot::Waiting { follow, .. } =
+            std::mem::replace(slot, Slot::Observing { again: false })
+        else {
+            unreachable!("the slot was waiting");
+        };
+        taken.push(*follow);
+    }
+    *dirty = kept;
+    let parent_id = parent?;
+    observing.insert(parent_id.clone());
+    Some(Batch {
+        parent_id,
+        follows: taken,
+    })
 }
 
 #[cfg(test)]
 impl Followers {
-    /// The most workers that ran at once, and the children followed now.
-    pub(crate) fn census(&self) -> (usize, usize) {
+    /// The most workers that ran at once, the workers now, and the
+    /// children followed now.
+    pub(crate) fn census(&self) -> (usize, usize, usize) {
         let state = lock(&self.state);
-        (state.peak, state.follows.len())
+        (state.peak, state.workers, state.follows.len())
+    }
+    pub(crate) fn set_idle(&self, idle: Duration) {
+        lock(&self.state).idle = Some(idle);
+    }
+    pub(crate) fn reset_peak(&self) {
+        let mut state = lock(&self.state);
+        state.peak = state.workers;
     }
 }
-
 impl Session {
     /// Let `followers` know when this child records something.
     fn follow_with(&self, followers: &Arc<Followers>, id: &str) {
         let mut follower = lock(&self.follower);
         *follower = Some((Arc::downgrade(followers), id.to_owned()));
+    }
+    /// Stop telling the followers: following this child is over.
+    fn clear_follower(&self) {
+        lock(&self.follower).take();
     }
     /// Wake the observer of this child, if a parent follows it.
     pub(crate) fn touch_follower(&self) {
@@ -242,48 +438,82 @@ impl Session {
     }
 }
 
-/// Launch a delegation's child and start following it; none when the
-/// launch failed, which the parent records, or no longer matters.
-fn start(launch: Launch) -> Option<Follow> {
-    let session = launch.parent.upgrade()?;
-    let manager = session.manager().ok()?;
+/// `start`, with a panic recorded as the delegation's error.
+fn start_guarded(launch: Launch) -> Started {
+    let parent = launch.parent.clone();
+    let id = text(&launch.intent, "child").to_owned();
+    catch_unwind(AssertUnwindSafe(|| start(launch))).unwrap_or_else(|_| {
+        failed(&parent, &id);
+        Started::Over
+    })
+}
+/// Record that following child `id` failed inside ev.
+fn failed(parent: &Weak<Session>, id: &str) {
+    eprintln!("ev subagents: following child {id} panicked");
+    if let Some(session) = parent.upgrade() {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            session.update_delegation(id, "error", "internal error: follower panicked");
+        }));
+    }
+}
+
+/// Try to launch a delegation's child once.
+fn start(mut launch: Launch) -> Started {
+    let Some(session) = launch.parent.upgrade() else {
+        return Started::Over;
+    };
+    let Ok(manager) = session.manager() else {
+        return Started::Over;
+    };
+    // shutdown refuses the launch; recording it would end a delegation
+    // that resumes when the parent loads again.
+    if manager.stopped.load(Ordering::Acquire) {
+        return Started::Over;
+    }
+    if launch.ready.is_some() {
+        let owner = lock(&session.inner);
+        if owner.stopping || owner.state.closed {
+            return Started::Over;
+        }
+    }
     let intent = &launch.intent;
     let id = text(intent, "child").to_owned();
-    let mut delay = Duration::from_millis(250);
-    let child = loop {
-        match launch_child(&session, &manager, intent) {
-            Ok(child) => break child,
-            // shutdown refuses the launch; recording it would end a
-            // delegation that resumes when the parent loads again.
-            Err(_) if manager.stopped.load(Ordering::Acquire) => return None,
-            // storage can run short of descriptors in a burst, so
-            // retry before recording a failure as final.
-            Err(error) if error.code == ErrorCode::Unavailable && delay <= super::LAUNCH_RETRY => {
-                thread::sleep(delay);
-                delay *= 2;
-                let owner = lock(&session.inner);
-                if owner.stopping || owner.state.closed {
-                    return None;
-                }
-            }
-            Err(error) => {
-                session.update_delegation(&id, "error", &error.to_string());
-                return None;
-            }
+    match launch_child(&session, &manager, intent) {
+        Ok(child) => {
+            session.update_delegation(&id, "running", "");
+            let parent_id = text(&lock(&session.inner).state.session, "id").to_owned();
+            Started::Following(Follow {
+                parent: launch.parent,
+                parent_id,
+                child,
+                task: Task::new(super::derive(&format!("{id}/task"))),
+                id,
+            })
         }
-    };
-    session.update_delegation(&id, "running", "");
-    Some(Follow {
-        parent: launch.parent,
-        child,
-        task: Task::new(super::derive(&format!("{id}/task"))),
-        id,
-    })
+        Err(_) if manager.stopped.load(Ordering::Acquire) => Started::Over,
+        // storage can run short of descriptors in a burst, so try again
+        // later before recording a failure as final.
+        Err(error)
+            if error.code == ErrorCode::Unavailable && launch.delay <= super::LAUNCH_RETRY =>
+        {
+            launch.ready = Some(Instant::now() + launch.delay);
+            launch.delay *= 2;
+            Started::Retry(launch)
+        }
+        Err(error) => {
+            session.update_delegation(&id, "error", &error.to_string());
+            Started::Over
+        }
+    }
 }
 
 /// The child of `intent`, loaded or created, with its task submitted.
 fn launch_child(session: &Arc<Session>, manager: &Manager, intent: &Value) -> Result<Arc<Session>> {
     let id = text(intent, "child");
+    #[cfg(test)]
+    if faults::take_unavailable(id) {
+        return Err(SessionError::unavailable("injected: too many open files"));
+    }
     let (parent_id, parent_cwd, environment) = {
         let owner = lock(&session.inner);
         (
@@ -363,22 +593,57 @@ fn launch_child(session: &Arc<Session>, manager: &Manager, intent: &Value) -> Re
     Ok(child)
 }
 
+/// Observe one parent's children, and pass what they recorded since the
+/// last time to it; each with whether following it is over.
+fn observe_batch(batch: Batch) -> Vec<(Follow, bool)> {
+    let Some(follow) = batch.follows.first() else {
+        return Vec::new();
+    };
+    let parent = follow.parent.clone();
+    let over = 'over: {
+        let Some(session) = parent.upgrade() else {
+            break 'over true;
+        };
+        {
+            let owner = lock(&session.inner);
+            if owner.stopping || owner.state.closed || owner.broken.is_some() {
+                break 'over true;
+            }
+        }
+        !matches!(session.manager(), Ok(manager) if !manager.stopped.load(Ordering::Acquire))
+    };
+    batch
+        .follows
+        .into_iter()
+        .map(|mut follow| {
+            if over {
+                return (follow, true);
+            }
+            let finished =
+                catch_unwind(AssertUnwindSafe(|| observe(&mut follow))).unwrap_or_else(|_| {
+                    failed(&follow.parent, &follow.id);
+                    true
+                });
+            (follow, finished)
+        })
+        .collect()
+}
+
 /// Observe what `follow`'s child recorded since the last time, and pass
 /// it to the parent; whether following it is over.
 fn observe(follow: &mut Follow) -> bool {
+    #[cfg(test)]
+    if faults::PANIC
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|ids| ids.contains(&follow.id))
+    {
+        panic!("injected follower panic");
+    }
     let Some(session) = follow.parent.upgrade() else {
         return true;
     };
-    {
-        let owner = lock(&session.inner);
-        if owner.stopping || owner.state.closed || owner.broken.is_some() {
-            return true;
-        }
-    }
-    match session.manager() {
-        Ok(manager) if !manager.stopped.load(Ordering::Acquire) => {}
-        _ => return true,
-    }
     {
         let source = lock(&follow.child.inner);
         follow.task.observe(source.journal.lines());
@@ -393,4 +658,38 @@ fn observe(follow: &mut Follow) -> bool {
     }
     session.reconcile_child_approval(&follow.child, &follow.id, follow.task.turn.as_deref());
     false
+}
+
+#[cfg(test)]
+pub(crate) mod faults {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Mutex;
+    /// Children whose observation panics.
+    pub(crate) static PANIC: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    /// Children whose launch still fails this many times, as if out of
+    /// descriptors.
+    pub(crate) static UNAVAILABLE: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+    pub(crate) fn panic_on(child: &str) {
+        PANIC
+            .lock()
+            .unwrap()
+            .get_or_insert_default()
+            .insert(child.into());
+    }
+    pub(crate) fn unavailable(child: &str, times: usize) {
+        UNAVAILABLE
+            .lock()
+            .unwrap()
+            .get_or_insert_default()
+            .insert(child.into(), times);
+    }
+    pub(crate) fn take_unavailable(child: &str) -> bool {
+        let mut faults = UNAVAILABLE.lock().unwrap();
+        let Some(left) = faults.as_mut().and_then(|f| f.get_mut(child)) else {
+            return false;
+        };
+        let fail = *left > 0;
+        *left = left.saturating_sub(1);
+        fail
+    }
 }

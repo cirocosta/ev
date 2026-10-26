@@ -680,6 +680,8 @@ impl Manager {
     }
     pub fn shutdown(&self) -> Result<()> {
         self.stopped.store(true, Ordering::Release);
+        // launches still waiting resume when their parents load again.
+        self.followers.stop();
         let operation = self.operation();
         let sessions: Vec<_> = lock(&self.sessions)
             .iter()

@@ -5,7 +5,7 @@ mod follow;
 mod task;
 pub(crate) use follow::Followers;
 #[cfg(test)]
-pub(crate) use follow::WORKERS as FOLLOW_WORKERS;
+pub(crate) use follow::{WORKERS as FOLLOW_WORKERS, faults};
 
 use crate::{
     Arc, AtomicBool, BTreeMap, Config, Decision, Duration, HashMap, Inner, Input, Manager, Mutex,

@@ -17,7 +17,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 /// Loads and create discoveries that may run at once. A load reads a
 /// whole journal and a discovery runs `git`, so a burst of child launches
 /// stays bounded, as the old single lock bounded it to one.
-const WORKERS: usize = 16;
+pub(crate) const WORKERS: usize = 16;
 
 #[derive(Default)]
 pub(crate) struct Operations {

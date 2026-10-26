@@ -1,26 +1,32 @@
-//! Many children at once: a few shared threads launch them and observe
-//! them, and a child's result reaches its parent when the child records
-//! it, not at the next sweep.
+//! Children launched and observed on the threads a Manager shares: a
+//! child's result reaches its parent when the child records it, and no
+//! fence, failed launch, slow parent, or panic holds other children back.
 use super::*;
+use crate::delegation::faults;
 
-/// The parent asks for `children` subagents, then answers; each child
-/// waits for `release`, then answers.
-#[derive(Clone)]
+/// Parents named `parent:MODEL:N` ask for N subagents of MODEL, then
+/// answer; a child of model `gate:NAME` answers once that gate opens, any
+/// other child at once.
+#[derive(Clone, Default)]
 struct Fanout {
-    children: usize,
-    release: Arc<AtomicBool>,
+    gates: Arc<Mutex<HashMap<String, bool>>>,
     started: Arc<std::sync::atomic::AtomicUsize>,
+}
+impl Fanout {
+    fn open(&self, gate: &str) {
+        lock(&self.gates).insert(gate.into(), true);
+    }
 }
 impl RuntimeFactory for Fanout {
     fn provider(&self, settings: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
         Ok(Box::new(FanoutTurn {
-            child: settings.model == "child",
+            model: settings.model.clone(),
             fanout: self.clone(),
         }))
     }
 }
 struct FanoutTurn {
-    child: bool,
+    model: String,
     fanout: Fanout,
 }
 impl Provider for FanoutTurn {
@@ -42,102 +48,122 @@ impl Provider for FanoutTurn {
             },
             ..Response::default()
         };
-        if self.child {
-            self.fanout.started.fetch_add(1, Ordering::AcqRel);
-            while !self.fanout.release.load(Ordering::Acquire) {
+        if let Some(rest) = self.model.strip_prefix("parent:") {
+            if request.messages.iter().any(|m| !m.tool_calls.is_empty()) {
+                return Ok(reply("parent done", Vec::new()));
+            }
+            let (model, count) = rest.rsplit_once(':').unwrap();
+            let calls = (0..count.parse::<usize>().unwrap())
+                .map(|n| ToolCall {
+                    id: format!("call_{n}"),
+                    name: "subagent".into(),
+                    arguments: json!({"task": format!("part {n}"), "provider": "test", "model": model}),
+                })
+                .collect();
+            return Ok(reply("", calls));
+        }
+        self.fanout.started.fetch_add(1, Ordering::AcqRel);
+        if let Some(gate) = self.model.strip_prefix("gate:") {
+            while !lock(&self.fanout.gates).get(gate).copied().unwrap_or(false) {
                 if cancel.load(Ordering::Acquire) {
                     return Err(Error::Cancelled);
                 }
                 thread::sleep(Duration::from_millis(2));
             }
-            return Ok(reply("child result", Vec::new()));
         }
-        if request.messages.iter().any(|m| !m.tool_calls.is_empty()) {
-            return Ok(reply("parent done", Vec::new()));
-        }
-        let calls = (0..self.fanout.children)
-            .map(|n| ToolCall {
-                id: format!("call_{n}"),
-                name: "subagent".into(),
-                arguments: json!({"task": format!("part {n}"), "provider": "test", "model": "child"}),
-            })
-            .collect();
-        Ok(reply("", calls))
+        Ok(reply("child result", Vec::new()))
     }
 }
 
+struct Fixture {
+    root: PathBuf,
+    manager: Manager,
+    fanout: Fanout,
+}
+impl Fixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("ev-followers-{}", new_id()));
+        fs::create_dir(&root).unwrap();
+        let fanout = Fanout::default();
+        Self {
+            manager: Self::open(&root, &fanout),
+            root,
+            fanout,
+        }
+    }
+    fn open(root: &Path, fanout: &Fanout) -> Manager {
+        let mut config = private_config(root.join("sessions"));
+        config.runtime = Some(Arc::new(fanout.clone()));
+        Manager::open(config).unwrap()
+    }
+    /// A parent that delegates `count` children of `model`.
+    fn parent(&self, model: &str, count: usize) -> Arc<Session> {
+        let session = self.idle_parent(model, count);
+        session.submit("client", input("fan out")).unwrap();
+        session
+    }
+    /// A parent that delegates once it gets its input.
+    fn idle_parent(&self, model: &str, count: usize) -> Arc<Session> {
+        self.manager
+            .create(
+                &new_id(),
+                self.root.to_str().unwrap(),
+                vec![],
+                Settings {
+                    provider: "test".into(),
+                    model: format!("parent:{model}:{count}"),
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap()
+    }
+    fn close(self) {
+        self.manager.shutdown().unwrap();
+        fs::remove_dir_all(self.root).unwrap();
+    }
+}
+fn child(parent: &Session, n: usize) -> String {
+    ev_protocol::child_id(text(&parent.info(), "id"), &format!("call_{n}"))
+}
+fn until(limit: Duration, what: &str, mut done: impl FnMut() -> bool) {
+    let until = Instant::now() + limit;
+    while !done() {
+        assert!(Instant::now() < until, "timed out: {what}");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+/// When the parent recorded `child`'s delegation with `status`.
+fn recorded(parent: &Session, child: &str, status: &str) -> Option<Instant> {
+    parent
+        .events()
+        .iter()
+        .any(|e| {
+            text(e, "type") == "delegation"
+                && text(&e["delegation"], "child") == child
+                && text(&e["delegation"], "status") == status
+        })
+        .then(Instant::now)
+}
+fn delivered(parent: &Session) -> usize {
+    lock(&parent.inner)
+        .state
+        .view
+        .delegations
+        .iter()
+        .filter(|d| d.delivered)
+        .count()
+}
 fn time(record: &Value) -> chrono::DateTime<chrono::FixedOffset> {
     chrono::DateTime::parse_from_rfc3339(text(record, "time")).unwrap()
 }
-
-#[test]
-fn shared_threads_launch_and_observe_many_children() {
-    let (parents, children) = (3, crate::delegation::MAX_ACTIVE_CHILDREN);
-    let fanout = Fanout {
-        children,
-        release: Arc::default(),
-        started: Arc::default(),
-    };
-    let root = std::env::temp_dir().join(format!("ev-followers-{}", new_id()));
-    fs::create_dir(&root).unwrap();
-    let mut config = private_config(root.join("sessions"));
-    config.runtime = Some(Arc::new(fanout.clone()));
-    let manager = Manager::open(config).unwrap();
-    let sessions: Vec<_> = (0..parents)
-        .map(|_| {
-            let session = manager
-                .create(
-                    &new_id(),
-                    root.to_str().unwrap(),
-                    vec![],
-                    Settings {
-                        provider: "test".into(),
-                        model: "parent".into(),
-                        permissions: "full-access".into(),
-                        ..Settings::default()
-                    },
-                    None,
-                )
-                .unwrap();
-            session.submit("client", input("fan out")).unwrap();
-            session
-        })
-        .collect();
-    let total = parents * children;
-    let until = Instant::now() + Duration::from_secs(30);
-    while fanout.started.load(Ordering::Acquire) < total {
-        assert!(Instant::now() < until, "the children never all started");
-        thread::sleep(Duration::from_millis(5));
-    }
-    let until = Instant::now() + Duration::from_secs(10);
-    while manager.followers.census().1 < total {
-        assert!(Instant::now() < until, "{:?}", manager.followers.census());
-        thread::sleep(Duration::from_millis(5));
-    }
-    // every child runs and is followed, on a bounded number of threads.
-    let (peak, followed) = manager.followers.census();
-    assert_eq!(followed, total);
-    assert!(peak <= crate::delegation::FOLLOW_WORKERS, "{peak}");
-    fanout.release.store(true, Ordering::Release);
-    let until = Instant::now() + Duration::from_secs(30);
-    for session in &sessions {
-        while !lock(&session.inner)
-            .state
-            .view
-            .delegations
-            .iter()
-            .filter(|d| d.delivered)
-            .count()
-            .eq(&children)
-        {
-            assert!(Instant::now() < until, "results were not delivered");
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
-    // each result reached its parent soon after the child recorded it.
+/// How long each child's result took to reach its parent's journal after
+/// the child's turn ended.
+fn delays(manager: &Manager, parents: &[Arc<Session>]) -> Vec<Duration> {
     let mut delays = Vec::new();
-    for session in &sessions {
-        for event in session.events() {
+    for parent in parents {
+        for event in parent.events() {
             let update = &event["delegation"];
             if text(&event, "type") != "delegation" || text(update, "status") != "done" {
                 continue;
@@ -151,56 +177,302 @@ fn shared_threads_launch_and_observe_many_children() {
             delays.push((time(&event) - time(&ended)).to_std().unwrap_or_default());
         }
     }
-    assert_eq!(delays.len(), total);
     delays.sort();
-    let median = delays[delays.len() / 2];
-    assert!(median < Duration::from_millis(500), "{median:?} {delays:?}");
-    assert_eq!(manager.followers.census().1, 0);
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
+    delays
 }
 
 #[test]
-fn shutdown_drops_launches_still_waiting() {
-    let fanout = Fanout {
-        children: crate::delegation::MAX_ACTIVE_CHILDREN,
-        release: Arc::default(),
-        started: Arc::default(),
-    };
-    let root = std::env::temp_dir().join(format!("ev-followers-{}", new_id()));
-    fs::create_dir(&root).unwrap();
-    let mut config = private_config(root.join("sessions"));
-    config.runtime = Some(Arc::new(fanout.clone()));
-    let manager = Manager::open(config).unwrap();
-    let session = manager
+fn many_children_deliver_soon_after_they_finish() {
+    let f = Fixture::new();
+    let children = crate::delegation::MAX_ACTIVE_CHILDREN;
+    let parents: Vec<_> = (0..3).map(|_| f.parent("gate:many", children)).collect();
+    let total = parents.len() * children;
+    until(Duration::from_secs(30), "children start", || {
+        f.fanout.started.load(Ordering::Acquire) >= total
+    });
+    until(Duration::from_secs(10), "children followed", || {
+        f.manager.followers.census().2 == total
+    });
+    f.fanout.open("many");
+    until(Duration::from_secs(30), "results delivered", || {
+        parents.iter().all(|p| delivered(p) == children)
+    });
+    let delays = delays(&f.manager, &parents);
+    assert_eq!(delays.len(), total);
+    // well under the one-second sweep: each child's own record woke it.
+    let median = delays[delays.len() / 2];
+    assert!(median < Duration::from_millis(300), "{median:?} {delays:?}");
+    assert_eq!(f.manager.followers.census().2, 0);
+    f.close();
+}
+
+#[test]
+fn a_child_that_finishes_before_it_is_followed_delivers_without_the_sweep() {
+    let f = Fixture::new();
+    let parents: Vec<_> = (0..4).map(|_| f.parent("quick", 3)).collect();
+    until(Duration::from_secs(10), "results delivered", || {
+        parents.iter().all(|p| delivered(p) == 3)
+    });
+    let delays = delays(&f.manager, &parents);
+    assert_eq!(delays.len(), 12);
+    assert!(
+        delays.last().unwrap() < &Duration::from_millis(600),
+        "{delays:?}"
+    );
+    f.close();
+}
+
+#[test]
+fn a_follower_panic_records_an_error_and_the_parent_settles() {
+    let f = Fixture::new();
+    let parent = f.idle_parent("gate:panic", 1);
+    let id = child(&parent, 0);
+    // set before the child is followed: an observation already under way
+    // could otherwise see the child finish.
+    faults::panic_on(&id);
+    parent.submit("client", input("fan out")).unwrap();
+    until(Duration::from_secs(10), "error recorded", || {
+        recorded(&parent, &id, "error").is_some()
+    });
+    f.fanout.open("panic");
+    let error = parent
+        .events()
+        .into_iter()
+        .rfind(|e| text(&e["delegation"], "status") == "error")
+        .unwrap();
+    assert!(
+        text(&error["delegation"], "text").contains("follower panicked"),
+        "{error}"
+    );
+    until(Duration::from_secs(10), "parent settles", || {
+        delivered(&parent) == 1 && text(&parent.info(), "status") == "idle"
+    });
+    assert_eq!(f.manager.followers.census().2, 0);
+    f.close();
+}
+
+#[test]
+fn a_fence_with_launches_queued_does_not_stall_other_results() {
+    let f = Fixture::new();
+    let waiting = f.parent("gate:fenced-other", 1);
+    let id = child(&waiting, 0);
+    until(Duration::from_secs(10), "child followed", || {
+        recorded(&waiting, &id, "running").is_some()
+    });
+    // three parents' launches wait behind the fence, more than the threads.
+    let blocked: Vec<_> = (0..3)
+        .map(|_| f.idle_parent("gate:fenced", crate::delegation::MAX_ACTIVE_CHILDREN))
+        .collect();
+    let fence = f.manager.operations.fence();
+    for parent in &blocked {
+        parent.submit("client", input("fan out")).unwrap();
+    }
+    until(Duration::from_secs(10), "launches queued", || {
+        blocked.iter().all(|p| {
+            lock(&p.inner).state.view.delegations.len() == crate::delegation::MAX_ACTIVE_CHILDREN
+        })
+    });
+    thread::sleep(Duration::from_millis(100));
+    let start = Instant::now();
+    f.fanout.open("fenced-other");
+    until(Duration::from_millis(500), "result past the fence", || {
+        recorded(&waiting, &id, "done").is_some()
+    });
+    assert!(start.elapsed() < Duration::from_millis(500));
+    drop(fence);
+    f.fanout.open("fenced");
+    until(Duration::from_secs(30), "fenced results", || {
+        blocked
+            .iter()
+            .all(|p| delivered(p) == crate::delegation::MAX_ACTIVE_CHILDREN)
+    });
+    f.close();
+}
+
+#[test]
+fn launches_short_of_a_resource_retry_while_others_are_observed() {
+    let f = Fixture::new();
+    let observed = f.parent("gate:retry-other", 1);
+    let other = child(&observed, 0);
+    until(Duration::from_secs(10), "child followed", || {
+        recorded(&observed, &other, "running").is_some()
+    });
+    let retried = f
+        .manager
         .create(
             &new_id(),
-            root.to_str().unwrap(),
+            f.root.to_str().unwrap(),
             vec![],
             Settings {
                 provider: "test".into(),
-                model: "parent".into(),
+                model: "parent:quick:4".into(),
                 permissions: "full-access".into(),
                 ..Settings::default()
             },
             None,
         )
         .unwrap();
-    session.submit("client", input("fan out")).unwrap();
-    wait(|| fanout.started.load(Ordering::Acquire) > 0);
+    for n in 0..4 {
+        faults::unavailable(&child(&retried, n), 2);
+    }
+    retried.submit("client", input("fan out")).unwrap();
+    thread::sleep(Duration::from_millis(50));
+    // the retries wait on a timer, not on a thread each.
     let start = Instant::now();
-    manager.shutdown().unwrap();
+    f.fanout.open("retry-other");
+    until(Duration::from_millis(500), "other result", || {
+        recorded(&observed, &other, "done").is_some()
+    });
+    assert!(start.elapsed() < Duration::from_millis(500));
+    until(Duration::from_secs(10), "retried results", || {
+        delivered(&retried) == 4
+    });
     assert!(
-        start.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        start.elapsed()
+        !retried
+            .events()
+            .iter()
+            .any(|e| text(&e["delegation"], "status") == "error")
     );
+    f.close();
+}
+
+#[test]
+fn a_burst_after_an_idle_exit_spreads_over_threads() {
+    let f = Fixture::new();
+    f.manager.followers.set_idle(Duration::from_millis(50));
+    let first = f.parent("quick", 2);
+    until(Duration::from_secs(10), "first results", || {
+        delivered(&first) == 2
+    });
+    until(Duration::from_secs(5), "threads exit", || {
+        f.manager.followers.census().1 == 0
+    });
+    f.manager.followers.reset_peak();
+    // launches held behind a fence each keep a thread.
+    let burst = f.idle_parent("quick", crate::delegation::MAX_ACTIVE_CHILDREN);
+    let fence = f.manager.operations.fence();
+    burst.submit("client", input("fan out")).unwrap();
+    until(Duration::from_secs(10), "burst spreads", || {
+        f.manager.followers.census().0 >= crate::operations::WORKERS
+    });
+    assert!(f.manager.followers.census().1 <= crate::delegation::FOLLOW_WORKERS);
+    drop(fence);
+    until(Duration::from_secs(10), "burst results", || {
+        delivered(&burst) == crate::delegation::MAX_ACTIVE_CHILDREN
+    });
+    f.close();
+}
+
+#[test]
+fn a_parent_slow_to_lock_does_not_hold_back_another_parents_results() {
+    let f = Fixture::new();
+    let slow = f.parent("gate:slow", 1);
+    let fast = f.parent("gate:fast", 1);
+    let (slow_child, fast_child) = (child(&slow, 0), child(&fast, 0));
+    until(Duration::from_secs(10), "children followed", || {
+        recorded(&slow, &slow_child, "running").is_some()
+            && recorded(&fast, &fast_child, "running").is_some()
+    });
+    let held = lock(&slow.inner);
+    f.fanout.open("slow");
+    thread::sleep(Duration::from_millis(100));
+    let start = Instant::now();
+    f.fanout.open("fast");
+    until(Duration::from_millis(500), "fast result", || {
+        recorded(&fast, &fast_child, "done").is_some()
+    });
+    assert!(start.elapsed() < Duration::from_millis(500));
+    drop(held);
+    until(Duration::from_secs(10), "slow result", || {
+        recorded(&slow, &slow_child, "done").is_some()
+    });
+    f.close();
+}
+
+#[test]
+fn shutdown_stops_every_thread_and_writes_nothing_after() {
+    let f = Fixture::new();
+    let parent = f.parent("gate:shutdown", crate::delegation::MAX_ACTIVE_CHILDREN);
+    until(Duration::from_secs(10), "children start", || {
+        f.fanout.started.load(Ordering::Acquire) > 0
+    });
+    f.manager.shutdown().unwrap();
+    assert_eq!(f.manager.followers.census().1, 0);
+    let sizes = || {
+        let mut sizes: Vec<_> = fs::read_dir(f.root.join("sessions"))
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                (e.file_name(), e.metadata().unwrap().len())
+            })
+            .collect();
+        sizes.sort();
+        sizes
+    };
+    let before = sizes();
+    f.fanout.open("shutdown");
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(sizes(), before);
     // no delegation ended for the shutdown: they resume on the next load.
-    let ended = session
-        .events()
+    assert!(
+        !parent
+            .events()
+            .iter()
+            .any(|e| text(e, "type") == "delegation" && text(&e["delegation"], "status") == "error")
+    );
+    fs::remove_dir_all(&f.root).unwrap();
+}
+
+#[test]
+fn launches_pending_at_shutdown_finish_after_a_reopen() {
+    let f = Fixture::new();
+    let parent = f.idle_parent("quick", 5);
+    let fence = f.manager.operations.fence();
+    parent.submit("client", input("fan out")).unwrap();
+    let id = text(&parent.info(), "id").to_owned();
+    until(Duration::from_secs(10), "launches queued", || {
+        lock(&parent.inner).state.view.delegations.len() == 5
+    });
+    drop(parent);
+    let manager = f.manager.clone();
+    let shutdown = thread::spawn(move || manager.shutdown());
+    thread::sleep(Duration::from_millis(100));
+    drop(fence);
+    shutdown.join().unwrap().unwrap();
+    let reopened = Fixture::open(&f.root, &f.fanout);
+    let parent = reopened.get(&id).unwrap();
+    until(Duration::from_secs(10), "results after reopen", || {
+        delivered(&parent) == 5
+    });
+    reopened.shutdown().unwrap();
+    fs::remove_dir_all(&f.root).unwrap();
+}
+
+#[test]
+fn following_again_delivers_each_result_once() {
+    let f = Fixture::new();
+    let parent = f.parent("gate:again", 1);
+    let id = child(&parent, 0);
+    until(Duration::from_secs(10), "child followed", || {
+        recorded(&parent, &id, "running").is_some()
+    });
+    parent.resume_delegations();
+    parent.resume_delegations();
+    thread::sleep(Duration::from_millis(100));
+    f.fanout.open("again");
+    until(Duration::from_secs(10), "result delivered", || {
+        delivered(&parent) == 1
+    });
+    thread::sleep(Duration::from_millis(1200));
+    let events = parent.events();
+    let done = events
         .iter()
-        .filter(|e| text(e, "type") == "delegation" && text(&e["delegation"], "status") == "error")
+        .filter(|e| text(e, "type") == "delegation" && text(&e["delegation"], "status") == "done")
         .count();
-    assert_eq!(ended, 0);
-    fs::remove_dir_all(root).unwrap();
+    let messages = events
+        .iter()
+        .filter(|e| text(&e["message"], "delegation") == id)
+        .count();
+    assert_eq!((done, messages), (1, 1));
+    f.close();
 }
