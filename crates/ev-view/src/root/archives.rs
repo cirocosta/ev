@@ -174,13 +174,16 @@ mod tests {
                         .summary
                         .update(cx, |editor, cx| editor.set_text("unsaved draft", cx));
                 });
+                // a review is an operation: history waits for it to resolve.
+                root.back(cx);
+                assert_eq!(root.archive_review.as_ref(), Some(&previous));
                 match navigation {
                     0 => root.request_settings(cx),
                     1 => root.select_tab(&key, cx),
                     2 => root.select_tab(&other, cx),
                     3 => root.show_archive(None, cx),
                     4 => root.show_work_projects(cx),
-                    5 => root.back(cx),
+                    5 => root.dismiss_page(cx),
                     _ => root.close_selected_tab(cx),
                 }
                 assert!(root.archive_review.is_none(), "navigation {navigation}");

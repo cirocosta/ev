@@ -882,7 +882,7 @@ mod tests {
     }
 
     #[test]
-    fn back_closes_the_page_and_hands_the_keys_to_the_box() {
+    fn dismissal_closes_the_page_and_hands_the_keys_to_the_box() {
         let mut cx = TestAppContext::single();
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
@@ -896,7 +896,8 @@ mod tests {
             root.show_directory(cx);
             assert!(root.page.is_some());
             root.composer_focus = None;
-            root.back(cx);
+            // escape dismisses the page; back revisits history instead.
+            root.dismiss_page(cx);
             assert!(root.page.is_none());
             assert_eq!(root.selected.as_ref(), Some(&key));
             assert_eq!(
