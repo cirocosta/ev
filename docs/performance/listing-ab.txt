@@ -1,0 +1,222 @@
+# bench_server_session_listing, release, Apple M2; main 084cce68 vs change, alternating.
+# columns: workload case n events bytes min median p90 per-event MB/s allocs/ev allocB/ev
+
+pair=1 variant=main
+listing.route                      100 cold                      80     100     12.4M   11.31ms   11.84ms   13.05ms  118.44us    1072.1   4649.6   1092875
+listing.route                      100 restart, cached          107     100     12.4M    4.86ms    5.45ms    5.75ms   54.49us    2371.8    176.0     15819
+listing.route                      100 warm                   10000     100     12.4M   23.38us   33.42us   36.21us     334ns  389136.5      2.4       281
+listing.manager                    100 warm Manager::list      3726     100     12.4M  413.96us  534.92us  579.79us    5.35us   24312.3     75.7      6119
+listing.manager                    100 mixed Manager::list     1340     100     12.4M    1.29ms    1.44ms    1.57ms   14.38us    8888.3    293.3     31792
+listing.route                      100 unchanged, 304         10000     100     12.4M   23.25us   33.46us   35.71us     335ns  390823.8      2.4       282
+listing.route                      100 loaded                 10000     100     12.4M   23.79us   34.42us   36.46us     344ns  376038.5      2.4       281
+listing.route                      100 loaded, 304            10000     100     12.4M   24.17us   34.42us   36.50us     344ns  375763.5      2.4       282
+listing.manager                    100 loaded Manager::list    3933     100     12.4M  415.17us  503.17us  535.21us    5.03us   25660.6     67.7      5760
+listing.route                      100 loaded, one changed     1675     100     12.4M    1.08ms    1.19ms    1.24ms   11.86us   10935.8    168.1     14567
+listing.route                      1000 cold                     21    1000    124.4M   77.32ms   78.38ms   81.95ms   78.38us    1638.7   4642.1   1091511
+listing.route                      1000 restart, cached          57    1000    124.4M   15.71ms   16.23ms   16.68ms   16.23us    8012.8    168.8     14920
+listing.route                      1000 warm                  10000    1000    124.4M   23.67us   33.58us   36.88us      34ns 3845514.4      0.2        28
+listing.manager                    1000 warm Manager::list      430    1000    124.4M    4.36ms    4.64ms    4.83ms    4.64us   27996.3     75.1      6121
+listing.manager                    1000 mixed Manager::list     133    1000    124.4M   12.28ms   14.86ms   16.27ms   14.86us    8749.7    292.4     31236
+listing.route                      1000 unchanged, 304        10000    1000    124.4M   23.25us   33.46us   35.88us      33ns 3880897.9      0.2        28
+listing.route                      1000 loaded                10000    1000    124.4M   23.50us   33.46us   35.54us      33ns 3896746.4      0.2        28
+listing.route                      1000 loaded, 304           10000    1000    124.4M   23.46us   33.58us   37.62us      34ns 3821090.1      0.2        28
+listing.manager                    1000 loaded Manager::list    484    1000    124.4M    3.60ms    4.09ms    4.25ms    4.09us   31570.7     67.1      5768
+listing.route                      1000 loaded, one changed     182    1000    124.4M   10.59ms   10.90ms   11.38ms   10.90us   11869.6    164.4     13759
+
+pair=1 variant=batch
+listing.route                      100 cold                      80     100     12.4M   11.30ms   11.89ms   12.92ms  118.91us    1069.5   4649.5   1092793
+listing.route                      100 restart, cached          107     100     12.4M    4.79ms    5.32ms    5.53ms   53.19us    2454.3    175.4     15481
+listing.route                      100 warm                   10000     100     12.4M   24.08us   33.50us   37.08us     335ns  388313.4      2.4       281
+listing.manager                    100 warm Manager::list      6414     100     12.4M  304.71us  307.62us  323.54us    3.08us   41857.3     75.2      5785
+listing.manager                    100 mixed Manager::list     1376     100     12.4M    1.35ms    1.41ms    1.49ms   14.08us    9112.7    292.9     31458
+listing.route                      100 unchanged, 304         10000     100     12.4M   23.75us   35.04us   37.58us     350ns  376385.7      2.4       282
+listing.route                      100 loaded                 10000     100     12.4M   25.12us   36.17us   38.96us     362ns  360118.2      2.4       281
+listing.route                      100 loaded, 304            10000     100     12.4M   25.21us   34.25us   36.88us     342ns  391495.3      2.4       282
+listing.manager                    100 loaded Manager::list   10000     100     12.4M  194.21us  195.58us  203.38us    1.96us   65947.5     67.2      5420
+listing.route                      100 loaded, one changed     2284     100     12.4M  851.38us  871.54us  892.92us    8.72us   14914.8    167.5     14227
+listing.route                      1000 cold                     21    1000    124.4M   76.52ms   78.53ms   83.12ms   78.53us    1642.1   4642.1   1091432
+listing.route                      1000 restart, cached          59    1000    124.4M   14.42ms   14.81ms   15.53ms   14.81us    8704.4    168.8     14597
+listing.route                      1000 warm                  10000    1000    124.4M   23.38us   33.67us   36.58us      34ns 3826332.9      0.2        28
+listing.manager                    1000 warm Manager::list      647    1000    124.4M    3.04ms    3.08ms    3.14ms    3.08us   42164.2     75.0      5813
+listing.manager                    1000 mixed Manager::list     138    1000    124.4M   11.78ms   14.31ms   15.44ms   14.31us    9108.9    292.5     30928
+listing.route                      1000 unchanged, 304        10000    1000    124.4M   23.58us   33.58us   36.12us      34ns 3841688.0      0.2        28
+listing.route                      1000 loaded                10000    1000    124.4M   23.42us   33.67us   36.08us      34ns 3839986.5      0.2        28
+listing.route                      1000 loaded, 304           10000    1000    124.4M   23.75us   33.62us   36.46us      34ns 3827088.0      0.2        28
+listing.manager                    1000 loaded Manager::list   1015    1000    124.4M    1.93ms    1.96ms    2.01ms    1.96us   66201.2     67.0      5448
+listing.route                      1000 loaded, one changed     239    1000    124.4M    8.22ms    8.32ms    8.54ms    8.32us   15570.9    164.4     13425
+
+pair=2 variant=batch
+listing.route                      100 cold                      81     100     12.4M   11.33ms   11.88ms   12.56ms  118.79us    1088.8   4649.5   1092792
+listing.route                      100 restart, cached          108     100     12.4M    4.78ms    5.28ms    5.54ms   52.81us    2463.3    175.4     15481
+listing.route                      100 warm                   10000     100     12.4M   24.25us   33.71us   36.33us     337ns  388829.5      2.4       281
+listing.manager                    100 warm Manager::list      6458     100     12.4M  303.12us  306.21us  317.92us    3.06us   42143.9     75.2      5785
+listing.manager                    100 mixed Manager::list     1396     100     12.4M    1.36ms    1.39ms    1.45ms   13.93us    9239.2    292.9     31458
+listing.route                      100 unchanged, 304         10000     100     12.4M   23.42us   33.46us   36.04us     335ns  390712.1      2.4       282
+listing.route                      100 loaded                 10000     100     12.4M   23.71us   34.54us   38.21us     345ns  372187.8      2.4       281
+listing.route                      100 loaded, 304            10000     100     12.4M   24.00us   34.46us   37.38us     345ns  373543.5      2.4       282
+listing.manager                    100 loaded Manager::list   10000     100     12.4M  193.67us  195.21us  204.33us    1.95us   65767.3     67.2      5420
+listing.route                      100 loaded, one changed     2257     100     12.4M  854.96us  886.21us  902.71us    8.86us   14736.9    167.5     14227
+listing.route                      1000 cold                     21    1000    124.4M   75.93ms   78.18ms   83.23ms   78.18us    1651.8   4642.1   1091437
+listing.route                      1000 restart, cached          60    1000    124.4M   14.41ms   14.76ms   15.41ms   14.76us    8750.0    168.8     14598
+listing.route                      1000 warm                  10000    1000    124.4M   23.58us   33.58us   36.29us      34ns 3863369.6      0.2        28
+listing.manager                    1000 warm Manager::list      640    1000    124.4M    3.04ms    3.10ms    3.19ms    3.10us   41749.0     75.0      5813
+listing.manager                    1000 mixed Manager::list     138    1000    124.4M   11.93ms   14.27ms   15.20ms   14.27us    9160.7    292.5     30929
+listing.route                      1000 unchanged, 304        10000    1000    124.4M   23.79us   33.62us   36.96us      34ns 3838113.9      0.2        28
+listing.route                      1000 loaded                10000    1000    124.4M   23.29us   33.71us   36.79us      34ns 3837559.3      0.2        28
+listing.route                      1000 loaded, 304           10000    1000    124.4M   23.79us   32.71us   35.92us      33ns 4102563.3      0.2        28
+listing.manager                    1000 loaded Manager::list   1012    1000    124.4M    1.93ms    1.96ms    2.03ms    1.96us   65957.0     67.0      5448
+listing.route                      1000 loaded, one changed     239    1000    124.4M    8.19ms    8.30ms    8.54ms    8.30us   15557.3    164.4     13425
+
+pair=2 variant=main
+listing.route                      100 cold                      81     100     12.4M   11.37ms   11.79ms   12.48ms  117.92us    1083.0   4649.6   1092865
+listing.route                      100 restart, cached          107     100     12.4M    4.92ms    5.42ms    5.60ms   54.18us    2399.0    176.0     15826
+listing.route                      100 warm                   10000     100     12.4M   24.33us   33.46us   35.96us     335ns  390539.2      2.4       281
+listing.manager                    100 warm Manager::list      3731     100     12.4M  415.08us  532.83us  579.88us    5.33us   24342.9     75.7      6120
+listing.manager                    100 mixed Manager::list     1356     100     12.4M    1.29ms    1.45ms    1.56ms   14.53us    8967.2    293.3     31792
+listing.route                      100 unchanged, 304         10000     100     12.4M   23.62us   33.50us   37.29us     335ns  388152.0      2.4       282
+listing.route                      100 loaded                 10000     100     12.4M   24.54us   34.46us   37.17us     345ns  374065.4      2.4       281
+listing.route                      100 loaded, 304            10000     100     12.4M   25.46us   34.46us   37.58us     345ns  372654.4      2.4       282
+listing.manager                    100 loaded Manager::list    3940     100     12.4M  431.08us  506.12us  536.29us    5.06us   25703.7     67.7      5747
+listing.route                      100 loaded, one changed     1676     100     12.4M    1.09ms    1.19ms    1.23ms   11.88us   10943.1    168.1     14554
+listing.route                      1000 cold                     20    1000    124.4M   78.49ms   84.82ms   88.74ms   84.82us    1524.9   4642.1   1091529
+listing.route                      1000 restart, cached          56    1000    124.4M   15.53ms   16.15ms   18.87ms   16.15us    7775.5    168.8     14911
+listing.route                      1000 warm                  10000    1000    124.4M   23.38us   33.54us   36.71us      34ns 3837554.1      0.2        28
+listing.manager                    1000 warm Manager::list      440    1000    124.4M    4.16ms    4.55ms    4.74ms    4.55us   28667.9     75.1      6126
+listing.manager                    1000 mixed Manager::list     134    1000    124.4M   12.34ms   14.64ms   16.00ms   14.64us    8868.5    292.4     31242
+listing.route                      1000 unchanged, 304        10000    1000    124.4M   23.17us   33.50us   36.29us      34ns 3847692.9      0.2        28
+listing.route                      1000 loaded                10000    1000    124.4M   23.54us   33.58us   36.12us      34ns 3853250.6      0.2        28
+listing.route                      1000 loaded, 304           10000    1000    124.4M   23.46us   33.50us   36.88us      34ns 3869825.2      0.2        28
+listing.manager                    1000 loaded Manager::list    486    1000    124.4M    3.63ms    4.10ms    4.23ms    4.10us   31629.7     67.1      5765
+listing.route                      1000 loaded, one changed     184    1000    124.4M   10.56ms   10.82ms   11.14ms   10.82us   11978.0    164.4     13750
+
+pair=3 variant=main
+listing.route                      100 cold                      81     100     12.4M   11.40ms   11.88ms   12.41ms  118.81us    1088.5   4649.6   1092858
+listing.route                      100 restart, cached          108     100     12.4M    4.96ms    5.41ms    5.58ms   54.10us    2414.6    176.0     15809
+listing.route                      100 warm                   10000     100     12.4M   23.08us   33.38us   37.54us     334ns  387222.1      2.4       281
+listing.manager                    100 warm Manager::list      3736     100     12.4M  423.54us  533.29us  578.04us    5.33us   24376.0     75.7      6120
+listing.manager                    100 mixed Manager::list     1368     100     12.4M    1.29ms    1.43ms    1.54ms   14.32us    9055.8    293.3     31789
+listing.route                      100 unchanged, 304         10000     100     12.4M   23.42us   33.33us   35.50us     333ns  395624.3      2.4       282
+listing.route                      100 loaded                 10000     100     12.4M   23.67us   34.25us   36.21us     342ns  377670.7      2.4       281
+listing.route                      100 loaded, 304            10000     100     12.4M   24.04us   34.29us   37.71us     343ns  373805.1      2.4       282
+listing.manager                    100 loaded Manager::list    3873     100     12.4M  418.62us  512.88us  544.62us    5.13us   25271.0     67.7      5748
+listing.route                      100 loaded, one changed     1669     100     12.4M    1.12ms    1.19ms    1.24ms   11.92us   10897.6    168.1     14555
+listing.route                      1000 cold                     21    1000    124.4M   76.70ms   78.38ms   79.41ms   78.38us    1666.4   4642.1   1091509
+listing.route                      1000 restart, cached          57    1000    124.4M   15.66ms   16.10ms   17.00ms   16.10us    8000.5    168.8     14918
+listing.route                      1000 warm                  10000    1000    124.4M   23.25us   33.50us   36.96us      34ns 3832500.3      0.2        28
+listing.manager                    1000 warm Manager::list      434    1000    124.4M    4.19ms    4.55ms    4.77ms    4.55us   28262.1     75.1      6122
+listing.manager                    1000 mixed Manager::list     135    1000    124.4M   12.12ms   14.62ms   15.86ms   14.62us    8923.1    292.4     31235
+listing.route                      1000 unchanged, 304        10000    1000    124.4M   23.50us   33.42us   36.17us      33ns 3865700.0      0.2        28
+listing.route                      1000 loaded                10000    1000    124.4M   23.21us   33.54us   36.46us      34ns 3837794.1      0.2        28
+listing.route                      1000 loaded, 304           10000    1000    124.4M   23.17us   33.46us   36.62us      33ns 3847090.5      0.2        28
+listing.manager                    1000 loaded Manager::list    487    1000    124.4M    3.84ms    4.08ms    4.23ms    4.08us   31767.8     67.1      5763
+listing.route                      1000 loaded, one changed     183    1000    124.4M   10.51ms   10.88ms   11.23ms   10.88us   11936.8    164.4     13759
+
+pair=3 variant=batch
+listing.route                      100 cold                      80     100     12.4M   11.41ms   11.96ms   12.59ms  119.59us    1082.5   4649.5   1092792
+listing.route                      100 restart, cached          108     100     12.4M    4.76ms    5.29ms    5.54ms   52.88us    2468.8    175.4     15481
+listing.route                      100 warm                   10000     100     12.4M   24.25us   33.46us   36.17us     335ns  392448.0      2.4       281
+listing.manager                    100 warm Manager::list      6413     100     12.4M  304.83us  308.08us  322.96us    3.08us   41847.5     75.2      5785
+listing.manager                    100 mixed Manager::list     1407     100     12.4M    1.35ms    1.39ms    1.45ms   13.91us    9315.6    292.9     31458
+listing.route                      100 unchanged, 304         10000     100     12.4M   25.38us   33.46us   36.79us     335ns  389407.7      2.4       282
+listing.route                      100 loaded                 10000     100     12.4M   24.21us   34.58us   37.83us     346ns  371519.6      2.4       281
+listing.route                      100 loaded, 304            10000     100     12.4M   23.96us   34.42us   37.54us     344ns  374054.0      2.4       282
+listing.manager                    100 loaded Manager::list   10000     100     12.4M  192.67us  194.54us  205.92us    1.95us   65982.7     67.2      5420
+listing.route                      100 loaded, one changed     2181     100     12.4M  852.04us  880.08us  986.25us    8.80us   14243.4    167.5     14227
+listing.route                      1000 cold                     21    1000    124.4M   76.84ms   78.37ms   82.88ms   78.37us    1653.6   4642.1   1091430
+listing.route                      1000 restart, cached          59    1000    124.4M   14.36ms   14.79ms   15.44ms   14.79us    8768.0    168.8     14598
+listing.route                      1000 warm                  10000    1000    124.4M   23.46us   33.58us   36.62us      34ns 3845916.7      0.2        28
+listing.manager                    1000 warm Manager::list      639    1000    124.4M    3.05ms    3.10ms    3.21ms    3.10us   41661.4     75.0      5813
+listing.manager                    1000 mixed Manager::list     140    1000    124.4M   11.80ms   14.11ms   15.32ms   14.11us    9243.6    292.5     30928
+listing.route                      1000 unchanged, 304        10000    1000    124.4M   23.33us   33.54us   35.92us      34ns 3865345.4      0.2        28
+listing.route                      1000 loaded                10000    1000    124.4M   23.25us   33.67us   35.83us      34ns 3849602.7      0.2        28
+listing.route                      1000 loaded, 304           10000    1000    124.4M   23.21us   33.67us   36.29us      34ns 3857448.6      0.2        28
+listing.manager                    1000 loaded Manager::list   1016    1000    124.4M    1.93ms    1.95ms    2.02ms    1.95us   66283.0     67.0      5448
+listing.route                      1000 loaded, one changed     239    1000    124.4M    8.23ms    8.34ms    8.57ms    8.34us   15536.1    164.4     13425
+
+pair=4 variant=batch
+listing.route                      100 cold                      81     100     12.4M   11.40ms   11.84ms   12.25ms  118.36us    1097.4   4649.5   1092794
+listing.route                      100 restart, cached          107     100     12.4M    4.82ms    5.30ms    5.66ms   53.03us    2431.5    175.4     15481
+listing.route                      100 warm                   10000     100     12.4M   23.62us   35.12us   37.33us     351ns  373689.8      2.4       281
+listing.manager                    100 warm Manager::list      6306     100     12.4M  307.00us  310.04us  331.71us    3.10us   41151.3     75.2      5785
+listing.manager                    100 mixed Manager::list     1398     100     12.4M    1.36ms    1.39ms    1.46ms   13.94us    9260.5    292.9     31458
+listing.route                      100 unchanged, 304         10000     100     12.4M   23.38us   33.67us   36.50us     337ns  387848.4      2.4       282
+listing.route                      100 loaded                 10000     100     12.4M   24.79us   34.62us   37.21us     346ns  372062.9      2.4       281
+listing.route                      100 loaded, 304            10000     100     12.4M   24.58us   34.54us   36.38us     345ns  374440.3      2.4       282
+listing.manager                    100 loaded Manager::list    9806     100     12.4M  192.88us  196.62us  226.67us    1.97us   64001.4     67.2      5420
+listing.route                      100 loaded, one changed     2275     100     12.4M  853.71us  874.79us  901.58us    8.75us   14852.0    167.5     14227
+listing.route                      1000 cold                     21    1000    124.4M   75.93ms   77.84ms   83.98ms   77.84us    1651.2   4642.1   1091434
+listing.route                      1000 restart, cached          59    1000    124.4M   14.41ms   14.89ms   15.55ms   14.89us    8669.9    168.8     14598
+listing.route                      1000 warm                  10000    1000    124.4M   23.17us   33.67us   36.67us      34ns 3853401.8      0.2        28
+listing.manager                    1000 warm Manager::list      642    1000    124.4M    3.06ms    3.09ms    3.17ms    3.09us   41879.2     75.0      5813
+listing.manager                    1000 mixed Manager::list     139    1000    124.4M   11.76ms   14.19ms   15.31ms   14.19us    9199.7    292.5     30929
+listing.route                      1000 unchanged, 304        10000    1000    124.4M   24.88us   33.71us   36.62us      34ns 3826408.1      0.2        28
+listing.route                      1000 loaded                10000    1000    124.4M   24.29us   33.75us   37.08us      34ns 3822959.5      0.2        28
+listing.route                      1000 loaded, 304           10000    1000    124.4M   24.25us   33.71us   37.58us      34ns 3810843.2      0.2        28
+listing.manager                    1000 loaded Manager::list   1015    1000    124.4M    1.93ms    1.96ms    2.02ms    1.96us   66194.4     67.0      5448
+listing.route                      1000 loaded, one changed     239    1000    124.4M    8.23ms    8.34ms    8.57ms    8.34us   15535.6    164.4     13425
+
+pair=4 variant=main
+listing.route                      100 cold                      80     100     12.4M   11.38ms   11.87ms   12.44ms  118.75us    1085.2   4649.6   1092871
+listing.route                      100 restart, cached          107     100     12.4M    4.98ms    5.39ms    5.63ms   53.91us    2412.9    176.0     15827
+listing.route                      100 warm                   10000     100     12.4M   23.21us   33.50us   36.17us     335ns  389301.1      2.4       281
+listing.manager                    100 warm Manager::list      3744     100     12.4M  410.00us  530.54us  583.38us    5.31us   24428.8     75.7      6120
+listing.manager                    100 mixed Manager::list     1377     100     12.4M    1.30ms    1.43ms    1.53ms   14.27us    9111.6    293.3     31791
+listing.route                      100 unchanged, 304         10000     100     12.4M   25.38us   33.46us   36.33us     335ns  390153.6      2.4       282
+listing.route                      100 loaded                 10000     100     12.4M   24.00us   34.50us   38.08us     345ns  372011.0      2.4       281
+listing.route                      100 loaded, 304            10000     100     12.4M   24.83us   34.42us   39.62us     344ns  370251.3      2.4       282
+listing.manager                    100 loaded Manager::list    3904     100     12.4M  445.79us  510.00us  542.25us    5.10us   25474.6     67.7      5747
+listing.route                      100 loaded, one changed     1673     100     12.4M    1.12ms    1.19ms    1.23ms   11.90us   10923.8    168.1     14553
+listing.route                      1000 cold                     21    1000    124.4M   76.81ms   78.51ms   79.98ms   78.51us    1653.9   4642.1   1091526
+listing.route                      1000 restart, cached          57    1000    124.4M   15.60ms   15.97ms   16.94ms   15.97us    8063.8    168.8     14936
+listing.route                      1000 warm                  10000    1000    124.4M   23.38us   33.67us   36.79us      34ns 3814766.9      0.2        28
+listing.manager                    1000 warm Manager::list      438    1000    124.4M    4.18ms    4.54ms    4.76ms    4.54us   28541.3     75.1      6124
+listing.manager                    1000 mixed Manager::list     136    1000    124.4M   12.17ms   14.47ms   15.69ms   14.47us    8979.7    292.4     31225
+listing.route                      1000 unchanged, 304        10000    1000    124.4M   24.83us   33.50us   36.46us      34ns 3857199.5      0.2        28
+listing.route                      1000 loaded                10000    1000    124.4M   24.08us   33.54us   36.04us      34ns 3889031.8      0.2        28
+listing.route                      1000 loaded, 304           10000    1000    124.4M   23.12us   33.54us   36.42us      34ns 3860272.3      0.2        28
+listing.manager                    1000 loaded Manager::list    489    1000    124.4M    3.88ms    4.08ms    4.21ms    4.08us   31865.2     67.1      5765
+listing.route                      1000 loaded, one changed     183    1000    124.4M   10.58ms   10.89ms   11.24ms   10.89us   11891.0    164.4     13756
+
+pair=5 variant=main
+listing.route                      100 cold                      81     100     12.4M   11.37ms   11.87ms   12.36ms  118.69us    1093.5   4649.6   1092873
+listing.route                      100 restart, cached          106     100     12.4M    5.00ms    5.43ms    5.63ms   54.30us    2402.7    176.0     15820
+listing.route                      100 warm                   10000     100     12.4M   24.29us   33.46us   37.21us     335ns  387617.6      2.4       281
+listing.manager                    100 warm Manager::list      3751     100     12.4M  427.21us  530.75us  576.12us    5.31us   24471.4     75.7      6121
+listing.manager                    100 mixed Manager::list     1340     100     12.4M    1.27ms    1.44ms    1.55ms   14.42us    8863.4    293.3     31789
+listing.route                      100 unchanged, 304         10000     100     12.4M   23.12us   33.54us   35.71us     335ns  391490.1      2.4       282
+listing.route                      100 loaded                 10000     100     12.4M   25.00us   34.54us   36.71us     345ns  374838.6      2.4       281
+listing.route                      100 loaded, 304            10000     100     12.4M   23.71us   34.50us   36.54us     345ns  375849.4      2.4       282
+listing.manager                    100 loaded Manager::list    3948     100     12.4M  418.92us  504.50us  535.62us    5.04us   25761.9     67.7      5758
+listing.route                      100 loaded, one changed     1679     100     12.4M    1.11ms    1.19ms    1.23ms   11.86us   10959.4    168.1     14567
+listing.route                      1000 cold                     21    1000    124.4M   77.35ms   79.21ms   80.55ms   79.21us    1646.3   4642.1   1091506
+listing.route                      1000 restart, cached          56    1000    124.4M   15.65ms   16.52ms   17.99ms   16.52us    7787.3    168.8     14927
+listing.route                      1000 warm                  10000    1000    124.4M   23.54us   33.67us   36.79us      34ns 3827876.5      0.2        28
+listing.manager                    1000 warm Manager::list      432    1000    124.4M    4.26ms    4.60ms    4.84ms    4.60us   28176.6     75.1      6123
+listing.manager                    1000 mixed Manager::list     135    1000    124.4M   11.73ms   14.58ms   15.85ms   14.58us    8943.9    292.4     31233
+listing.route                      1000 unchanged, 304        10000    1000    124.4M   23.33us   33.50us   36.38us      34ns 3875847.1      0.2        28
+listing.route                      1000 loaded                10000    1000    124.4M   23.50us   33.38us   35.67us      33ns 3946275.3      0.2        28
+listing.route                      1000 loaded, 304           10000    1000    124.4M   23.33us   33.54us   35.17us      34ns 3894793.3      0.2        28
+listing.manager                    1000 loaded Manager::list    486    1000    124.4M    3.89ms    4.10ms    4.25ms    4.10us   31656.5     67.1      5766
+listing.route                      1000 loaded, one changed     183    1000    124.4M   10.53ms   10.90ms   11.25ms   10.90us   11904.3    164.4     13758
+
+pair=5 variant=batch
+listing.route                      100 cold                      80     100     12.4M   11.37ms   11.85ms   12.50ms  118.47us    1092.0   4649.5   1092792
+listing.route                      100 restart, cached          109     100     12.4M    4.87ms    5.29ms    5.46ms   52.86us    2473.2    175.4     15481
+listing.route                      100 warm                   10000     100     12.4M   24.29us   33.50us   36.71us     335ns  389401.1      2.4       281
+listing.manager                    100 warm Manager::list      6417     100     12.4M  304.75us  307.50us  321.42us    3.07us   41879.9     75.2      5785
+listing.manager                    100 mixed Manager::list     1370     100     12.4M    1.35ms    1.39ms    1.46ms   13.93us    9198.9    292.9     31458
+listing.route                      100 unchanged, 304         10000     100     12.4M   23.46us   33.58us   35.83us     336ns  391268.9      2.4       282
+listing.route                      100 loaded                 10000     100     12.4M   24.12us   34.42us   36.62us     344ns  376645.7      2.4       281
+listing.route                      100 loaded, 304            10000     100     12.4M   23.88us   34.42us   37.08us     344ns  375704.9      2.4       282
+listing.manager                    100 loaded Manager::list   10000     100     12.4M  192.71us  194.38us  203.00us    1.94us   66204.2     67.2      5420
+listing.route                      100 loaded, one changed     2283     100     12.4M  851.12us  871.42us  895.96us    8.71us   14905.9    167.5     14227
+listing.route                      1000 cold                     21    1000    124.4M   76.29ms   78.45ms   82.73ms   78.45us    1648.3   4642.1   1091435
+listing.route                      1000 restart, cached          59    1000    124.4M   14.33ms   14.85ms   15.40ms   14.85us    8739.6    168.8     14598
+listing.route                      1000 warm                  10000    1000    124.4M   23.21us   33.62us   36.62us      34ns 3848124.9      0.2        28
+listing.manager                    1000 warm Manager::list      645    1000    124.4M    3.05ms    3.09ms    3.17ms    3.09us   42017.9     75.0      5813
+listing.manager                    1000 mixed Manager::list     138    1000    124.4M   12.02ms   14.24ms   15.45ms   14.24us    9125.8    292.5     30929
+listing.route                      1000 unchanged, 304        10000    1000    124.4M   23.50us   33.46us   35.71us      33ns 3908972.7      0.2        28
+listing.route                      1000 loaded                10000    1000    124.4M   23.46us   33.54us   35.96us      34ns 3908963.7      0.2        28
+listing.route                      1000 loaded, 304           10000    1000    124.4M   23.71us   33.54us   35.67us      34ns 3893183.9      0.2        28
+listing.manager                    1000 loaded Manager::list   1005    1000    124.4M    1.93ms    1.97ms    2.05ms    1.97us   65518.5     67.0      5448
+listing.route                      1000 loaded, one changed     240    1000    124.4M    8.21ms    8.30ms    8.50ms    8.30us   15629.6    164.4     13425

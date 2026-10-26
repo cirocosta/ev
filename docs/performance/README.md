@@ -1,9 +1,9 @@
 # macOS performance evidence
 
-This change keeps two mechanisms: scroll-clock continuity and completed-shell
-waiter termination. The listing optimization from PR #553 and row retention from
-PR #554 are intentionally excluded. Lower thread counts are not evidence of
-faster rendering; the two included mechanisms were measured separately.
+This page covers scroll-clock continuity, completed-shell waiter termination
+and session listings without per-listing threads. Row retention from PR #554
+was rejected. Lower thread counts are not evidence of faster rendering; each
+mechanism was measured separately.
 
 ## Scroll cadence
 
@@ -124,19 +124,39 @@ The unreaped leader intentionally anchors the process-group id until the final
 signal. This change does not eliminate that ownership requirement or zombie
 retention before cleanup. Local verification is macOS only.
 
+## Session listings
+
+A listing serves kept summaries on the calling thread and folds only journals
+without a usable kept summary, on up to eight threads, the caller included. An
+id with nothing kept goes to a worker without a metadata read on the caller, so
+cold listings keep parallel stats. Two earlier attempts, a serial prepass and a
+prefix that stopped at the first cold journal, regressed cold or mixed listings
+and were rejected ([prepass](rejected-listing-prepass.txt),
+[prefix](rejected-listing-prefix.txt)).
+
+Same Mac, release profile, `make server-perf`'s `bench_server_session_listing`
+with a mixed case added (1% of journals changed since their summaries were
+kept). Five alternating pairs against main at `084cce68`; medians of each run's
+median, and the pairs in which the change was faster:
+
+| Case, 1000 sessions | Main | Change | Faster |
+| --- | ---: | ---: | ---: |
+| Warm `Manager::list` | 4.55 ms | 3.09 ms | 5/5 |
+| Loaded `Manager::list` | 4.09 ms | 1.96 ms | 5/5 |
+| Route, one changed | 10.89 ms | 8.32 ms | 5/5 |
+| Route, restart with kept summaries | 16.15 ms | 14.81 ms | 5/5 |
+| Mixed `Manager::list` | 14.62 ms | 14.24 ms | 5/5 |
+| Route, cold | 78.51 ms | 78.37 ms | 4/5 |
+
+At 100 sessions, warm `Manager::list` went from 533 to 308 us; cold stayed at
+11.9 ms. Unchanged 304 polls do not list and stayed at 34 us. All samples are in
+[listing-ab.txt](listing-ab.txt).
+
 ## Rejected mechanisms
 
-PR #553's serial listing prepass improved warm listings but regressed cold
-1,000-session listings from roughly 6.95 to 7.6 ms. A bounded revision stopped
-at the first cold journal and used the existing parallel path afterward. It
-removed that cold regression, but its mixed-workload p95 still regressed in four
-of five pairs. Both implementations were excluded rather than selecting only
-warm results. Complete experimental output is in
-[rejected-listing-prepass.txt](rejected-listing-prepass.txt) and
-[rejected-listing-prefix.txt](rejected-listing-prefix.txt). The benchmark used 10
-and 1,000 cloned synthetic journals, 20 timed samples after one warmup, and
-warm/mixed (1% invalidated)/cold summary-cache states.
-
-PR #554 already reported 3-7% worse scrolling, and independent source review found
-unresolved paint-dependency and moved-row/cached-parent lifecycle risks. Its row
-retention machinery is not included. No claim of a retention speedup is made.
+PR #554's list row retention reported 3-7% worse scrolling. Independent source
+review found retained paint ranges replayed against a later frame, which can hit
+already-taken listeners, and stale hover and tooltip state on rows the mouse
+left. Its chunk sealing also copied every cached child's primitives. The
+headless `transcript.scroll` case draws a frame in about 0.5 ms of a 16.7 ms
+refresh, so cadence matters more than row reuse. It was closed without merging.
