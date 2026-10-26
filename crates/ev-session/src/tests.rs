@@ -2,6 +2,7 @@ mod attach;
 mod codemode;
 mod groups;
 mod listing;
+mod prefix;
 mod requests;
 mod unload;
 

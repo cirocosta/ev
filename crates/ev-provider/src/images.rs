@@ -44,6 +44,18 @@ pub(crate) fn messages(request: &Request) -> impl Iterator<Item = std::borrow::C
         messages.chain(images)
     })
 }
+/// The most images a request shows; earlier ones become notes.
+const SHOWN: usize = 8;
+/// Images leave the request this many at a time. A provider caches a
+/// prompt only as far as the next request repeats it, and an image that
+/// becomes a note rewrites the history after it: aging one image per
+/// new image would rewrite that history on every request that adds one.
+const AGING: usize = 4;
+/// How many of `count` images, the earliest, a request leaves out:
+/// a multiple of `AGING` that shows at most `SHOWN`.
+fn left_out(count: usize) -> usize {
+    count.saturating_sub(SHOWN).div_ceil(AGING) * AGING
+}
 pub(crate) struct Budget<'a> {
     request: &'a Request,
     skip: usize,
@@ -53,7 +65,7 @@ impl<'a> Budget<'a> {
         let count: usize = request.messages.iter().map(|m| m.attachments.len()).sum();
         Self {
             request,
-            skip: count.saturating_sub(8),
+            skip: left_out(count),
         }
     }
     pub(crate) fn parts(
@@ -177,7 +189,21 @@ mod tests {
         assert_eq!(projected[3].attachments[0].r#ref, "2");
     }
     #[test]
-    fn latest_eight_images_are_loaded_and_missing_blobs_become_notes() {
+    fn images_age_out_in_chunks_and_at_most_eight_are_shown() {
+        let mut changes = 0;
+        for count in 0..=40 {
+            let shown = count - left_out(count);
+            assert!(shown <= SHOWN, "{count}");
+            assert!(count <= SHOWN || shown > SHOWN - AGING, "{count}");
+            if left_out(count) != left_out(count.saturating_sub(1)) {
+                changes += 1;
+            }
+        }
+        // 32 images beyond the first 8 age out in 8 steps, not 32.
+        assert_eq!(changes, 8);
+    }
+    #[test]
+    fn latest_images_are_loaded_and_missing_blobs_become_notes() {
         let request = Request {
             messages: vec![Message {
                 role: "user".into(),
@@ -196,7 +222,9 @@ mod tests {
         for chat in [false, true] {
             let parts = Budget::new(&request).parts(&request.messages[0], chat, None, "model");
             assert_eq!(parts.len(), 10);
-            assert!(parts[0]["text"].as_str().unwrap().contains("shown earlier"));
+            for part in &parts[..4] {
+                assert!(part["text"].as_str().unwrap().contains("shown earlier"));
+            }
             assert!(
                 parts[9]["text"]
                     .as_str()
@@ -208,7 +236,7 @@ mod tests {
                     .iter()
                     .filter(|part| part["type"] == if chat { "image_url" } else { "input_image" })
                     .count(),
-                7
+                5
             );
         }
     }

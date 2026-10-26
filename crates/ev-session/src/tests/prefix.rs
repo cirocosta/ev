@@ -1,0 +1,305 @@
+//! Prompt prefix stability. A provider reads a cached prompt only as far
+//! as a later request repeats it, so each request of a session should
+//! repeat the one before it and add to its end. The harness drives a
+//! session through turns with tool calls and images, and renders every
+//! request with each adapter.
+use super::*;
+use std::sync::Weak;
+
+/// Replies in order and keeps every request.
+#[derive(Clone, Default)]
+struct Recording {
+    replies: Arc<Mutex<VecDeque<Message>>>,
+    requests: Arc<Mutex<Vec<Request>>>,
+}
+impl Provider for Recording {
+    fn model(&self) -> &'static str {
+        "test-model"
+    }
+    fn complete(
+        &self,
+        request: &Request,
+        _cancel: &AtomicBool,
+        _progress: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
+        lock(&self.requests).push(request.clone());
+        Ok(Response {
+            message: lock(&self.replies).pop_front().unwrap_or_else(|| Message {
+                role: "assistant".into(),
+                text: "done".into(),
+                ..Message::default()
+            }),
+            ..Response::default()
+        })
+    }
+}
+impl RuntimeFactory for Recording {
+    fn provider(&self, _settings: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+// a 1x1 GIF.
+const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+
+/// A tool whose result shows an image, as a browser screenshot does.
+struct Camera(Weak<Session>);
+impl ev_tools::ToolExtension for Camera {
+    fn specs(&self) -> Vec<ev_protocol::model::ToolSpec> {
+        vec![ev_protocol::model::ToolSpec {
+            name: "snap".into(),
+            description: "Take a picture.".into(),
+            parameters: json!({"type":"object","properties":{}}),
+        }]
+    }
+    fn effect(&self, call: &ToolCall) -> Option<ev_tools::Result<Option<String>>> {
+        (call.name == "snap").then_some(Ok(None))
+    }
+    fn execute(&self, call: &ToolCall, _: &AtomicBool) -> Option<ev_tools::ToolResult> {
+        if call.name != "snap" {
+            return None;
+        }
+        let description = self.0.upgrade()?.put_blob(GIF).unwrap();
+        Some(ev_tools::ToolResult {
+            text: "snapped".into(),
+            attachments: vec![serde_json::from_value(description).unwrap()],
+            ..ev_tools::ToolResult::default()
+        })
+    }
+}
+
+fn calls(calls: &[(&str, Value)]) -> Message {
+    Message {
+        role: "assistant".into(),
+        tool_calls: calls
+            .iter()
+            .map(|(name, arguments)| ToolCall {
+                id: format!("call-{}", new_id()),
+                name: (*name).into(),
+                arguments: arguments.clone(),
+            })
+            .collect(),
+        ..Message::default()
+    }
+}
+fn reply(text: &str) -> Message {
+    Message {
+        role: "assistant".into(),
+        text: text.into(),
+        ..Message::default()
+    }
+}
+
+/// Pass `check` every provider request of a session with six turns, and
+/// the index of each turn's first request, while the session can still
+/// read their images.
+fn conversation(check: impl FnOnce(&[Request], &[usize])) {
+    let snap = || ("snap", json!({}));
+    let turns = vec![
+        vec![
+            calls(&[(
+                "shell",
+                json!({"action":"run","command":"printf one","yield_ms":1000}),
+            )]),
+            calls(&[snap()]),
+            reply("saw one"),
+        ],
+        vec![calls(&[snap(), snap()]), reply("saw two")],
+        vec![calls(&[snap(), snap(), snap()]), reply("saw three")],
+        vec![calls(&[snap(), snap(), snap()]), reply("saw four")],
+        vec![calls(&[snap()]), reply("saw five")],
+        vec![reply("done")],
+    ];
+    let recording = Recording::default();
+    let root = std::env::temp_dir().join(format!("ev-prefix-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(recording.clone()));
+    config.tool_extensions = Some(Arc::new(|session: &Session| {
+        vec![Arc::new(Camera(session.me.clone())) as Arc<dyn ev_tools::ToolExtension>]
+    }));
+    let manager = Manager::open(config).unwrap();
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec!["PATH=/usr/bin:/bin".into()],
+            Settings {
+                provider: "test".into(),
+                model: "test-model".into(),
+                permissions: "full-access".into(),
+                ..Settings::default()
+            },
+            None,
+        )
+        .unwrap();
+    let mut starts = Vec::new();
+    for (index, replies) in turns.into_iter().enumerate() {
+        starts.push(lock(&recording.requests).len());
+        lock(&recording.replies).extend(replies);
+        let mut submitted = input(&format!("turn {index}"));
+        submitted.mode = "queue".into();
+        if index == 0 {
+            submitted.attachments =
+                vec![serde_json::from_value(session.put_blob(GIF).unwrap()).unwrap()];
+        }
+        session.submit("client", submitted).unwrap();
+        wait(|| {
+            text(&session.info(), "status") == "idle"
+                && session
+                    .events()
+                    .iter()
+                    .filter(|e| text(e, "type") == "turn.end")
+                    .count()
+                    == index + 1
+        });
+    }
+    let requests = lock(&recording.requests).clone();
+    assert!(lock(&recording.replies).is_empty(), "a reply was not used");
+    check(&requests, &starts);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// A request as a provider reads it: the settings that must match, and
+/// its items in prompt order, tools first.
+struct Rendered {
+    fixed: Value,
+    items: Vec<String>,
+    tools: usize,
+}
+fn strip_breakpoints(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            object.remove("cache_control");
+            object.values_mut().for_each(strip_breakpoints);
+        }
+        Value::Array(array) => array.iter_mut().for_each(strip_breakpoints),
+        _ => {}
+    }
+}
+fn split(mut body: Value, sections: &[&str]) -> Rendered {
+    strip_breakpoints(&mut body);
+    let mut items = Vec::new();
+    let mut tools = 0;
+    for section in sections {
+        match body
+            .as_object_mut()
+            .unwrap()
+            .remove(*section)
+            .unwrap_or(Value::Null)
+        {
+            Value::Array(values) => {
+                if *section == "tools" {
+                    tools = values.len();
+                }
+                items.extend(values.iter().map(Value::to_string));
+            }
+            other => items.push(other.to_string()),
+        }
+    }
+    Rendered {
+        fixed: body,
+        items,
+        tools,
+    }
+}
+fn chat(request: &Request) -> Rendered {
+    let chat = ev_provider::chat::Chat::new(ev_provider::chat::Config::new(
+        "router".into(),
+        "claude-sonnet-5".into(),
+        "http://127.0.0.1:9/v1/chat/completions".into(),
+        Arc::new(|| Ok(String::new())),
+    ))
+    .unwrap();
+    split(chat.body(request).unwrap(), &["tools", "messages"])
+}
+fn codex(request: &Request) -> Rendered {
+    let codex = ev_provider::codex::Codex::new(ev_provider::codex::Config {
+        model: "test-model".into(),
+        effort: "low".into(),
+        home: PathBuf::from("/nonexistent"),
+        codex_home: PathBuf::from("/nonexistent"),
+        version: "test".into(),
+    })
+    .unwrap();
+    split(
+        codex.body(request).unwrap(),
+        &["tools", "instructions", "input"],
+    )
+}
+/// Why a request does not repeat the one before it.
+#[derive(Debug, PartialEq, Eq)]
+enum Break {
+    /// The request adds tools after the earlier ones: a selection.
+    ToolsAdded,
+    /// An earlier image is now left out.
+    ImageAged,
+    Other,
+}
+const AGED: &str = "was shown earlier and is left out now";
+fn breaks(rendered: &[Rendered]) -> Vec<(usize, usize, Break)> {
+    rendered
+        .windows(2)
+        .enumerate()
+        .filter_map(|(index, pair)| {
+            let (previous, next) = (&pair[0], &pair[1]);
+            let at = if previous.fixed == next.fixed {
+                previous
+                    .items
+                    .iter()
+                    .zip(&next.items)
+                    .position(|(a, b)| a != b)
+                    .or_else(|| {
+                        (next.items.len() < previous.items.len()).then_some(next.items.len())
+                    })?
+            } else {
+                0
+            };
+            let aged = |r: &Rendered| {
+                r.items
+                    .iter()
+                    .map(|i| i.matches(AGED).count())
+                    .sum::<usize>()
+            };
+            let reason = if at == previous.tools
+                && next.tools > previous.tools
+                && previous.items[..previous.tools] == next.items[..previous.tools]
+            {
+                Break::ToolsAdded
+            } else if at > previous.tools && aged(next) > aged(previous) {
+                Break::ImageAged
+            } else {
+                Break::Other
+            };
+            Some((index + 1, at, reason))
+        })
+        .collect()
+}
+
+#[test]
+fn successive_requests_extend_the_previous_prompt() {
+    conversation(|requests, _starts| {
+        let images: usize = requests
+            .last()
+            .unwrap()
+            .messages
+            .iter()
+            .map(|m| m.attachments.len())
+            .sum();
+        assert_eq!(images, 11);
+        for (name, render) in [("chat", chat as fn(&Request) -> Rendered), ("codex", codex)] {
+            let rendered: Vec<_> = requests.iter().map(render).collect();
+            let found = breaks(&rendered);
+            // three images beyond the eight shown age out together.
+            assert_eq!(
+                found
+                    .iter()
+                    .map(|(_, _, reason)| reason)
+                    .collect::<Vec<_>>(),
+                [&Break::ImageAged],
+                "{name}: {found:?}"
+            );
+        }
+    });
+}
