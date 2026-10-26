@@ -173,11 +173,20 @@ fn a_signalled_cancel_ends_a_waiting_or_streaming_call_at_once() {
 }
 #[test]
 fn a_cancel_without_a_signal_ends_a_call_by_the_recheck() {
-    let latency = cancel_latency(3, silent);
-    assert!(
-        latency < crate::RECHECK + Duration::from_millis(250),
-        "{latency:?}"
-    );
+    // another test's signal wakes every call; measure a run without one.
+    for _ in 0..10 {
+        let wakes = crate::WAKES.load(Ordering::Acquire);
+        let latency = cancel_latency(3, silent);
+        if crate::WAKES.load(Ordering::Acquire) != wakes {
+            continue;
+        }
+        assert!(
+            latency < crate::RECHECK + Duration::from_millis(250),
+            "{latency:?}"
+        );
+        return;
+    }
+    panic!("every run saw another test's signal");
 }
 #[test]
 fn many_calls_stream_at_once_on_the_shared_runtime() {

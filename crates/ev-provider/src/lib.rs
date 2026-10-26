@@ -375,8 +375,13 @@ pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<(), Error> {
 /// Wakes provider calls to see a cancel flag just set. A call checks its
 /// flag again every `RECHECK` too, for a flag set without this signal.
 pub fn wake_cancelled() {
+    #[cfg(test)]
+    WAKES.fetch_add(1, Ordering::AcqRel);
     CANCELS.notify_waiters();
 }
+/// Signals so far, so a test can tell whether another test's woke a call.
+#[cfg(test)]
+pub(crate) static WAKES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static CANCELS: tokio::sync::Notify = tokio::sync::Notify::const_new();
 /// How often a provider call checks again for a cancel flag set without
 /// a signal.
@@ -433,6 +438,15 @@ pub(crate) struct Shared {
 }
 pub(crate) fn shared() -> Result<&'static Shared, Error> {
     static SHARED: std::sync::OnceLock<Shared> = std::sync::OnceLock::new();
+    // one caller builds the runtime; the others wait rather than build
+    // one of their own and drop it.
+    static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Some(shared) = SHARED.get() {
+        return Ok(shared);
+    }
+    let _building = BUILDING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(shared) = SHARED.get() {
         return Ok(shared);
     }
