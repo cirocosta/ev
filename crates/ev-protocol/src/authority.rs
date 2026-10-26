@@ -1550,8 +1550,8 @@ fn check_voice(v: &Value) -> Result<()> {
 }
 fn normalize_review(r: &Value) -> Result<Value> {
     let summary = text(r, "summary");
-    if summary.trim().is_empty() || summary.len() > 16 << 10 {
-        return Err("archive summary is required and must not exceed 16 KiB".into());
+    if summary.len() > 16 << 10 {
+        return Err("archive summary must not exceed 16 KiB".into());
     }
     if text(r, "draft").len() > 16 << 10 {
         return Err("archive draft must not exceed 16 KiB".into());
