@@ -11,7 +11,7 @@ use super::SessionView;
 use crate::flame;
 use crate::timeline;
 
-type Cached = ((bool, Option<flame::Range>), Rc<flame::Model>);
+type Cached = ((bool, bool, Option<flame::Range>), Rc<flame::Model>);
 
 /// Whether the timeline panel shows, and what it draws.
 #[derive(Default)]
@@ -98,7 +98,7 @@ impl SessionView {
         }
         let mut cache = self.strip.model.borrow_mut();
         let graph = self.panel.graph;
-        let key = (graph, self.panel.range());
+        let key = (graph, self.panel.subagent_details, self.panel.range());
         if cache.as_ref().is_none_or(|(built, _)| *built != key) {
             if let Some((_, model)) = cache.take() {
                 self.strip.memo.borrow_mut().recycle(model);
@@ -107,7 +107,7 @@ impl SessionView {
             let now = chrono::Utc::now().fixed_offset();
             let _trace = crate::perf::span(c"flame build");
             let memo = &mut self.strip.memo.borrow_mut();
-            let model = flame::build_selected(
+            let model = flame::build_presentation(
                 &self.transcript,
                 &children,
                 now,
@@ -115,6 +115,7 @@ impl SessionView {
                 graph,
                 Some(LAY_BUDGET),
                 self.panel.range(),
+                self.panel.subagent_details,
             );
             *cache = Some((key, Rc::new(model)));
         }

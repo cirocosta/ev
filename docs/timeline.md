@@ -16,17 +16,44 @@ parallel calls can contribute more aggregate time than elapsed time.
   transcript. Child activity offers **Show parent call**.
 
 Code-mode tools nest under their program. Model labels use the recorded model name,
-without an effort suffix. Measured calls show the boundary
-between waiting for first output and streaming; older, inferred calls remain
+without an effort suffix. **Subagent details** defaults off; turn it on to show
+followed child turns beneath their launching calls. Collapsing details changes
+placement only, not totals, the graph, or the shared axis. Measured calls show
+the boundary between waiting for first output and streaming; older, inferred calls remain
 unsplit. Usage and cost in operation details describe the whole call, not an
 estimated share of a slice.
 
-Long gaps between turns are folded visually. Range previews and the active-range
-chip use real UTC timestamps. Graph widths are aggregate work, not timestamps;
-switch to Chart to choose another time slice. Background shell lanes connect
-recorded observations, with markers for observed status and completion; they do
-not prove exact spawn/exit times or current liveness. They do not add to busy or
-graph time.
+Long gaps without recorded activity are folded visually. Range previews and the
+active-range chip use real UTC timestamps. Graph widths are aggregate work, not timestamps;
+switch to Chart to choose another time slice.
+
+The compact **Processes** section shares the chart axis and packs overlapping
+lifetimes into separate lanes. It includes followed children even with subagent
+details collapsed. Process time does not add to Slice busy, tools, or graph time.
+
+- Native local shells with lifecycle evidence show measured start and exit,
+  independently of tool results or later polls. The measured endpoint is start
+  plus monotonic elapsed duration, not the exit event's wall time. Details retain
+  the detected-exit wall time and exit code (including negative signal codes).
+- Start, exit, stop request, and tracking-loss markers are labeled separately
+  from shorter poll-observation ticks. A stop request is neutral only if it
+  precedes detected exit; an unexpected nonzero exit is shown as failure.
+- Unresolved processes stop at their last trustworthy running evidence (or
+  start). Their end is explicitly unknown/offline, not confirmed running now.
+  Tracking loss has its own marker; coverage never extends to a restart merely
+  because tracking was lost then. No process lane continuously extends to now.
+- Legacy, pod, and remote shell logs without lifecycle evidence retain explicitly
+  observed first-to-last coverage. This is not an exact lifetime or proof of
+  present liveness. Completed foreground shells are not duplicated unless they
+  were observed as background work; lifecycle-only and before-result work remains
+  visible.
+
+Select a process, its launch, a poll, or lifecycle marker to outline related
+activity quietly; the selected item has a stronger outline. Relationships use
+source-session and originating-call identity, never timestamp proximity. **Show
+in transcript** on a process opens its launch; on a poll it opens that poll.
+Child activity retains **Show parent call** fallback. Markers support **Zoom**
+without adding permanent connector lines.
 
 ![Native timeline focused on synthetic nested tool activity](images/ev-view-timeline-slice.png)
 

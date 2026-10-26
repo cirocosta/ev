@@ -35,6 +35,7 @@ const BREAK_MIN: f32 = 6.;
 #[derive(Debug, Default)]
 pub struct Panel {
     pub graph: bool,
+    pub subagent_details: bool,
     zoom: Vec<(Range, String)>,
     /// Labels, not child indexes: aggregate sorting can change after an update.
     path: Vec<(Kind, String)>,
@@ -153,6 +154,9 @@ impl Panel {
         {
             return Some(Hover::Marker(marker.id));
         }
+        if chart.process_heading == Some(row) {
+            return None;
+        }
         if let Some(spans) = chart.rows.get(row) {
             let after = spans.partition_point(|&i| chart.spans[i].start <= v + per_pixel);
             if let Some(&i) = after.checked_sub(1).and_then(|a| spans.get(a))
@@ -180,7 +184,7 @@ impl Panel {
             }
             Hover::Break(i) => model.chart.breaks.get(i).map(|b| {
                 format!(
-                    "{} between turns, folded; range selection uses real timestamps",
+                    "{} between recorded activity, folded; range selection uses real timestamps",
                     b.label
                 )
             }),
@@ -301,12 +305,12 @@ impl SessionView {
         } else if let Some(id) = self
             .panel
             .selected
-            .filter(|id| id.kind == Kind::Observation)
+            .filter(|id| chart.markers.iter().any(|m| m.id == *id))
         {
             let (start, end) = chart.range();
             self.panel.zoom.push((
                 ((id.start - 1000).max(start), (id.start + 1000).min(end)),
-                "Observation".into(),
+                "Process evidence".into(),
             ));
             self.panel.path.clear();
             cx.notify();
@@ -661,6 +665,7 @@ fn header(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Div {
     };
     let back = view.clone();
     let all = view.clone();
+    let details = view.clone();
     div()
         .flex_none()
         .flex()
@@ -719,6 +724,27 @@ fn header(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Div {
             )
         })
         .child(
+            clickable("flame-subagent-details")
+                .debug_selector(|| "flame-subagent-details".into())
+                .text_color(if panel.subagent_details {
+                    theme::link()
+                } else {
+                    theme::muted()
+                })
+                .on_click(move |_, _, cx| {
+                    details.update(cx, |v, cx| {
+                        v.panel.subagent_details = !v.panel.subagent_details;
+                        v.panel.hover = None;
+                        cx.notify();
+                    })
+                })
+                .child(if panel.subagent_details {
+                    "Subagent details: on"
+                } else {
+                    "Subagent details: off"
+                }),
+        )
+        .child(
             div()
                 .flex_none()
                 .flex()
@@ -741,7 +767,12 @@ fn color(kind: Kind) -> Rgba {
         Kind::Queued => theme::fade(theme::accent(), 0.2),
         Kind::Compact => theme::fade(theme::model(), 0.55),
         Kind::Phase => theme::fade(theme::model(), 0.5),
-        Kind::Process | Kind::Observation => theme::fade(theme::tool(), 0.2),
+        Kind::Process
+        | Kind::Observation
+        | Kind::ProcessStart
+        | Kind::ProcessExit
+        | Kind::ProcessStop
+        | Kind::ProcessLost => theme::fade(theme::tool(), 0.2),
     }
 }
 
@@ -847,6 +878,19 @@ fn paint_chart(
         }
         paint_break(b, (x0, x1), &brk.label, window, cx);
     }
+    if let Some(row) = chart.process_heading {
+        #[allow(clippy::cast_precision_loss)]
+        let rect = Bounds::new(
+            b.origin + point(px(0.), px(row as f32 * ROW)),
+            size(b.size.width, px(ROW)),
+        );
+        paint_label(rect, "Processes", theme::muted(), window, cx);
+    }
+    let selected_id = match hover {
+        Some(Hover::Span(id) | Hover::Marker(id)) => Some(id),
+        _ => None,
+    };
+    let related_ids = selected_id.map_or(&[][..], |id| chart.related_to(id));
     for (row, spans) in chart.rows.iter().enumerate() {
         let first = spans.partition_point(|&i| chart.spans[i].end < start);
         let mut run = Run::default();
@@ -857,11 +901,12 @@ fn paint_chart(
             }
             let (x0, x1) = (x(span.start).max(-2.), x(span.end).min(width + 2.));
             let hovered = hover == Some(Hover::Span(span.id));
+            let related = selected_id != Some(span.id) && related_ids.contains(&span.id);
             // narrow spans that touch paint as runs of a few pixels, each
             // in the color of the kind that takes most of it, so a
             // zoomed-out chart paints a bounded number of quads a row
             // rather than one per span.
-            if x1 - x0 < NARROW && !hovered {
+            if x1 - x0 < NARROW && !hovered && !related {
                 if !run.extend(x0, x1, span.kind) {
                     run.paint(b, row, window, cx);
                     run = Run::new(x0, x1, span.kind);
@@ -880,6 +925,22 @@ fn paint_chart(
                 window,
                 cx,
             );
+            if related || hovered {
+                #[allow(clippy::cast_precision_loss)]
+                let rect = Bounds::new(
+                    b.origin + point(px(x0), px(row as f32 * ROW)),
+                    size(px((x1 - x0 - 1.).max(1.)), px(ROW - 1.)),
+                );
+                window.paint_quad(outline(
+                    rect,
+                    Hsla::from(if hovered {
+                        theme::accent()
+                    } else {
+                        theme::fade(theme::muted(), 0.5)
+                    }),
+                    gpui::BorderStyle::Solid,
+                ));
+            }
             if let Some(call) = &span.call {
                 #[allow(clippy::cast_precision_loss)] // milliseconds of a call
                 let first = x(span.start + call.first_output_ms as f64);
@@ -899,8 +960,23 @@ fn paint_chart(
         let y = marker.row as f32 * ROW;
         let hovered = matches!(hover, Some(Hover::Marker(id) | Hover::Span(id)) if id == marker.id);
         let rect = Bounds::new(
-            b.origin + point(px(x(marker.at) - 2.), px(y + 2.)),
-            size(px(if hovered { 6. } else { 4. }), px(ROW - 5.)),
+            b.origin
+                + point(
+                    px(x(marker.at) - 2.),
+                    px(y + if marker.id.kind == Kind::Observation {
+                        5.
+                    } else {
+                        1.
+                    }),
+                ),
+            size(
+                px(if hovered { 6. } else { 4. }),
+                px(if marker.id.kind == Kind::Observation {
+                    ROW - 10.
+                } else {
+                    ROW - 3.
+                }),
+            ),
         );
         window.paint_quad(fill(
             rect,
@@ -910,6 +986,17 @@ fn paint_chart(
                 theme::muted()
             },
         ));
+        if related_ids.contains(&marker.id) || hovered {
+            window.paint_quad(outline(
+                rect,
+                Hsla::from(if hovered {
+                    theme::accent()
+                } else {
+                    theme::fade(theme::muted(), 0.5)
+                }),
+                gpui::BorderStyle::Solid,
+            ));
+        }
     }
 }
 

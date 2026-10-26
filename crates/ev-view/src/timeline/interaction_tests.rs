@@ -509,3 +509,82 @@ fn click_release_uses_the_operation_visible_before_durable_growth(cx: &mut TestA
     });
     assert_eq!(actual, Some(expected));
 }
+
+#[gpui::test]
+fn process_heading_is_quiet_and_lifecycle_marker_zooms(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |v, cx| {
+        let process = v.transcript.shells.observed_backgrounds().next().unwrap();
+        let id = process.id.clone();
+        let origin = process.origin;
+        let ev_protocol::Entry::Turn(turn) = &v.transcript.entries[origin.0] else {
+            panic!()
+        };
+        let ev_protocol::Item::Tool(tool) = &turn.items[origin.1] else {
+            panic!()
+        };
+        v.transcript.state.shell_processes.insert(
+            id.clone(),
+            ev_protocol::ShellLifetime {
+                id,
+                call_id: tool.call.id.clone(),
+                command: "synthetic background".into(),
+                cwd: "/".into(),
+                pid: 1,
+                started: tool.time,
+                stop_requests: vec![],
+                end: Some(ev_protocol::ShellEnd::Exited {
+                    time: tool.time + chrono::Duration::seconds(100),
+                    duration_ms: 20_000,
+                    exit_code: 7,
+                }),
+            },
+        );
+        v.strip.drop_model();
+        cx.notify();
+    });
+    draw(cx);
+    let model = view.read_with(cx, |v, _| v.flame_model().unwrap());
+    let b = cx.debug_bounds("flame-surface").unwrap();
+    #[allow(clippy::cast_precision_loss)]
+    let heading_y = model.chart.process_heading.unwrap() as f32 * crate::timeline::ROW + 9.;
+    cx.simulate_click(
+        b.origin + point(px(30.), px(heading_y)),
+        gpui::Modifiers::default(),
+    );
+    draw(cx);
+    view.read_with(cx, |v, _| {
+        assert!(v.panel.detail(&model, |_| "span".into()).is_none())
+    });
+    let marker = model
+        .chart
+        .markers
+        .iter()
+        .find(|m| m.id.kind == crate::flame::Kind::ProcessExit)
+        .unwrap();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    let at = b.origin
+        + point(
+            b.size.width * (marker.at / model.chart.length) as f32,
+            px(marker.row as f32 * crate::timeline::ROW + 9.),
+        );
+    cx.simulate_click(at, gpui::Modifiers::default());
+    draw(cx);
+    view.read_with(cx, |v, _| {
+        assert!(
+            v.panel
+                .detail(&model, |_| "span".into())
+                .unwrap()
+                .contains("exit 7")
+        )
+    });
+    button(cx, "flame-zoom-selected");
+    let range = view.read_with(cx, |v, _| v.panel.range().unwrap());
+    assert!(range.0 <= marker.id.start && range.1 >= marker.id.start);
+    assert!(!view.read_with(cx, |v, _| v.panel.subagent_details));
+    button(cx, "flame-subagent-details");
+    view.read_with(cx, |v, _| {
+        assert!(v.panel.subagent_details);
+        assert_eq!(v.panel.range(), Some(range));
+    });
+}

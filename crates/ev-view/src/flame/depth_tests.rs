@@ -26,7 +26,9 @@ fn built(t: &Transcript, graph: bool, range: Option<Range>) -> Model {
 
 #[test]
 fn compressed_axis_round_trips_real_timestamps_including_idle() {
-    let t = fixture();
+    let mut t = fixture();
+    // process coverage is activity, not an idle gap.
+    t.shells = Default::default();
     let chart = built(&t, false, None).chart;
     let (start, end) = chart.range();
     for at in (start..=end).step_by(137) {
@@ -340,4 +342,274 @@ fn chart_and_graph_use_historical_model_names_without_effort_suffixes() {
         assert_eq!(calls.len(), 1);
         assert!(calls.iter().all(|f| f.label == "gpt-6.1-sol"));
     }
+}
+
+#[test]
+fn measured_exit_precedes_late_poll_and_extends_turn_axis() {
+    let mut t = fixture();
+    let background = t.shells.observed_backgrounds().next().unwrap();
+    let origin = background.origin;
+    let id = background.id.clone();
+    let Entry::Turn(turn) = &t.entries[origin.0] else {
+        panic!()
+    };
+    let Item::Tool(tool) = &turn.items[origin.1] else {
+        panic!()
+    };
+    let started = tool.time;
+    t.state.shell_processes.insert(
+        id.clone(),
+        ev_protocol::ShellLifetime {
+            id,
+            call_id: tool.call.id.clone(),
+            command: "synthetic process".into(),
+            cwd: "/".into(),
+            pid: 1,
+            started,
+            stop_requests: vec![],
+            end: Some(ev_protocol::ShellEnd::Exited {
+                time: started + chrono::Duration::hours(2),
+                duration_ms: 180_000,
+                exit_code: 7,
+            }),
+        },
+    );
+    let model = built(&t, false, None);
+    let (i, process) = model
+        .chart
+        .spans
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.kind == Kind::Process)
+        .unwrap();
+    assert_eq!(
+        model.chart.interval(i),
+        (ms(started), ms(started) + 180_000)
+    );
+    assert!(model.chart.range().1 >= ms(started) + 180_000);
+    assert!(matches!(&process.detail, Detail::Text(text) if text.contains("exit 7")));
+    let process = t.state.shell_processes.values_mut().next().unwrap();
+    let Some(ev_protocol::ShellEnd::Exited { duration_ms, .. }) = &mut process.end else {
+        panic!()
+    };
+    *duration_ms = 600_000;
+    let late = built(&t, false, None);
+    assert!(
+        late.chart.range().1 >= ms(started) + 600_000,
+        "exit beyond last turn must not clamp"
+    );
+    assert_eq!(model.summary, late.summary, "processes never add busy time");
+}
+
+fn lifecycle_only(t: &mut Transcript, id: &str, start: i64, duration: Option<u64>) {
+    let started = time(start);
+    t.state.shell_processes.insert(
+        id.into(),
+        ev_protocol::ShellLifetime {
+            id: id.into(),
+            call_id: format!("unresolved-{id}"),
+            command: "synthetic".into(),
+            cwd: "/".into(),
+            pid: 1,
+            started,
+            stop_requests: vec![],
+            end: duration.map(|duration_ms| ev_protocol::ShellEnd::Exited {
+                time: started + chrono::Duration::seconds(300),
+                duration_ms,
+                exit_code: 9,
+            }),
+        },
+    );
+}
+
+#[test]
+fn no_poll_lifecycle_axis_packing_and_scoped_relationships() {
+    let mut parent = Transcript::default();
+    let mut child = Transcript::default();
+    let base = ms(events()[0].time);
+    lifecycle_only(&mut child, "sh1", base, Some(1000));
+    lifecycle_only(&mut parent, "sh1", base + 1000, Some(1000));
+    lifecycle_only(&mut parent, "sh2", base + 1500, Some(500));
+    let children = Children::from([((0, 0), &child)]);
+    let model = build(&parent, &children, time(base));
+    assert_eq!(model.chart.range(), (base, base + 2000));
+    assert_eq!(model.chart.process_heading, Some(0));
+    assert!(model.chart.rows[0].is_empty());
+    let spans = &model.chart.spans;
+    assert_eq!(spans[0].id.owner, Some((0, 0)));
+    assert_eq!(spans[0].row, spans[1].row, "equal boundary reuses lane");
+    assert_ne!(spans[1].row, spans[2].row, "overlap needs lane");
+    for row in &model.chart.rows {
+        for pair in row.windows(2) {
+            assert!(spans[pair[0]].end <= spans[pair[1]].start);
+        }
+    }
+    let marker = model
+        .chart
+        .markers
+        .iter()
+        .find(|m| m.id.owner == Some((0, 0)))
+        .unwrap();
+    assert!(model.chart.related(spans[0].id, marker.id));
+    assert!(!model.chart.related(spans[1].id, marker.id));
+    assert_eq!(model.graph.ms, 0);
+}
+
+#[test]
+fn lost_and_offline_are_unknown_and_stop_after_exit_is_not_intentional() {
+    let mut t = Transcript::default();
+    let base = ms(events()[0].time);
+    lifecycle_only(&mut t, "sh1", base, None);
+    lifecycle_only(&mut t, "sh2", base + 1000, None);
+    t.state.shell_processes.get_mut("sh2").unwrap().end =
+        Some(ev_protocol::ShellEnd::TrackingLost {
+            time: time(base + 5000),
+            reason: "restart".into(),
+        });
+    lifecycle_only(&mut t, "sh3", base + 2000, Some(200));
+    t.state
+        .shell_processes
+        .get_mut("sh3")
+        .unwrap()
+        .stop_requests
+        .push(ev_protocol::ShellStopRequest {
+            time: time(base + 400_000),
+            force: false,
+        });
+    let model = built(&t, false, None);
+    for (i, s) in model
+        .chart
+        .spans
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.label.starts_with("sh1") || s.label.starts_with("sh2"))
+    {
+        assert_eq!(model.chart.interval(i).0, model.chart.interval(i).1);
+        assert!(matches!(&s.detail, Detail::Text(text) if text.contains("unknown")));
+    }
+    assert!(
+        model
+            .chart
+            .markers
+            .iter()
+            .any(|m| m.id.kind == Kind::ProcessLost && m.id.start == base + 5000)
+    );
+    assert!(
+        model
+            .chart
+            .markers
+            .iter()
+            .any(|m| m.id.kind == Kind::ProcessExit && m.failed)
+    );
+    t.state
+        .shell_processes
+        .get_mut("sh3")
+        .unwrap()
+        .stop_requests[0]
+        .time = time(base + 2100);
+    let model = built(&t, false, None);
+    assert!(
+        !model
+            .chart
+            .markers
+            .iter()
+            .any(|m| m.id.kind == Kind::ProcessExit && m.failed)
+    );
+}
+
+#[test]
+fn before_result_lifecycle_is_visible_but_foreground_completion_is_not_duplicated() {
+    let mut t = fixture();
+    t.state.shell_processes.clear();
+    let (at, call_id, started) = t
+        .entries
+        .iter()
+        .enumerate()
+        .find_map(|(e, entry)| {
+            let Entry::Turn(turn) = entry else {
+                return None;
+            };
+            turn.items.iter().enumerate().find_map(|(i, item)| {
+                let Item::Tool(tool) = item else {
+                    return None;
+                };
+                (tool.call.id == "verify-build").then(|| ((e, i), tool.call.id.clone(), tool.time))
+            })
+        })
+        .unwrap();
+    lifecycle_only(&mut t, "sh99", ms(started), Some(100));
+    t.state.shell_processes.get_mut("sh99").unwrap().call_id = call_id;
+    assert!(
+        !built(&t, false, None)
+            .chart
+            .spans
+            .iter()
+            .any(|s| s.label.starts_with("sh99"))
+    );
+    let Entry::Turn(turn) = &mut t.entries[at.0] else {
+        panic!()
+    };
+    let Item::Tool(tool) = &mut turn.items[at.1] else {
+        panic!()
+    };
+    tool.result = None;
+    let chart = built(&t, false, None).chart;
+    let process = chart
+        .spans
+        .iter()
+        .find(|s| s.label.starts_with("sh99"))
+        .unwrap();
+    assert_eq!(process.target, Some(at));
+    assert!(
+        chart.spans.iter().any(|s| s.kind == Kind::Tool
+            && s.target == Some(at)
+            && chart.related(process.id, s.id))
+    );
+}
+
+#[test]
+fn tracking_loss_does_not_turn_later_polls_into_restart_coverage() {
+    let mut t = fixture();
+    let background = t.shells.observed_backgrounds().next().unwrap();
+    let origin = background.origin;
+    let id = background.id.clone();
+    let Entry::Turn(turn) = &t.entries[origin.0] else {
+        panic!()
+    };
+    let Item::Tool(tool) = &turn.items[origin.1] else {
+        panic!()
+    };
+    let (started, call_id) = (tool.time, tool.call.id.clone());
+    lifecycle_only(&mut t, &id, ms(started), None);
+    let life = t.state.shell_processes.get_mut(&id).unwrap();
+    life.call_id = call_id;
+    life.end = Some(ev_protocol::ShellEnd::TrackingLost {
+        time: started + chrono::Duration::milliseconds(1),
+        reason: "restart".into(),
+    });
+    let chart = built(&t, false, None).chart;
+    let (index, _) = chart
+        .spans
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.kind == Kind::Process)
+        .unwrap();
+    assert_eq!(chart.interval(index), (ms(started), ms(started)));
+}
+
+#[test]
+fn simultaneous_unresolved_processes_have_distinct_selection_identity() {
+    let mut t = Transcript::default();
+    let base = ms(events()[0].time);
+    lifecycle_only(&mut t, "sh1", base, Some(1000));
+    lifecycle_only(&mut t, "sh2", base, Some(1000));
+    let chart = built(&t, false, None).chart;
+    assert_ne!(chart.spans[0].id, chart.spans[1].id);
+    let marker = chart
+        .markers
+        .iter()
+        .find(|m| m.id.process == Some(1))
+        .unwrap();
+    assert!(chart.related(chart.spans[0].id, marker.id));
+    assert!(!chart.related(chart.spans[1].id, marker.id));
 }

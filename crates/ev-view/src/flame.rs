@@ -40,6 +40,10 @@ pub enum Kind {
     Phase,
     Process,
     Observation,
+    ProcessStart,
+    ProcessExit,
+    ProcessStop,
+    ProcessLost,
 }
 
 /// The children of subagent calls the view follows, by entry and item.
@@ -66,6 +70,8 @@ pub struct Span {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Identity {
     pub owner: Option<(usize, usize)>,
+    /// Native lifecycle ids reserve a u64 shell number, even before a call resolves.
+    pub process: Option<u64>,
     pub item: Option<(usize, usize)>,
     pub start: i64,
     pub kind: Kind,
@@ -175,6 +181,8 @@ pub struct Chart {
     times: Vec<(i64, i64)>,
     axis: Axis,
     pub markers: Vec<Marker>,
+    pub process_heading: Option<usize>,
+    relationships: Vec<Relationship>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -187,7 +195,26 @@ pub struct Marker {
     pub failed: bool,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct Relationship {
+    session: String,
+    call_id: String,
+    members: Vec<Identity>,
+}
+
 impl Chart {
+    pub fn related_to(&self, id: Identity) -> &[Identity] {
+        self.relationships
+            .iter()
+            .find(|g| g.members.contains(&id))
+            .map_or(&[], |g| g.members.as_slice())
+    }
+
+    #[cfg(test)]
+    pub fn related(&self, a: Identity, b: Identity) -> bool {
+        a != b && self.related_to(a).contains(&b)
+    }
+
     pub fn at_time(&self, time: i64) -> f64 {
         self.axis.at_ms(time, &mut 0)
     }
@@ -254,6 +281,7 @@ pub fn build(t: &Transcript, children: &Children, now: Time) -> Model {
 #[derive(Default)]
 pub struct Memo {
     cwd: String,
+    details: Option<bool>,
     turns: HashMap<usize, (u64, Rc<Laid>)>,
     /// The leading finished turns placed on the last chart.
     placed: Vec<Placed>,
@@ -321,6 +349,7 @@ pub fn build_within(
     build_selected(t, children, now, memo, graph, budget, None)
 }
 
+#[cfg(any(test, feature = "perf"))]
 pub fn build_selected(
     t: &Transcript,
     children: &Children,
@@ -330,12 +359,31 @@ pub fn build_selected(
     budget: Option<std::time::Duration>,
     selected: Option<Range>,
 ) -> Model {
+    build_presentation(t, children, now, memo, graph, budget, selected, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_presentation(
+    t: &Transcript,
+    children: &Children,
+    now: Time,
+    memo: &mut Memo,
+    graph: bool,
+    budget: Option<std::time::Duration>,
+    selected: Option<Range>,
+    details: bool,
+) -> Model {
     let cwd = &t.state.session.cwd;
     if memo.cwd != *cwd {
         *memo = Memo {
             cwd: cwd.clone(),
             ..Memo::default()
         };
+    }
+    if memo.details != Some(details) {
+        memo.placed.clear();
+        memo.spare = None;
+        memo.details = Some(details);
     }
     let start = std::time::Instant::now();
     let stamps = stamps(children);
@@ -381,19 +429,33 @@ pub fn build_selected(
     } else {
         Frame::new("session", Kind::Session)
     };
-    let axis = Axis::new(turns.iter().map(|laid| &laid.node));
+    let processes = processes::collect(t, children);
+    let mut intervals = Vec::new();
+    fn bounds(node: &Node, intervals: &mut Vec<Range>) {
+        intervals.push((ms(node.start), ms(node.end)));
+        for child in &node.children {
+            bounds(child, intervals);
+        }
+    }
+    for laid in &turns {
+        bounds(&laid.node, &mut intervals);
+    }
+    intervals.extend(processes::intervals(&processes));
+    let axis = Axis::new(intervals);
     let (mut chart, kept) = reuse(memo, &turns, &axis);
     chart.length = axis.length;
     chart.breaks = axis.breaks();
     chart.axis = axis.clone();
     chart.markers.clear();
+    chart.relationships.clear();
+    chart.process_heading = None;
     let mut frontier: Vec<f64> = chart
         .rows
         .iter()
         .map(|row| row.last().map_or(f64::MIN, |&i| chart.spans[i].end))
         .collect();
     for (k, laid) in turns.iter().enumerate().skip(kept) {
-        place(&mut chart, &mut frontier, &axis, &laid.node, 0);
+        place(&mut chart, &mut frontier, &axis, &laid.node, 0, details);
         if laid.finished && memo.placed.len() == k {
             memo.placed.push(Placed {
                 laid: Rc::clone(laid),
@@ -402,7 +464,15 @@ pub fn build_selected(
             });
         }
     }
-    processes::append(&mut chart, t, children);
+    processes::append(&mut chart, processes);
+    for row in &mut chart.rows {
+        row.sort_by(|&a, &b| {
+            chart.spans[a]
+                .start
+                .total_cmp(&chart.spans[b].start)
+                .then(a.cmp(&b))
+        });
+    }
     Model {
         chart,
         graph,
@@ -531,6 +601,7 @@ fn turn_node(
         .map_or("running", |(_, end)| end.status.as_str());
     Node {
         id: Identity {
+            process: None,
             owner: within,
             item: None,
             start: ms(turn.start),
@@ -680,6 +751,7 @@ fn step_node(
     let ms = step.ms();
     let mut node = Node {
         id: Identity {
+            process: None,
             owner: within,
             item: step.item.map(|i| (entry, i)),
             start: self::ms(step.start),
@@ -946,10 +1018,12 @@ struct Axis {
 }
 
 impl Axis {
-    fn new<'a>(turns: impl IntoIterator<Item = &'a Node>) -> Self {
+    fn new(intervals: impl IntoIterator<Item = Range>) -> Self {
+        let mut intervals: Vec<_> = intervals.into_iter().collect();
+        intervals.sort_unstable();
         let mut busy: Vec<(i64, i64)> = Vec::new();
-        for node in turns {
-            let (from, to) = (ms(node.start), ms(node.end).max(ms(node.start) + 1));
+        for (from, to) in intervals {
+            let to = to.max(from.saturating_add(1));
             match busy.last_mut() {
                 Some(last) if from <= last.1 + IDLE_MS => last.1 = last.1.max(to),
                 _ => busy.push((from, to)),
@@ -1038,7 +1112,14 @@ fn idle(ms: i64) -> String {
 
 /// Places a node in the first row at or below `row` where it fits, and its
 /// children below it. `frontier` holds where each row's last span ends.
-fn place(chart: &mut Chart, frontier: &mut Vec<f64>, axis: &Axis, node: &Node, row: usize) {
+fn place(
+    chart: &mut Chart,
+    frontier: &mut Vec<f64>,
+    axis: &Axis,
+    node: &Node,
+    row: usize,
+    details: bool,
+) {
     let times = (ms(node.start), ms(node.end));
     let mut hint = 0;
     let (start, end) = (
@@ -1068,7 +1149,10 @@ fn place(chart: &mut Chart, frontier: &mut Vec<f64>, axis: &Axis, node: &Node, r
         call: node.call,
     });
     for child in &node.children {
-        place(chart, frontier, axis, child, at + 1);
+        if !details && node.kind == Kind::Subagent && child.kind == Kind::Turn {
+            continue;
+        }
+        place(chart, frontier, axis, child, at + 1, details);
     }
 }
 
@@ -1711,6 +1795,7 @@ mod tests {
         let at = |s: i64| now() + chrono::Duration::seconds(s);
         let node = |from, to, children| Node {
             id: Identity {
+                process: None,
                 owner: None,
                 item: None,
                 start: 0,
@@ -1725,7 +1810,7 @@ mod tests {
             call: None,
             children,
         };
-        let axis = Axis::new(&[node(0, 10, vec![])]);
+        let axis = Axis::new([(ms(at(0)), ms(at(10)))]);
         let leaf = node(1, 2, vec![]);
         place(
             &mut chart,
@@ -1733,6 +1818,7 @@ mod tests {
             &axis,
             &node(0, 10, vec![leaf.clone()]),
             0,
+            true,
         );
         place(
             &mut chart,
@@ -1740,6 +1826,7 @@ mod tests {
             &axis,
             &node(0, 10, vec![leaf]),
             0,
+            true,
         );
         let rows: Vec<_> = chart.spans.iter().map(|s| s.row).collect();
         assert_eq!(
@@ -1819,6 +1906,58 @@ mod tests {
             build_with(&parent, &children, now(), &mut memo, false),
             build_with(&parent, &children, now(), &mut Memo::default(), false)
         );
+    }
+    #[test]
+    fn detail_toggle_reuses_laid_but_not_geometry_or_accounting() {
+        let parent = transcript("timed");
+        let child = transcript("timed-child");
+        let call = parent
+            .turns()
+            .next()
+            .unwrap()
+            .items
+            .iter()
+            .position(|i| matches!(i, Item::Tool(t) if t.child.is_some()))
+            .unwrap();
+        let children = Children::from([((0, call), &child)]);
+        let mut memo = Memo::default();
+        let expanded =
+            build_presentation(&parent, &children, now(), &mut memo, true, None, None, true);
+        let laid = memo.turns[&0].1.clone();
+        memo.recycle(Rc::new(expanded.clone()));
+        let collapsed = build_presentation(
+            &parent,
+            &children,
+            now(),
+            &mut memo,
+            true,
+            None,
+            None,
+            false,
+        );
+        assert!(Rc::ptr_eq(&laid, &memo.turns[&0].1));
+        assert_eq!(expanded.graph, collapsed.graph);
+        assert_eq!(expanded.summary, collapsed.summary);
+        assert_eq!(expanded.chart.axis, collapsed.chart.axis);
+        assert!(collapsed.chart.rows.len() < expanded.chart.rows.len());
+        assert!(
+            !collapsed
+                .chart
+                .spans
+                .iter()
+                .any(|s| s.kind == Kind::Turn && s.id.owner.is_some())
+        );
+        assert!(
+            collapsed
+                .chart
+                .spans
+                .iter()
+                .any(|s| s.kind == Kind::Subagent)
+        );
+        memo.recycle(Rc::new(collapsed));
+        let again =
+            build_presentation(&parent, &children, now(), &mut memo, true, None, None, true);
+        assert_eq!(expanded, again);
     }
 }
 

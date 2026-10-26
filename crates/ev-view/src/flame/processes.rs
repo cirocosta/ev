@@ -1,19 +1,43 @@
-//! Recorded shell coverage, deliberately separate from invocation accounting.
+//! Process evidence is independent from invocation accounting and polling time.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use super::{Chart, Children, Detail, Identity, Kind, Marker, Span, Transcript};
-use ev_protocol::{Entry, Item, ToolCallItem, ToolResult};
+use super::{Chart, Children, Detail, Identity, Kind, Marker, Span, Transcript, ms};
+use ev_protocol::{Entry, Item, ShellEnd, ToolCallItem, ToolResult};
 
-pub(super) fn append(chart: &mut Chart, t: &Transcript, children: &Children) {
-    let first_row = chart.rows.len();
-    let mut frontier = Vec::new();
-    append_in(chart, t, None, first_row, &mut frontier);
-    let mut followed: Vec<_> = children.iter().collect();
-    followed.sort_by_key(|(call, _)| **call);
-    for (&owner, child) in followed {
-        append_in(chart, child, Some(owner), first_row, &mut frontier);
+pub(super) struct Process {
+    owner: Option<(usize, usize)>,
+    origin: Option<(usize, usize)>,
+    id: String,
+    session: String,
+    call_id: String,
+    start: i64,
+    end: i64,
+    label: String,
+    detail: String,
+    markers: Vec<(i64, Kind, String, bool, Option<(usize, usize)>)>,
+}
+
+pub(super) fn collect(t: &Transcript, children: &Children) -> Vec<Process> {
+    let mut out = Vec::new();
+    collect_in(t, None, &mut out);
+    for (&owner, child) in children {
+        collect_in(child, Some(owner), &mut out);
     }
+    out.sort_by(|a, b| (a.start, a.owner, &a.id).cmp(&(b.start, b.owner, &b.id)));
+    out
+}
+
+pub(super) fn intervals(processes: &[Process]) -> impl Iterator<Item = (i64, i64)> + '_ {
+    processes.iter().flat_map(|p| {
+        std::iter::once((p.start, p.end)).chain(
+            p.markers
+                .iter()
+                .filter(|m| m.0 < p.start || m.0 > p.end)
+                .map(|m| (m.0, m.0)),
+        )
+    })
 }
 
 fn tool(t: &Transcript, at: (usize, usize)) -> Option<&ToolCallItem> {
@@ -26,14 +50,140 @@ fn tool(t: &Transcript, at: (usize, usize)) -> Option<&ToolCallItem> {
     }
 }
 
-fn append_in(
-    chart: &mut Chart,
-    t: &Transcript,
-    owner: Option<(usize, usize)>,
-    first_row: usize,
-    frontier: &mut Vec<f64>,
-) {
+fn collect_in(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec<Process>) {
+    // resolve lifecycle origins once, including calls whose result has not arrived.
+    let mut calls = HashMap::new();
+    for (entry, e) in t.entries.iter().enumerate() {
+        if let Entry::Turn(turn) = e {
+            for (item, value) in turn.items.iter().enumerate() {
+                if let Item::Tool(tool) = value {
+                    calls.insert(tool.call.id.as_str(), (entry, item));
+                }
+            }
+        }
+    }
+    let backgrounds: HashSet<_> = t
+        .shells
+        .observed_backgrounds()
+        .map(|p| p.id.as_str())
+        .collect();
+    for life in t.state.shell_processes.values() {
+        let origin = calls.get(life.call_id.as_str()).copied();
+        let observed = origin.and_then(|at| t.shells.process(at));
+        let background = backgrounds.contains(life.id.as_str());
+        // completed foreground calls already have an invocation span. Unresolved
+        // results and lifecycle-only processes must remain visible.
+        if !background
+            && matches!(life.end, Some(ShellEnd::Exited { .. }))
+            && origin
+                .and_then(|at| tool(t, at))
+                .is_some_and(|c| c.result.is_some())
+        {
+            continue;
+        }
+        let start = ms(life.started);
+        let mut end = start;
+        let mut markers = vec![(
+            start,
+            Kind::ProcessStart,
+            "measured start".into(),
+            false,
+            origin,
+        )];
+        if let Some(observed) = observed {
+            for o in &observed.observations {
+                if let Some(result) = tool(t, o.at).and_then(|c| c.result.as_ref()) {
+                    let before_loss = !matches!(&life.end, Some(ShellEnd::TrackingLost { time, .. }) if result.time > *time);
+                    if o.running == Some(true) && before_loss {
+                        end = end.max(ms(result.time));
+                    }
+                    markers.push((
+                        ms(result.time),
+                        Kind::Observation,
+                        observation_detail(o, result),
+                        false,
+                        Some(o.at),
+                    ));
+                }
+            }
+        }
+        let status = match &life.end {
+            Some(ShellEnd::Exited {
+                time,
+                duration_ms,
+                exit_code,
+            }) => {
+                end = measured_end(start, *duration_ms);
+                let intentional = life.stop_requests.iter().any(|r| r.time <= *time);
+                let signal = if *exit_code < 0 {
+                    format!(" (signal {})", exit_code.unsigned_abs())
+                } else {
+                    String::new()
+                };
+                let status = format!(
+                    "{} · exit {exit_code}{signal} · measured {duration_ms}ms · detection {}",
+                    if intentional {
+                        "stop requested"
+                    } else {
+                        "exited"
+                    },
+                    time.format("%H:%M:%S%.3f %:z")
+                );
+                markers.push((
+                    end,
+                    Kind::ProcessExit,
+                    status.clone(),
+                    *exit_code != 0 && !intentional,
+                    origin,
+                ));
+                status
+            }
+            Some(ShellEnd::TrackingLost { time, reason }) => {
+                // loss is a marker, not evidence the process ran until restart.
+                markers.push((
+                    ms(*time),
+                    Kind::ProcessLost,
+                    format!("tracking lost: {reason} · exit unknown"),
+                    false,
+                    origin,
+                ));
+                format!(
+                    "tracking lost: {reason} · exit unknown; coverage stops at last running evidence"
+                )
+            }
+            None => {
+                "end unknown/offline · last running evidence only; current liveness unconfirmed"
+                    .into()
+            }
+        };
+        for stop in &life.stop_requests {
+            markers.push((
+                ms(stop.time),
+                Kind::ProcessStop,
+                format!("stop requested{}", if stop.force { " (force)" } else { "" }),
+                false,
+                origin,
+            ));
+        }
+        let label = format!("{} · {}", life.id, life.command);
+        let detail = format!("{label} · {status} · pid {} · cwd {}", life.pid, life.cwd);
+        out.push(Process {
+            owner,
+            origin,
+            id: life.id.clone(),
+            session: t.state.session.id.clone(),
+            call_id: life.call_id.clone(),
+            start,
+            end,
+            label,
+            detail,
+            markers,
+        });
+    }
     for process in t.shells.observed_backgrounds() {
+        if t.state.shell_processes.contains_key(&process.id) {
+            continue;
+        }
         let Some(origin) = tool(t, process.origin) else {
             continue;
         };
@@ -42,17 +192,68 @@ fn append_in(
             .iter()
             .filter_map(|o| tool(t, o.at)?.result.as_ref().map(|r| (o, r)))
             .collect();
-        let Some((first, first_result)) = observations.first() else {
+        let (Some((_, first)), Some((last, result))) = (observations.first(), observations.last())
+        else {
             continue;
         };
-        let (last, last_result) = observations.last().expect("first observation");
-        let (start, end) = (
-            chart.at_time(super::ms(first_result.time)),
-            chart.at_time(super::ms(last_result.time)),
+        let label = format!(
+            "{} · {}",
+            process.id,
+            crate::tools::display_hint_in(origin, &t.state.session.cwd)
         );
+        let detail = format!(
+            "{label} · {} · {} recorded observations · observed coverage, not exact process lifetime; current liveness unknown/offline",
+            observation_status(last.running, last.exit_code),
+            observations.len()
+        );
+        let markers = observations
+            .iter()
+            .map(|(o, r)| {
+                (
+                    ms(r.time),
+                    Kind::Observation,
+                    observation_detail(o, r),
+                    o.exit_code.is_some_and(|c| c != 0),
+                    Some(o.at),
+                )
+            })
+            .collect();
+        out.push(Process {
+            owner,
+            origin: Some(process.origin),
+            id: process.id.clone(),
+            session: t.state.session.id.clone(),
+            call_id: origin.call.id.clone(),
+            start: ms(first.time),
+            end: ms(result.time),
+            label,
+            detail,
+            markers,
+        });
+    }
+}
+
+fn measured_end(start: i64, duration: u64) -> i64 {
+    // timestamp arithmetic saturates before converting back to chrono anywhere.
+    start
+        .saturating_add(i64::try_from(duration).unwrap_or(i64::MAX))
+        .min(chrono::DateTime::<chrono::Utc>::MAX_UTC.timestamp_millis())
+}
+
+pub(super) fn append(chart: &mut Chart, processes: Vec<Process>) {
+    if processes.is_empty() {
+        return;
+    }
+    let heading = chart.rows.len();
+    chart.process_heading = Some(heading);
+    chart.rows.push(Vec::new());
+    let first_row = heading + 1;
+    let mut frontier = Vec::new();
+    for p in processes {
+        let (start, end) = (chart.at_time(p.start), chart.at_time(p.end));
         let lane = frontier
             .iter()
-            .position(|&until| until < start)
+            .position(|&until| until <= start)
             .unwrap_or(frontier.len());
         if lane == frontier.len() {
             frontier.push(end);
@@ -63,42 +264,63 @@ fn append_in(
         chart
             .rows
             .resize_with(chart.rows.len().max(row + 1), Vec::new);
-        let status = observation_status(last.running, last.exit_code);
-        let label = format!(
-            "{} · {}",
-            process.id,
-            crate::tools::display_hint_in(origin, &t.state.session.cwd)
-        );
-        let detail = format!(
-            "{label} · {status} · {} recorded observations · observed coverage, not exact process lifetime",
-            observations.len()
-        );
+        let process_id = p.id.strip_prefix("sh").and_then(|n| n.parse().ok());
         let id = Identity {
-            owner,
-            item: Some(process.origin),
-            start: super::ms(origin.time),
+            process: process_id,
+            owner: p.owner,
+            item: p.origin,
+            start: p.start,
             kind: Kind::Process,
         };
+        let mut group = vec![id];
+        for span in &chart.spans {
+            if span.id.owner == p.owner && p.origin.is_some() && span.id.item == p.origin {
+                group.push(span.id);
+            }
+        }
         chart.rows[row].push(chart.spans.len());
-        chart
-            .times
-            .push((super::ms(first_result.time), super::ms(last_result.time)));
+        chart.times.push((p.start, p.end));
         chart.spans.push(Span {
             id,
             row,
             start,
             end,
             kind: Kind::Process,
-            label: label.into(),
-            detail: Detail::Text(detail.into()),
-            target: owner.is_none().then_some(first.at),
+            label: p.label.into(),
+            detail: Detail::Text(p.detail.into()),
+            target: p.owner.is_none().then_some(p.origin).flatten(),
             call: None,
         });
-        for (observation, result) in observations {
-            chart
-                .markers
-                .push(marker(chart, owner, row, observation, result));
+        for (time, kind, detail, failed, target) in p.markers {
+            let marker_id = Identity {
+                process: process_id,
+                owner: p.owner,
+                item: target,
+                start: time,
+                kind,
+            };
+            group.push(marker_id);
+            if kind == Kind::Observation {
+                for span in &chart.spans {
+                    if span.id.owner == p.owner && target.is_some() && span.id.item == target {
+                        group.push(span.id);
+                    }
+                }
+            }
+            chart.markers.push(Marker {
+                row,
+                at: chart.at_time(time),
+                id: marker_id,
+                detail,
+                target: p.owner.is_none().then_some(target).flatten(),
+                failed,
+            });
         }
+        chart.relationships.push(super::Relationship {
+            session: p.session,
+            call_id: p.call_id,
+            members: group,
+        });
     }
 }
 
@@ -111,15 +333,12 @@ fn observation_status(running: Option<bool>, exit: Option<i64>) -> String {
     }
 }
 
-fn marker(
-    chart: &Chart,
-    owner: Option<(usize, usize)>,
-    row: usize,
-    observation: &ev_protocol::ShellObservation,
-    result: &ToolResult,
-) -> Marker {
-    let status = observation_status(observation.running, observation.exit_code);
-    let mut detail = format!("{} · {status}", result.time.format("%H:%M:%S%.3f %:z"));
+fn observation_detail(observation: &ev_protocol::ShellObservation, result: &ToolResult) -> String {
+    let mut detail = format!(
+        "poll observation · {} · {}",
+        result.time.format("%H:%M:%S%.3f %:z"),
+        observation_status(observation.running, observation.exit_code)
+    );
     if let Some(tests) = result.facts.as_ref().and_then(|f| f.tests.as_ref()) {
         let _ = write!(
             detail,
@@ -130,17 +349,19 @@ fn marker(
     if observation.truncated {
         detail.push_str(" · output truncated");
     }
-    Marker {
-        row,
-        at: chart.at_time(super::ms(result.time)),
-        failed: observation.exit_code.is_some_and(|c| c != 0),
-        id: Identity {
-            owner,
-            item: Some(observation.at),
-            start: super::ms(result.time),
-            kind: Kind::Observation,
-        },
-        detail,
-        target: owner.is_none().then_some(observation.at),
+    detail
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monotonic_duration_saturates_at_chrono_boundary() {
+        assert_eq!(measured_end(0, 42), 42);
+        assert_eq!(
+            measured_end(1, u64::MAX),
+            chrono::DateTime::<chrono::Utc>::MAX_UTC.timestamp_millis()
+        );
     }
 }
