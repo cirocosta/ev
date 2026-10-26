@@ -39,7 +39,14 @@ impl Catalog {
             }
             Err(error) => return Err(error),
         };
-        let data: Data = serde_json::from_value(fs::unique_json(&bytes)?)?;
+        let mut value = fs::unique_json(&bytes)?;
+        // older catalogs retain importer bookkeeping that no longer defines identity.
+        if let Some(object) = value.as_object_mut() {
+            for field in ["legacy_imported", "aliases", "repositories"] {
+                object.remove(field);
+            }
+        }
+        let data: Data = serde_json::from_value(value)?;
         for (id, project) in &data.projects {
             validate(project)?;
             if id != &project.id {
@@ -108,6 +115,61 @@ fn validate(project: &WorkProject) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_import_metadata_does_not_block_existing_catalogs() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("catalog/catalog.json");
+        fs::private_dir(path.parent().unwrap()).unwrap();
+        let first = WorkProject {
+            id: "a".repeat(32),
+            name: "app".into(),
+            description: Some("existing notes".into()),
+        };
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "projects": { first.id.clone(): first },
+            "legacy_imported": true,
+            "aliases": { "app": first.id },
+            "repositories": { "example.com/app": first.id }
+        }))
+        .unwrap();
+        fs::replace(&path, &bytes).unwrap();
+        let store = Catalog::open(&path);
+        assert_eq!(store.list().unwrap(), std::slice::from_ref(&first));
+        assert_eq!(store.get(&first.id).unwrap(), first);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "reads do not migrate");
+
+        let mut next = first.clone();
+        next.name = "renamed".into();
+        store.put(next.clone(), Some(&first)).unwrap();
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            stored,
+            serde_json::json!({"projects": { next.id.clone(): next }})
+        );
+        let reopened = Catalog::open(&path);
+        assert_eq!(reopened.get(&first.id).unwrap(), next);
+        reopened.remove(&next).unwrap();
+        assert_eq!(Catalog::open(&path).list().unwrap(), []);
+    }
+
+    #[test]
+    fn compatibility_keeps_catalog_validation_strict() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("catalog.json");
+        let store = Catalog::open(&path);
+        for bytes in [
+            r#"{"projects":{},"unexpected":{}}"#,
+            r#"{"aliases":{}}"#,
+            r#"{"projects":{},"aliases":{},"aliases":{}}"#,
+            r#"{"projects":{"wrong-id":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"app"}},"aliases":{}}"#,
+            r#"{"projects":{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":""}},"aliases":{}}"#,
+        ] {
+            fs::replace(&path, bytes.as_bytes()).unwrap();
+            assert!(store.list().is_err(), "accepted invalid catalog: {bytes}");
+        }
+    }
 
     #[test]
     fn changes_compare_and_swap_durably() {
