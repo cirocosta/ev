@@ -1,29 +1,24 @@
-//! Explicitly started background observation and durable workflow dispatch.
+//! Explicitly started background observation.
 use crate::journal::AppendClass;
 mod audits;
 mod consolidate;
 mod memory_sync;
-pub use memory_sync::{MemoryPeer, MemoryPeers};
-mod sources;
-mod workflows;
 use crate::{
     Arc, AtomicBool, AuthoritativeState, BTreeMap, Condvar, Duration, HashMap, Inner, Journal,
-    Manager, Mutex, MutexGuard, Ordering, Path, Result, Session, SessionError, Settings, Value, fs,
+    Manager, Mutex, MutexGuard, Ordering, Result, Session, SessionError, Settings, Value, fs,
     journal, json, lock, new_id, text, validate_id,
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use ev_protocol::{Label, Time, model};
 use ev_provider::{Provider, Request, Response};
-use ev_store::routine::{Job, Jobs, RunResult, Store, execution_id, workflow_input};
+use ev_store::routine::{RunResult, Store};
+pub use memory_sync::{MemoryPeer, MemoryPeers};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
     sync::{TryLockError, atomic::AtomicU64},
     thread::{self, JoinHandle},
     time::Instant,
 };
-#[cfg(test)]
-use workflows::stamp;
 
 const BATCH_BYTES: usize = 24_000;
 const CONTEXT_BYTES: usize = 64_000;
@@ -33,11 +28,6 @@ const COMPANION_INSTRUCTIONS: &str = include_str!("background/companion.txt");
 type Policy = Arc<dyn Fn(&str) -> Result<(bool, usize)> + Send + Sync>;
 type Clock = Arc<dyn Fn() -> Time + Send + Sync>;
 
-/// Optional model-free source polling for event-triggered workflows. The host
-/// supplies external adapters; archive sources are derived from session logs.
-pub trait WorkflowSources: Send + Sync {
-    fn poll(&self, job: &Job, cancel: &AtomicBool) -> Result<Vec<Value>>;
-}
 #[derive(Clone)]
 pub struct BackgroundConfig {
     pub every: Duration,
@@ -46,7 +36,6 @@ pub struct BackgroundConfig {
     pub companion_timeout: Duration,
     pub policy: Option<Policy>,
     pub clock: Option<Clock>,
-    pub sources: Option<Arc<dyn WorkflowSources>>,
     pub memory_peers: Option<Arc<dyn MemoryPeers>>,
     pub memory_sync_start: Duration,
     pub memory_sync_every: Duration,
@@ -61,7 +50,6 @@ impl Default for BackgroundConfig {
             companion_timeout: Duration::from_secs(45),
             policy: None,
             clock: None,
-            sources: None,
             memory_peers: None,
             memory_sync_start: Duration::from_secs(10),
             memory_sync_every: Duration::from_secs(60),
@@ -76,11 +64,9 @@ struct Companion {
 }
 struct ScheduleState {
     runs: HashMap<String, Vec<Time>>,
-    asked: HashMap<String, Time>,
 }
 pub struct Background {
     manager: Arc<Manager>,
-    pub jobs: Arc<Jobs>,
     pub results: Arc<Store>,
     config: BackgroundConfig,
     state: Mutex<ScheduleState>,
@@ -96,12 +82,11 @@ pub struct Background {
     memory_sync_slot: Mutex<()>,
 }
 impl Background {
-    pub fn new(manager: Arc<Manager>, jobs: Arc<Jobs>, results: Arc<Store>) -> Arc<Self> {
-        Self::with_config(manager, jobs, results, BackgroundConfig::default())
+    pub fn new(manager: Arc<Manager>, results: Arc<Store>) -> Arc<Self> {
+        Self::with_config(manager, results, BackgroundConfig::default())
     }
     pub fn with_config(
         manager: Arc<Manager>,
-        jobs: Arc<Jobs>,
         results: Arc<Store>,
         config: BackgroundConfig,
     ) -> Arc<Self> {
@@ -113,12 +98,10 @@ impl Background {
             now + ChronoDuration::from_std(config.memory_sync_start).unwrap_or(ChronoDuration::MAX);
         Arc::new(Self {
             manager,
-            jobs,
             results,
             config,
             state: Mutex::new(ScheduleState {
                 runs: HashMap::new(),
-                asked: HashMap::new(),
             }),
             companions: Mutex::default(),
             slot: Mutex::new(()),
@@ -336,7 +319,7 @@ impl Background {
         })
     }
     /// One bounded pass, with policy checked before each target. Failures are
-    /// retained per target so unrelated sessions and workflows continue.
+    /// retained per target so unrelated sessions continue.
     pub fn tick(&self, cancel: &AtomicBool) -> Result<()> {
         self.tick_scheduled(cancel)?;
         self.tick_memory_sync(cancel)
@@ -354,7 +337,6 @@ impl Background {
                 companions.remove(id);
             }
         }
-        self.recover_workflows(cancel)?;
         let sessions = self.manager.list()?;
         if self.policy("background")?.0 {
             for info in &sessions {
@@ -417,7 +399,7 @@ impl Background {
         }
         self.tick_consolidation(cancel)?;
         self.tick_audits(&sessions, cancel)?;
-        self.tick_workflows(cancel)
+        Ok(())
     }
     fn save_result(
         &self,

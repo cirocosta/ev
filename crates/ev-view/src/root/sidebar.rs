@@ -1,4 +1,4 @@
-//! The sidebar's rows: the projects across machines, the routines, and
+//! The sidebar's rows: the projects across machines and
 //! the cluster of machines, laid out as plain values that its list draws
 //! only while in view, in an order that background activity cannot change.
 
@@ -83,18 +83,10 @@ impl Root {
             return;
         };
         let keys = Keys::new(&all);
-        let projects: Vec<Entry> = all
-            .iter()
-            .copied()
-            .filter(|(_, s)| s.routine.is_none())
-            .collect();
+        let projects = all.clone();
         // a machine's own list nests only under origins on that machine.
         let local: Vec<Entry> = all.iter().copied().filter(|(m, _)| *m == machine).collect();
         for (scope, owner) in [(projects, None), (local, Some(machine.to_string()))] {
-            // a routine's run shows under its routine, not among the projects.
-            if owner.is_none() && entry.1.routine.is_some() {
-                continue;
-            }
             // a nested conversation shows under its root, in the root's project.
             let (top, closed) = match Forest::new(&scope, &self.seen)
                 .and_then(|forest| Some((forest.find(entry)?, forest)))
@@ -319,19 +311,13 @@ impl Root {
                 Some(Reveal::Project(key)) => Some(key.as_str()),
                 _ => None,
             };
-            // a routine's runs show under it, not among the projects.
-            let projects: Vec<Entry> = all
-                .iter()
-                .copied()
-                .filter(|(_, s)| s.routine.is_none())
-                .collect();
+            let projects = all.clone();
             found = self.group_rows(&projects, &keys, None, find, &at, &mut out);
             out.push(SideRow::new(INDENT, Side::NewGeneral));
             out.push(SideRow::new(INDENT, Side::NewDirectory));
             out.push(SideRow::new(INDENT, Side::ManageProjects));
         }
         out.push(SideRow::new(0., Side::ArchiveLibrary));
-        self.routine_rows(&all, &at, &mut out);
         if place == Some(&Reveal::Cluster) {
             found = Some(out.len());
         }
@@ -563,7 +549,7 @@ impl Root {
 pub(super) const SIDE_PAD: f32 = 12.;
 
 /// The height of the sidebar's navigation rows: machines, projects,
-/// sessions, setups and routines.
+/// sessions and setups.
 pub(super) const ROW_HEIGHT: f32 = 32.;
 
 /// The height of its quieter rows: section headers and the rows that
@@ -666,13 +652,6 @@ pub(super) enum Side {
     },
     Machine(usize),
     MachineError(usize),
-    /// The Routines section's header, open or folded, and how many
-    /// routines it holds.
-    Routines {
-        open: bool,
-        count: usize,
-    },
-    NewRoutine,
     ArchiveLibrary,
     /// Opens the page that edits the machines' project catalogs.
     ManageProjects,
@@ -680,12 +659,6 @@ pub(super) enum Side {
     NewDirectory,
     /// Starts a project-free session on the local or selected machine.
     NewGeneral,
-    /// A routine by the index of its machine and its index there.
-    Routine {
-        mi: usize,
-        ri: usize,
-        open: bool,
-    },
 }
 
 /// A project's sessions under a header: across machines, or on one
@@ -787,7 +760,7 @@ mod ordering_tests {
 
     fn session(id: &str, repo: &str, created: i64, updated: i64) -> SessionInfo {
         serde_json::from_value(serde_json::json!({
-            "id": id, "cwd": format!("/work/{id}"), "repo": repo,
+            "id": id, "cwd": format!("/work/{id}"), "repo": repo, "project_id": repo,
             "status": "idle", "created": fixture::at(created),
             "updated": fixture::at(updated),
         }))
@@ -800,7 +773,7 @@ mod ordering_tests {
             for machine in [None, Some("mac".into())] {
                 let group = Group {
                     machine,
-                    key: key.into(),
+                    key: format!("\0project:{key}"),
                 };
                 root.opened.insert(group.clone());
                 root.archives.insert(Archive::Sessions(group));
@@ -847,15 +820,15 @@ mod ordering_tests {
             assert_eq!(
                 before,
                 [
-                    "project/p/host/alpha",
+                    "project/p/\0project:host/alpha",
                     "new",
                     "old",
-                    "project/p/host/beta",
+                    "project/p/\0project:host/beta",
                     "other",
-                    "project/m/mac/host/alpha",
+                    "project/m/mac/\0project:host/alpha",
                     "new",
                     "old",
-                    "project/m/mac/host/beta",
+                    "project/m/mac/\0project:host/beta",
                     "other",
                 ]
             );
@@ -875,7 +848,7 @@ mod ordering_tests {
                     at: (mi, si),
                     ..
                 } = row.side
-                    && group.key == "host/alpha"
+                    && group.key == "\0project:host/alpha"
                 {
                     assert_eq!(
                         machines[mi].sessions.as_ref().unwrap()[si].id,
@@ -916,12 +889,13 @@ mod ordering_tests {
             assert_eq!(
                 marks(root),
                 [
-                    ("host/alpha".to_string(), true),
-                    ("host/beta".to_string(), false)
+                    ("\0project:host/alpha".to_string(), true),
+                    ("\0project:host/beta".to_string(), false)
                 ]
             );
-            root.opened.insert(Group::project("host/alpha".into()));
-            assert_eq!(marks(root)[0], ("host/alpha".to_string(), false));
+            root.opened
+                .insert(Group::project("\0project:host/alpha".into()));
+            assert_eq!(marks(root)[0], ("\0project:host/alpha".to_string(), false));
         });
     }
 
@@ -991,12 +965,11 @@ mod ordering_tests {
         let root = cx.new(|cx| {
             let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
             let mut machines = fixture::listing([session("beta", "host/beta", 60, 10)].into_iter());
-            machines[0].projects = Ok(vec![ev_client::ConfiguredProject {
-                alias: "alpha".into(),
-                repository: "https://host/alpha".into(),
-                base_branch: "main".into(),
-                repository_key: "host/alpha".into(),
-                endpoint_hash: "hash".into(),
+            machines[0].work_projects = Ok(vec![ev_client::WorkProject {
+                id: "host/alpha".into(),
+                name: "Alpha".into(),
+                description: None,
+                archived: false,
             }]);
             root.machines = Ok(machines);
             open(&mut root);
@@ -1010,7 +983,7 @@ mod ordering_tests {
                     .collect::<Vec<_>>()
             };
             let before = projects(root);
-            assert_eq!(before[0], "project/p/host/alpha");
+            assert_eq!(before[0], "project/p/\0project:host/alpha");
             root.machines.as_mut().unwrap()[0]
                 .sessions
                 .as_mut()
@@ -1041,9 +1014,9 @@ mod ordering_tests {
             assert_eq!(
                 &order(root)[..5],
                 [
-                    "project/p/host/alpha",
+                    "project/p/\0project:host/alpha",
                     "alpha",
-                    "project/p/host/beta",
+                    "project/p/\0project:host/beta",
                     "new",
                     "old",
                 ]
@@ -1085,7 +1058,7 @@ mod ordering_tests {
             assert_eq!(
                 &before[..5],
                 [
-                    "project/p/host/alpha",
+                    "project/p/\0project:host/alpha",
                     "parent",
                     "newer-child",
                     "older-child",
@@ -1099,52 +1072,10 @@ mod ordering_tests {
             sessions[1].updated = fixture::at(-1);
             sessions.reverse();
             assert_eq!(order(root), before);
-            root.archives
-                .remove(&Archive::Sessions(Group::project("host/alpha".into())));
+            root.archives.remove(&Archive::Sessions(Group::project(
+                "\0project:host/alpha".into(),
+            )));
             assert!(!order(root)[..4].contains(&"archived".to_string()));
-        });
-    }
-
-    #[test]
-    fn routine_run_cutoff_uses_creation_not_latest_activity() {
-        let mut cx = gpui::TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
-            let runs = (0..10).map(|i| {
-                let mut s = session(&format!("run-{i}"), "host/alpha", i, 10 - i);
-                s.routine = Some(ev_client::RoutineRun {
-                    id: "routine".into(),
-                    name: "Task".into(),
-                    source: None,
-                });
-                s
-            });
-            let mut machines = fixture::listing(runs);
-            machines[0].routines.push(ev_client::Routine {
-                id: "routine".into(),
-                name: "Task".into(),
-                ..Default::default()
-            });
-            root.machines = Ok(machines);
-            root.routine_folds
-                .open
-                .insert(("mac".into(), "routine".into()));
-            root
-        });
-        root.update(&mut cx, |root, _| {
-            let before = order(root);
-            assert_eq!(
-                before,
-                (0..8).map(|i| format!("run-{i}")).collect::<Vec<_>>()
-            );
-            let sessions = root.machines.as_mut().unwrap()[0]
-                .sessions
-                .as_mut()
-                .unwrap();
-            sessions[9].updated = fixture::at(-1);
-            sessions.reverse();
-            assert_eq!(order(root), before);
         });
     }
 }

@@ -416,8 +416,6 @@ impl Root {
                 }
                 None => div().into_any_element(),
             },
-            Side::Routines { open, count } => Self::routines_header(*open, *count, cx),
-            Side::NewRoutine => Self::new_routine_row(cx),
             Side::ArchiveLibrary => section_row("Archive")
                 .on_drop(
                     cx.listener(|root, drag: &super::project::Drag, _, cx| match drag {
@@ -442,7 +440,6 @@ impl Root {
             Side::ManageProjects => dashed_row("manage-projects".into(), "Manage projects")
                 .on_click(cx.listener(|root, _, _, cx| root.show_work_projects(cx)))
                 .into_any_element(),
-            Side::Routine { mi, ri, open } => self.routine_row(*mi, *ri, *open, cx),
             Side::MachineError(mi) => div()
                 .px_2()
                 .text_xs()
@@ -543,7 +540,7 @@ impl Root {
             (!gone).then(|| Self::archive_button(&machine, &s.id, armed, cx))
         };
         let drag_key = key.clone();
-        let draggable = s.parent.is_none() && s.routine.is_none() && !gone;
+        let draggable = s.parent.is_none() && !gone;
         let menu_key = key;
         let stale = self.stale(&machine);
         let voice = self.voice_mark(&s.id, cx);

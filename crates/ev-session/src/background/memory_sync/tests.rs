@@ -1,4 +1,4 @@
-use super::super::{BackgroundConfig, Jobs, Store as Results};
+use super::super::{BackgroundConfig, Store as Results};
 use super::*;
 use crate::{Config, Manager, new_id};
 use ev_protocol::FactSource;
@@ -128,7 +128,6 @@ fn fixture(urls: Vec<String>) -> (PathBuf, Arc<Manager>, Arc<Background>, Arc<St
     });
     let background = Background::with_config(
         manager.clone(),
-        Arc::new(Jobs::open(root.join("jobs.json")).unwrap()),
         Arc::new(Results::new(root.join("results"))),
         BackgroundConfig {
             memory_peers: Some(peers),

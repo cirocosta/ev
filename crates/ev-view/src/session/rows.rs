@@ -408,8 +408,6 @@ pub(super) struct ToolView {
     pub machines: Option<Vec<tools::Machine>>,
     pub browser: Option<tools::BrowserSnapshot>,
     pub sessions: Option<tools::SessionResult>,
-    /// What a presenter read from an MCP call's result.
-    pub(super) outcome: Option<tools::present::Outcome>,
 }
 
 /// The tool that asks the reader questions.
@@ -779,7 +777,6 @@ pub(super) fn tool_view_with(
                 machines: tools::machines(&tool.call, result),
                 browser: tools::browser_snapshot(&tool.call, result),
                 sessions: tools::session_result(&tool.call, result),
-                outcome: tools::present::outcome(tool),
             })
         })
         .clone()
@@ -1799,15 +1796,14 @@ mod tests {
         let call_at = events
             .iter()
             .position(|event| {
-                event
-                    .message
-                    .as_ref()
-                    .is_some_and(|message| message.tool_calls.iter().any(|call| call.id == "jira"))
+                event.message.as_ref().is_some_and(|message| {
+                    message.tool_calls.iter().any(|call| call.id == "ticket")
+                })
             })
-            .expect("Jira call");
+            .expect("MCP call");
         let mut transcript = Transcript::from_events(&events[..=call_at]);
         let Item::Tool(pending) = transcript.turns().next().unwrap().items[3].clone() else {
-            panic!("Jira call after prompt, discovery and selection");
+            panic!("MCP call after prompt, discovery and selection");
         };
         let cache = ToolCache::default();
         let key = Key::top(0, 3);
@@ -1821,7 +1817,7 @@ mod tests {
         ));
         transcript.push(&events[call_at + 1]);
         let Item::Tool(done) = &transcript.turns().next().unwrap().items[3] else {
-            panic!("Jira call");
+            panic!("MCP call");
         };
         let result = tool_view_with(&cache, key, done, true);
         assert!(!Rc::ptr_eq(&expanded, &result));

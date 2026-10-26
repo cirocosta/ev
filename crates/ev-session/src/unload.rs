@@ -13,7 +13,7 @@
 //! reservation ends, so the next load opens the journal itself. The
 //! session's environment, which its journal does not keep, waits in the
 //! manager for that load.
-use crate::{Arc, AuthoritativeState, Duration, Inner, Manager, Session, lock, operations, text};
+use crate::{Arc, AuthoritativeState, Duration, Inner, Manager, Session, lock, operations};
 use std::sync::{MutexGuard, TryLockError};
 
 /// How long a loaded session stays idle before the background sweep
@@ -127,7 +127,7 @@ impl Manager {
 }
 
 /// Whether `state` leaves nothing to do when its session loads: no turn,
-/// queued input, or unstarted workflow; no live voice, running child,
+/// queued input; no live voice, running child,
 /// working goal, or pending bug report; no unready workspace; no pod,
 /// which holds remote work and a runner.
 pub(crate) fn settled(state: &AuthoritativeState) -> bool {
@@ -149,8 +149,6 @@ pub(crate) fn settled(state: &AuthoritativeState) -> bool {
             .workspace
             .as_ref()
             .is_none_or(|workspace| workspace["ready"] == true)
-        && (!state.session["routine"]["input"].is_object()
-            || state.seen(text(&state.session["routine"]["input"], "id")))
         && !state.session["pod"].is_object()
 }
 /// The session's lock if it is free, and whether it was poisoned.
@@ -166,7 +164,7 @@ impl Session {
     /// Whether nothing uses this session and nothing would change when
     /// it loads again: no turn, side question, audit, or forwarded
     /// decision; no subscriber but passive ones, such as viewers, whom
-    /// the unload ends; no queued input or unstarted workflow; no
+    /// the unload ends; no queued input; no
     /// running child; no live voice, working goal, or pending bug report;
     /// no shell running or with output not yet read; no open browser or
     /// desktop; no pod; and no activity for `idle`.

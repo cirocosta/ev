@@ -15,7 +15,6 @@ mod notifications;
 mod peers;
 mod procs;
 mod repositories;
-mod routines;
 mod stores;
 mod stream;
 mod targets;
@@ -74,7 +73,6 @@ struct App {
     projects: ev_store::project::Catalog,
     notifications: Arc<ev_store::notify::Center>,
     notice_queue: Arc<notifications::Queue>,
-    jobs: Arc<ev_store::routine::Jobs>,
     results: Arc<ev_store::routine::Store>,
     background: Arc<ev_session::Background>,
     activity: Arc<activity::Cache>,
@@ -369,16 +367,12 @@ fn make_app(
                 .map_or_else(Vec::new, |sessions| sessions.loaded_infos()),
         )
     }));
-    let jobs = Arc::new(ev_store::routine::Jobs::open(
-        config.state_dir.join("routines.json"),
-    )?);
     let results = Arc::new(ev_store::routine::Store::new(
         config.state_dir.join("routines"),
     ));
     let peer_targets = targets.clone();
     let background = ev_session::Background::with_config(
         sessions.clone(),
-        jobs.clone(),
         results.clone(),
         ev_session::BackgroundConfig {
             memory_peers: Some(Arc::new(move |cancel: &std::sync::atomic::AtomicBool| {
@@ -411,7 +405,6 @@ fn make_app(
         projects,
         notifications,
         notice_queue,
-        jobs,
         results,
         background,
         activity: Arc::new(activity::Cache::default()),

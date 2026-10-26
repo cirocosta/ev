@@ -1344,7 +1344,7 @@ fn rewrite_fork_header(
     }
     // a fork shares the source's directory, as with any other fork; the
     // volume stays owned by the source.
-    for field in ["parent", "routine", "workspace", "volume", "pod"] {
+    for field in ["parent", "workspace", "volume", "pod"] {
         object.remove(field);
     }
     Ok(())
@@ -1629,7 +1629,7 @@ mod tests {
     }
 
     #[test]
-    fn project_move_refuses_missing_archived_workflow_and_child_targets() {
+    fn project_move_refuses_missing_archived_and_child_targets() {
         let fixture = Fixture::new();
         let source = fixture.session();
         let source_id = text(&source.info(), "id").to_owned();
@@ -1670,13 +1670,9 @@ mod tests {
                 .is_err()
         );
         catalog.put(project.clone(), Some(&archived)).unwrap();
-        for role in ["parent", "routine"] {
+        {
             let mut description = json!({"id":new_id(),"cwd":fixture.root,"settings":settings()});
-            description[role] = if role == "parent" {
-                json!({"session":source_id,"machine":"mac","call":"c"})
-            } else {
-                json!({"id":"workflow"})
-            };
+            description["parent"] = json!({"session":source_id,"machine":"mac","call":"c"});
             let session = fixture.manager.create_raw(description, Vec::new()).unwrap();
             assert!(
                 fixture

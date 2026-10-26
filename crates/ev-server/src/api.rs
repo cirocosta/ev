@@ -516,10 +516,6 @@ fn dispatch(
             require_client(client)?;
             crate::peers::dispatch(app, method, &fields, query, body)
         }
-        (_, ["v1", "routines", ..]) => {
-            require_client(client)?;
-            crate::routines::dispatch(app, method, &fields, body)
-        }
         ("GET", ["v1", "ssh", "aliases"]) => {
             require_client(client)?;
             require_trusted(app)?;
@@ -570,7 +566,6 @@ fn dispatch(
                     | "memory"
                     | "mcp"
                     | "notifications"
-                    | "routines"
                     | "voice"
                     | "ssh"
                     | "activity"

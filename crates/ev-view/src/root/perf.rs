@@ -116,10 +116,6 @@ pub const CASES: &[Case] = &[
     // window-local feedback (Cmd-J with nothing waiting, a refused
     // deletion) over 120 notifications and a full local history.
     Case::new("notify.report", 3_000, report),
-    // the open sidebar with 24 routines, each with its runs unfolded.
-    Case::new("sidebar.routines", 4_000, routines),
-    // the routine editor opening and closing over the open sidebar.
-    Case::new("routines.editor", 6_000, editor),
 ];
 
 const FRAMES: usize = 60;
@@ -632,71 +628,6 @@ fn report(cx: &mut App) -> Vec<Sample> {
                 .unwrap();
             bench::draw(cx, window);
             start.stop()
-        })
-        .collect();
-    bench::close(cx, window);
-    frames
-}
-
-/// A window whose machines keep 24 routines, their runs unfolded.
-fn routined(cx: &mut App) -> WindowHandle<Root> {
-    let window = open(cx, true);
-    window
-        .update(cx, |root, _, _| {
-            let Ok(machines) = &mut root.machines else {
-                return;
-            };
-            let now = chrono::Utc::now().fixed_offset();
-            for (mi, m) in machines.iter_mut().enumerate() {
-                m.routines = (0..8)
-                    .map(|i| ev_client::Routine {
-                        id: format!("{mi}{i:031x}"),
-                        name: format!("Routine {i} of {}", m.server.machine),
-                        prompt: "Review what changed".into(),
-                        schedule: ev_client::Schedule {
-                            cron: "0 9 * * 1-5".into(),
-                            every: String::new(),
-                            at: None,
-                        },
-                        enabled: i % 3 != 0,
-                        describe: "every weekday at 9:00".into(),
-                        next: Some(now + chrono::Duration::hours(i64::from(i))),
-                        ..ev_client::Routine::default()
-                    })
-                    .collect();
-                for r in &m.routines {
-                    root.routine_folds
-                        .open
-                        .insert((m.server.machine.clone(), r.id.clone()));
-                }
-            }
-        })
-        .unwrap();
-    window
-}
-
-fn routines(cx: &mut App) -> Vec<Sample> {
-    let window = routined(cx);
-    frames(cx, window, |_, _| {})
-}
-
-/// Frames as the routine editor opens and closes.
-fn editor(cx: &mut App) -> Vec<Sample> {
-    let window = routined(cx);
-    bench::draw(cx, window);
-    let frames = (0..FRAMES)
-        .map(|i| {
-            window
-                .update(cx, |root, window, cx| {
-                    if i % 2 == 0 {
-                        root.open_editor(None, window, cx);
-                    } else {
-                        root.editing = None;
-                        cx.notify();
-                    }
-                })
-                .unwrap();
-            bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);

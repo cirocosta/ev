@@ -110,11 +110,11 @@ impl Root {
             Archive::Projects(machine) => machine.as_deref(),
         };
         // match the sidebar's scope and top level, so this deletes what its
-        // archived row shows: machine lists include routine runs.
+        // archived row shows.
         let scoped: Vec<_> = all
             .iter()
             .copied()
-            .filter(|(m, s)| machine.map_or_else(|| s.routine.is_none(), |name| name == *m))
+            .filter(|(m, _)| machine.is_none_or(|name| name == *m))
             .collect();
         let forest = Forest::new(&scoped, &self.seen);
         let top = top_level(forest.as_ref(), &scoped);

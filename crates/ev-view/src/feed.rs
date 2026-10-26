@@ -34,8 +34,6 @@ pub struct MachineSessions {
     pub projects: Result<Vec<ev_client::ConfiguredProject>, String>,
     pub work_projects: Result<Vec<ev_client::WorkProject>, String>,
     pub project_error: Option<String>,
-    /// The user's routines it keeps; empty from a server without them.
-    pub routines: Vec<ev_client::Routine>,
     /// Why the machine missed the last listing, while `sessions` holds
     /// what it listed before, so its rows neither vanish nor move.
     pub stale: Option<String>,
@@ -255,7 +253,6 @@ fn list_all(servers: &[Server], listed: &mut HashMap<String, Listed>) -> Vec<Mac
                     projects: Err("listing panicked".into()),
                     work_projects: Err("listing panicked".into()),
                     project_error: Some("listing panicked".into()),
-                    routines: Vec::new(),
                     stale: None,
                     heard: None,
                 })
@@ -266,13 +263,12 @@ fn list_all(servers: &[Server], listed: &mut HashMap<String, Listed>) -> Vec<Mac
     out
 }
 
-/// Lists one server, asking for its sessions, routines and projects at
+/// Lists one server, asking for its sessions and projects at
 /// once.
 fn list_one(server: &Server, last: &mut Listed) -> MachineSessions {
     let client = &server.client;
-    let (sessions, routines, projects, work_projects) = thread::scope(|scope| {
+    let (sessions, projects, work_projects) = thread::scope(|scope| {
         let work_projects = scope.spawn(|| client.work_projects().map_err(|e| e.to_string()));
-        let routines = scope.spawn(|| client.routines());
         let projects = scope.spawn(|| client.projects().map_err(|e| e.to_string()));
         let sessions = client.list_again(last).map_err(|err| err.to_string());
         let projects = projects
@@ -280,7 +276,6 @@ fn list_one(server: &Server, last: &mut Listed) -> MachineSessions {
             .unwrap_or_else(|_| Err("listing panicked".into()));
         (
             sessions,
-            routines.join().ok(),
             projects,
             work_projects
                 .join()
@@ -288,17 +283,12 @@ fn list_one(server: &Server, last: &mut Listed) -> MachineSessions {
         )
     });
     let heard = sessions.is_ok().then(Instant::now);
-    let routines = match &sessions {
-        Ok(_) => routines.and_then(Result::ok).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    };
     MachineSessions {
         server: server.clone(),
         sessions,
         projects,
         work_projects,
         project_error: None,
-        routines,
         stale: None,
         heard,
     }
@@ -751,7 +741,6 @@ mod tests {
             projects: Ok(Vec::new()),
             work_projects: Ok(Vec::new()),
             project_error: None,
-            routines: Vec::new(),
             stale: None,
             heard: sessions.is_ok().then(Instant::now),
         }

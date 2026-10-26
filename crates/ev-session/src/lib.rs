@@ -31,9 +31,7 @@ mod summaries;
 mod unload;
 mod voice;
 mod volumes;
-pub use background::{
-    AuditBudget, Background, BackgroundConfig, MemoryPeer, MemoryPeers, WorkflowSources,
-};
+pub use background::{AuditBudget, Background, BackgroundConfig, MemoryPeer, MemoryPeers};
 pub use goals::GoalAuditor;
 pub use unload::UNLOAD_AFTER;
 
@@ -1954,7 +1952,6 @@ fn summarize(
         "pod",
         "discovery",
         "parent",
-        "routine",
     ] {
         if let Some(value) = state.session.get(field)
             && !value.is_null()
@@ -1988,14 +1985,6 @@ fn summarize(
     object.insert("watchers".into(), json!(watchers));
     object.insert("source_seq".into(), json!(state.view.source_seq()));
     object.insert("last_seq".into(), json!(state.last_seq));
-    object.insert(
-        "workflow_pending".into(),
-        json!(
-            !state.closed
-                && state.session["routine"]["input"].is_object()
-                && !state.seen(text(&state.session["routine"]["input"], "id"))
-        ),
-    );
     object.insert("turn".into(), json!(state.turn.as_deref().unwrap_or("")));
     object.insert("queued".into(), json!(state.queue().len()));
     object.insert("pending_bug_reports".into(), json!(bugs::pending(state)));

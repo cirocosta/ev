@@ -37,7 +37,6 @@ pub mod perf;
 mod place;
 mod project;
 mod project_archive;
-mod routines;
 mod rows;
 mod settings;
 mod sidebar;
@@ -168,10 +167,6 @@ pub struct Root {
     connection_return: Option<FocusHandle>,
     connection_wanted: Option<bool>,
     connection_selection: Option<(gpui::EntityId, String)>,
-    /// What the reader opened of the Routines section, and the editor
-    /// of a routine, while it shows.
-    routine_folds: routines::Folds,
-    editing: Option<routines::Editing>,
     /// Whether the reader folded the projects or the cluster section.
     projects_folded: bool,
     cluster_folded: bool,
@@ -479,8 +474,6 @@ impl Root {
             connection_return: None,
             connection_wanted: None,
             connection_selection: None,
-            routine_folds: routines::Folds::default(),
-            editing: None,
             projects_folded: false,
             cluster_folded: false,
             opened_machines: HashSet::new(),

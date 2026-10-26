@@ -12,7 +12,7 @@ use gpui::{
 use crate::cards::{button, link_button, window_bar};
 use crate::editor::Editor;
 use crate::icons::{self, Icon};
-use crate::{projects, routines, theme};
+use crate::{forms, projects, theme};
 
 #[derive(Debug, Clone)]
 pub struct Place {
@@ -404,17 +404,14 @@ impl ProjectManager {
             .flex_col()
             .gap_4()
             .child(projects::heading(title, String::new()))
-            .child(routines::field("Alias", routines::input(&self.alias, 32.)))
+            .child(forms::field("Alias", forms::input(&self.alias, 32.)))
             .child(
-                routines::field("Repository", routines::input(&self.repository, 32.)).child(faint(
+                forms::field("Repository", forms::input(&self.repository, 32.)).child(faint(
                     "A Git URL, or the absolute path of a repository on the selected \
                          machine. The repository is not moved.",
                 )),
             )
-            .child(routines::field(
-                "Base branch",
-                routines::input(&self.branch, 32.),
-            ));
+            .child(forms::field("Base branch", forms::input(&self.branch, 32.)));
         if self.conflict.is_some() {
             body = body.child(self.conflict_notice(cx));
         }
@@ -513,7 +510,7 @@ impl ProjectManager {
                 } else {
                     place.machine.clone()
                 };
-                routines::chip(
+                forms::chip(
                     format!("project-machine/{index}"),
                     &label,
                     index == self.selected,

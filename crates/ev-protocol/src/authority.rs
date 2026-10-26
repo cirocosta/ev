@@ -531,8 +531,8 @@ impl AuthoritativeState {
         match e.kind.as_str() {
             "session" => check_session(payload(raw, "session")?),
             "project.association" => {
-                if self.archive.is_some() || present(&self.session, "routine") {
-                    return Err("archived sessions and workflow runs cannot move projects".into());
+                if self.archive.is_some() {
+                    return Err("archived sessions cannot move projects".into());
                 }
                 self.view.check_project_association(e)
             }
@@ -1275,7 +1275,7 @@ fn check_session(s: &Value) -> Result<()> {
         if !hex(root, 32) || id != crate::companion_id(root) {
             return Err("invalid companion root identity".into());
         }
-        if ["parent", "workspace", "discovery", "routine", "fork"]
+        if ["parent", "workspace", "discovery", "fork"]
             .iter()
             .any(|key| present(s, key))
             || flag(s, "general")
@@ -1314,14 +1314,11 @@ fn check_session(s: &Value) -> Result<()> {
             return Err("workspace intent is incomplete".into());
         }
         if present(s, "parent")
-            || present(s, "routine")
             || !text(s, "instructions").is_empty()
             || !list(s, "instruction_sources").is_empty()
             || !list(s, "skills").is_empty()
         {
-            return Err(
-                "workspace intent cannot include a parent, routine or premature discovery".into(),
-            );
+            return Err("workspace intent cannot include a parent or premature discovery".into());
         }
     }
     if present(s, "volume") {
@@ -1467,16 +1464,9 @@ fn check_volume(s: &Value) -> Result<()> {
     let v = &s["volume"];
     let id = text(s, "id");
     let handle = text(v, "handle");
-    if [
-        "workspace",
-        "discovery",
-        "parent",
-        "routine",
-        "companion",
-        "fork",
-    ]
-    .iter()
-    .any(|key| present(s, key))
+    if ["workspace", "discovery", "parent", "companion", "fork"]
+        .iter()
+        .any(|key| present(s, key))
         || flag(s, "general")
     {
         return Err("a volume session starts only from its inputs".into());

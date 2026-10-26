@@ -584,7 +584,7 @@ impl SessionView {
             return card;
         }
         let shown = self.tool_view(key, tool);
-        let (status, body, outcome) = (&shown.status, &shown.body, shown.outcome.as_ref());
+        let (status, body) = (&shown.status, &shown.body);
         let raw = self.folds.raw.contains(&key);
         let listing = tool_listing(&shown, raw, tool);
         if let Some(tests) = &shown.tests {
@@ -628,7 +628,7 @@ impl SessionView {
             ix,
             key,
             tool,
-            (status, body, outcome, listing, shown),
+            (status, body, listing, shown),
             (machine, self.cwd_for(key)),
             view,
         );

@@ -15,6 +15,7 @@ const AT: &str = "2026-01-01T00:00:00Z";
 fn session(id: &str, parent: Option<&str>, fork: Option<&str>) -> SessionInfo {
     serde_json::from_value(serde_json::json!({
         "id": id, "cwd": "/tmp/family", "repo": "host/family", "title": id,
+        "project_id": "family",
         "status": "idle", "updated": AT, "created": AT,
         "parent": parent.map(|p| serde_json::json!({"session": p, "machine": "mac", "call": "c"})),
         "fork": fork.map(|p| serde_json::json!({"session": p, "seq": 3})),
@@ -219,7 +220,7 @@ fn sessions_at(root: &Root, indent: f32) -> Vec<(String, u8)> {
 fn reveal_unfolds_every_ancestor_in_the_root_project(cx: &mut TestAppContext) {
     let mut sessions = family();
     // a branch shows in its root's project, wherever it runs.
-    sessions[2].repo = "host/elsewhere".into();
+    sessions[2].project_id = Some("elsewhere".into());
     let root = root_with(cx, sessions);
     root.update(cx, |root, _| {
         root.reveal("mac", "deep");
@@ -227,11 +228,14 @@ fn reveal_unfolds_every_ancestor_in_the_root_project(cx: &mut TestAppContext) {
         for id in ["root", "agent", "fork"] {
             assert!(root.unfolded.contains(&("mac".into(), id.into())));
         }
-        assert!(root.opened.contains(&Group::project("host/family".into())));
+        assert!(
+            root.opened
+                .contains(&Group::project("\0project:family".into()))
+        );
         assert!(
             !root
                 .opened
-                .contains(&Group::project("host/elsewhere".into()))
+                .contains(&Group::project("\0project:elsewhere".into()))
         );
         assert_eq!(
             project_sessions(root),
@@ -278,7 +282,7 @@ fn live_fork_of_an_archived_origin_stays_listed_once(cx: &mut TestAppContext) {
             "the archived origin stays put"
         );
         root.archives
-            .insert(Archive::Sessions(Group::project("host/family".into())));
+            .insert(Archive::Sessions(Group::project("\0project:family".into())));
         root.unfolded.insert(("mac".into(), "root".into()));
         root.unfolded.insert(("mac".into(), "agent".into()));
         assert_eq!(ids(root), ["fork", "refork", "root", "agent", "deep"]);
@@ -380,7 +384,7 @@ fn archived_forks_stay_with_the_archived(cx: &mut TestAppContext) {
             .collect();
         assert_eq!(counts, [3, 1], "a count says what unfolding shows");
         root.archives
-            .insert(Archive::Sessions(Group::project("host/family".into())));
+            .insert(Archive::Sessions(Group::project("\0project:family".into())));
         assert_eq!(project_sessions(root).last(), Some(&("refork".into(), 0)));
     });
 }
@@ -399,7 +403,7 @@ fn a_machine_list_starts_branches_at_origins_it_lists(cx: &mut TestAppContext) {
         root.reveal("xps", "child");
         root.opened.insert(Group {
             machine: Some("mac".into()),
-            key: "host/family".into(),
+            key: "\0project:family".into(),
         });
         assert_eq!(
             project_sessions(root),
@@ -409,28 +413,6 @@ fn a_machine_list_starts_branches_at_origins_it_lists(cx: &mut TestAppContext) {
             sessions_at(root, 3. * INDENT),
             [("origin".into(), 0), ("child".into(), 0)],
             "each machine lists its own conversations at the top"
-        );
-    });
-}
-
-#[gpui::test]
-fn a_fork_of_a_routine_run_shows_among_the_projects(cx: &mut TestAppContext) {
-    let mut run = session("run", None, None);
-    run.routine = Some(ev_client::RoutineRun {
-        id: "routine".into(),
-        name: "Task".into(),
-        source: None,
-    });
-    let root = root_with(cx, vec![run, session("fork", None, Some("run"))]);
-    root.update(cx, |root, _| {
-        root.opened_machines.insert("mac".into());
-        root.reveal("mac", "fork");
-        assert_eq!(project_sessions(root), [("fork".into(), 0)]);
-        // the machine's list holds the run, so the fork nests under it.
-        assert!(root.unfolded.contains(&("mac".into(), "run".into())));
-        assert_eq!(
-            sessions_at(root, 3. * INDENT),
-            [("run".into(), 0), ("fork".into(), 1)]
         );
     });
 }
@@ -528,7 +510,7 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
         });
         changes(root, &|root| {
             root.archives
-                .insert(Archive::Sessions(Group::project("host/family".into())));
+                .insert(Archive::Sessions(Group::project("\0project:family".into())));
         });
     });
 }

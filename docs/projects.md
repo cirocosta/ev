@@ -51,9 +51,9 @@ The catalog persists in `$EV_STATE/project-catalog/catalog.json`.
 Drag an open root normal conversation onto an organizational project on its
 executing machine to change grouping only. This does not change cwd, files,
 workspace ownership, instructions, memory identity, or provider resources.
-Children stay under their owner. Workflow runs cannot be moved.
+Children stay under their owner.
 
-**Archive**, below Projects and above Workflows, accepts conversation drops to
+**Archive**, below Projects, accepts conversation drops to
 open the existing review. A project drop first fetches fresh listings from every
 known machine and shows a frozen scope. Unavailable listings block capture.
 Confirm that scope, then review each independent conversation separately; normal
@@ -73,7 +73,7 @@ edits. Catalog records retain `id`, name, and description with
 ### Association protocol
 
 Project association requires session controller admission and an active local
-catalog target. Children, workflow runs, and closed sessions refuse. Summaries
+catalog target. Children and closed sessions refuse. Summaries
 include `project_revision` (zero before the first move). Only association events
 advance this revision; unrelated streaming does not conflict. Retain the exact
 request across a lost response. Changed content under the same identity and stale

@@ -237,9 +237,9 @@ impl Render for Manager {
         if self.draft_id.is_some() {
             body = body
                 .child(div().text_sm().child("Name"))
-                .child(crate::routines::input(&self.name, 36.))
+                .child(crate::forms::input(&self.name, 36.))
                 .child(div().text_sm().child("Description (optional)"))
-                .child(crate::routines::input(&self.description, 76.))
+                .child(crate::forms::input(&self.description, 76.))
                 .child(
                     div()
                         .flex()

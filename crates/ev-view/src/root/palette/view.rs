@@ -216,7 +216,7 @@ impl Render for Palette {
                 div()
                     .px_4()
                     .py_3()
-                    .child(crate::routines::input(&self.query, 28.)),
+                    .child(crate::forms::input(&self.query, 28.)),
             )
             .child(self.scope_bar(cx))
             .child(

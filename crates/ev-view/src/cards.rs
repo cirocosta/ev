@@ -29,7 +29,6 @@ mod sessions;
 use crate::icons::{self, Icon};
 use crate::session::{Key, SessionView};
 use crate::theme;
-use crate::tools::present::Outcome;
 use crate::tools::{self, Body, CaseStatus, Status, TestCase, TestFile, Tests, Tone};
 pub use layer::layer;
 pub use path::PathText;
@@ -471,20 +470,6 @@ fn tool_icon(name: &str) -> Icon {
     }
 }
 
-/// A call's icon: its presenter's, else its tool's.
-fn call_icon(tool: &ToolCallItem) -> Icon {
-    tools::present::icon(tool).unwrap_or_else(|| tool_icon(&tool.call.name))
-}
-
-/// A call's hint, then the title its presenter read from the result.
-fn titled(mut hint: String, outcome: Option<&Outcome>) -> String {
-    if let Some(title) = outcome.map(|o| o.title.as_str()).filter(|t| !t.is_empty()) {
-        hint.push(' ');
-        hint.push_str(title);
-    }
-    hint
-}
-
 /// A call's icon before its text: faint once it ran, a spinner while it
 /// runs, red when it failed.
 fn mark(status: &Status, icon: Icon) -> Svg {
@@ -549,12 +534,7 @@ fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
 
 /// Commands lead with their preview, not a generic action. The original stays in
 /// the expanded body and remains the source for quoting.
-fn activity_text(
-    tool: &ToolCallItem,
-    cwd: &str,
-    outcome: Option<&Outcome>,
-    color: gpui::Rgba,
-) -> Div {
+fn activity_text(tool: &ToolCallItem, cwd: &str, color: gpui::Rgba) -> Div {
     if tool.call.name == "ask" {
         return div()
             .flex()
@@ -615,7 +595,7 @@ fn activity_text(
     call_text(
         &tool.call.name,
         tools::call_verb(&tool.call, tool.result.as_ref()),
-        titled(tools::display_hint_in(tool, cwd), outcome),
+        tools::display_hint_in(tool, cwd),
         color,
     )
 }
@@ -624,7 +604,6 @@ fn activity_label(
     key: Key,
     tool: &ToolCallItem,
     cwd: &str,
-    outcome: Option<&Outcome>,
     (color, expanded): (gpui::Rgba, bool),
     machine: &str,
     view: &Entity<SessionView>,
@@ -635,7 +614,7 @@ fn activity_label(
         } else {
             child.machine.clone()
         };
-        let name = titled(tools::display_hint_in(tool, cwd), outcome);
+        let name = tools::display_hint_in(tool, cwd);
         return div()
             .flex()
             .items_center()
@@ -664,7 +643,7 @@ fn activity_label(
     let text = if expanded && memory_detail::forgotten_text(tool).is_some() {
         call_text("memory", "Removed memory", String::new(), color)
     } else {
-        activity_text(tool, cwd, outcome, color)
+        activity_text(tool, cwd, color)
     };
     let label = text.flex_1().debug_selector(|| "activity-title".into());
     if tool.call.name != "read_file" {
@@ -835,13 +814,7 @@ pub fn tool(
     row: usize,
     key: Key,
     tool: &ToolCallItem,
-    (status, body, outcome, listing, shown): (
-        &Status,
-        &Body,
-        Option<&Outcome>,
-        Option<Listing<'_>>,
-        Shown,
-    ),
+    (status, body, listing, shown): (&Status, &Body, Option<Listing<'_>>, Shown),
     (machine, cwd): (&str, &str),
     view: &Entity<SessionView>,
 ) -> AnyElement {
@@ -872,7 +845,7 @@ pub fn tool(
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
         .child(chevron(expanded))
         .when(tool.call.name != "ask", |line| {
-            line.child(mark(status, call_icon(tool)))
+            line.child(mark(status, tool_icon(&tool.call.name)))
         })
         .when(tool.call.name == "ask", |line| {
             line.child(div().w(px(MARK_WIDTH)).flex_none())
@@ -881,15 +854,11 @@ pub fn tool(
             key,
             tool,
             cwd,
-            outcome,
             (color, expanded),
             machine,
             view,
         ))
-        .children(details(match outcome {
-            Some(o) => o.facts.iter().map(|f| (f.clone(), Tone::Faint)).collect(),
-            None => tools::details(&tool.call, result),
-        }));
+        .children(details(tools::details(&tool.call, result)));
     if tool.call.name == "skill" {
         let id = tool.call.id.clone();
         line = line.debug_selector(move || format!("skill-call-{id}"));
@@ -938,7 +907,7 @@ pub fn tool(
             card.child(expanded_body(body, row, shown.full, show_all))
         };
         if tools::is_mcp(&tool.call) {
-            card = card.child(mcp_controls(key, result.is_some(), outcome, view));
+            card = card.child(mcp_copy_controls(key, result.is_some(), view));
         }
     }
     card.into_any_element()
@@ -1122,33 +1091,6 @@ fn skill_tool(
         .child(name)
         .children(timing(tools::timing::completed(tool.result.as_ref())))
         .into_any_element()
-}
-
-fn mcp_controls(
-    key: Key,
-    has_result: bool,
-    outcome: Option<&Outcome>,
-    view: &Entity<SessionView>,
-) -> Div {
-    let page = outcome.and_then(|o| o.link.as_ref());
-    mcp_copy_controls(key, has_result, view).children(page.map(|(label, url)| {
-        let (url, keyed) = (url.clone(), url.clone());
-        link_button(hashed("mcp-link", key))
-            .text_xs()
-            .focusable()
-            .tab_index(0)
-            .on_key_down(move |event, _, cx| {
-                if setup_toggle_key(&event.keystroke.key) {
-                    cx.stop_propagation();
-                    cx.open_url(&keyed);
-                }
-            })
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                cx.open_url(&url);
-            })
-            .child(label.clone())
-    }))
 }
 
 // resolve originals only on demand; previews must not retain full payload copies.
@@ -1543,7 +1485,7 @@ pub fn run(
             div()
                 .ml_2()
                 .min_w_0()
-                .child(activity_text(call, cwd, None, theme::faint())),
+                .child(activity_text(call, cwd, theme::faint())),
         )
     } else {
         line.child(

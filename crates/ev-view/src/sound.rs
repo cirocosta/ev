@@ -72,7 +72,7 @@ pub fn cue(n: &Notification) -> Option<Cue> {
         "approval" | "question" | "jev" => Cue::Attention,
         "goal" if n.important() => Cue::Attention,
         "goal" => Cue::Success,
-        "finished" | "routine" => Cue::Ready,
+        "finished" => Cue::Ready,
         _ => return None,
     })
 }
@@ -590,7 +590,6 @@ mod tests {
         let mut n = crate::notify::tests::note("session/a", "x", 1);
         for (kind, level, expected) in [
             ("finished", "normal", Some(Cue::Ready)),
-            ("routine", "normal", Some(Cue::Ready)),
             ("goal", "normal", Some(Cue::Success)),
             ("goal", "important", Some(Cue::Attention)),
             ("approval", "important", Some(Cue::Attention)),

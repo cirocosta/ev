@@ -2,8 +2,9 @@
 use crate::{
     cards::button,
     editor::{Editor, EditorEvent},
+    forms,
     icons::{self, Icon},
-    routines, theme,
+    theme,
 };
 use ev_client::{Client, Endpoint, SSHAlias, SSHOperation, SSHRequest};
 use gpui::{App, Context, Entity, EventEmitter, Focusable, Render, Window, div, prelude::*, px};
@@ -785,7 +786,7 @@ impl Render for ConnectMachine {
             .w(px(560.)).p_6().flex().flex_col().gap_4().rounded_xl().bg(theme::raised()).border_1().border_color(theme::border()).text_color(theme::text()).text_size(px(13.))
             .child(div().flex().items_center().gap_3().child(icons::icon(Icon::Server, 24., theme::muted())).child(div().text_size(px(20.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Connect a machine")))
             .child(div().text_color(theme::muted()).child("Use an SSH alias or user@host. Connect checks Ev without changing the remote machine."))
-            .child(div().id("ssh-host").debug_selector(|| "ssh-host".into()).child(routines::input(&self.fields[0], 36.)));
+            .child(div().id("ssh-host").debug_selector(|| "ssh-host".into()).child(forms::input(&self.fields[0], 36.)));
         if self.activity == Activity::Editing && setup.is_none() {
             panel = panel.child(self.suggestions(cx));
         }
@@ -816,7 +817,7 @@ impl Render for ConnectMachine {
                         div()
                             .id(("ssh-field", index))
                             .debug_selector(move || format!("ssh-field-{index}"))
-                            .child(routines::input(&self.fields[index], 32.)),
+                            .child(forms::input(&self.fields[index], 32.)),
                     );
             }
         }

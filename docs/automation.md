@@ -2,7 +2,7 @@
 
 Use planning for a document you review before implementation, goals for work
 across turns, and subagents for separate tasks. Background companions summarize
-recorded activity; workflows start sessions from schedules or observed events.
+recorded activity.
 These features do not grant additional tool permissions.
 
 ## Write a plan
@@ -109,43 +109,8 @@ See [tools](tools.md).
 
 `EV_ROUTINE_MODEL` overrides the Background model. `EV_JEV=on` or `off` overrides
 Decisions availability. `EV_ROUTINES=off` disables Background and Decisions,
-including goal audits, but does not disable user-created workflows. Credentials
+including goal audits. Credentials
 are still required when a role is enabled. See [configuration](configuration.md).
-
-## Schedule a workflow
-
-In the viewer, open **Workflows > New workflow**. Select the executing machine,
-instructions, directory, model, and trigger:
-
-| Trigger | Starts a session when |
-| --- | --- |
-| Schedule | An hourly, daily, weekday, weekly, interval, cron, or one-shot time is due |
-| Session archived | A matching reviewed archive completes workspace cleanup |
-| GitHub PR changed | Polling observes a tracked pull-request field change |
-| Jira issue changed | Polling observes an update to an issue matching the JQL query |
-
-Intervals must be at least five minutes. Recurring clock schedules use the
-executing server's local time. One-shot schedules use an absolute RFC3339
-timestamp with an offset, such as `2027-01-30T09:00:00+01:00`.
-Archive filters can use labels. Archives retaining their workspace do not
-trigger workflows. Workflow sessions and their descendants do not retrigger
-archive workflows.
-
-Workflows run while the server runs; the viewer can close. Sessions use `ask`
-permissions, so actions needing approval wait for you. The server allows 30
-workflow starts per hour, separately from Background's budget. Definitions live
-in `$EV_STATE/routines.json`. Recent runs show startup and polling errors.
-**Run now** applies to scheduled workflows; event workflows need an event.
-
-External sources use read-only polling, not webhooks. Changes between polls can
-collapse into one observation. Activation observes new changes rather than
-processing the whole existing archive. GitHub needs authenticated `gh` on the
-executing machine; choose `owner/repo`. Title, body, branches, commits, draft,
-and open/closed/merged state are tracked. Comments, reviews, and checks are not.
-
-Jira needs `JIRA_HOST`, `JIRA_EMAIL`, and `JIRA_ACCESS_TOKEN` in the server's
-environment. Use an HTTPS host without a path or embedded credentials. Only
-currently matching issues are observed; leaving the query is not an event.
 
 ## Keep reusable facts
 

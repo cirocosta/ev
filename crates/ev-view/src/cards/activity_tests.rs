@@ -58,7 +58,6 @@ impl Render for ChildNavigation {
                 &Status::Done,
                 &Body::Text("done".into()),
                 None,
-                None,
                 Shown {
                     expanded: false,
                     full: false,
@@ -181,7 +180,6 @@ impl Render for Activity {
                 (
                     &Status::Failed("exit 1".into()),
                     &body,
-                    None,
                     None,
                     Shown {
                         expanded: false,
@@ -463,7 +461,6 @@ impl Render for Commands {
                         &Status::Done,
                         &tools::body(&tool.call, None),
                         None,
-                        None,
                         Shown {
                             expanded: true,
                             full: false,
@@ -533,7 +530,6 @@ impl Render for RawPreview {
                 (
                     &Status::Done,
                     &Body::Text(raw),
-                    None,
                     Some(Listing::Machines {
                         rows: &machines,
                         raw: true,
@@ -594,7 +590,6 @@ impl Render for MachineSelections {
             (
                 &Status::Done,
                 &Body::Text(String::new()),
-                None,
                 Some(Listing::Machines {
                     rows: &machines,
                     raw: false,
@@ -656,7 +651,6 @@ impl Render for LongHost {
                 (
                     &Status::Failed("exit 1".into()),
                     &tools::body(&tool.call, None),
-                    None,
                     None,
                     Shown {
                         expanded: false,
@@ -753,7 +747,6 @@ impl Render for AskPreview {
                 (
                     &Status::Skipped,
                     &body,
-                    None,
                     None,
                     Shown {
                         expanded: true,

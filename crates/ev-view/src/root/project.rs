@@ -38,7 +38,6 @@ impl Root {
         };
         if group.machine.as_ref().is_some_and(|m| m != &key.0)
             || session.parent.is_some()
-            || session.routine.is_some()
             || super::archived(session)
         {
             self.report("failed", "Could not move conversation", "Only a root normal conversation can move to an active project on its executing machine. Working directories and files never move.", cx);

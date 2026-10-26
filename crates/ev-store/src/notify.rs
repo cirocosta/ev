@@ -732,12 +732,7 @@ fn failed_notification(
 ) -> Notification {
     notification.kind = "failed".into();
     notification.level = "important".into();
-    notification.title = if session.get("routine").is_some_and(|value| !value.is_null()) {
-        "Routine failed"
-    } else {
-        "Turn failed"
-    }
-    .into();
+    notification.title = "Turn failed".into();
     let reason = line(text(ended, "error"), 200);
     notification.detail = format!("{}: {reason}", title(session));
     notification.actions = vec![Action {
@@ -799,19 +794,13 @@ fn finished_notification(
         ];
         return Some(notification);
     }
-    let routine = session.get("routine").is_some_and(|value| !value.is_null());
     let shown = previous.is_some_and(|previous| previous.state == notification.state);
-    if !routine && !shown && session.get("watchers").and_then(Value::as_u64).unwrap_or(0) > 0 {
+    if !shown && session.get("watchers").and_then(Value::as_u64).unwrap_or(0) > 0 {
         return settled(previous);
     }
-    notification.kind = if routine { "routine" } else { "finished" }.into();
+    notification.kind = "finished".into();
     notification.level = "normal".into();
-    notification.title = if routine {
-        "Routine finished"
-    } else {
-        "Finished"
-    }
-    .into();
+    notification.title = "Finished".into();
     notification.jev = verdict.cloned();
     if verdict.is_some() {
         notification.detail.push_str(": Jev verified the work");

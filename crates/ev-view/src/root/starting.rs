@@ -383,7 +383,7 @@ impl Render for Starting {
                             .debug_selector(|| "setup-path".into())
                             .pt_2()
                             .pb_1()
-                            .child(crate::routines::input(path, 32.))
+                            .child(crate::forms::input(path, 32.))
                     }))
                     .child(self.actions(cx)),
             );

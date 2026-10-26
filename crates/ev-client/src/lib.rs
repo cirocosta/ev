@@ -30,9 +30,8 @@ pub mod provider_metrics;
 pub mod provider_settings;
 pub use provider_metrics::{ProviderMetricBucket, ProviderMetricRow, ProviderMetrics};
 mod raw_follow;
-pub use raw_follow::ConnectionStatus;
-mod routines;
 pub use management::MCPMutation;
+pub use raw_follow::ConnectionStatus;
 pub mod remotes;
 mod ssh;
 mod voice;
@@ -53,9 +52,6 @@ pub use http::Endpoint;
 pub use memory::{FactChange, FactDraft, MemoryList, Proposal, Tidy};
 pub use notify::{
     Action, Notification, NotifySignal, Target, Verdict, VerdictEvidence, VerdictUsage,
-};
-pub use routines::{
-    LastRun, Preview, Routine, RoutineRun, RoutineSpec, Schedule, Trigger, WorkflowSource,
 };
 pub use voice::*;
 
@@ -352,9 +348,6 @@ pub struct SessionInfo {
     /// Jev's verdict on the last turn, or `checking` while one is due.
     #[serde(default)]
     pub jev: Option<Verdict>,
-    /// The routine of the user that started the session.
-    #[serde(default)]
-    pub routine: Option<RoutineRun>,
     /// The session's goal, `auditing` while Jev judges its last turn.
     #[serde(default)]
     pub goal: Option<ev_protocol::Goal>,

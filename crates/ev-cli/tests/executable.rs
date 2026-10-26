@@ -512,7 +512,7 @@ fn desktop_work_projects(client: &Client) {
 }
 
 fn desktop_memory_catalog_routines(client: &Client, session: &str, cwd: &Path) {
-    use ev_client::{FactChange, FactDraft, ProjectDefinition, RoutineSpec, Schedule};
+    use ev_client::{FactChange, FactDraft, ProjectDefinition};
     let fact = client
         .add_fact(&FactDraft {
             level: "machine".into(),
@@ -550,29 +550,6 @@ fn desktop_memory_catalog_routines(client: &Client, session: &str, cwd: &Path) {
         "catalog create must not overwrite an existing alias"
     );
     client.remove_project("sdk", &definition).unwrap();
-    let routine = client
-        .put_routine(&RoutineSpec {
-            id: ev_client::new_input_id(),
-            name: "SDK routine".into(),
-            prompt: "scratch only".into(),
-            cwd: cwd.to_str().unwrap().into(),
-            schedule: Schedule {
-                every: "24h".into(),
-                ..Schedule::default()
-            },
-            enabled: false,
-            ..RoutineSpec::default()
-        })
-        .unwrap();
-    assert!(
-        client
-            .routines()
-            .unwrap()
-            .iter()
-            .any(|r| r.id == routine.id)
-    );
-    client.delete_routine(&routine.id).unwrap();
-    assert_eq!(client.routines().unwrap(), Vec::<ev_client::Routine>::new());
 }
 
 fn desktop_watch_and_provider_settings(client: &Client) {

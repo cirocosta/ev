@@ -59,9 +59,10 @@ fn freeze_jobs(
 ) -> Result<VecDeque<Vec<(Key, SessionInfo)>>, String> {
     let mut jobs = VecDeque::new();
     let mut seen = HashSet::new();
-    for root in all.iter().filter(|(_, s)| {
-        s.project_id.as_deref() == Some(id) && s.parent.is_none() && s.routine.is_none()
-    }) {
+    for root in all
+        .iter()
+        .filter(|(_, s)| s.project_id.as_deref() == Some(id) && s.parent.is_none())
+    {
         if seen.contains(&root.0) {
             continue;
         }
@@ -70,9 +71,10 @@ fn freeze_jobs(
         while i < tree.len() {
             let parent = tree[i].0.clone();
             seen.insert(parent.clone());
-            for child in all.iter().filter(|(_, s)| {
-                s.routine.is_none() && s.parent.as_ref().is_some_and(|p| p.session == parent.1)
-            }) {
+            for child in all
+                .iter()
+                .filter(|(_, s)| s.parent.as_ref().is_some_and(|p| p.session == parent.1))
+            {
                 let link = child.1.parent.as_ref().expect("filtered parent");
                 let matches = if link.machine.is_empty() {
                     child.0.0 == parent.0
@@ -173,7 +175,7 @@ impl Root {
                         root.report("failed", "Could not capture project", &error, cx);
                     }
                     Ok(batch) => {
-                        let mut scope = format!("Frozen known-machine scope: {} conversations on {} catalog records. Each conversation receives a separate review. Workflow runs are excluded. New or reassociated sessions after capture are not included. Cancel between conversation reviews; in-flight conversation cleanup must finish first. Prior completions remain, and unfinished catalog records stay active.\n", batch.jobs.len(), batch.catalogs.len());
+                        let mut scope = format!("Frozen known-machine scope: {} conversations on {} catalog records. Each conversation receives a separate review. New or reassociated sessions after capture are not included. Cancel between conversation reviews; in-flight conversation cleanup must finish first. Prior completions remain, and unfinished catalog records stay active.\n", batch.jobs.len(), batch.catalogs.len());
                         if batch.jobs.is_empty() { scope.push_str("No unfinished conversations. Confirm catalog-only archival.\n"); }
                         for catalog in &batch.catalogs { let _ = writeln!(scope, "Catalog: {} / {}", catalog.machine, catalog.previous.name); }
                         for tree in &batch.jobs { for (key, s) in tree { let _ = writeln!(scope, "{} / {}: {}", key.0, key.1, s.display_title()); } }
@@ -503,14 +505,11 @@ mod tests {
     }
 
     #[test]
-    fn frozen_scope_deduplicates_and_excludes_workflow_runs() {
+    fn frozen_scope_deduplicates_conversations() {
         let mut normal = super::super::fixture::session(1);
         normal.project_id = Some("p".into());
-        let mut workflow = super::super::fixture::session(2);
-        workflow.project_id = Some("p".into());
-        workflow.routine = Some(ev_client::RoutineRun::default());
         let key = |s: SessionInfo| (("mac".into(), s.id.clone()), s);
-        let jobs = freeze_jobs("p", &[key(normal.clone()), key(workflow), key(normal)]).unwrap();
+        let jobs = freeze_jobs("p", &[key(normal.clone()), key(normal)]).unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].len(), 1);
     }

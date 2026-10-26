@@ -1,8 +1,8 @@
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use ev_store::{
     instructions,
     notify::{Action, Center, Notification, from_session},
-    routine::{self, Job, Jobs, RunResult, Schedule, Store, Trigger},
+    routine::{RunResult, Store},
 };
 use serde_json::json;
 use std::{fs, path::Path};
@@ -86,96 +86,6 @@ fn oversized_instructions_are_skipped() {
     );
 }
 #[test]
-fn workflow_definitions_preserve_creation_and_reactivate_changes() {
-    let directory = private_temp().unwrap();
-    let path = directory.path().join("routines.json");
-    let now = Utc::now().fixed_offset();
-    let jobs = Jobs::open(&path).unwrap();
-    let mut job = Job {
-        id: "a".repeat(32),
-        name: " test ".into(),
-        prompt: " inspect project ".into(),
-        cwd: directory.path().to_string_lossy().into(),
-        schedule: Schedule {
-            every: "30m".into(),
-            ..Schedule::default()
-        },
-        enabled: true,
-        ..Job::default()
-    };
-    job = jobs.put(job, now).unwrap();
-    assert_eq!(job.name, "test");
-    assert_eq!(job.created, Some(now));
-    job.prompt = "inspect another aspect".into();
-    job = jobs.put(job, now + Duration::minutes(1)).unwrap();
-    assert_eq!(job.activated, Some(now));
-    job.schedule.every = "1h".into();
-    job = jobs.put(job, now + Duration::minutes(2)).unwrap();
-    assert_eq!(job.activated, Some(now + Duration::minutes(2)));
-    assert_eq!(job.created, Some(now));
-    drop(jobs);
-    let jobs = Jobs::open(path).unwrap();
-    assert_eq!(jobs.get(&job.id).unwrap().unwrap().prompt, job.prompt);
-    jobs.delete(&job.id).unwrap();
-    assert!(jobs.list().unwrap().is_empty());
-}
-#[test]
-fn schedules_handle_intervals_once_and_cron_day_or_rule() {
-    let now = Utc::now().fixed_offset();
-    let interval = Schedule {
-        every: "1h30m".into(),
-        ..Schedule::default()
-    };
-    assert_eq!(interval.next(now).unwrap(), now + Duration::minutes(90));
-    assert!(
-        Schedule {
-            every: "4m59s".into(),
-            ..Schedule::default()
-        }
-        .check()
-        .is_err()
-    );
-    assert_eq!(
-        Schedule {
-            every: ".5h".into(),
-            ..Schedule::default()
-        }
-        .next(now)
-        .unwrap(),
-        now + Duration::minutes(30)
-    );
-    let once = Schedule {
-        at: Some(now + Duration::hours(1)),
-        ..Schedule::default()
-    };
-    assert_eq!(once.next(now).unwrap(), now + Duration::hours(1));
-    assert!(once.next(now + Duration::hours(1)).is_err());
-    let cron = Schedule {
-        cron: "0 9 1 * mon".into(),
-        ..Schedule::default()
-    };
-    assert!(cron.check().is_ok());
-    let next = cron.next(now).unwrap();
-    assert!(next > now);
-    assert!(
-        Schedule {
-            cron: "0 0 * * 8".into(),
-            ..Schedule::default()
-        }
-        .check()
-        .is_err()
-    );
-    assert!(
-        Trigger {
-            kind: "github".into(),
-            repository: "owner/repo".into(),
-            ..Trigger::default()
-        }
-        .check(&interval)
-        .is_err()
-    );
-}
-#[test]
 fn routine_results_are_durable_and_reject_path_escape() {
     let directory = private_temp().unwrap();
     let store = Store::new(directory.path());
@@ -199,10 +109,6 @@ fn routine_results_are_durable_and_reject_path_escape() {
             .unwrap()
             .data["title"],
         "test"
-    );
-    assert_eq!(
-        routine::execution_id("workflow", "version"),
-        routine::execution_id("workflow", "version")
     );
 }
 fn notification(state: &str) -> Notification {

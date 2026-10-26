@@ -318,7 +318,6 @@ impl SessionView {
             (
                 &shown.status,
                 &shown.body,
-                shown.outcome.as_ref(),
                 None,
                 cards::Shown {
                     expanded: false,

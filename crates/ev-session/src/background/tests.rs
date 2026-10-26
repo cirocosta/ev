@@ -3,7 +3,7 @@ use crate::journal::AppendClass;
 use crate::{Config, Input, RuntimeFactory};
 use ev_provider::{Error, Progress};
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 struct Script {
@@ -74,11 +74,9 @@ fn fixture(script: Script, budget: usize) -> (PathBuf, Arc<Manager>, Arc<Backgro
     config.user_home = root.clone();
     config.runtime = Some(Arc::new(script));
     let manager = Arc::new(Manager::open(config).unwrap());
-    let jobs = Arc::new(Jobs::open(root.join("routines.json")).unwrap());
     let results = Arc::new(Store::new(root.join("results")));
     let background = Background::with_config(
         manager.clone(),
-        jobs,
         results,
         BackgroundConfig {
             policy: Some(Arc::new(move |role| Ok((role != "decisions", budget)))),
@@ -270,7 +268,6 @@ fn durable_pending_reply_publishes_after_restart_without_provider_or_budget() {
     background.shutdown().unwrap();
     let replacement = Background::with_config(
         manager.clone(),
-        background.jobs.clone(),
         background.results.clone(),
         BackgroundConfig {
             policy: Some(Arc::new(|_| Ok((true, 0)))),
@@ -293,7 +290,6 @@ fn disabled_policy_skips_later_targets_without_storing_retry_errors() {
     let second = source_session(&manager, &root);
     let background = Background::with_config(
         manager.clone(),
-        initial.jobs.clone(),
         initial.results.clone(),
         BackgroundConfig {
             wait: Duration::ZERO,
@@ -323,7 +319,6 @@ fn cancellation_stops_model_without_recording_exchange_or_losing_source() {
     let id = text(&session.info(), "id").to_owned();
     let background = Background::with_config(
         manager.clone(),
-        initial.jobs.clone(),
         initial.results.clone(),
         BackgroundConfig {
             companion_timeout: Duration::from_millis(30),
@@ -375,138 +370,6 @@ fn companion_batches_bound_truncated_evidence_and_keep_shell_outcomes_explicit()
     }
     cleanup(root, manager, background);
 }
-fn job(root: &Path, id: &str) -> Job {
-    Job {
-        id: id.into(),
-        name: "work".into(),
-        prompt: "Inspect the work".into(),
-        cwd: root.to_string_lossy().into(),
-        enabled: true,
-        schedule: ev_store::routine::Schedule {
-            every: "5m".into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
-#[test]
-fn workflow_dispatch_records_recoverable_input_and_enforces_ask_permissions() {
-    let script = Script::new();
-    script.release.store(false, Ordering::Release);
-    let (root, manager, background) = fixture(script.clone(), 10);
-    let id = new_id();
-    background
-        .jobs
-        .put(job(&root, &id), background.now())
-        .unwrap();
-    let result = background
-        .run_workflow(&id, &AtomicBool::new(false))
-        .unwrap();
-    let session = manager.get(text(&result, "session")).unwrap();
-    assert_eq!(
-        lock(&session.inner).state.session["settings"]["permissions"],
-        "ask"
-    );
-    assert!(session.events()[0]["session"]["routine"]["input"].is_object());
-    assert_eq!(
-        session
-            .events()
-            .iter()
-            .filter(|event| text(event, "type") == "input")
-            .count(),
-        1
-    );
-    assert!(
-        background
-            .run_workflow(&id, &AtomicBool::new(false))
-            .is_err()
-    );
-    script.release.store(true, Ordering::Release);
-    cleanup(root, manager, background);
-}
-#[test]
-fn workflow_header_recovery_survives_removed_definition() {
-    let script = Script::new();
-    script.release.store(false, Ordering::Release);
-    let (root, manager, background) = fixture(script.clone(), 10);
-    let run = new_id();
-    let input = Input {
-        id: new_id(),
-        text: "committed".into(),
-        mode: "queue".into(),
-        ..Default::default()
-    };
-    let session=manager.create_raw(json!({"id":run,"cwd":root,"settings":{"provider":"test","permissions":"ask"},"routine":{"id":new_id(),"name":"removed","input":input}}),vec![]).unwrap();
-    background
-        .recover_workflows(&AtomicBool::new(false))
-        .unwrap();
-    background
-        .recover_workflows(&AtomicBool::new(false))
-        .unwrap();
-    assert_eq!(
-        session
-            .events()
-            .iter()
-            .filter(|event| text(event, "type") == "input")
-            .count(),
-        1
-    );
-    script.release.store(true, Ordering::Release);
-    cleanup(root, manager, background);
-}
-#[test]
-fn github_observation_queue_keeps_versions_until_durable_run_acknowledges() {
-    let script = Script::new();
-    let (root, manager, background) = fixture(script, 10);
-    let id = new_id();
-    let now = background.now();
-    let mut job = job(&root, &id);
-    job.activated = Some(now);
-    job.created = Some(now);
-    job.trigger = Some(ev_store::routine::Trigger {
-        kind: "github".into(),
-        repository: "o/r".into(),
-        ..Default::default()
-    });
-    let initial =
-        json!({"kind":"github","id":"o/r#1","version":"one","time":now-ChronoDuration::days(1)});
-    assert_eq!(
-        background
-            .github_observations(&job, vec![initial.clone()])
-            .unwrap(),
-        [] as [Value; 0]
-    );
-    let mut changed = initial;
-    changed["version"] = json!("two");
-    let pending = background
-        .github_observations(&job, vec![changed.clone()])
-        .unwrap();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(
-        background.github_observations(&job, vec![changed]).unwrap(),
-        pending
-    );
-    let source = &pending[0];
-    let marker = format!("github:{}:{}", text(source, "id"), text(source, "version"));
-    let run = execution_id(&id, &marker);
-    let _session = manager
-        .create(
-            &run,
-            root.to_str().unwrap(),
-            vec![],
-            Settings {
-                permissions: "ask".into(),
-                ..Default::default()
-            },
-            None,
-        )
-        .unwrap();
-    assert_eq!(
-        background.github_observations(&job, vec![]).unwrap(),
-        [] as [Value; 0]
-    );
-    cleanup(root, manager, background);
-}
 #[test]
 fn audit_budget_is_shared_and_reopens_after_rolling_hour() {
     let budget = AuditBudget::default();
@@ -515,94 +378,6 @@ fn audit_budget_is_shared_and_reopens_after_rolling_hour() {
     assert!(budget.claim_at(1, now));
     assert!(!budget.claim_at(1, now + ChronoDuration::minutes(59)));
     assert!(budget.claim_at(1, now + ChronoDuration::hours(1)));
-}
-
-#[test]
-fn source_queue_overflow_keeps_the_previous_poll_cursor_atomic() {
-    let (root, manager, background) = fixture(Script::new(), 10);
-    let now = background.now();
-    let mut job = job(&root, &new_id());
-    job.activated = Some(now);
-    job.trigger = Some(ev_store::routine::Trigger {
-        kind: "github".into(),
-        repository: "o/r".into(),
-        ..Default::default()
-    });
-    let sources=(0..129).map(|id|json!({"kind":"github","id":format!("o/r#{id}"),"version":"first","time":now+ChronoDuration::seconds(1)})).collect();
-    assert!(background.github_observations(&job, sources).is_err());
-    let stored = background
-        .results
-        .get("workflow-sources", &job.id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.data["entities"], json!({}));
-    let pending=background.github_observations(&job,vec![json!({"kind":"github","id":"o/r#1","version":"first","time":now+ChronoDuration::seconds(1)})]).unwrap();
-    assert_eq!(pending.len(), 1);
-    cleanup(root, manager, background);
-}
-#[test]
-fn one_shot_schedule_retries_failed_slot_and_finishes_after_success() {
-    let (root, manager, background) = fixture(Script::new(), 10);
-    let now = background.now();
-    let mut job = job(&root, &new_id());
-    job.updated = Some(now);
-    job.schedule = ev_store::routine::Schedule {
-        at: Some(now + ChronoDuration::minutes(5)),
-        ..Default::default()
-    };
-    assert_eq!(background.next_workflow(&job).unwrap(), job.schedule.at);
-    let marker = stamp(job.schedule.at.unwrap());
-    background
-        .results
-        .put(RunResult {
-            routine: "jobs".into(),
-            target: job.id.clone(),
-            marker: marker.clone(),
-            time: now + ChronoDuration::minutes(6),
-            error: "failed".into(),
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(background.next_workflow(&job).unwrap(), job.schedule.at);
-    background
-        .results
-        .put(RunResult {
-            routine: "jobs".into(),
-            target: job.id.clone(),
-            marker,
-            time: now + ChronoDuration::minutes(6),
-            data: json!({"session":"recorded"}),
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(background.next_workflow(&job).unwrap(), None);
-    cleanup(root, manager, background);
-}
-#[test]
-fn user_workflows_run_when_optional_background_models_are_disabled() {
-    let script = Script::new();
-    let (root, manager, initial) = fixture(script, 0);
-    let background = Background::with_config(
-        manager.clone(),
-        initial.jobs.clone(),
-        initial.results.clone(),
-        BackgroundConfig {
-            policy: Some(Arc::new(|_| Ok((false, 0)))),
-            ..Default::default()
-        },
-    );
-    let id = new_id();
-    background
-        .jobs
-        .put(job(&root, &id), background.now())
-        .unwrap();
-    assert!(
-        background
-            .run_workflow(&id, &AtomicBool::new(false))
-            .unwrap()["session"]
-            .is_string()
-    );
-    cleanup(root, manager, background);
 }
 
 type AuditRecord = (ev_protocol::Goal, Vec<Value>);
@@ -645,11 +420,9 @@ fn audit_fixture(blocking: bool) -> (PathBuf, Arc<Manager>, Arc<Background>, Cap
     config.user_home = root.clone();
     config.auditor = Some(Arc::new(auditor.clone()));
     let manager = Arc::new(Manager::open(config).unwrap());
-    let jobs = Arc::new(Jobs::open(root.join("routines.json")).unwrap());
     let results = Arc::new(Store::new(root.join("results")));
     let background = Background::with_config(
         manager.clone(),
-        jobs,
         results,
         BackgroundConfig {
             wait: Duration::ZERO,
@@ -813,125 +586,6 @@ fn waiting_for_the_shared_audit_slot_cancels_without_spending_quota() {
 }
 
 #[test]
-fn github_reversions_remain_distinct_and_pending_across_scheduler_restart() {
-    let (root, manager, background) = fixture(Script::new(), 10);
-    let now = background.now();
-    let mut job = job(&root, &new_id());
-    job.activated = Some(now);
-    job.trigger = Some(ev_store::routine::Trigger {
-        kind: "github".into(),
-        repository: "o/r".into(),
-        ..Default::default()
-    });
-    let source = |version: &str| json!({"kind":"github","id":"o/r#1","version":version,"time":now-ChronoDuration::days(1)});
-    assert_eq!(
-        background
-            .github_observations(&job, vec![source("A")])
-            .unwrap(),
-        [] as [Value; 0]
-    );
-    let first = background
-        .github_observations(&job, vec![source("B")])
-        .unwrap();
-    background
-        .github_observations(&job, vec![source("A")])
-        .unwrap();
-    let restarted = Background::with_config(
-        manager.clone(),
-        background.jobs.clone(),
-        Arc::new(Store::new(root.join("results"))),
-        BackgroundConfig::default(),
-    );
-    assert_eq!(
-        restarted
-            .github_observations(&job, vec![source("A")])
-            .unwrap(),
-        first
-    );
-    let marker = |entry: &Value| format!("github:{}:{}", text(entry, "id"), text(entry, "version"));
-    let record = |entry: &Value| {
-        manager
-            .create(
-                &execution_id(&job.id, &marker(entry)),
-                root.to_str().unwrap(),
-                vec![],
-                Settings {
-                    permissions: "ask".into(),
-                    ..Default::default()
-                },
-                None,
-            )
-            .unwrap();
-    };
-    record(&first[0]);
-    let second = restarted
-        .github_observations(&job, vec![source("A")])
-        .unwrap();
-    assert_eq!(second.len(), 1);
-    assert_ne!(first[0]["version"], second[0]["version"]);
-    record(&second[0]);
-    let third = restarted
-        .github_observations(&job, vec![source("B")])
-        .unwrap();
-    assert_eq!(third.len(), 1);
-    assert_ne!(first[0]["version"], third[0]["version"]);
-    restarted.shutdown().unwrap();
-    cleanup(root, manager, background);
-}
-#[test]
-fn corrupt_source_queue_is_reported_and_never_reset_as_an_empty_history() {
-    let (root, manager, background) = fixture(Script::new(), 10);
-    let job = job(&root, &new_id());
-    background
-        .results
-        .put(RunResult {
-            routine: "workflow-sources".into(),
-            target: job.id.clone(),
-            time: background.now(),
-            data: json!({"activation":job.activated,"entities":"corrupt"}),
-            ..Default::default()
-        })
-        .unwrap();
-    let version = background.results.version().unwrap();
-    assert!(background.github_observations(&job, vec![]).is_err());
-    assert_eq!(background.results.version().unwrap(), version);
-    cleanup(root, manager, background);
-}
-#[test]
-fn blocked_committed_workflow_does_not_rewrite_the_same_error_every_tick() {
-    let (root, manager, background) = fixture(Script::new(), 10);
-    let cwd = root.join("missing-run");
-    fs::create_dir(&cwd).unwrap();
-    let workflow = new_id();
-    let input = Input {
-        id: new_id(),
-        text: "recover".into(),
-        mode: "queue".into(),
-        ..Default::default()
-    };
-    let _session=manager.create_raw(json!({"id":new_id(),"cwd":cwd,"settings":{"permissions":"ask"},"routine":{"id":workflow,"name":"missing","input":input}}),vec![]).unwrap();
-    fs::remove_dir(cwd).unwrap();
-    background
-        .recover_workflows(&AtomicBool::new(false))
-        .unwrap();
-    let version = background.results.version().unwrap();
-    assert!(
-        background
-            .results
-            .get("jobs", &workflow)
-            .unwrap()
-            .unwrap()
-            .error
-            .contains("directory")
-    );
-    background
-        .recover_workflows(&AtomicBool::new(false))
-        .unwrap();
-    assert_eq!(background.results.version().unwrap(), version);
-    cleanup(root, manager, background);
-}
-
-#[test]
 fn decisions_disabled_while_waiting_for_shared_slot_does_not_dispatch_or_spend() {
     let (root, manager, original, auditor) = audit_fixture(false);
     let session = manager
@@ -953,7 +607,6 @@ fn decisions_disabled_while_waiting_for_shared_slot_does_not_dispatch_or_spend()
     let policy_enabled = enabled.clone();
     let background = Background::with_config(
         manager.clone(),
-        original.jobs.clone(),
         original.results.clone(),
         BackgroundConfig {
             wait: Duration::ZERO,
@@ -1038,82 +691,6 @@ fn already_audited_cold_session_is_not_loaded_by_periodic_tick() {
     background.tick(&AtomicBool::new(false)).unwrap();
     assert!(!lock(&manager.sessions).contains_key(&id));
     assert_eq!(lock(&auditor.requests).len(), 1);
-    cleanup(root, manager, background);
-}
-
-#[test]
-fn corrupt_workflow_source_queue_does_not_block_other_workflows() {
-    struct EmptySources;
-    impl WorkflowSources for EmptySources {
-        fn poll(&self, _job: &Job, _cancel: &AtomicBool) -> Result<Vec<Value>> {
-            Ok(Vec::new())
-        }
-    }
-    let (root, manager, initial) = fixture(Script::new(), 10);
-    let background = Background::with_config(
-        manager.clone(),
-        initial.jobs.clone(),
-        initial.results.clone(),
-        BackgroundConfig {
-            sources: Some(Arc::new(EmptySources)),
-            ..initial.config.clone()
-        },
-    );
-    drop(initial);
-    let mut broken = job(&root, &new_id());
-    broken.name = "A broken".into();
-    broken.schedule = ev_store::routine::Schedule::default();
-    broken.trigger = Some(ev_store::routine::Trigger {
-        kind: "github".into(),
-        repository: "o/r".into(),
-        ..Default::default()
-    });
-    let broken = background.jobs.put(broken, background.now()).unwrap();
-    let mut healthy = job(&root, &new_id());
-    healthy.name = "B healthy".into();
-    let healthy = background.jobs.put(healthy, background.now()).unwrap();
-    lock(&background.state)
-        .asked
-        .insert(healthy.id.clone(), background.now());
-    let corrupt = json!({"activation":broken.activated,"entities":"corrupt"});
-    background
-        .results
-        .put(RunResult {
-            routine: "workflow-sources".into(),
-            target: broken.id.clone(),
-            time: background.now(),
-            data: corrupt.clone(),
-            ..Default::default()
-        })
-        .unwrap();
-    background.tick_workflows(&AtomicBool::new(false)).unwrap();
-    assert_eq!(
-        background
-            .results
-            .get("workflow-sources", &broken.id)
-            .unwrap()
-            .unwrap()
-            .data,
-        corrupt
-    );
-    assert_ne!(
-        background
-            .results
-            .get("jobs", &broken.id)
-            .unwrap()
-            .unwrap()
-            .error,
-        ""
-    );
-    assert!(
-        background
-            .results
-            .get("jobs", &healthy.id)
-            .unwrap()
-            .unwrap()
-            .data["session"]
-            .is_string()
-    );
     cleanup(root, manager, background);
 }
 
@@ -1467,7 +1044,6 @@ fn a_label_not_yet_due_leaves_its_session_unloaded() {
     let manager = Arc::new(Manager::open(config).unwrap());
     let background = Background::with_config(
         manager.clone(),
-        Arc::new(Jobs::open(root.join("routines.json")).unwrap()),
         Arc::new(Store::new(root.join("results"))),
         BackgroundConfig {
             policy: Some(Arc::new(|role| Ok((role != "decisions", 10)))),
@@ -1493,7 +1069,6 @@ fn ticks_unload_settled_sessions_and_leave_them_unloaded() {
     let manager = Arc::new(Manager::open(config).unwrap());
     let background = Background::with_config(
         manager.clone(),
-        Arc::new(Jobs::open(root.join("routines.json")).unwrap()),
         Arc::new(Store::new(root.join("results"))),
         BackgroundConfig {
             policy: Some(Arc::new(|role| Ok((role != "decisions", 10)))),
@@ -1523,17 +1098,6 @@ fn ticks_unload_settled_sessions_and_leave_them_unloaded() {
             text(&session.info(), "status") == "idle" && session.info()["ended"].is_object()
         });
     }
-    let workflow = new_id();
-    background
-        .jobs
-        .put(job(&root, &workflow), background.now())
-        .unwrap();
-    let run = background
-        .run_workflow(&workflow, &AtomicBool::new(false))
-        .unwrap();
-    let routine = manager.get(text(&run, "session")).unwrap();
-    crate::tests::wait(|| text(&routine.info(), "status") == "idle");
-    drop(routine);
     let tick = || background.tick(&AtomicBool::new(false)).unwrap();
     crate::tests::wait(|| {
         tick();

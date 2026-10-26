@@ -381,10 +381,6 @@ fn each_idle_gate_keeps_a_session_loaded() {
             "workspace",
             Box::new(|_, o| o.state.workspace = Some(json!({"ready":false}))),
         ),
-        (
-            "workflow input",
-            Box::new(|_, o| o.state.session["routine"] = json!({"input":{"id":new_id()}})),
-        ),
         ("pod", Box::new(|_, o| o.state.session["pod"] = json!({}))),
     ];
     for (gate, close) in cases {

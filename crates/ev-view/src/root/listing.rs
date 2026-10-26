@@ -374,7 +374,6 @@ mod tests {
             approval: None,
             question: None,
             jev: None,
-            routine: None,
             goal: None,
         }
     }

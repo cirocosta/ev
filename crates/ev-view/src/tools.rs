@@ -15,7 +15,6 @@ mod sessions;
 pub use browser::{BrowserNode, BrowserSnapshot, browser_snapshot};
 pub use program::Program;
 pub use sessions::{SessionResult, session_result};
-pub mod present;
 pub(crate) mod timing;
 pub use activity_view::{Machine, activity_run_tally, machines, shell_action, shell_hint};
 
@@ -153,8 +152,7 @@ pub fn display_name(item: &ToolCallItem) -> String {
 }
 
 /// The hint of a call's line. Remote calls show their tool, never their
-/// arguments, which only the expanded card shows; a presenter may add a
-/// few safe words, such as an issue key.
+/// arguments, which only the expanded card shows.
 pub fn display_hint(item: &ToolCallItem) -> String {
     display_hint_in(item, "")
 }
@@ -167,14 +165,7 @@ pub fn display_hint_in(item: &ToolCallItem, cwd: &str) -> String {
             on_server(argument(&item.call, "tool"), argument(&item.call, "server"))
                 .unwrap_or_else(|| "a tool".into())
         }
-        name if name.starts_with("mcp__") => {
-            let mut label = display_name(item);
-            if let Some(more) = present::hint(item) {
-                label.push(' ');
-                label.push_str(more);
-            }
-            label
-        }
+        name if name.starts_with("mcp__") => display_name(item),
         "edit_file" | "write_file" => {
             let label = hint_in(&item.call, cwd);
             if let Some(line) = item
@@ -1438,8 +1429,8 @@ mod tests {
         item.call.name = "mcp_search".into();
         assert_eq!(verb(&item.call.name), "Searched tools");
         assert_eq!(display_hint(&item), "");
-        item.call.arguments = json!({"query": "jira\n\u{202e}issue"});
-        assert_eq!(display_hint(&item), "jira  issue");
+        item.call.arguments = json!({"query": "ticket\n\u{202e}issue"});
+        assert_eq!(display_hint(&item), "ticket  issue");
         assert_eq!(hint(&item.call), "MCP call");
         assert_eq!(exact_hint(&item.call), "MCP call");
     }
@@ -1471,21 +1462,6 @@ mod tests {
             assert_eq!(hint(&item.call), "MCP call");
             assert_eq!(exact_hint(&item.call), "MCP call");
         }
-        let mut item = mcp_item("getJiraIssue", json!({"issueIdOrKey":"OPS_2-123"}));
-        assert_eq!(display_hint(&item), "getJiraIssue on work OPS_2-123");
-        for key in [
-            "123",
-            "ops-1",
-            "OPS-1 secret",
-            "OPS-1\n",
-            "A--1",
-            "-1",
-            "A-",
-            "A-１",
-        ] {
-            item.call.arguments = json!({"issueIdOrKey": key});
-            assert_eq!(display_hint(&item), "getJiraIssue on work", "{key:?}");
-        }
     }
 
     #[test]
@@ -1497,8 +1473,8 @@ mod tests {
         assert!(!label.chars().any(|c| c.is_control() || c == '\u{202e}'));
         item.call.name = "mcp__opaque".into();
         assert_eq!(display_name(&item), "mcp__opaque");
-        item.call.name = "mcp__tickets__getJiraIssue".into();
-        assert_eq!(display_name(&item), "getJiraIssue on tickets");
+        item.call.name = "mcp__tickets__getTicket".into();
+        assert_eq!(display_name(&item), "getTicket on tickets");
         assert_eq!(tool_label("mcp__a__b__c"), "b__c on a");
         assert_eq!(tool_label("mcp_search"), "MCP search");
         item.call.name = "legacy_custom".into();
@@ -1518,18 +1494,9 @@ mod tests {
         assert_eq!(activity("running mcp_search"), "running MCP search");
         assert_eq!(activity("running mcp__odd"), "running mcp__odd");
         assert_eq!(
-            activity("running mcp__work__jira_get_1a2b3c4d"),
-            "running jira_get_1a2b3c4d on work"
+            activity("running mcp__work__ticket_get_1a2b3c4d"),
+            "running ticket_get_1a2b3c4d on work"
         );
-    }
-
-    #[test]
-    fn presenters_find_tools_by_callable() {
-        let mut item = mcp_item("unused", json!({"issueIdOrKey": "PROJ-9"}));
-        item.call.name = "mcp__atlassian__getJiraIssue".into();
-        assert_eq!(display_hint(&item), "getJiraIssue on atlassian PROJ-9");
-        item.call.name = "mcp__atlassian__searchJiraIssuesUsingJql".into();
-        assert_eq!(display_hint(&item), "searchJiraIssuesUsingJql on atlassian");
     }
 
     #[test]

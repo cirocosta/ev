@@ -2,8 +2,9 @@
 use crate::{
     cards::button,
     editor::{Editor, EditorEvent},
+    forms,
     project_manager::{Place, faint, page},
-    projects, routines, theme,
+    projects, theme,
 };
 use ev_client::{Client, Create};
 use gpui::{
@@ -271,7 +272,7 @@ impl Render for DirectorySession {
                 String::new(),
             ))
             .child(
-                routines::field("Directory", routines::input(&self.path, 32.)).child(faint(
+                forms::field("Directory", forms::input(&self.path, 32.)).child(faint(
                     "An existing directory on the selected machine: an absolute path, or \
                      one under ~. No Git workspace or project setup; sessions share its files.",
                 )),
@@ -303,7 +304,7 @@ impl Render for DirectorySession {
             "New session",
             body.child(machine)
                 .children(self.context.as_ref().map(|editor| {
-                    routines::field("Starting context", routines::input(editor, 150.))
+                    forms::field("Starting context", forms::input(editor, 150.))
                         .child(faint("Review or edit this context. It becomes a draft, not an automatically sent message. Choose a fresh destination below."))
                 }))
                 .child(general)
@@ -325,7 +326,7 @@ impl DirectorySession {
                 } else {
                     place.machine.clone()
                 };
-                routines::chip(
+                forms::chip(
                     format!("directory-machine/{index}"),
                     &label,
                     self.selected == Some(index),

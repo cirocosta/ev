@@ -245,11 +245,11 @@ pub fn mcp_session(result_bytes: usize, pending: bool) -> Vec<Event> {
     ];
     let calls = [
         ("discovery", "mcp_search", "catalog", "search", json!({"query":"tickets chat traces"}), "Synthetic services discovered".to_string()),
-        ("selection", "mcp_select_tool", "catalog", "select", json!({"server":"tickets","tool":"getJiraIssue"}), "Synthetic tool selected".to_string()),
-        ("jira", "mcp__tickets__opaque", "tickets", "getJiraIssue", json!({"issueIdOrKey":"DEMO-42"}), json!({"key":"DEMO-42","description":"synthetic result ".repeat(result_bytes / 17 + 1)}).to_string()),
+        ("selection", "mcp_select_tool", "catalog", "select", json!({"server":"tickets","tool":"getTicket"}), "Synthetic tool selected".to_string()),
+        ("ticket", "mcp__tickets__opaque", "tickets", "getTicket", json!({"ticket":"DEMO-42"}), json!({"key":"DEMO-42","description":"synthetic result ".repeat(result_bytes / 17 + 1)}).to_string()),
         ("slack", "mcp__chat__opaque", "chat", "search", json!({"query":"synthetic-private-query from:demo@example.invalid"}), "{\"matches\":[\"Synthetic discussion\"]}".to_string()),
         ("trace", "mcp__honeycomb__opaque", "honeycomb", "get_trace", json!({"trace_id":"0123456789abcdef0123456789abcdef","dataset":"synthetic"}), "{\"service\":\"demo\",\"duration_ms\":123}".to_string()),
-        ("failed", "mcp__tickets__failed", "tickets", "getJiraIssue", json!({"issueIdOrKey":"DEMO-43"}), "Synthetic service unavailable".to_string()),
+        ("failed", "mcp__tickets__failed", "tickets", "getTicket", json!({"ticket":"DEMO-43"}), "Synthetic service unavailable".to_string()),
         ("interrupted", "mcp__honeycomb__interrupted", "honeycomb", "get_trace", json!({"trace_id":"abcdef0123456789abcdef0123456789"}), "Interrupted; remote outcome unknown".to_string()),
     ];
     for (id, name, server, tool, arguments, output) in calls {

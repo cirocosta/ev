@@ -82,7 +82,6 @@ impl Render for Root {
             .child(sidebar_toggle(width))
             .child(overlay(self.toasts.clone().into(), true))
             .child(overlay(self.center.clone().into(), true))
-            .children(self.editing.as_ref().map(|e| e.editor.clone()))
             .children(context)
             .children(menu)
             .children(placing)

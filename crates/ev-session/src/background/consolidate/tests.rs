@@ -1,4 +1,4 @@
-use super::super::{AtomicBool, BackgroundConfig, Jobs, Ordering, Store as Results};
+use super::super::{AtomicBool, BackgroundConfig, Ordering, Store as Results};
 use super::*;
 use crate::{Config, Manager, RuntimeFactory, Settings, new_id};
 use ev_provider::{Error, Progress, Provider, Request, Response};
@@ -58,11 +58,9 @@ fn fixture() -> (PathBuf, Arc<Manager>, Arc<Background>, Arc<Store>, Model) {
     config.memory = Some(memory.clone());
     config.runtime = Some(Arc::new(model.clone()));
     let manager = Arc::new(Manager::open(config).unwrap());
-    let jobs = Arc::new(Jobs::open(root.join("jobs.json")).unwrap());
     let results = Arc::new(Results::new(root.join("results")));
     let background = Background::with_config(
         manager.clone(),
-        jobs,
         results,
         BackgroundConfig {
             policy: Some(Arc::new(|role| Ok((role == "background", 20)))),
@@ -215,7 +213,6 @@ fn disabling_background_during_inference_does_not_apply_changes_or_proposals() {
     let policy = enabled.clone();
     let background = Background::with_config(
         manager.clone(),
-        original.jobs.clone(),
         original.results.clone(),
         BackgroundConfig {
             policy: Some(Arc::new(move |_| Ok((policy.load(Ordering::Acquire), 20)))),

@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::cards::{button, clickable, window_bar};
 use crate::editor::Editor;
-use crate::{routines, theme};
+use crate::{forms, theme};
 
 const LIST: usize = 0;
 const RECORD: usize = 1;
@@ -460,7 +460,7 @@ impl Library {
             .flex()
             .flex_col()
             .gap_3()
-            .child(routines::input(&self.search, 32.).border_color(
+            .child(forms::input(&self.search, 32.).border_color(
                 if self.search.focus_handle(cx).is_focused(window) {
                     theme::attention()
                 } else {
@@ -600,7 +600,7 @@ impl Library {
                 .child(tabs)
                 .child(div().debug_selector(|| "archive-detail-summary".into()).flex_none().w_full().text_sm().line_height(px(23.)).child(record.summary().to_string()))
                 .child(note(if approved { "Approved by you. Background summary refreshes do not change this record." } else { "This older session has not been reviewed. Its full record is still available." }).debug_selector(|| "archive-detail-notice".into()))
-                .when(cleanup_pending(session), |d| d.child(div().text_sm().text_color(theme::danger()).child("Workspace cleanup is incomplete. Finish cleanup before archive workflows can use this session.")))
+                .when(cleanup_pending(session), |d| d.child(div().text_sm().text_color(theme::danger()).child("Workspace cleanup is incomplete. Finish cleanup before removing its workspace.")))
                 .when(retained_legacy(session), |d| d.child(note("This legacy archive kept its workspace and cannot enter the reviewed archive flow. Its original record remains available.")))
                 .when(record.offline, |d| d.child(note("This machine is offline. The listing may be out of date; opening the full record requires a connection.")))
                 .child(actions)
