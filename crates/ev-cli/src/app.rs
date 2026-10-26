@@ -136,16 +136,7 @@ impl App {
         if machine.this {
             return Ok(local);
         }
-        let client = if machine.unix.is_empty() {
-            Client::from_url(&machine.url, &self.id)?
-        } else if machine.name.starts_with("ssh:")
-            && machine.url.is_empty()
-            && Path::new(&machine.unix).is_absolute()
-        {
-            Client::new(Endpoint::Socket(machine.unix.into()), &self.id)
-        } else {
-            return Err(Error::Message("invalid SSH worker endpoint".into()));
-        };
+        let client = ev_client::machine_client(&machine, &self.id)?;
         check(&client)?;
         Ok(client)
     }

@@ -1201,11 +1201,9 @@ pub struct Server {
     pub build: String,
 }
 
-/// The local server and every tailnet machine that runs one. The local
-/// server answers for the tailnet; without one, or when the tailnet
-/// cannot be listed, it is the only server. The viewer never starts a
-/// server.
-fn machine_client(machine: &Machine, id: String) -> Result<Client, Error> {
+/// A client of a listed machine's server: its URL, or the absolute
+/// socket of an `ssh:` worker, which has no URL.
+pub fn machine_client(machine: &Machine, id: impl Into<String>) -> Result<Client, Error> {
     if machine.unix.is_empty() {
         return Client::from_url(&machine.url, id);
     }
@@ -1221,6 +1219,10 @@ fn machine_client(machine: &Machine, id: String) -> Result<Client, Error> {
     ))
 }
 
+/// The local server and every tailnet machine that runs one. The local
+/// server answers for the tailnet; without one, or when the tailnet
+/// cannot be listed, it is the only server. The viewer never starts a
+/// server.
 pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
     discover_with(local, false)
 }
@@ -1467,7 +1469,7 @@ mod tests {
             r#"{"name":"ssh:mini","unix":"/tmp/s","url":"http://host:1"}"#,
         ] {
             let machine: Machine = serde_json::from_str(body).unwrap();
-            assert!(machine_client(&machine, "viewer".into()).is_err());
+            assert!(machine_client(&machine, "viewer").is_err());
         }
     }
 
