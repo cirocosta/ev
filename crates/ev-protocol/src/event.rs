@@ -2191,6 +2191,8 @@ pub(crate) fn derived_id(parts: &[&[u8]]) -> String {
 
 #[cfg(test)]
 mod input_tests {
+    use super::VolumeInput;
+
     #[test]
     fn git_commit_pins_require_lowercase_hexadecimal() {
         for commit in ["A".repeat(40), "aA".repeat(20), "g".repeat(40)] {

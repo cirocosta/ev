@@ -558,9 +558,9 @@ fn freeze(references: &[&Reference]) -> (Option<String>, Vec<VolumeInput>) {
                 repository,
                 branch,
                 commit,
-            } => format!("git:{repository}#{branch}#{commit}"),
-            Reference::Folder(path) => format!("folder:{path}"),
-            Reference::Previous { handle, .. } => format!("volume:{handle}"),
+            } => ("git", repository.as_str(), branch.as_str(), commit.as_str()),
+            Reference::Folder(path) => ("folder", path.as_str(), "", ""),
+            Reference::Previous { handle, .. } => ("volume", handle.as_str(), "", ""),
             Reference::Project(_) => unreachable!(),
         };
         if !seen.insert(identity) {
@@ -1193,6 +1193,23 @@ mod tests {
             assert_eq!(inputs[0].branch, "main");
             assert_eq!(inputs[0].commit, "a".repeat(40));
         });
+    }
+
+    #[test]
+    fn git_copy_identity_keeps_endpoint_and_branch_fields_distinct() {
+        let first = Reference::Git {
+            repository: "git@host:app#branch".into(),
+            branch: "main".into(),
+            commit: String::new(),
+        };
+        let second = Reference::Git {
+            repository: "git@host:app".into(),
+            branch: "branch#main".into(),
+            commit: String::new(),
+        };
+        let (_, inputs) = freeze(&[&first, &second, &first]);
+        assert_eq!(inputs.len(), 2);
+        assert_ne!(inputs[0].repository, inputs[1].repository);
     }
 
     #[test]
