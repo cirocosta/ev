@@ -12,7 +12,7 @@ use gpui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, pr
 use super::Root;
 use super::ancestry::{Forest, top_level};
 use super::empty::Facts;
-use super::listing::{Entry, Keys, Slot, archived, entries, live_count, newest};
+use super::listing::{Entry, Slot, archived, entries, live_count, newest, project_key};
 use crate::attention::{self, Mark};
 use crate::cards::drag_region;
 use crate::crumbs::Reveal;
@@ -82,7 +82,6 @@ impl Root {
         let Some(&entry) = all.iter().find(|(m, s)| *m == machine && s.id == id) else {
             return;
         };
-        let keys = Keys::new(&all);
         let projects = all.clone();
         // a machine's own list nests only under origins on that machine.
         let local: Vec<Entry> = all.iter().copied().filter(|(m, _)| *m == machine).collect();
@@ -102,7 +101,7 @@ impl Root {
             };
             let group = Group {
                 machine: owner.clone(),
-                key: keys.of(top.1),
+                key: project_key(top.1).into_owned(),
             };
             if closed {
                 self.archives.insert(Archive::Projects(owner));
@@ -295,12 +294,11 @@ impl Root {
         };
         let at = locate(machines);
         let mut all = entries(machines);
-        let keys = Keys::new(&all);
         let needing = self.needing(&all);
         // the empty pane draws after the sidebar and says the same.
         *self.facts.borrow_mut() = Some(Facts {
             waiting: needing,
-            start: self.start_of(&all, &keys),
+            start: self.start_of(&all),
         });
         super::listing::sort_created(&mut all);
         let open = !self.projects_folded;
@@ -312,7 +310,7 @@ impl Root {
                 _ => None,
             };
             let projects = all.clone();
-            found = self.group_rows(&projects, &keys, None, find, &at, &mut out);
+            found = self.group_rows(&projects, None, find, &at, &mut out);
             out.push(SideRow::new(INDENT, Side::NewGeneral));
             out.push(SideRow::new(INDENT, Side::NewDirectory));
             out.push(SideRow::new(INDENT, Side::ManageProjects));
@@ -325,7 +323,7 @@ impl Root {
         out.push(SideRow::new(0., Side::Cluster { open }));
         if !self.cluster_folded {
             for mi in 0..machines.len() {
-                self.machine_rows(mi, &all, &keys, &at, &mut out);
+                self.machine_rows(mi, &all, &at, &mut out);
             }
         }
         (out, found)
@@ -338,7 +336,6 @@ impl Root {
     fn group_rows(
         &self,
         all: &[Entry],
-        keys: &Keys,
         machine: Option<&str>,
         find: Option<&str>,
         at: &Located,
@@ -356,7 +353,6 @@ impl Root {
         let mut found = None;
         let (groups, registered) = super::listing::configured_groups(
             &top,
-            keys,
             self.machines.as_deref().unwrap_or_default(),
             machine,
         );
@@ -428,14 +424,7 @@ impl Root {
     }
 
     /// A machine's row, then its sessions grouped by project when open.
-    fn machine_rows(
-        &self,
-        mi: usize,
-        all: &[Entry],
-        keys: &Keys,
-        at: &Located,
-        out: &mut Vec<SideRow>,
-    ) {
+    fn machine_rows(&self, mi: usize, all: &[Entry], at: &Located, out: &mut Vec<SideRow>) {
         let m = &self.machines.as_ref().expect("listed machines")[mi];
         out.push(SideRow::new(INDENT, Side::Machine(mi)));
         if !self.opened_machines.contains(&m.server.machine) {
@@ -447,7 +436,7 @@ impl Root {
         }
         let machine = m.server.machine.as_str();
         let mine: Vec<Entry> = all.iter().copied().filter(|(m, _)| *m == machine).collect();
-        self.group_rows(&mine, keys, Some(machine), None, at, out);
+        self.group_rows(&mine, Some(machine), None, at, out);
     }
 
     /// A project's sessions: the live ones, then a row that shows the

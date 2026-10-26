@@ -535,7 +535,6 @@ impl Root {
         let mut items = Vec::new();
         if let Ok(machines) = &self.machines {
             let entries = super::listing::entries(machines);
-            let projects = super::listing::Keys::new(&entries);
             let recent: std::collections::HashMap<_, _> = self
                 .tab_used
                 .iter()
@@ -553,7 +552,7 @@ impl Root {
                     title.to_string()
                 };
                 let project = project_labels
-                    .entry(projects.key(s))
+                    .entry(super::listing::project_key(s))
                     .or_insert_with_key(|key| self.project_label(key));
                 let mut detail = String::with_capacity(project.len() + machine.len() + 4);
                 detail.push_str(project);

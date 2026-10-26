@@ -101,7 +101,7 @@ fn organizational_project_without_sessions_renders_and_can_start(cx: &mut TestAp
         let (rows, _) = root.side_rows(None);
         assert!(rows.iter().any(|r| matches!(&r.side, super::sidebar::Side::Project { group, count: (0, 0), .. } if group.key == format!("\0project:{}", "f".repeat(32)))));
         assert!(rows.iter().any(|r| matches!(&r.side, super::sidebar::Side::New { auto: Some(_), .. })));
-        assert_eq!(root.start_of(&[], &super::Keys::new(&[])).unwrap().0, format!("\0project:{}", "f".repeat(32)));
+        assert_eq!(root.start_of(&[]).unwrap().0, format!("\0project:{}", "f".repeat(32)));
         cx.notify();
     });
     frame(&root, cx);

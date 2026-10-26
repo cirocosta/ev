@@ -3,7 +3,7 @@
 use gpui::{AnyElement, Context, Div, ParentElement, Styled, div, prelude::*, px};
 
 use super::Root;
-use super::listing::{Entry, Keys, archived, entries, project_name};
+use super::listing::{Entry, archived, entries, project_key, project_name};
 use crate::cards::{button, clickable};
 use crate::icons::{self, Icon};
 use crate::theme;
@@ -11,7 +11,7 @@ use crate::theme;
 impl Root {
     /// The newest live project whose Auto choice can start a session, as
     /// its key, machine and directory.
-    pub(super) fn start_of(&self, all: &[Entry], keys: &Keys) -> Option<(String, String, String)> {
+    pub(super) fn start_of(&self, all: &[Entry]) -> Option<(String, String, String)> {
         all.iter()
             // a subagent's workspace is not where the reader works (#323).
             // nor is a general chat's private folder.
@@ -21,7 +21,7 @@ impl Root {
                     && e.1.project_id.as_deref().is_some_and(|id| !id.is_empty())
             })
             .find_map(|e| {
-                let key = keys.of(e.1);
+                let key = project_key(e.1).into_owned();
                 let choice = self.placements.projects.get(&key)?.auto()?;
                 Some((key, choice.machine.clone(), String::new()))
             })
@@ -81,7 +81,7 @@ impl Root {
             Some(facts) => facts,
             None => Facts {
                 waiting: self.needing(&all),
-                start: self.start_of(&all, &Keys::new(&all)),
+                start: self.start_of(&all),
             },
         };
         let actions = Self::empty_actions(start, waiting, cx);

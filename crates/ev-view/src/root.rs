@@ -61,7 +61,7 @@ use empty::Facts;
 use frame::Part;
 use listing::trail;
 pub(crate) use listing::{
-    Entry, GENERAL_KEY, Keys, PROJECT_PREFIX, archived, entries, machine_projects, project_name,
+    Entry, GENERAL_KEY, PROJECT_PREFIX, archived, entries, machine_projects, project_name,
 };
 pub use open::OpenTarget;
 use open::{Page, Wanted};
@@ -853,7 +853,7 @@ impl Root {
             let listed = listing::listed(machines, key);
             let label = listed.and_then(|s| s.label.clone());
             let verdict = listed.and_then(|s| s.jev.clone());
-            let mut trail = trail(&all, &Keys::new(&all), (&key.0, &key.1), local);
+            let mut trail = trail(&all, (&key.0, &key.1), local);
             if let Some((key, label)) = &mut trail.project {
                 *label = self.project_label(key);
             }

@@ -592,8 +592,7 @@ impl MachineView {
         let now = chrono::Utc::now().fixed_offset();
         let page = session_page(sessions, self.session_page);
         let mut list = list.children(self.session_pager(sessions.len(), "top", cx));
-        for (name, members) in machine_projects(&self.machine, sessions, &page, &self.work_projects)
-        {
+        for (name, members) in machine_projects(&self.machine, &page, &self.work_projects) {
             list = list.child(
                 div()
                     .mt_2()
@@ -1403,7 +1402,7 @@ mod tests {
             session.general = true;
         }
         let page = session_page(&sessions, 0);
-        let groups = machine_projects("local", &sessions, &page, &projects);
+        let groups = machine_projects("local", &page, &projects);
         assert_eq!(groups.len(), 2);
         assert!(groups.iter().any(|(name, _)| name == "Research"));
         assert!(groups.iter().any(|(name, _)| name == "Planning"));
@@ -1418,7 +1417,7 @@ mod tests {
         // another page's remote once named this page's project.
         sessions[25].repo = "github.com/owner/repository".into();
         let page = session_page(&sessions, 0);
-        let groups = machine_projects("local", &sessions, &page, &[]);
+        let groups = machine_projects("local", &page, &[]);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].0, "Unassigned");
         assert_eq!(groups[0].1.len(), 25);
@@ -1435,7 +1434,7 @@ mod tests {
         assert_eq!(page[0].id, "025");
         assert_eq!(page.len(), 25);
         assert!(!page.iter().any(|s| s.id == "024"));
-        let groups = machine_projects("local", &sessions, &page, &[]);
+        let groups = machine_projects("local", &page, &[]);
         assert_eq!(groups.len(), 3);
         assert_eq!(
             groups

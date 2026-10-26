@@ -1,7 +1,7 @@
 //! Deleting archived sessions for good: a plan captured from the listing,
 //! a confirmation, and requests sent off the UI thread, children first.
 use super::ancestry::{Forest, top_level};
-use super::listing::{Keys, Slot, configured_groups, is_child, project_slots};
+use super::listing::{Slot, configured_groups, is_child, project_slots};
 use super::sidebar::Archive;
 use super::{Key, Root, archived, entries};
 use crate::cards::clickable;
@@ -104,7 +104,6 @@ impl Root {
         // the same order as the sidebar, so children attach to the same copy.
         let mut all = entries(machines);
         super::listing::sort_created(&mut all);
-        let keys = Keys::new(&all);
         let machine = match archive {
             Archive::Sessions(group) => group.machine.as_deref(),
             Archive::Projects(machine) => machine.as_deref(),
@@ -118,7 +117,7 @@ impl Root {
             .collect();
         let forest = Forest::new(&scoped, &self.seen);
         let top = top_level(forest.as_ref(), &scoped);
-        let (groups, configured) = configured_groups(&top, &keys, machines, machine);
+        let (groups, configured) = configured_groups(&top, machines, machine);
         let mut gone = false;
         let mut roots = Vec::new();
         for slot in project_slots(groups, true, &configured) {

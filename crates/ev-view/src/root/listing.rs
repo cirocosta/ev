@@ -106,14 +106,11 @@ pub(super) fn shells_noun(n: usize) -> &'static str {
 /// One page grouped by explicit project association.
 pub fn machine_projects<'a>(
     machine: &'a str,
-    sessions: &'a [SessionInfo],
     page: &[&'a SessionInfo],
     projects: &[ev_client::WorkProject],
 ) -> Vec<(String, Vec<&'a SessionInfo>)> {
-    let all: Vec<Entry> = sessions.iter().map(|s| (machine, s)).collect();
-    let keys = Keys::new(&all);
     let page: Vec<Entry> = page.iter().map(|&s| (machine, s)).collect();
-    by_project(&page, &keys)
+    by_project(&page)
         .into_iter()
         .map(|(key, members)| {
             (
@@ -185,13 +182,13 @@ pub(super) fn live_count(members: &[Entry]) -> usize {
 }
 
 /// Sessions grouped by project, in the order given.
-pub(super) fn by_project<'a>(sessions: &[Entry<'a>], keys: &Keys) -> Vec<(String, Vec<Entry<'a>>)> {
+pub(super) fn by_project<'a>(sessions: &[Entry<'a>]) -> Vec<(String, Vec<Entry<'a>>)> {
     let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
     // one lookup per session on every sidebar frame: SipHash cost more
     // than the rest of the grouping.
     let mut index: rustc_hash::FxHashMap<Cow<str>, usize> = rustc_hash::FxHashMap::default();
     for &entry in sessions {
-        let key = keys.key(entry.1);
+        let key = project_key(entry.1);
         if let Some(&i) = index.get(&key) {
             groups[i].1.push(entry);
         } else {
@@ -205,11 +202,10 @@ pub(super) fn by_project<'a>(sessions: &[Entry<'a>], keys: &Keys) -> Vec<(String
 /// Catalog keys supplement real sessions; no synthetic session stands for a project.
 pub(super) fn configured_groups<'a>(
     sessions: &[Entry<'a>],
-    keys: &Keys,
     machines: &[MachineSessions],
     machine: Option<&str>,
 ) -> (Vec<(String, Vec<Entry<'a>>)>, HashSet<String>) {
-    let mut groups = by_project(sessions, keys);
+    let mut groups = by_project(sessions);
     let configured: HashSet<String> = machines
         .iter()
         .filter(|m| machine.is_none_or(|name| name == m.server.machine))
@@ -231,35 +227,19 @@ pub(super) fn configured_groups<'a>(
     (groups, configured)
 }
 
-/// Only an explicit project association organizes a session as a project.
-pub(crate) struct Keys;
-
-impl Keys {
-    pub(crate) fn new(_: &[Entry]) -> Self {
-        Self
-    }
-
-    pub(crate) fn of(&self, s: &SessionInfo) -> String {
-        self.key(s).into_owned()
-    }
-
-    pub(super) fn key<'a>(&self, s: &'a SessionInfo) -> Cow<'a, str> {
-        match s.project_id.as_deref().filter(|id| !id.is_empty()) {
-            Some(id) => Cow::Owned(format!("{PROJECT_PREFIX}{id}")),
-            None => Cow::Borrowed(GENERAL_KEY),
-        }
+/// The group a session files under: only an explicit project
+/// association organizes a session as a project.
+pub(crate) fn project_key(s: &SessionInfo) -> Cow<'_, str> {
+    match s.project_id.as_deref().filter(|id| !id.is_empty()) {
+        Some(id) => Cow::Owned(format!("{PROJECT_PREFIX}{id}")),
+        None => Cow::Borrowed(GENERAL_KEY),
     }
 }
 
 /// Where the session `(machine, id)` sits: the project of its outermost
 /// listed parent, as the sidebar files it there, and each parent by its
 /// label, title, or id. A parent that no machine lists ends the path.
-pub(super) fn trail(
-    all: &[Entry],
-    keys: &Keys,
-    (machine, id): (&str, &str),
-    local: Option<&str>,
-) -> Trail {
+pub(super) fn trail(all: &[Entry], (machine, id): (&str, &str), local: Option<&str>) -> Trail {
     let current = all
         .iter()
         .copied()
@@ -296,7 +276,7 @@ pub(super) fn trail(
     parents.reverse();
     Trail {
         project: top.map(|(_, s)| {
-            let key = keys.of(s);
+            let key = project_key(s).into_owned();
             let name = project_name(&key);
             (key, name)
         }),
@@ -384,11 +364,10 @@ mod tests {
         general.general = true;
         let ordinary = session("p", "/work/General", "", None);
         let all = [("mac", &general), ("mac", &ordinary)];
-        let keys = Keys::new(&all);
-        assert_eq!(keys.of(&general), "\0general");
-        assert_eq!(keys.of(&ordinary), GENERAL_KEY);
+        assert_eq!(project_key(&general).into_owned(), "\0general");
+        assert_eq!(project_key(&ordinary).into_owned(), GENERAL_KEY);
         assert_eq!(project_name("\0general"), "Unassigned");
-        assert_eq!(by_project(&all, &keys).len(), 1);
+        assert_eq!(by_project(&all).len(), 1);
     }
 
     #[test]
@@ -396,8 +375,7 @@ mod tests {
         let mut general = session("g", "/work", "host/repo", None);
         general.general = true;
         general.project_id = Some("stable-id".into());
-        let all = [("mac", &general)];
-        assert_eq!(Keys::new(&all).of(&general), "\0project:stable-id");
+        assert_eq!(project_key(&general), "\0project:stable-id");
     }
 
     #[test]
@@ -409,8 +387,7 @@ mod tests {
             name: "Research".into(),
             description: None,
         }]);
-        let keys = Keys::new(&[]);
-        let (groups, registered) = configured_groups(&[], &keys, &machines, None);
+        let (groups, registered) = configured_groups(&[], &machines, None);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].0, "\0project:stable");
         assert_eq!(groups[0].1, []);
@@ -560,8 +537,7 @@ mod tests {
             ("xps", &old),
             ("xps", &other),
         ];
-        let keys = Keys::new(&all);
-        let groups = by_project(&all, &keys);
+        let groups = by_project(&all);
         let names: Vec<(&str, usize)> = groups.iter().map(|(k, m)| (k.as_str(), m.len())).collect();
         assert_eq!(names, [(GENERAL_KEY, 4)]);
     }
@@ -596,8 +572,7 @@ mod tests {
         });
         let leaf = session("l", "/home/x/other", "", Some(("", "m")));
         let all = [("xps", &leaf), ("xps", &mid), ("mac", &root)];
-        let keys = Keys::new(&all);
-        let t = trail(&all, &keys, ("xps", "l"), Some("mac"));
+        let t = trail(&all, ("xps", "l"), Some("mac"));
         assert_eq!(
             t.project,
             Some(("\0project:explicit".into(), "Project unavailable".into())),
@@ -616,7 +591,7 @@ mod tests {
             ]
         );
         assert_eq!(t.machine.as_deref(), Some("xps"));
-        let top = trail(&all, &keys, ("mac", "r"), Some("mac"));
+        let top = trail(&all, ("mac", "r"), Some("mac"));
         assert!(top.parents.is_empty() && top.machine.is_none());
     }
 
@@ -629,7 +604,7 @@ mod tests {
             Some(("gcp", "fedcba9876543210")),
         );
         let all = [("mac", &lost)];
-        let t = trail(&all, &Keys::new(&all), ("mac", "abcdef0123456789"), None);
+        let t = trail(&all, ("mac", "abcdef0123456789"), None);
         assert_eq!(
             t.parents,
             [Crumb {
@@ -642,15 +617,12 @@ mod tests {
         assert!(t.machine.is_none(), "no local machine, no tag");
 
         // a session no machine lists has no path yet.
-        assert_eq!(
-            trail(&all, &Keys::new(&all), ("mac", "x"), None),
-            Trail::default()
-        );
+        assert_eq!(trail(&all, ("mac", "x"), None), Trail::default());
 
         let a = session("a", "/w", "", Some(("", "b")));
         let b = session("b", "/w", "", Some(("", "a")));
         let all = [("mac", &a), ("mac", &b)];
-        let t = trail(&all, &Keys::new(&all), ("mac", "a"), None);
+        let t = trail(&all, ("mac", "a"), None);
         assert_eq!(t.parents.len(), 1, "a cycle of links ends");
     }
 }

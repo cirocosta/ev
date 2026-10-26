@@ -9,7 +9,7 @@ use gpui::{App, AppContext as _, WindowHandle, px};
 use super::ancestry::{Forest, top_level};
 use super::card::Hover;
 use super::fixture::{PROJECTS, at, machines, machines_with};
-use super::listing::{Keys, by_project, entries};
+use super::listing::{by_project, entries};
 use super::sidebar::{Archive, Group};
 use super::{Root, Seen};
 use crate::bench::{self, Case, Sample, Timer};
@@ -130,11 +130,10 @@ fn unfold(root: &mut Root) {
         return;
     };
     let all = entries(machines);
-    let keys = Keys::new(&all);
     let mut opened = HashSet::new();
     let mut archives: HashSet<Archive> = [Archive::Projects(None)].into();
     let top = top_level(Forest::new(&all, &root.seen).as_ref(), &all);
-    for (key, _) in by_project(&top, &keys) {
+    for (key, _) in by_project(&top) {
         let group = Group::project(key);
         archives.insert(Archive::Sessions(group.clone()));
         opened.insert(group);
@@ -144,7 +143,7 @@ fn unfold(root: &mut Root) {
         archives.insert(Archive::Projects(Some(name.clone())));
         let mine: Vec<_> = all.iter().copied().filter(|(n, _)| *n == name).collect();
         let top = top_level(Forest::new(&mine, &root.seen).as_ref(), &mine);
-        for (key, _) in by_project(&top, &keys).into_iter().take(2) {
+        for (key, _) in by_project(&top).into_iter().take(2) {
             let group = Group {
                 machine: Some(name.clone()),
                 key,
