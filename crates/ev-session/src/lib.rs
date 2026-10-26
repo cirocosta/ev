@@ -7,6 +7,8 @@ mod delegation;
 mod diagrams;
 mod remote_children;
 pub use remote_children::{RemoteChildren, RemoteHandle, RemotePool};
+mod attach;
+pub use attach::{Attached, Dormant};
 mod error;
 mod files;
 mod goals;
@@ -152,6 +154,8 @@ pub struct Manager {
     /// Bumped after anything a listing shows may have changed: a loaded
     /// session's summary or shells, or which sessions are loaded.
     generation: Arc<AtomicU64>,
+    /// Viewers waiting, by session id, for an unloaded session to load.
+    watches: Arc<Mutex<HashMap<String, Vec<SyncSender<()>>>>>,
 }
 impl Manager {
     pub fn open(mut config: Config) -> Result<Self> {
@@ -175,6 +179,7 @@ impl Manager {
             compute: Arc::default(),
             environments: Arc::default(),
             generation: Arc::default(),
+            watches: Arc::default(),
         };
         manager.recover_lifecycle()?;
         // finish volume creations and removals a crash interrupted; later
@@ -267,7 +272,7 @@ impl Manager {
             admit_child(parent)?;
         }
         let session = self.write_new(&id, description, environment)?;
-        self.insert_loaded(id, &session);
+        self.insert_loaded(&id, &session);
         drop(running);
         drop(reservation);
         Ok(session)
@@ -303,7 +308,7 @@ impl Manager {
             admit_child(parent)?;
         }
         let session = self.write_new(&id, description, environment)?;
-        self.insert_loaded(id, &session);
+        self.insert_loaded(&id, &session);
         Ok(session)
     }
     /// Check a new session's description; returns its id.
@@ -499,7 +504,7 @@ impl Manager {
     /// Make a recovered session visible, then resume its children and
     /// bug reports.
     fn publish_loaded(&self, id: &str, session: &Arc<Session>) -> Result<()> {
-        self.insert_loaded(id.to_owned(), session);
+        self.insert_loaded(id, session);
         lock(&self.environments).remove(id);
         session.resume_delegations();
         if let Some(service) = &self.config.bugs {
@@ -507,9 +512,10 @@ impl Manager {
         }
         Ok(())
     }
-    fn insert_loaded(&self, id: String, session: &Arc<Session>) {
-        lock(&self.sessions).insert(id, session.clone());
+    fn insert_loaded(&self, id: &str, session: &Arc<Session>) {
+        lock(&self.sessions).insert(id.to_owned(), session.clone());
         self.generation.fetch_add(1, Ordering::Release);
+        self.signal_loaded(id);
     }
     /// A number that changes after anything `list` shows of a loaded
     /// session, or which sessions are loaded, may have changed. Changes
@@ -713,7 +719,7 @@ struct Inner {
     state: AuthoritativeState,
     journal: Journal,
     controller: String,
-    subscribers: HashMap<u64, SyncSender<Published>>,
+    subscribers: HashMap<u64, Subscriber>,
     next_subscriber: u64,
     cancel: Option<Arc<AtomicBool>>,
     side_cancel: Option<Arc<AtomicBool>>,
@@ -786,15 +792,35 @@ impl std::ops::Deref for Published {
     }
 }
 
+/// A subscription's queue, and whether it lets the session unload: a
+/// passive subscriber, such as a viewer, follows the session without
+/// keeping it loaded.
+struct Subscriber {
+    sender: SyncSender<Published>,
+    passive: bool,
+}
+#[cfg(test)]
+impl Subscriber {
+    /// A subscriber that keeps its session loaded, with a queue no one reads.
+    fn active() -> Self {
+        Self {
+            sender: flume::bounded(1).0,
+            passive: false,
+        }
+    }
+}
 pub struct Subscription {
     /// Durable records after the cursor as journaled, one JSON line each.
     /// Streams forward these bytes without decoding them.
     pub replay: Vec<u8>,
+    /// The cursor after `replay`: the number of durable records then.
+    pub next: u64,
     pub live: Value,
     /// Live frames cross independent queues without copying their JSON
     /// payloads or encoding them again.
     pub receiver: Receiver<Published>,
     id: u64,
+    passive: bool,
     session: std::sync::Weak<Session>,
 }
 impl Subscription {
@@ -812,7 +838,9 @@ impl Drop for Subscription {
         if let Some(session) = self.session.upgrade() {
             let mut owner = lock(&session.inner);
             owner.subscribers.remove(&self.id);
-            owner.active = std::time::Instant::now();
+            if !self.passive {
+                owner.active = std::time::Instant::now();
+            }
             session.summary_changed();
         }
     }
@@ -959,11 +987,26 @@ impl Session {
         Ok(())
     }
     pub fn subscribe(self: &Arc<Self>, after: u64, claim: &str) -> Result<Subscription> {
+        self.subscribe_as(after, claim, false)
+    }
+    /// Subscribe without keeping the session loaded or counting as
+    /// activity: an unload ends the subscription, after its queued frames.
+    pub fn subscribe_passive(self: &Arc<Self>, after: u64) -> Result<Subscription> {
+        self.subscribe_as(after, "", true)
+    }
+    fn subscribe_as(
+        self: &Arc<Self>,
+        after: u64,
+        claim: &str,
+        passive: bool,
+    ) -> Result<Subscription> {
         let mut owner = lock(&self.inner);
         if owner.unloaded {
             return Err(SessionError::closed());
         }
-        owner.active = std::time::Instant::now();
+        if !passive {
+            owner.active = std::time::Instant::now();
+        }
         if after > owner.journal.len() as u64 {
             return Err(SessionError::new(
                 ErrorCode::Cursor,
@@ -983,7 +1026,7 @@ impl Session {
         let (sender, receiver) = flume::bounded(1024);
         owner.next_subscriber += 1;
         let id = owner.next_subscriber;
-        owner.subscribers.insert(id, sender);
+        owner.subscribers.insert(id, Subscriber { sender, passive });
         self.summary_changed();
         let live = frame(
             "live",
@@ -992,9 +1035,11 @@ impl Session {
         );
         Ok(Subscription {
             replay,
+            next: owner.journal.len() as u64,
             live,
             receiver,
             id,
+            passive,
             session: Arc::downgrade(self),
         })
     }
@@ -1430,13 +1475,13 @@ impl Session {
         let published = Published { event, line };
         let persisted = published["seq"].as_u64().unwrap_or(0) > 0;
         let subscribers = owner.subscribers.len();
-        owner
-            .subscribers
-            .retain(|_, sender| match sender.try_send(published.clone()) {
+        owner.subscribers.retain(|_, subscriber| {
+            match subscriber.sender.try_send(published.clone()) {
                 Ok(()) => true,
                 Err(flume::TrySendError::Full(_)) => !persisted,
                 Err(flume::TrySendError::Disconnected(_)) => false,
-            });
+            }
+        });
         if owner.subscribers.len() != subscribers {
             self.summary_changed();
         }
@@ -1723,6 +1768,7 @@ fn summarize(
     object.insert("turn".into(), json!(state.turn.as_deref().unwrap_or("")));
     object.insert("queued".into(), json!(state.queue().len()));
     object.insert("pending_bug_reports".into(), json!(bugs::pending(state)));
+    object.insert("settled".into(), json!(unload::settled(state)));
     object.insert("activity".into(), json!(activity));
     for field in ["model", "effort"] {
         object.insert(field.into(), state.session["settings"][field].clone());

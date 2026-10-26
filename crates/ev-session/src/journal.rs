@@ -161,6 +161,46 @@ impl Journal {
         })?;
         Ok(records)
     }
+    /// The complete records of the journal at `path` after the first
+    /// `after`, as their lines, and the cursor after them. It reads a
+    /// journal no session holds, so it stops at a line that is not the
+    /// next record, as one still being written.
+    pub(crate) fn read_after(path: &Path, after: u64) -> Result<(Vec<u8>, u64)> {
+        #[derive(serde::Deserialize)]
+        struct Seq {
+            seq: u64,
+        }
+        let mut bytes = Vec::new();
+        open_bounded(path)?.read_to_end(&mut bytes)?;
+        let mut start = 0;
+        let mut count = 0;
+        while count < after {
+            let Some(newline) = memchr::memchr(b'\n', &bytes[start..]) else {
+                return Err(SessionError::new(
+                    ErrorCode::Cursor,
+                    "the session log is shorter than the client's; attach again",
+                ));
+            };
+            start += newline + 1;
+            count += 1;
+        }
+        let mut end = start;
+        while let Some(newline) = memchr::memchr(b'\n', &bytes[end..]) {
+            let line = &bytes[end..=end + newline];
+            if serde_json::from_slice::<Seq>(line)
+                .ok()
+                .map(|line| line.seq)
+                != Some(count + 1)
+            {
+                break;
+            }
+            end += newline + 1;
+            count += 1;
+        }
+        bytes.truncate(end);
+        bytes.drain(..start);
+        Ok((bytes, count))
+    }
     /// Pass each record of a journal and its line to `each` without
     /// retaining them.
     pub fn fold(path: &Path, each: impl FnMut(Value, Bytes) -> Result<()>) -> Result<()> {

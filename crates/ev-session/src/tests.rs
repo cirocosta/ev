@@ -1,3 +1,4 @@
+mod attach;
 mod codemode;
 mod listing;
 mod requests;

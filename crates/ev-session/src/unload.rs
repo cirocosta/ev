@@ -13,7 +13,7 @@
 //! reservation ends, so the next load opens the journal itself. The
 //! session's environment, which its journal does not keep, waits in the
 //! manager for that load.
-use crate::{Arc, Duration, Inner, Manager, Session, lock, operations, text};
+use crate::{Arc, AuthoritativeState, Duration, Inner, Manager, Session, lock, operations, text};
 use std::sync::{MutexGuard, TryLockError};
 
 /// How long a loaded session stays idle before the background sweep
@@ -94,6 +94,8 @@ impl Manager {
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
             owner.unloaded = true;
             owner.stopping = true;
+            // passive subscribers drain their queues, then attach again.
+            owner.subscribers.clear();
             session.observer_cancel.set();
             owner.journal.detach();
             lock(&self.environments).insert(id.to_owned(), owner.environment.clone());
@@ -120,6 +122,33 @@ impl Manager {
     }
 }
 
+/// Whether `state` leaves nothing to do when its session loads: no turn,
+/// queued input, or unstarted workflow; no live voice, running child,
+/// working goal, or pending bug report; no unready workspace; no pod,
+/// which holds remote work and a runner.
+pub(crate) fn settled(state: &AuthoritativeState) -> bool {
+    state.turn.is_none()
+        && state.queue().is_empty()
+        && state.voice_live.is_none()
+        && state
+            .view
+            .delegations
+            .iter()
+            .all(|delegation| delegation.terminal() && delegation.delivered)
+        && state
+            .view
+            .goal
+            .as_ref()
+            .is_none_or(|goal| goal.status != "working")
+        && state.bug_reports.iter().all(crate::bugs::finished)
+        && state
+            .workspace
+            .as_ref()
+            .is_none_or(|workspace| workspace["ready"] == true)
+        && (!state.session["routine"]["input"].is_object()
+            || state.seen(text(&state.session["routine"]["input"], "id")))
+        && !state.session["pod"].is_object()
+}
 /// The session's lock if it is free, and whether it was poisoned.
 fn try_lock(session: &Session) -> Option<(MutexGuard<'_, Inner>, bool)> {
     match session.inner.try_lock() {
@@ -149,35 +178,13 @@ impl Session {
             && owner.cancel.is_none()
             && owner.side_cancel.is_none()
             && owner.resource_cleanup != crate::ResourceCleanup::Running
-            && owner.subscribers.is_empty()
+            && owner
+                .subscribers
+                .values()
+                .all(|subscriber| subscriber.passive)
             && owner.active.elapsed() >= idle;
-        let settled = state.turn.is_none()
-            && state.queue().is_empty()
-            && state.voice_live.is_none()
-            && state
-                .view
-                .delegations
-                .iter()
-                .all(|delegation| delegation.terminal() && delegation.delivered)
-            && state
-                .view
-                .goal
-                .as_ref()
-                .is_none_or(|goal| goal.status != "working")
-            && state
-                .bug_reports
-                .iter()
-                .all(crate::bugs::finished)
-            && state
-                .workspace
-                .as_ref()
-                .is_none_or(|workspace| workspace["ready"] == true)
-            && (!state.session["routine"]["input"].is_object()
-                || state.seen(text(&state.session["routine"]["input"], "id")))
-            // a pod holds remote work and a runner; it stays loaded.
-            && !state.session["pod"].is_object();
         quiet
-            && settled
+            && settled(state)
             && self
                 .tools
                 .get()

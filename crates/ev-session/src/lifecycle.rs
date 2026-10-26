@@ -525,6 +525,8 @@ impl Manager {
         fs::File::open(&self.config.directory)?.sync_all()?;
         lock(&self.sessions).remove(id);
         self.generation.fetch_add(1, Ordering::Release);
+        // viewers waiting for it to load attach again, and find it gone.
+        self.signal_loaded(id);
         lock(&session.inner).broken = Some(SessionError::closed());
         // removing a large volume's data must not hold up other sessions.
         drop(operation);
