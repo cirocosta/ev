@@ -718,7 +718,7 @@ fn page_titles_stay_in_the_window_bar_when_sidebar_collapses(cx: &mut TestAppCon
         ("memory-bar", |root, cx| {
             root.show_memory("github.com/x/y", cx);
         }),
-        ("projects-bar", |root, cx| root.show_projects(cx)),
+        ("page-title", |root, cx| root.show_work_projects(cx)),
         ("setup-bar", |root, cx| {
             let create = ev_client::Create {
                 id: "0".repeat(32),

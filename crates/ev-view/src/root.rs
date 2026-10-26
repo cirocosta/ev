@@ -126,8 +126,6 @@ pub struct Root {
     setups: Vec<starting::Setup>,
     /// The view whose box takes the focus at the next frame.
     composer_focus: Option<gpui::EntityId>,
-    /// The project catalog page, kept while it holds a draft.
-    project_manager: Option<Entity<crate::project_manager::ProjectManager>>,
     directory_session: Option<Entity<crate::directory_session::DirectorySession>>,
     new_session: Option<Entity<crate::new_session::NewSession>>,
     work_project_manager: Option<Entity<crate::work_project_manager::Manager>>,
@@ -326,10 +324,6 @@ impl Root {
         self.refresh_machine_page(cx);
         self.refresh_archive_page(cx);
         self.refresh_directory_places(cx);
-        if let Some(page) = &self.project_manager {
-            let places = self.directory_places();
-            page.update(cx, |page, cx| page.refresh_places(places, cx));
-        }
         self.select_connected_directory(cx);
         self.open_requested(cx);
         self.rebind_workbench(cx);
@@ -442,7 +436,6 @@ impl Root {
             }),
             setups: Vec::new(),
             composer_focus: None,
-            project_manager: None,
             directory_session: None,
             new_session: None,
             work_project_manager: None,
@@ -570,13 +563,6 @@ impl Root {
             .is_some_and(|review| review.read(cx).working())
         {
             "Wait for the archive request to finish before quitting"
-        } else if self
-            .project_manager
-            .as_ref()
-            .is_some_and(|page| page.read(cx).has_draft())
-        {
-            self.show_projects(cx);
-            "Save or cancel the project draft before quitting"
         } else if self
             .work_project_manager
             .as_ref()

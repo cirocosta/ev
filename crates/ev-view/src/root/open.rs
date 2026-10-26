@@ -34,7 +34,6 @@ pub(super) struct Wanted {
 pub(super) enum Page {
     Machine(Entity<MachineView>),
     Starting(Entity<super::starting::Starting>),
-    Projects(Entity<crate::project_manager::ProjectManager>),
     Directory(Entity<crate::directory_session::DirectorySession>),
     NewSession(Entity<crate::new_session::NewSession>),
     WorkProjects(Entity<crate::work_project_manager::Manager>),
@@ -47,7 +46,6 @@ impl Page {
     pub(super) fn view(&self) -> AnyView {
         match self {
             Page::Starting(page) => page.clone().into(),
-            Page::Projects(page) => page.clone().into(),
             Page::Directory(page) => page.clone().into(),
             Page::NewSession(page) => page.clone().into(),
             Page::WorkProjects(page) => page.clone().into(),
@@ -475,47 +473,6 @@ impl Root {
         self.show_page(Page::Machine(page), events, cx);
     }
 
-    /// Shows the page that edits the machines' project catalogs; one
-    /// that holds a draft comes back as the reader left it.
-    pub(super) fn show_projects(&mut self, cx: &mut Context<Self>) {
-        let Ok(machines) = &self.machines else {
-            return;
-        };
-        let places = machines
-            .iter()
-            .map(|m| crate::project_manager::Place {
-                machine: m.server.machine.clone(),
-                client: m.server.client.clone(),
-                local: m.server.local,
-            })
-            .collect();
-        let page = self.project_manager.clone().unwrap_or_else(|| {
-            cx.new(|cx| crate::project_manager::ProjectManager::new(places, cx))
-        });
-        self.project_manager = Some(page.clone());
-        let mut events = vec![cx.subscribe(
-            &page,
-            |root, _, changed: &crate::project_manager::ProjectChanged, cx| {
-                if let Ok(machines) = &mut root.machines
-                    && let Some(machine) = machines
-                        .iter_mut()
-                        .find(|m| m.server.machine == changed.machine)
-                {
-                    machine.projects = Ok(changed.projects.clone());
-                }
-                root.replace();
-                cx.notify();
-            },
-        )];
-        events.push(
-            cx.subscribe(&page, |root, _, request: &super::ConnectRequest, cx| {
-                root.connection_wanted = Some(request.0);
-                cx.notify();
-            }),
-        );
-        self.show_page(Page::Projects(page), events, cx);
-    }
-
     /// Shows a project's memory in place of the selected session, from
     /// the local server, which keeps every project's facts.
     pub(super) fn show_memory(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -862,7 +819,7 @@ mod tests {
                 .expect("feedback in center");
             assert_eq!(n.title, "Nothing needs you");
             assert!(!n.important());
-            root.show_projects(cx);
+            root.show_work_projects(cx);
             assert_eq!(
                 root.inbox.read(cx).all().count(),
                 1,

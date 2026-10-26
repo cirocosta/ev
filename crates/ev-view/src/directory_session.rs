@@ -3,7 +3,7 @@ use crate::{
     cards::button,
     editor::{Editor, EditorEvent},
     forms,
-    project_manager::{Place, faint, page},
+    page::{Place, faint, page},
     projects, theme,
 };
 use ev_client::{Client, Create};

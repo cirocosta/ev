@@ -312,7 +312,7 @@ mod tests {
         let (root, cx) = cx.add_window_view(|_, cx| {
             Root::with_feed(None, rx, Seen::new(super::super::fixture::at(150)), cx)
         });
-        root.update(cx, Root::show_projects);
+        root.update(cx, Root::show_work_projects);
         cx.run_until_parked();
         let before = root.read_with(cx, |root, _| root.content_id());
         let focus = cx.update(|window, cx| {
@@ -360,7 +360,7 @@ mod tests {
         root.update(cx, Root::request_settings);
         cx.run_until_parked();
         let settings = root.read_with(cx, |root, _| root.settings.view.clone().unwrap());
-        root.update(cx, Root::show_projects);
+        root.update(cx, Root::show_work_projects);
         cx.run_until_parked();
         root.read_with(cx, |root, _| {
             assert!(!root.settings.visible);
@@ -443,7 +443,7 @@ mod tests {
     #[gpui::test]
     fn settings_to_projects_does_not_read_hidden_session(cx: &mut TestAppContext) {
         let (root, cx, _) = hidden_session(cx);
-        root.update(cx, Root::show_projects);
+        root.update(cx, Root::show_work_projects);
         cx.run_until_parked();
         assert_hidden_session_unread(&root, cx);
         root.read_with(cx, |root, _| {

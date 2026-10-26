@@ -179,7 +179,7 @@ mod tests {
                     1 => root.select_tab(&key, cx),
                     2 => root.select_tab(&other, cx),
                     3 => root.show_archive(None, cx),
-                    4 => root.show_projects(cx),
+                    4 => root.show_work_projects(cx),
                     5 => root.back(cx),
                     _ => root.close_selected_tab(cx),
                 }

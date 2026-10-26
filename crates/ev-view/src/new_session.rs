@@ -1,7 +1,7 @@
 //! A retained prompt draft. Merely opening it never provisions server state.
 use std::collections::{HashMap, HashSet};
 
-use ev_client::{Client, ConfiguredProject, Create, WorkProject};
+use ev_client::{Client, Create, WorkProject};
 use ev_protocol::{Input, VolumeInput};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Subscription, Window, div, prelude::*, px,
@@ -9,22 +9,33 @@ use gpui::{
 
 use crate::{
     editor::{Editor, EditorEvent},
-    project_manager::Place,
+    page::Place,
     theme,
 };
 
 #[derive(Clone)]
 pub enum Reference {
     Project(WorkProject),
-    Repository(ConfiguredProject),
+    Git {
+        repository: String,
+        branch: String,
+        commit: String,
+    },
     Folder(String),
-    Previous { handle: String, name: String },
+    Previous {
+        handle: String,
+        name: String,
+    },
 }
 impl Reference {
     fn label(&self) -> &str {
         match self {
             Self::Project(p) => &p.name,
-            Self::Repository(p) => &p.alias,
+            Self::Git { repository, .. } => repository
+                .rsplit('/')
+                .next()
+                .unwrap_or(repository)
+                .trim_end_matches(".git"),
             Self::Folder(path) => path.rsplit('/').next().unwrap_or(path),
             Self::Previous { name, .. } => name,
         }
@@ -35,7 +46,7 @@ impl Reference {
                 .description
                 .as_deref()
                 .unwrap_or("Organizes sessions; no repository implied"),
-            Self::Repository(p) => &p.repository,
+            Self::Git { repository, .. } => repository,
             Self::Folder(path) => path,
             Self::Previous { handle, .. } => handle,
         }
@@ -43,7 +54,7 @@ impl Reference {
     fn token(&self) -> String {
         let kind = match self {
             Self::Project(_) => "project",
-            Self::Repository(_) => "repo",
+            Self::Git { .. } => "repo",
             Self::Folder(_) => "folder",
             Self::Previous { .. } => "output",
         };
@@ -52,7 +63,7 @@ impl Reference {
     fn kind(&self) -> &'static str {
         match self {
             Self::Project(_) => "Projects",
-            Self::Repository(_) => "Repositories (copies)",
+            Self::Git { .. } => "Repositories (copies)",
             Self::Folder(_) => "Folders (copies)",
             Self::Previous { .. } => "Previous work (closed sessions only)",
         }
@@ -75,6 +86,7 @@ enum Focus {
     Prompt,
     Send,
     Folder,
+    Git,
 }
 
 pub struct NewSession {
@@ -84,6 +96,10 @@ pub struct NewSession {
     editor: Entity<Editor>,
     session: Entity<crate::session::SessionView>,
     send: FocusHandle,
+    git_open: bool,
+    git_repository: Entity<Editor>,
+    git_branch: Entity<Editor>,
+    git_commit: Entity<Editor>,
     catalog: Vec<Reference>,
     references: HashMap<String, Reference>,
     generation: u64,
@@ -167,6 +183,13 @@ impl NewSession {
             editor,
             session,
             send,
+            git_open: false,
+            git_repository: cx.new(|cx| {
+                Editor::new("https://host/owner/repo.git or SSH endpoint", cx).single_line()
+            }),
+            git_branch: cx.new(|cx| Editor::new("Required branch", cx).single_line()),
+            git_commit: cx
+                .new(|cx| Editor::new("Optional full lowercase commit", cx).single_line()),
             catalog: Vec::new(),
             references: HashMap::new(),
             generation: 0,
@@ -179,6 +202,20 @@ impl NewSession {
             pending: false,
             _events: events,
         };
+        for editor in [&this.git_repository, &this.git_branch, &this.git_commit] {
+            this._events.push(cx.subscribe(
+                editor,
+                |this: &mut Self, _, event: &EditorEvent, cx| match event {
+                    EditorEvent::Send | EditorEvent::Queue => this.add_git(cx),
+                    EditorEvent::Interrupt => {
+                        this.git_open = false;
+                        this.focus = Focus::Prompt;
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            ));
+        }
         this.load(cx);
         this
     }
@@ -190,7 +227,7 @@ impl NewSession {
         if machine.is_empty() {
             return;
         }
-        let has_references = !self.editor.read(cx).mentions().is_empty();
+        let has_references = self.git_open || !self.editor.read(cx).mentions().is_empty();
         if let Some(index) = self.places.iter().position(|p| p.machine == machine) {
             if index == self.selected {
                 self.unavailable = None;
@@ -237,7 +274,7 @@ impl NewSession {
     }
 
     pub fn has_draft(&self, cx: &App) -> bool {
-        self.session.read(cx).initial_has_work(cx)
+        self.git_open || self.session.read(cx).initial_has_work(cx)
     }
     pub fn focus_prompt(&mut self, cx: &mut Context<Self>) {
         self.load(cx);
@@ -283,13 +320,11 @@ impl NewSession {
                 .background_executor()
                 .spawn(async move {
                     let projects = place.client.work_projects().map_err(|e| e.to_string())?;
-                    let repositories = place.client.projects().map_err(|e| e.to_string())?;
                     let sessions = place.client.list().map_err(|e| e.to_string())?;
                     let mut catalog: Vec<_> = projects
                         .into_iter()
                         .filter(|p| !p.archived)
                         .map(Reference::Project)
-                        .chain(repositories.into_iter().map(Reference::Repository))
                         .collect();
                     catalog.extend(
                         sessions
@@ -355,15 +390,17 @@ impl NewSession {
     }
 
     fn choice_count(&self, cx: &App) -> usize {
-        self.results(cx).len() + usize::from(self.folder_offered(cx))
+        self.results(cx).len() + usize::from(self.folder_offered(cx)) + 1
     }
 
     fn choose(&mut self, cx: &mut Context<Self>) {
         if let Some(reference) = self.results(cx).get(self.highlighted).cloned() {
             self.insert(reference, cx);
-        } else if self.folder_offered(cx) {
+        } else if self.folder_offered(cx) && self.highlighted == self.results(cx).len() {
             self.focus = Focus::Folder;
             cx.notify();
+        } else {
+            self.open_git(cx);
         }
     }
 
@@ -433,7 +470,7 @@ impl NewSession {
         if self.pending {
             return;
         }
-        if self.unavailable.is_some() {
+        if self.git_open || self.unavailable.is_some() {
             return;
         }
         let text = self.editor.read(cx).text().trim().to_owned();
@@ -517,7 +554,11 @@ fn freeze(references: &[&Reference]) -> (Option<String>, Vec<VolumeInput>) {
             continue;
         }
         let identity = match reference {
-            Reference::Repository(p) => format!("repo:{}", p.alias),
+            Reference::Git {
+                repository,
+                branch,
+                commit,
+            } => format!("git:{repository}#{branch}#{commit}"),
             Reference::Folder(path) => format!("folder:{path}"),
             Reference::Previous { handle, .. } => format!("volume:{handle}"),
             Reference::Project(_) => unreachable!(),
@@ -553,9 +594,14 @@ fn freeze(references: &[&Reference]) -> (Option<String>, Vec<VolumeInput>) {
             ..VolumeInput::default()
         };
         match reference {
-            Reference::Repository(p) => {
-                input.repository.clone_from(&p.repository);
-                input.branch.clone_from(&p.base_branch);
+            Reference::Git {
+                repository,
+                branch,
+                commit,
+            } => {
+                input.repository.clone_from(repository);
+                input.branch.clone_from(branch);
+                input.commit.clone_from(commit);
             }
             Reference::Folder(path) => input.directory.clone_from(path),
             Reference::Previous { handle, .. } => input.volume.clone_from(handle),
@@ -567,6 +613,90 @@ fn freeze(references: &[&Reference]) -> (Option<String>, Vec<VolumeInput>) {
 }
 
 impl NewSession {
+    fn open_git(&mut self, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        self.git_open = true;
+        self.dismissed = true;
+        self.focus = Focus::Git;
+        cx.notify();
+    }
+
+    fn add_git(&mut self, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        let repository = self.git_repository.read(cx).text().trim().to_owned();
+        let branch = self.git_branch.read(cx).text().trim().to_owned();
+        let commit = self.git_commit.read(cx).text().trim().to_owned();
+        if repository.is_empty()
+            || branch.is_empty()
+            || (!commit.is_empty()
+                && (commit.len() != 40
+                    || !commit
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))))
+        {
+            self.error = Some("Enter a Git endpoint and branch, and optionally a full 40-character lowercase hexadecimal commit.".into());
+            cx.notify();
+            return;
+        }
+        if self.editor.read(cx).mention_query().is_none() {
+            self.error = Some("Type @ in the prompt to choose where to add this copy.".into());
+            cx.notify();
+            return;
+        }
+        // the prompt keeps its mention range while the explicit fields have focus.
+        self.insert(
+            Reference::Git {
+                repository,
+                branch,
+                commit,
+            },
+            cx,
+        );
+        self.git_open = false;
+        for editor in [&self.git_repository, &self.git_branch, &self.git_commit] {
+            editor.update(cx, |editor, cx| editor.set_text("", cx));
+        }
+        self.focus = Focus::Prompt;
+        cx.notify();
+    }
+
+    fn git_form(&self, cx: &mut Context<Self>) -> gpui::Div {
+        use crate::forms::{field, input};
+        div()
+            .px(px(theme::READING_INSET))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .child("Copy a Git repository when this session starts"),
+            )
+            .child(field("Endpoint", input(&self.git_repository, 32.)))
+            .child(field("Branch", input(&self.git_branch, 32.)))
+            .child(field("Commit (optional)", input(&self.git_commit, 32.)))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        button("add-git-copy", "Add copy")
+                            .on_click(cx.listener(|this, _, _, cx| this.add_git(cx))),
+                    )
+                    .child(button("cancel-git-copy", "Cancel").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.git_open = false;
+                            this.focus = Focus::Prompt;
+                            cx.notify();
+                        },
+                    ))),
+            )
+    }
+
     fn context_picker(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut picker = div().flex().flex_col().gap_1();
         if self.picking(cx) {
@@ -619,6 +749,15 @@ impl NewSession {
                             .on_click(cx.listener(|this, _, window, cx| this.folder(window, cx))),
                     );
             }
+            picker = picker.child(
+                button("mention-git", "Copy Git repository...")
+                    .when(
+                        self.highlighted
+                            == self.results(cx).len() + usize::from(self.folder_offered(cx)),
+                        |d| d.bg(theme::selected()),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.open_git(cx))),
+            );
             if self.loading {
                 picker = picker.child("Loading context...");
             }
@@ -684,6 +823,10 @@ impl Render for NewSession {
             Focus::Send => self.send.focus(window),
             Focus::None => {}
             Focus::Folder => self.folder(window, cx),
+            Focus::Git => {
+                use gpui::Focusable as _;
+                self.git_repository.read(cx).focus_handle(cx).focus(window);
+            }
         }
         self.focus = Focus::None;
         let picker = self.context_picker(cx);
@@ -712,6 +855,7 @@ impl Render for NewSession {
                             .child("What would you like to do?"),
                     )
                     .child(prompt)
+                    .when(self.git_open, |d| d.child(self.git_form(cx)))
                     .children(self.error.as_ref().map(|error| {
                         div()
                             .px(px(theme::READING_INSET))
@@ -1011,18 +1155,57 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn explicit_git_form_retains_invalid_fields_and_inserts_a_copy(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
+        draft.update(cx, |draft, cx| {
+            draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
+            draft.open_git(cx);
+            draft
+                .git_repository
+                .update(cx, |e, cx| e.set_text("git@host:owner/app.git", cx));
+            draft.add_git(cx);
+            assert!(draft.git_open);
+            assert!(draft.error.is_some());
+            draft.git_branch.update(cx, |e, cx| e.set_text("main", cx));
+            draft
+                .git_commit
+                .update(cx, |e, cx| e.set_text(&"A".repeat(40), cx));
+            draft.add_git(cx);
+            assert!(draft.git_open);
+            draft
+                .git_commit
+                .update(cx, |e, cx| e.set_text(&"a".repeat(40), cx));
+            draft.add_git(cx);
+            assert!(!draft.git_open);
+            let live: Vec<_> = draft
+                .editor
+                .read(cx)
+                .mentions()
+                .iter()
+                .filter_map(|m| draft.references.get(&m.key))
+                .collect();
+            let (project, inputs) = freeze(&live);
+            assert!(project.is_none());
+            assert_eq!(inputs.len(), 1);
+            assert_eq!(inputs[0].repository, "git@host:owner/app.git");
+            assert_eq!(inputs[0].branch, "main");
+            assert_eq!(inputs[0].commit, "a".repeat(40));
+        });
+    }
+
     #[test]
     fn repository_mentions_freeze_explicit_git_inputs() {
-        let repository = ConfiguredProject {
-            alias: "api".into(),
+        let reference = Reference::Git {
             repository: "https://example.invalid/api.git".into(),
-            base_branch: "main".into(),
-            repository_key: "example.invalid/api".into(),
-            endpoint_hash: "selected".into(),
+            branch: "main".into(),
+            commit: "a".repeat(40),
         };
-        let (_, inputs) = freeze(&[&Reference::Repository(repository.clone())]);
-        assert_eq!(inputs[0].repository, repository.repository);
-        assert_eq!(inputs[0].branch, repository.base_branch);
+        let (_, inputs) = freeze(&[&reference]);
+        assert_eq!(inputs[0].repository, "https://example.invalid/api.git");
+        assert_eq!(inputs[0].branch, "main");
+        assert_eq!(inputs[0].commit, "a".repeat(40));
     }
 
     #[gpui::test]

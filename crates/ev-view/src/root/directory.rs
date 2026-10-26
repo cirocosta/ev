@@ -32,14 +32,14 @@ impl Root {
         );
     }
 
-    pub(super) fn directory_places(&self) -> Vec<crate::project_manager::Place> {
+    pub(super) fn directory_places(&self) -> Vec<crate::page::Place> {
         self.machines
             .as_ref()
             .map(|machines| {
                 machines
                     .iter()
                     .filter(|m| m.stale.is_none() && m.sessions.is_ok())
-                    .map(|m| crate::project_manager::Place {
+                    .map(|m| crate::page::Place {
                         machine: m.server.machine.clone(),
                         client: m.server.client.clone(),
                         local: m.server.local,

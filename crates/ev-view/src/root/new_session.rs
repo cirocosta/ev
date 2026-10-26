@@ -40,26 +40,20 @@ impl Root {
             .clone()
             .unwrap_or_else(|| cx.new(|cx| crate::work_project_manager::Manager::new(places, cx)));
         self.work_project_manager = Some(page.clone());
-        let events = vec![
-            cx.subscribe(
-                &page,
-                |root, _, changed: &crate::work_project_manager::Changed, cx| {
-                    if let Ok(machines) = &mut root.machines
-                        && let Some(m) = machines
-                            .iter_mut()
-                            .find(|m| m.server.machine == changed.machine)
-                    {
-                        m.work_projects = Ok(changed.projects.clone());
-                    }
-                    root.replace();
-                    cx.notify();
-                },
-            ),
-            cx.subscribe(
-                &page,
-                |root, _, _: &crate::work_project_manager::Repositories, cx| root.show_projects(cx),
-            ),
-        ];
+        let events = vec![cx.subscribe(
+            &page,
+            |root, _, changed: &crate::work_project_manager::Changed, cx| {
+                if let Ok(machines) = &mut root.machines
+                    && let Some(m) = machines
+                        .iter_mut()
+                        .find(|m| m.server.machine == changed.machine)
+                {
+                    m.work_projects = Ok(changed.projects.clone());
+                }
+                root.replace();
+                cx.notify();
+            },
+        )];
         self.show_page(Page::WorkProjects(page), events, cx);
     }
 

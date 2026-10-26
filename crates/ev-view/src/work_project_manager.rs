@@ -1,5 +1,5 @@
 //! Organizational project catalog: name and description, independent of repositories.
-use crate::{editor::Editor, project_manager::Place, theme};
+use crate::{editor::Editor, page::Place, theme};
 use ev_client::WorkProject;
 use gpui::{App, Context, Entity, EventEmitter, Window, div, prelude::*};
 
@@ -8,7 +8,6 @@ pub struct Changed {
     pub machine: String,
     pub projects: Vec<WorkProject>,
 }
-pub struct Repositories;
 pub struct Manager {
     places: Vec<Place>,
     selected: usize,
@@ -23,7 +22,6 @@ pub struct Manager {
     removing: bool,
 }
 impl EventEmitter<Changed> for Manager {}
-impl EventEmitter<Repositories> for Manager {}
 impl Manager {
     pub fn new(places: Vec<Place>, cx: &mut Context<Self>) -> Self {
         let selected = places.iter().position(|p| p.local).unwrap_or(0);
@@ -305,7 +303,6 @@ impl Render for Manager {
             .child(div().text_sm().text_color(theme::muted()).child("Organize sessions. Repositories and folders are optional working-copy inputs, selected when writing a prompt."))
             .child(body)
             .children(self.error.as_ref().map(|e| div().text_color(theme::danger()).child(e.clone())))
-            .child(button("manage-repositories", "Repositories").on_click(cx.listener(|_, _, _, cx| cx.emit(Repositories))))
     }
 }
 
