@@ -128,33 +128,46 @@ fn cleanup(root: PathBuf, manager: Arc<Manager>, background: Arc<Background>) {
 }
 
 #[test]
-fn refresh_rejects_unsupported_open_sessions_without_calling_a_provider() {
+fn refresh_labels_general_and_child_sessions() {
+    let script = Script::new();
+    let (root, manager, background) = fixture(script.clone(), 10);
+    for (field, value) in [
+        ("general", json!(true)),
+        ("parent", json!({"session":"root"})),
+    ] {
+        script.reply(&label_reply());
+        let session = source_session(&manager, &root);
+        let id = text(&session.info(), "id").to_owned();
+        lock(&session.inner).state.session[field] = value;
+        let label = background
+            .refresh_label(&id, &AtomicBool::new(false))
+            .unwrap_or_else(|e| panic!("{field}: {e}"));
+        assert_eq!(label["title"], "Build a thing", "{field}");
+    }
+    assert_eq!(lock(&script.requests).len(), 2);
+    cleanup(root, manager, background);
+}
+#[test]
+fn tick_labels_general_sessions_but_leaves_children_to_explicit_refresh() {
+    let script = Script::new();
+    script.reply(&label_reply());
+    let (root, manager, background) = fixture(script.clone(), 10);
+    let general = source_session(&manager, &root);
+    lock(&general.inner).state.session["general"] = json!(true);
+    let child = source_session(&manager, &root);
+    lock(&child.inner).state.session["parent"] = json!({"session":"root"});
+    background.tick(&AtomicBool::new(false)).unwrap();
+    assert_eq!(lock(&script.requests).len(), 1);
+    assert!(lock(&general.inner).state.view.label.is_some());
+    assert!(lock(&child.inner).state.view.label.is_none());
+    cleanup(root, manager, background);
+}
+#[test]
+fn refresh_rejects_closed_or_broken_sessions_without_calling_a_provider() {
     let script = Script::new();
     let (root, manager, background) = fixture(script.clone(), 10);
     let session = source_session(&manager, &root);
     let id = text(&session.info(), "id").to_owned();
-    for (field, value) in [
-        ("general", json!(true)),
-        ("parent", json!({"session":"root"})),
-        ("companion", json!({"root":"root"})),
-    ] {
-        {
-            let mut owner = lock(&session.inner);
-            owner.state.session[field] = value;
-            assert!(!observable(&owner));
-        }
-        let error = background
-            .refresh_label(&id, &AtomicBool::new(false))
-            .unwrap_err();
-        assert_eq!(error.code, crate::ErrorCode::Conflict, "{field}: {error}");
-        assert!(error.message.contains("not supported"), "{field}: {error}");
-        lock(&session.inner)
-            .state
-            .session
-            .as_object_mut()
-            .unwrap()
-            .remove(field);
-    }
     {
         let mut owner = lock(&session.inner);
         owner.state.closed = true;

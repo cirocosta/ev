@@ -15,9 +15,7 @@ pub(crate) const SUMMARY: &str = "refresh-summary";
 
 impl SessionView {
     fn label_refresh_supported(&self) -> bool {
-        let state = &self.transcript.state;
-        let session = &state.session;
-        !state.closed && !session.general && session.parent.is_none() && session.companion.is_none()
+        !self.transcript.state.closed
     }
 
     /// Whether the control `id` is built: only while its area is hovered
@@ -265,27 +263,21 @@ mod tests {
     }
 
     #[test]
-    fn refresh_controls_exclude_unsupported_sessions() {
+    fn refresh_controls_cover_general_and_child_sessions() {
         let mut cx = TestAppContext::single();
         let view = view(&mut cx, crate::bench_client());
-        view.update(&mut cx, |v, cx| {
+        view.update(&mut cx, |v, _| {
             v.refresh_hover = Some(TITLE);
-            assert!(v.refresh_shown(TITLE));
             for metadata in [
+                serde_json::json!({}),
                 serde_json::json!({"general":true}),
                 serde_json::json!({"parent":{"session":"root"}}),
-                serde_json::json!({"companion":{"root":"root"}}),
             ] {
                 v.transcript.state.session = serde_json::from_value(metadata).unwrap();
-                v.refreshing_label = true;
-                assert!(!v.refresh_shown(TITLE));
-                assert!(!v.refresh_shown(SUMMARY));
-                v.refreshing_label = false;
-                v.press_refresh(TITLE, cx);
-                assert!(!v.refreshing_label);
-                assert!(!v.replacing_title);
-                assert!(v.notice.is_none());
+                assert!(v.refresh_shown(TITLE));
             }
+        });
+        view.update(&mut cx, |v, cx| {
             v.transcript.state.session = ev_protocol::Session::default();
             v.transcript.state.closed = true;
             assert!(!v.refresh_shown(TITLE));
