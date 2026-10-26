@@ -2293,6 +2293,7 @@ name = "ev-provider"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
  "chrono",
  "ev-protocol",
  "fs2",

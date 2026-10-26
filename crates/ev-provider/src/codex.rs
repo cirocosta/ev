@@ -117,7 +117,8 @@ impl Codex {
         compact: bool,
     ) -> Result<Response, Error> {
         crate::check_cancel(cancel)?;
-        let json = self.encode(request, compact)?;
+        // shared, not copied, by each attempt's request.
+        let json = bytes::Bytes::from(self.encode(request, compact)?);
         let auth = CodexAuth {
             codex_home: self.config.codex_home.clone(),
         };
@@ -137,7 +138,7 @@ impl Codex {
         } else {
             &self.client
         };
-        let compressed = compress(&json)?;
+        let compressed = compress(&json)?.map(bytes::Bytes::from);
         for attempt in 1..=max_attempts {
             let mut state = Stream::new(&self.config.model, progress, start, compact);
             let request = |zstd: bool| {
