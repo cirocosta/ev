@@ -3,7 +3,7 @@
 use gpui::{AnyElement, Context, Div, ParentElement, Styled, div, prelude::*, px};
 
 use super::Root;
-use super::listing::{Entry, archived, entries, project_key, project_name};
+use super::listing::{Entry, archived, entries, project_name};
 use crate::cards::{button, clickable};
 use crate::icons::{self, Icon};
 use crate::theme;
@@ -12,18 +12,22 @@ impl Root {
     /// The newest live project whose Auto choice can start a session, as
     /// its key, machine and directory.
     pub(super) fn start_of(&self, all: &[Entry]) -> Option<(String, String, String)> {
+        // this runs on every frame of the empty pane: look each project up
+        // once, in one key buffer, rather than formatting a key per session.
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut key = String::new();
         all.iter()
             // a subagent's workspace is not where the reader works (#323).
             // nor is a general chat's private folder.
-            .filter(|e| {
-                !archived(e.1)
-                    && e.1.parent.is_none()
-                    && e.1.project_id.as_deref().is_some_and(|id| !id.is_empty())
-            })
-            .find_map(|e| {
-                let key = project_key(e.1).into_owned();
-                let choice = self.placements.projects.get(&key)?.auto()?;
-                Some((key, choice.machine.clone(), String::new()))
+            .filter(|e| !archived(e.1) && e.1.parent.is_none())
+            .filter_map(|e| e.1.project_id.as_deref().filter(|id| !id.is_empty()))
+            .filter(|id| seen.insert(*id))
+            .find_map(|id| {
+                key.clear();
+                key.push_str(super::listing::PROJECT_PREFIX);
+                key.push_str(id);
+                let choice = self.placements.projects.get(key.as_str())?.auto()?;
+                Some((key.clone(), choice.machine.clone(), String::new()))
             })
             .or_else(|| {
                 let mut keys: Vec<_> = self
