@@ -1010,11 +1010,11 @@ mod tests {
                 crate::root::Seen::new(super::super::fixture::at(150)),
                 cx,
             );
-            // a closed aside of a live origin, and an archived session
+            // an archived fork of a live origin, and an archived session
             // with its subagent.
             let sessions = [
                 ("origin", None, None, "idle"),
-                ("aside", None, Some("origin"), "closed"),
+                ("fork", None, Some("origin"), "closed"),
                 ("old", None, None, "closed"),
                 ("kid", Some("old"), None, "closed"),
             ]
@@ -1053,7 +1053,7 @@ mod tests {
             }
             assert_eq!(
                 shown,
-                HashSet::from(["aside".into(), "old".into(), "kid".into()])
+                HashSet::from(["fork".into(), "old".into(), "kid".into()])
             );
             root.delete_group(&archive, cx);
             let targets: HashSet<String> = root

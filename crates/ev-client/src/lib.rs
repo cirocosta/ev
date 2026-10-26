@@ -264,10 +264,6 @@ impl ArchiveReview {
 pub struct SessionInfo {
     #[serde(default)]
     pub fork: Option<ev_protocol::Fork>,
-    #[serde(default)]
-    pub aside: Option<ev_protocol::Aside>,
-    #[serde(default)]
-    pub aside_closing: bool,
     /// Explicit association, or the stable effective mapping for legacy sessions.
     #[serde(default)]
     pub project_id: Option<String>,
@@ -870,14 +866,6 @@ impl Client {
         self.send(
             &format!("/v1/sessions/{}/fork", escape(source)),
             &Body { id, seq },
-        )
-    }
-
-    /// Accepts durable close-after-turn intent, without cancelling the answer.
-    pub fn close_aside(&self, session: &str) -> Result<SessionInfo, Error> {
-        self.send(
-            &format!("/v1/sessions/{}/aside-close", escape(session)),
-            &serde_json::json!({}),
         )
     }
 

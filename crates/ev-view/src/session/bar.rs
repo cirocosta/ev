@@ -28,15 +28,6 @@ impl SessionView {
         let all_folded = self.folds.open.is_empty() && self.transcript.turns().next().is_some();
         cards::window_bar("session-bar", cx)
             .child(crumbs.debug_selector(|| "bar-crumbs".into()))
-            .when(self.is_recorded_aside(), |bar| {
-                bar.child(div().ml_2().text_xs().text_color(theme::muted()).child(
-                    if self.transcript.state.aside_closing {
-                        "Tool-free aside (closing)"
-                    } else {
-                        "Tool-free aside"
-                    },
-                ))
-            })
             .children(self.transcript.state.session.fork.is_some().then(|| {
                 div().ml_1().flex_none().child(
                     bar_button("fork-source", false, Icon::GitFork, FORKED)

@@ -1379,9 +1379,7 @@ impl Session {
         if !owner.state.closed {
             self.discard_pending(owner, "the server restarted before this input ran")?;
         }
-        self.pause_goal_after_restart(owner)?;
-        self.finish_aside(owner)?;
-        Ok(())
+        self.pause_goal_after_restart(owner)
     }
     fn discard_pending(&self, owner: &mut Inner, reason: &str) -> Result<()> {
         for input in owner.state.queue().to_vec() {
@@ -1482,7 +1480,6 @@ fn summarize(
     let mut result = json!({"id":state.session["id"],"cwd":state.session["cwd"]});
     let object = result.as_object_mut().expect("session description");
     for field in [
-        "aside",
         "general",
         "project_id",
         "fork",

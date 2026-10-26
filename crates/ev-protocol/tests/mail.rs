@@ -120,15 +120,7 @@ fn sent_mail_is_turn_bound_and_a_key_keeps_its_content() {
 }
 
 #[test]
-fn asides_and_companions_refuse_mail() {
-    let mut aside = AuthoritativeState::default();
-    push(
-        &mut aside,
-        "session",
-        json!({"id":ME,"cwd":"","fork":{"session":PEER,"seq":1},"aside":{"policy":"p","request_hash":"h"}}),
-    )
-    .unwrap();
-    assert!(push(&mut aside, "mail", json!(mail("k", "hi"))).is_err());
+fn companions_refuse_mail() {
     let id = ev_protocol::companion_id(PEER);
     let mut companion = AuthoritativeState::default();
     push(

@@ -324,33 +324,25 @@ impl Session {
                     .conversation(&settings.provider, &settings.model),
             )
         };
-        let mut instructions = crate::prompts::compose(&session, self.config.annotations);
-        if session["aside"].is_object() {
-            instructions.push_str("\n\n");
-            instructions.push_str(text(&session["aside"], "policy"));
-        }
-        let mut specs = if session["aside"].is_object() {
-            Vec::new()
-        } else {
-            tools.map_or_else(Vec::new, ev_tools::ToolSet::specs)
-        };
-        if tools.is_some() && !session["aside"].is_object() {
+        let instructions = crate::prompts::compose(&session, self.config.annotations);
+        let mut specs = tools.map_or_else(Vec::new, ev_tools::ToolSet::specs);
+        if tools.is_some() {
             specs.push(ev_tools::codemode::spec());
         }
         let pod = session["pod"].is_object();
-        if tools.is_some() && !session["aside"].is_object() && !session["parent"].is_object() {
+        if tools.is_some() && !session["parent"].is_object() {
             specs.push(question_spec());
             if !pod {
                 specs.push(crate::delegation::subagent_spec());
             }
         }
-        if tools.is_some() && !session["aside"].is_object() {
+        if tools.is_some() {
             specs.extend(ev_tools::sessions::definitions());
         }
-        if tools.is_some() && !session["aside"].is_object() && !pod && self.config.bugs.is_some() {
+        if tools.is_some() && !pod && self.config.bugs.is_some() {
             specs.push(crate::bugs::spec());
         }
-        if tools.is_some() && !session["aside"].is_object() && self.config.memory.is_some() {
+        if tools.is_some() && self.config.memory.is_some() {
             specs.push(memory_spec());
         }
         let weak = Arc::downgrade(self);
@@ -1155,8 +1147,7 @@ impl Session {
             "turn_end",
             json!({"id":id,"status":status,"error":error.unwrap_or(""),"usage":usage,"reason":reason}),
             AppendClass::Finalization,
-        )?;
-        self.finish_aside(owner)
+        )
     }
 }
 fn question_spec() -> ToolSpec {

@@ -17,10 +17,8 @@ impl SessionView {
                     .is_some_and(|question| question.id == draft.id)
             })
             && !self.transcript.state.closed
-            && !self.transcript.state.aside_closing
             && self.fork_composer.is_none()
             && self.dictation.is_none()
-            && self.aside.is_none()
     }
 
     pub fn answer_mode(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -28,7 +26,6 @@ impl SessionView {
             && (self.asking.draft.is_none()
                 || self.fork_composer.is_some()
                 || self.dictation.is_some()
-                || self.aside.is_some()
                 || (self.composer_hidden() && !self.answering()))
         {
             return;

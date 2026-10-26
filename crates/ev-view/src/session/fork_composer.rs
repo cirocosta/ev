@@ -366,7 +366,7 @@ fn create(
             _ => CreationFailure::uncertain(error.to_string()),
         }
     })?;
-    if fork.id != *target || fork.aside.is_some() {
+    if fork.id != *target {
         return Err(CreationFailure::uncertain(
             "Server returned a different session instead of the requested ordinary fork",
         ));
@@ -561,13 +561,9 @@ mod tests {
             if failed_step == 2 {
                 assert_eq!(inputs[0], inputs[1]);
             }
-            assert!(
-                requests
-                    .iter()
-                    .all(|(path, _)| !path.contains("/source/claim")
-                        && !path.contains("/source/input")
-                        && !path.contains("/aside"))
-            );
+            assert!(requests.iter().all(
+                |(path, _)| !path.contains("/source/claim") && !path.contains("/source/input")
+            ));
         }
     }
 

@@ -5,7 +5,7 @@ sends one small Lisp expression. ev compiles it, runs it on the turn's thread,
 and returns only its final value. A program can call other tools serially and
 filter, join, or count their data locally, so intermediate results do not pass
 through the model. Claude Code sessions use their own tools and do not offer
-`codemode`. Asides have no tools.
+`codemode`.
 
 Prefer ordinary tools for one simple call or for independent reads that can run
 in parallel; nested calls are serial. The native system prompt tells models to

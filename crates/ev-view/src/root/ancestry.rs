@@ -1,6 +1,6 @@
 //! Which listed conversations started which, as the sidebar nests them:
-//! a subagent under the session that delegated it, and a fork or an
-//! aside under the conversation it came from. Provenance only shapes
+//! a subagent under the session that delegated it, and a fork under
+//! the conversation it came from. Provenance only shapes
 //! the list; archive and delete follow subagent ownership alone.
 
 use std::collections::HashSet;
@@ -21,7 +21,7 @@ pub(super) const DEPTH: u8 = 3;
 pub(super) const STEP: f32 = 14.;
 
 /// The conversation `s` came from: the session that delegated it, or
-/// else the one it forked from. An aside is a fork.
+/// else the one it forked from.
 pub(super) fn origin(s: &SessionInfo) -> Option<&str> {
     s.parent
         .as_ref()
@@ -91,8 +91,8 @@ impl Cache {
 }
 
 /// The conversations of one listing scope as trees, by their index in
-/// it. Every conversation is in exactly one tree. An archived fork or
-/// aside starts its own tree, so it shows with the archived ones rather
+/// it. Every conversation is in exactly one tree. An archived fork
+/// starts its own tree, so it shows with the archived ones rather
 /// than inline under a live origin.
 pub(super) struct Forest<'a> {
     entries: &'a [Entry<'a>],

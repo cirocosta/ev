@@ -429,8 +429,6 @@ mod tests {
             project_id: None,
             general: false,
             fork: None,
-            aside: None,
-            aside_closing: false,
             workspace: None,
             provisioning: None,
             volume: None,

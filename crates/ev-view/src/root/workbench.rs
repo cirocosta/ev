@@ -17,8 +17,6 @@ pub(super) struct Workbench {
     next_id: u64,
     #[serde(default)]
     pub groups: Vec<Group>,
-    #[serde(default)]
-    pub pending_closes: Vec<Key>,
 }
 
 /// A session's context dock: a preview it references without a tab.
@@ -80,11 +78,6 @@ impl Workbench {
             .iter()
             .flat_map(|c| c.tabs.iter().cloned())
             .collect();
-        for key in &self.pending_closes {
-            if !keys.contains(key) {
-                keys.push(key.clone());
-            }
-        }
         loop {
             let before = keys.len();
             for group in &self.groups {
@@ -404,17 +397,17 @@ mod transition_tests {
         let mut bench = Workbench::default();
         bench.focus(&key("a"));
         bench.open_right(&key("a"), &key("right"));
-        bench.dock(&key("a"), &key("aside"));
+        bench.dock(&key("a"), &key("docked"));
         let mut restored: Workbench =
             serde_json::from_slice(&serde_json::to_vec(&bench).unwrap()).unwrap();
         restored.validate();
-        restored.ensure(&key("aside"));
+        restored.ensure(&key("docked"));
         assert_eq!(restored, bench);
         assert_eq!(
             restored.references(),
-            vec![key("a"), key("right"), key("aside")]
+            vec![key("a"), key("right"), key("docked")]
         );
-        assert!(!restored.visible(&key("aside")));
+        assert!(!restored.visible(&key("docked")));
         assert_eq!(restored.focused, Some(key("a")));
     }
 
@@ -425,10 +418,10 @@ mod transition_tests {
         bench.open_right(&key("a"), &key("b"));
         bench.focus(&key("b"));
         let columns = bench.columns.clone();
-        bench.dock(&key("b"), &key("aside"));
+        bench.dock(&key("b"), &key("docked"));
         assert_eq!(bench.columns, columns);
         assert_eq!(bench.focused, Some(key("b")));
-        assert!(bench.references().contains(&key("aside")));
+        assert!(bench.references().contains(&key("docked")));
         bench.open_right(&key("b"), &key("fork"));
         assert_eq!(bench.columns.len(), 3);
     }
@@ -443,10 +436,6 @@ mod transition_tests {
         assert!(bench.references().contains(&key("new")));
         bench.clear_dock(&key("new"));
         assert_eq!(bench.group(&key("a")).dock, None);
-        assert_eq!(
-            bench.pending_closes,
-            [] as [(std::string::String, std::string::String); 0]
-        );
         assert_eq!(bench.focused, Some(key("a")));
     }
 
@@ -625,20 +614,6 @@ mod transition_tests {
         }
         assert_eq!(bench.focused, Some(key("right")));
         assert!(bench.visible(&key("right")));
-        assert_unique(&bench);
-    }
-
-    #[test]
-    fn pending_owner_without_columns_keeps_transitive_dock_references() {
-        let mut bench = Workbench::default();
-        bench.pending_closes.push(key("a"));
-        bench.group(&key("a")).dock = Some(key("preview"));
-        bench.group(&key("preview")).dock = Some(key("nested"));
-        bench.validate();
-        assert_eq!(
-            bench.references(),
-            vec![key("a"), key("preview"), key("nested")]
-        );
         assert_unique(&bench);
     }
 }

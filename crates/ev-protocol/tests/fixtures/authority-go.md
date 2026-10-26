@@ -11,9 +11,10 @@ their proposed sequence number so the next step can exercise the same boundary.
 
 The cases cover every persisted event type known by that fold, including
 workspace provisioning, native compaction, companion exchanges and observations,
-archive review/deletion, asides, delegation, bug reports, and diagram repair.
+archive review/deletion, delegation, bug reports, and diagram repair.
 They include rejected transitions as well as successful transitions. The Rust
 reference test also compares complete state before and after every rejection.
+The original `aside` case was removed when tool-free asides were retired.
 
 These fixtures remain usable without Go. They are evidence of the source
 implementation, not fixtures generated from the replacement Rust fold. The

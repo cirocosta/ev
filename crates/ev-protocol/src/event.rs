@@ -354,8 +354,6 @@ pub struct WorkProject {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Session {
-    #[serde(default)]
-    pub aside: Option<Aside>,
     /// Explicit organizational association; absent on historical journals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
@@ -2055,19 +2053,6 @@ pub struct PlanningState {
     pub enabled: bool,
     pub path: String,
 }
-
-/// Immutable tool-free execution policy and creation identity.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct Aside {
-    #[serde(default)]
-    pub policy_version: u32,
-    pub policy: String,
-    pub request_hash: String,
-    pub display_cwd: String,
-}
-
-pub const TYPE_ASIDE_CLOSE: &str = "aside.close";
 
 /// A session described in a few words by a routine that reads its log.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]

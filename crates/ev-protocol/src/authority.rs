@@ -417,14 +417,6 @@ impl AuthoritativeState {
         {
             return Err("companion sessions cannot execute ordinary work".into());
         }
-        if present(&self.session, "aside")
-            && matches!(
-                e.kind.as_str(),
-                "observation" | "companion.exchange" | "companion.boundary" | "mail" | "mail.sent"
-            )
-        {
-            return Err("asides cannot run automation or tools".into());
-        }
         let key = match e.kind.as_str() {
             "archive.review" => "review",
             "compact.attempt" => "compact_attempt",
@@ -1172,12 +1164,6 @@ fn check_session(s: &Value) -> Result<()> {
     {
         return Err("general session cannot include a parent or managed workspace".into());
     }
-    if present(s, "aside") && present(s, "routine") {
-        return Err(
-            "aside requires fixed policy and provenance without executable workspace or automation"
-                .into(),
-        );
-    }
     if present(s, "companion") {
         let root = text(&s["companion"], "root");
         if !hex(root, 32) || id != crate::companion_id(root) {
@@ -1381,7 +1367,6 @@ fn check_volume(s: &Value) -> Result<()> {
         "parent",
         "routine",
         "companion",
-        "aside",
         "fork",
     ]
     .iter()

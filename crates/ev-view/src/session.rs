@@ -52,7 +52,6 @@ pub(crate) struct CompanionCreated {
 }
 pub(crate) struct OpenContextDock;
 pub(crate) struct HideContextDock;
-pub(crate) struct CloseAside;
 
 /// Asks the window to review this session before archiving its workspace.
 pub struct RequestArchive;
@@ -220,9 +219,6 @@ pub struct SessionView {
     replacing_title: bool,
     /// The title or description being edited.
     naming: Option<naming::Naming>,
-    /// Unfinished legacy aside records, retained without creating new asides.
-    aside: Option<aside::Aside>,
-    aside_attempts: Vec<aside::Attempt>,
     fork_composer: Option<fork_composer::Composer>,
     fork_recoveries: Vec<fork_composer::Saved>,
     context_dock: Option<context_dock::Dock>,
@@ -306,7 +302,6 @@ impl EventEmitter<CompanionCreated> for SessionView {}
 impl EventEmitter<OpenContextDock> for SessionView {}
 impl EventEmitter<HideContextDock> for SessionView {}
 impl EventEmitter<context_dock::Updated> for SessionView {}
-impl EventEmitter<CloseAside> for SessionView {}
 impl EventEmitter<RequestArchive> for SessionView {}
 impl EventEmitter<PersistMutation> for SessionView {}
 impl EventEmitter<ForkSettled> for SessionView {}
@@ -508,8 +503,6 @@ impl SessionView {
             replacing_title: false,
             naming: None,
             refocus: naming::Refocus::Kept,
-            aside: None,
-            aside_attempts: Vec::new(),
             fork_composer: None,
             fork_recoveries: Vec::new(),
             context_dock: None,
@@ -748,7 +741,6 @@ mod flame_interaction_tests;
 
 mod anchoring;
 mod annotating;
-mod aside;
 mod asking;
 mod attaching;
 mod bar;

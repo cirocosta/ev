@@ -717,7 +717,7 @@ mod tests {
             let (_, rx) = async_channel::unbounded();
             let mut target = SessionView::with_feed(
                 "test".into(),
-                "aside".into(),
+                "fork".into(),
                 crate::bench_client(),
                 crate::subagent::Clients::default(),
                 rx,
@@ -725,7 +725,7 @@ mod tests {
             );
             let reply = "A long recorded reply with enough content to scroll.\n\n".repeat(80);
             for (i, value) in [
-                serde_json::json!({"type":"session","session":{"id":"aside","cwd":"","fork":{"session":"source","seq":1},"aside":{"policy":"v1","request_hash":"fixture","display_cwd":"/tmp"}}}),
+                serde_json::json!({"type":"session","session":{"id":"fork","cwd":"/tmp","fork":{"session":"source","seq":1}}}),
                 serde_json::json!({"type":"turn.start","turn_start":{"id":"t"}}),
                 serde_json::json!({"type":"message","message":{"role":"user","text":"Explain the details"}}),
                 serde_json::json!({"type":"message","message":{"role":"assistant","text":reply}}),
@@ -739,7 +739,6 @@ mod tests {
             target.replayed = true;
             target.connection = super::super::Connection::Live;
             assert_eq!(target.transcript.state.last_seq, 5);
-            assert!(target.is_recorded_aside());
             target
         });
         view.update(cx, |view, cx| {

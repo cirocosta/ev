@@ -56,7 +56,7 @@ impl SessionView {
             _updates: cx.subscribe(&target, |view, _, _: &Updated, cx| {
                 view.panes.redraw_box(cx);
             }),
-            // reset clears aside metadata before replay; connection updates still matter.
+            // connection updates redraw the box too.
             _state: cx.observe(&target, |view, _, cx| view.panes.redraw_box(cx)),
         });
         self.panes.redraw_box(cx);
@@ -187,7 +187,6 @@ impl SessionView {
                 preview.warning = true;
             }
             _ if self.transcript.state.closed => preview.status = "Archived conversation",
-            _ if self.transcript.state.aside_closing => preview.status = "Closing conversation",
             Connection::Ended(None) => preview.status = "Conversation ended",
             _ => {}
         }
@@ -345,7 +344,7 @@ mod tests {
 
     fn populate(view: &mut SessionView, cx: &mut Context<SessionView>) {
         for value in [
-            json!({"type":"session","session":{"id":"s","cwd":"","fork":{"session":"0123456789abcdef0123456789abcdef","seq":5},"aside":{"policy":"v1","request_hash":"fixture","display_cwd":"/tmp"}}}),
+            json!({"type":"session","session":{"id":"s","cwd":"/tmp","fork":{"session":"0123456789abcdef0123456789abcdef","seq":5}}}),
             json!({"type":"turn.start","turn_start":{"id":"first"}}),
             json!({"type":"message","message":{"role":"user","text":"First question"}}),
             json!({"type":"message","message":{"role":"assistant","text":"First answer"}}),
@@ -353,10 +352,6 @@ mod tests {
         ] {
             apply(view, value, cx);
         }
-        assert!(
-            view.is_recorded_aside(),
-            "fixture must include valid aside provenance"
-        );
         view.replayed = true;
         view.connection = Connection::Live;
     }
@@ -441,7 +436,6 @@ mod tests {
         let before = owner.read_with(cx, |view, cx| view.panes.transcript_renders(cx));
         let composer_before = owner.read_with(cx, |view, cx| view.panes.composer_renders(cx));
         target.update(cx, |view, cx| {
-            assert!(view.is_recorded_aside());
             apply(view, json!({"type":"text","text":{"offset":view.streamed.text.len(),"delta":"**Native capture**\n\n```sh\nscreencapture -x -l 123 screenshot.png\n```"}}), cx);
         });
         draw(cx);
@@ -475,12 +469,8 @@ mod tests {
     #[gpui::test]
     fn ordinary_fork_streaming_updates_the_same_preview(cx: &mut TestAppContext) {
         let (owner, target, cx) = dock_fixture(cx);
-        target.update(cx, |view, _| {
-            view.transcript.state.session.aside = None;
-        });
         let before = owner.read_with(cx, |view, cx| view.panes.composer_renders(cx));
         target.update(cx, |view, cx| {
-            assert!(!view.is_recorded_aside());
             apply(view, json!({"type":"text","text":{"offset":view.streamed.text.len(),"delta":"An ordinary fork reply"}}), cx);
         });
         draw(cx);
@@ -561,7 +551,7 @@ mod tests {
             assert_eq!(view.context_dock.as_ref().unwrap().parsed.borrow().0, "");
             assert!(
                 view.panes.composer_renders(cx) > renders,
-                "lost connection redraws the dock even without aside metadata"
+                "lost connection redraws the dock"
             );
         });
     }

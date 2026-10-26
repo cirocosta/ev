@@ -67,15 +67,6 @@ fn states() -> Vec<State> {
         json!({"action":"start","child":child_id("s","call"),"call":"call","task":"inspect","permissions":"ask","status":"starting"}),
     );
     all.push(delegated);
-    let mut aside = State::default();
-    apply(
-        &mut aside,
-        "session",
-        json!({"id":"aside","cwd":"","fork":{"session":"s","seq":1},"aside":{"policy":"reference only","request_hash":"fixed"}}),
-    );
-    all.push(aside.clone());
-    apply(&mut aside, "aside.close", Value::Null);
-    all.push(aside);
     all
 }
 #[test]
@@ -140,7 +131,6 @@ fn borrowed_admission_matches_fold_and_never_changes_rejected_state() {
             "file.edit",
             json!({"client":"client","edit":{"path":"/tmp/file","before_hash":"0000000000000000","after_hash":"1111111111111111"}}),
         ),
-        ("aside.close", Value::Null),
         ("close", Value::Null),
         ("future.event", json!({"opaque":"preserved"})),
     ];

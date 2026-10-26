@@ -353,8 +353,7 @@ impl Background {
                 if !self.policy("background")?.0 {
                     break;
                 }
-                if info["aside"].is_object()
-                    || info["parent"].is_object()
+                if info["parent"].is_object()
                     || info["general"].as_bool() == Some(true)
                     || info["archive"].is_object()
                     || text(info, "status") == "closed"
@@ -712,13 +711,12 @@ fn observation_eligible(owner: &Inner) -> Result<()> {
     if let Some(error) = &owner.broken {
         return Err(error.clone());
     }
-    if s.session["aside"].is_object()
-        || s.session["companion"].is_object()
+    if s.session["companion"].is_object()
         || s.session["parent"].is_object()
         || s.session["general"].as_bool().unwrap_or(false)
     {
         return Err(SessionError::conflict(
-            "AI title and summary refresh is not supported for general, aside, child, or companion sessions",
+            "AI title and summary refresh is not supported for general, child, or companion sessions",
         ));
     }
     Ok(())

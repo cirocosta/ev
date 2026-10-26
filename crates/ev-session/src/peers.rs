@@ -302,11 +302,6 @@ fn admissible(state: &AuthoritativeState) -> Result<()> {
     if state.closed || state.archive.is_some() || state.delete.is_some() {
         return Err(SessionError::closed());
     }
-    if state.session["aside"].is_object() {
-        return Err(SessionError::invalid(
-            "side conversations do not accept mail",
-        ));
-    }
     if state.inbox.len() >= ev_protocol::peer::MAX_RECEIPTS {
         return Err(SessionError::conflict(
             "the recipient reached its mail receipt limit",

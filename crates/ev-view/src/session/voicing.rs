@@ -180,9 +180,6 @@ impl SessionView {
         if self.feed_search.is_some() {
             return;
         }
-        if self.is_recorded_aside() {
-            return;
-        }
         if self.dictation.is_some() {
             return;
         }

@@ -17,11 +17,7 @@ impl SessionView {
     fn label_refresh_supported(&self) -> bool {
         let state = &self.transcript.state;
         let session = &state.session;
-        !state.closed
-            && !session.general
-            && session.aside.is_none()
-            && session.parent.is_none()
-            && session.companion.is_none()
+        !state.closed && !session.general && session.parent.is_none() && session.companion.is_none()
     }
 
     /// Whether the control `id` is built: only while its area is hovered
@@ -277,7 +273,6 @@ mod tests {
             assert!(v.refresh_shown(TITLE));
             for metadata in [
                 serde_json::json!({"general":true}),
-                serde_json::json!({"aside":{"root":"root"}}),
                 serde_json::json!({"parent":{"session":"root"}}),
                 serde_json::json!({"companion":{"root":"root"}}),
             ] {

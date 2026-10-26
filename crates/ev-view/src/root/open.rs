@@ -256,11 +256,6 @@ impl Root {
                     cx.notify();
                 }
             }),
-            cx.subscribe(session, |root, view, _: &crate::session::CloseAside, cx| {
-                let view = view.read(cx);
-                let key = (view.machine.clone(), view.id.clone());
-                root.close_recorded_aside(&key, cx);
-            }),
             cx.subscribe(
                 session,
                 |root, source, created: &crate::session::CompanionCreated, cx| {
@@ -651,10 +646,6 @@ mod tests {
         cx.run_until_parked();
         root.update(cx, |root, _| {
             assert_eq!(root.workbench.group(&key(5)).dock, None);
-            assert_eq!(
-                root.workbench.pending_closes,
-                [] as [(std::string::String, std::string::String); 0]
-            );
             assert!(root.tabs.contains(&key(6)));
             assert!(root.retained.contains_key(&key(6)));
         });
@@ -681,15 +672,8 @@ mod tests {
                 root.composer_focus,
                 Some(root.retained[&key(6)].entity_id())
             );
-            let target = root.retained[&key(6)].clone();
             root.close_tab_by_reader(&key(6), cx);
             assert_eq!(root.workbench.group(&key(5)).dock, None);
-            assert!(
-                root.workbench.pending_closes.is_empty(),
-                "ordinary forks never send aside close intent"
-            );
-            assert!(!target.read(cx).is_recorded_aside());
-            assert!(!root.closing_asides.contains(&key(6)));
             assert!(root.closed_tabs.contains(&key(6)));
         });
     }

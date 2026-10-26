@@ -12,7 +12,6 @@ impl Background {
                 break;
             }
             if info["parent"].is_object()
-                || info["aside"].is_object()
                 || info["routine"].is_object()
                 || text(info, "status") != "idle"
                 || text(&info["ended"], "status") != "done"
@@ -104,7 +103,6 @@ fn audit_target(session: &crate::Session) -> Option<AuditTarget> {
     let owner = lock(&session.inner);
     let state = &owner.state;
     if state.session["parent"].is_object()
-        || state.session["aside"].is_object()
         || state.session["companion"].is_object()
         || state.session["routine"].is_object()
         || state.turn.is_some()

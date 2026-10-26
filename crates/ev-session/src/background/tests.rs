@@ -135,7 +135,6 @@ fn refresh_rejects_unsupported_open_sessions_without_calling_a_provider() {
     let id = text(&session.info(), "id").to_owned();
     for (field, value) in [
         ("general", json!(true)),
-        ("aside", json!({"root":"root"})),
         ("parent", json!({"session":"root"})),
         ("companion", json!({"root":"root"})),
     ] {

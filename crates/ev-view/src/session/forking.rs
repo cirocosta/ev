@@ -38,6 +38,20 @@ const CONTROLS: f32 = 22.;
 const TIP: &str = "Fork from here: a new conversation through this message. Files stay shared.";
 
 impl SessionView {
+    /// Asks the window to flush saved local state before a mutation, when
+    /// it manages this view.
+    pub(super) fn mutation_barrier(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<std::sync::mpsc::Receiver<Result<(), String>>> {
+        if !self.presentation.managed {
+            return None;
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        cx.emit(super::PersistMutation(send));
+        Some(receive)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_fork_client(&mut self, client: ev_client::Client) {
         self.client = client;

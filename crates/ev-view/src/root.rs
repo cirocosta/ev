@@ -137,7 +137,6 @@ pub struct Root {
     workbench: workbench::Workbench,
     workbench_scroll: gpui::ScrollHandle,
     column_reveal: std::cell::RefCell<Option<Key>>,
-    closing_asides: HashSet<Key>,
     persistence: persistence::Persistence,
     exit_prompt: Option<Task<()>>,
     tab_view: Option<Entity<tabs::Strip>>,
@@ -332,7 +331,6 @@ impl Root {
         self.select_connected_directory(cx);
         self.open_requested(cx);
         self.rebind_workbench(cx);
-        self.reconcile_aside_closes(cx);
         self.refresh_palette(cx);
         if self.new_session.is_none()
             && self.page.is_none()
@@ -450,7 +448,6 @@ impl Root {
             workbench: workbench::Workbench::default(),
             workbench_scroll: gpui::ScrollHandle::new(),
             column_reveal: std::cell::RefCell::default(),
-            closing_asides: HashSet::new(),
             persistence: persistence::Persistence::default(),
             exit_prompt: None,
             closed_tabs: Vec::new(),

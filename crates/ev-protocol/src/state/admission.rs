@@ -29,30 +29,10 @@ impl State {
                 e.kind
             )));
         }
-        if self.aside_closing
-            && matches!(
-                e.kind.as_str(),
-                TYPE_INPUT | TYPE_SETTINGS | TYPE_TURN_START | crate::TYPE_GOAL
-            )
-        {
-            return Err(fail("aside is closing".into()));
-        }
-        if self.session.aside.is_some()
-            && matches!(
-                e.kind.as_str(),
-                crate::TYPE_GOAL
-                    | crate::TYPE_DELEGATION
-                    | crate::TYPE_VOICE
-                    | crate::TYPE_PLANNING
-            )
-        {
-            return Err(fail("asides cannot run automation or tools".into()));
-        }
         Ok(())
     }
     fn check_payload(&self, e: &Event) -> Result<(), String> {
         match e.kind.as_str() {
-            crate::TYPE_ASIDE_CLOSE => self.check_aside_close_event(),
             crate::TYPE_DELEGATION => self.check_delegation_event(e),
             TYPE_SESSION => Self::check_session_event(e),
             crate::TYPE_FILE_EDIT => self.check_file_edit_event(e),
@@ -82,20 +62,6 @@ impl State {
     pub(super) fn check_session_event(e: &Event) -> Result<(), String> {
         let session = e.session.as_ref().filter(|s| !s.id.is_empty());
         let session = session.ok_or("missing session")?;
-        if let Some(aside) = &session.aside
-            && (!session.cwd.is_empty()
-                || session.companion.is_some()
-                || session.parent.is_some()
-                || session.workspace.is_some()
-                || session.discovery.is_some()
-                || session.general
-                || !session.skills.is_empty()
-                || aside.policy.is_empty()
-                || aside.request_hash.is_empty()
-                || session.fork.is_none())
-        {
-            return Err("aside requires fixed policy and provenance without executable workspace or automation".into());
-        }
         if let Some(parent) = &session.parent
             && (!valid_id(&parent.session) || parent.call.is_empty())
         {
@@ -129,13 +95,6 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn check_aside_close_event(&self) -> Result<(), String> {
-        if self.session.aside.is_none() || self.closed {
-            Err("close intent requires an open aside".into())
-        } else {
-            Ok(())
-        }
-    }
     pub(super) fn check_input_event(&self, input: Option<&Input>) -> Result<(), String> {
         let input = input
             .filter(|input| !input.id.is_empty())
@@ -261,7 +220,6 @@ impl State {
         let observation = e.observation.as_deref().ok_or("missing observation")?;
         if observation.companion != crate::companion_id(&self.session.id)
             || self.session.companion.is_some()
-            || self.session.aside.is_some()
             || self.session.parent.is_some()
         {
             return Err("invalid observation owner".into());

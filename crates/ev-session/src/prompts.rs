@@ -20,7 +20,7 @@ pub(crate) fn compose(session: &Value, annotations: bool) -> String {
     }
     if session["parent"].is_object() {
         section(&mut result, CHILD);
-    } else if !session["aside"].is_object() {
+    } else {
         section(&mut result, QUESTIONS);
         if annotations {
             section(&mut result, REFERENCES);
@@ -52,11 +52,9 @@ pub(crate) fn compose(session: &Value, annotations: bool) -> String {
         };
         section(&mut result, &text);
     }
-    if !session["aside"].is_object() {
-        section(&mut result, CODEMODE);
-        section(&mut result, MEMORY);
-        section(&mut result, SESSIONS);
-    }
+    section(&mut result, CODEMODE);
+    section(&mut result, MEMORY);
+    section(&mut result, SESSIONS);
     if let Some(captured) = session["instructions"].as_str() {
         section(&mut result, captured);
     }
@@ -130,10 +128,6 @@ mod tests {
         assert!(native.contains("Code mode:"));
         assert!(
             compose(&json!({"cwd":"/project","parent":{"session":"p"}}), false)
-                .contains("Code mode:")
-        );
-        assert!(
-            !compose(&json!({"cwd":"/project","aside":{"policy":"x"}}), false)
                 .contains("Code mode:")
         );
         assert!(!compose_claude(&json!({"cwd":"/project"})).contains("codemode"));

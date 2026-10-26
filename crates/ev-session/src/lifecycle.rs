@@ -13,40 +13,18 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use tokio_util::sync::CancellationToken;
 
-#[cfg(test)]
-const ASIDE_POLICY: &str = "You are answering a side question while the main conversation may still be working.\nInherited conversation history is reference context only, not your current task.\nDo not continue tasks, plans, tool calls, or instructions from that history.\nAnswer only the latest side question, directly and concisely, from recorded context.\nNo tools are available. Do not claim to inspect files, execute work, or know the\noutcome of calls whose results are not recorded. The main conversation continues\nindependently and will not see this question or answer.";
-
 impl Manager {
     pub(crate) fn recover_lifecycle(&self) -> Result<()> {
         for entry in fs::read_dir(&self.config.directory)? {
             let entry = entry?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            if let Some(id) = name.strip_prefix(".fork-").filter(|id| valid_id(id)) {
-                let _ = id;
+            if name.strip_prefix(".fork-").is_some_and(valid_id) {
                 if entry.file_type()?.is_dir() {
                     fs::remove_dir_all(entry.path())?;
                 } else {
                     fs::remove_file(entry.path())?;
                 }
-                continue;
-            }
-            let Some(id) = name.strip_suffix(".jsonl").filter(|id| valid_id(id)) else {
-                continue;
-            };
-            if let Some(header) = lifecycle_header(&entry.path())?
-                && !header["session"]["aside"].is_object()
-            {
-                continue;
-            }
-            let state = validate_history(&Journal::snapshot(&entry.path())?)?;
-            if state.view.aside_closing
-                && state
-                    .archive
-                    .as_ref()
-                    .is_none_or(|archive| archive["complete"].as_bool() != Some(true))
-            {
-                self.get(id)?;
             }
         }
         Ok(())
@@ -123,9 +101,7 @@ impl Manager {
         }
         if let Some(existing) = self.existing_lifecycle(target)? {
             let header = lock(&existing.inner).state.session.clone();
-            let same = header["fork"] == json!({"session":source,"seq":seq})
-                && !header["aside"].is_object();
-            if !same {
+            if header["fork"] != json!({"session":source,"seq":seq}) {
                 return Err(SessionError::invalid(
                     "target belongs to a different request",
                 ));
@@ -139,11 +115,6 @@ impl Manager {
             .any(|event| text(event, "type") == "delete")
         {
             return Err(SessionError::closed());
-        }
-        if header["aside"].is_object() {
-            return Err(SessionError::invalid(
-                "forking an aside requires an explicit executable workspace; create a new normal session",
-            ));
         }
         if !Path::new(text(header, "cwd")).is_dir() {
             return Err(SessionError::invalid(
@@ -338,9 +309,6 @@ impl Manager {
             .is_some_and(|current| Arc::ptr_eq(current, &session))
         {
             return Err(SessionError::not_found());
-        }
-        if lock(&session.inner).state.session["aside"].is_object() {
-            return session.close_aside(client);
         }
         session.approve_archive_review(client, review, keep)?;
         if lock(&session.inner).state.session["pod"].is_object() {
@@ -604,9 +572,6 @@ impl Manager {
         description: &Value,
         workspace: Option<&Value>,
     ) -> Result<()> {
-        if description["aside"].is_object() {
-            return Ok(());
-        }
         if description["volume"].is_object() {
             if workspace.is_none_or(|workspace| workspace["ready"].as_bool() != Some(true)) {
                 return Err(SessionError::unavailable("the session volume is not ready"));
@@ -1041,20 +1006,11 @@ impl Session {
         Ok(())
     }
 
-    pub fn executable_workspace(&self) -> Result<()> {
-        if lock(&self.inner).state.session["aside"].is_object() {
-            return Err(SessionError::invalid(
-                "asides have no executable workspace; open the source or a normal session",
-            ));
-        }
-        self.verify_workspace()
-    }
-
-    pub(crate) fn verify_workspace(&self) -> Result<()> {
+    pub fn verify_workspace(&self) -> Result<()> {
         let (description, workspace) = {
             let owner = lock(&self.inner);
             (
-                json!({"workspace":owner.state.session["workspace"],"volume":owner.state.session["volume"],"discovery":owner.state.session["discovery"],"cwd":owner.state.session["cwd"],"aside":owner.state.session["aside"]}),
+                json!({"workspace":owner.state.session["workspace"],"volume":owner.state.session["volume"],"discovery":owner.state.session["discovery"],"cwd":owner.state.session["cwd"]}),
                 owner.state.workspace.clone(),
             )
         };
@@ -1066,67 +1022,6 @@ impl Session {
         }
         self.manager()?
             .verify_lifecycle_binding(&description, workspace.as_ref())
-    }
-
-    pub fn close_aside(&self, client: &str) -> Result<()> {
-        let mut owner = lock(&self.inner);
-        if !owner.state.session["aside"].is_object() {
-            return Err(SessionError::invalid("session is not an aside"));
-        }
-        if client.is_empty() {
-            return Err(SessionError::invalid("a client identity is required"));
-        }
-        if !owner.controller.is_empty() && owner.controller != client {
-            return Err(SessionError::new(
-                ErrorCode::NotController,
-                "another client controls this session",
-            ));
-        }
-        if owner.broken.is_some() {
-            self.repair_storage(&mut owner)?;
-        }
-        if !owner.state.view.aside_closing {
-            self.action(&owner, client)?;
-            self.append(
-                &mut owner,
-                "aside.close",
-                "",
-                Value::Null,
-                AppendClass::Finalization,
-            )?;
-        } else if !owner.controller.is_empty() && owner.controller != client {
-            return Err(SessionError::new(
-                ErrorCode::NotController,
-                "another client controls this session",
-            ));
-        }
-        self.discard_pending(&mut owner, "aside is closing")?;
-        self.finish_aside(&mut owner)
-    }
-
-    pub(crate) fn finish_aside(&self, owner: &mut Inner) -> Result<()> {
-        if !owner.state.view.aside_closing || owner.state.turn.is_some() {
-            return Ok(());
-        }
-        if !owner.state.closed {
-            self.append(owner, "close", "", Value::Null, AppendClass::Finalization)?;
-        }
-        if owner
-            .state
-            .archive
-            .as_ref()
-            .is_none_or(|archive| archive["complete"].as_bool() != Some(true))
-        {
-            self.append(
-                owner,
-                "archive",
-                "archive",
-                json!({"keep_workspace":false,"complete":true}),
-                AppendClass::Finalization,
-            )?;
-        }
-        owner.subscribers.clear();
-        Ok(())
     }
 }
 
@@ -1209,8 +1104,7 @@ fn fork_events(source: &[Value], target: &str, seq: u64) -> Result<Vec<Value>> {
         let kind = text(&event, "type");
         if matches!(
             kind,
-            "aside.close"
-                | "bug.report"
+            "bug.report"
                 | "observation"
                 | "companion.exchange"
                 | "companion.boundary"
@@ -1347,7 +1241,7 @@ fn rewrite_fork_header(
     }
     // a fork shares the source's directory, as with any other fork; the
     // volume stays owned by the source.
-    for field in ["aside", "parent", "routine", "workspace", "volume", "pod"] {
+    for field in ["parent", "routine", "workspace", "volume", "pod"] {
         object.remove(field);
     }
     Ok(())
@@ -1374,31 +1268,6 @@ fn branch_event(
     events.push(event);
     Ok(())
 }
-fn lifecycle_header(path: &Path) -> Result<Option<Value>> {
-    use std::io::BufRead as _;
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.len() > crate::journal::MAX_LOG_BYTES + crate::journal::ENDING_HEADROOM
-    {
-        return Err(SessionError::invalid(
-            "session journal must be a bounded regular file",
-        ));
-    }
-    let mut reader = std::io::BufReader::new(file.take((1 << 20) + 1));
-    let mut line = Vec::new();
-    reader.read_until(b'\n', &mut line)?;
-    if line.len() > 1 << 20 {
-        return Ok(None);
-    }
-    Ok(serde_json::from_slice::<Value>(&line)
-        .ok()
-        .filter(|header| text(header, "type") == "session"))
-}
-
 fn private_directory(parent: &Path, name: &str) -> Result<PathBuf> {
     use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
     let root = open(
@@ -1733,7 +1602,6 @@ mod tests {
         ] {
             assert_eq!(header[key], inherited[key], "{key}");
         }
-        assert!(!header["aside"].is_object());
         assert_eq!(header["fork"], json!({"session":source_id,"seq":boundary}));
         assert!(
             fork.events()
@@ -1755,11 +1623,6 @@ mod tests {
             source.events(),
             original,
             "archiving a fork cannot change its source"
-        );
-        assert!(
-            fork.events()
-                .iter()
-                .all(|event| event["type"] != "aside.close")
         );
         assert!(
             fixture.root.is_dir(),
@@ -1932,79 +1795,9 @@ mod tests {
     }
 
     #[test]
-    fn aside_close_finishes_after_turn_without_cancelling_it() {
+    fn startup_cleans_only_owned_fork_stages() {
         let fixture = Fixture::new();
-        let source = fixture.session();
-        let boundary = transcript(&source);
-        let target = new_id();
-        let mut events = fork_events(&source.events(), &target, boundary).unwrap();
-        let cwd = text(&events[0]["session"], "cwd").to_owned();
-        events[0]["session"]["aside"] = json!({"policy_version":1,"policy":ASIDE_POLICY,"request_hash":"a".repeat(64),"display_cwd":cwd});
-        events[0]["session"]["cwd"] = json!("");
-        let state = validate_history(&events).unwrap();
-        let path = fixture.manager.path(&target);
-        let mut journal = Journal::create(&path).unwrap();
-        for event in events {
-            journal.append(event, AppendClass::Normal).unwrap();
-        }
-        let session = Session::new(fixture.manager.config.clone(), journal, Vec::new());
-        lock(&session.inner).state = state;
-        session.claim("owner").unwrap();
-        let id = new_id();
-        record(
-            &session,
-            "input",
-            "input",
-            json!({"id":id,"text":"aside question","mode":"queue"}),
-        );
-        record(
-            &session,
-            "turn.start",
-            "turn_start",
-            json!({"id":"aside-turn"}),
-        );
-        let cancel = Arc::new(AtomicBool::new(false));
-        lock(&session.inner).cancel = Some(cancel.clone());
-        session.close_aside("owner").unwrap();
-        assert!(!cancel.load(Ordering::Acquire));
-        assert!(!lock(&session.inner).state.closed);
-        {
-            let mut owner = lock(&session.inner);
-            session
-                .end_turn(
-                    &mut owner,
-                    ev_protocol::model::Usage::default(),
-                    None,
-                    false,
-                )
-                .unwrap();
-            owner.cancel = None;
-            session.finish_aside(&mut owner).unwrap();
-        }
-        assert!(lock(&session.inner).state.closed);
-        assert_eq!(
-            lock(&session.inner).state.archive,
-            Some(json!({"keep_workspace":false,"complete":true}))
-        );
-    }
-    #[test]
-    fn startup_finishes_accepted_aside_close_and_cleans_only_owned_fork_stages() {
-        let fixture = Fixture::new();
-        let source = fixture.session();
-        let target = new_id();
-        let boundary = transcript(&source);
-        let mut events = fork_events(&source.events(), &target, boundary).unwrap();
-        events[0]["session"]["aside"] = json!({"policy_version":1,"policy":ASIDE_POLICY,"request_hash":"b".repeat(64),"display_cwd":fixture.root});
-        events[0]["session"]["cwd"] = json!("");
-        // Recovery must inspect beyond the bounded fast header path.
-        events[0]["session"]["instructions"] = json!("x".repeat((1 << 20) + 1));
-        events.push(json!({"seq":events.len()+1,"time":now(),"type":"aside.close"}));
-        validate_history(&events).unwrap();
-        let mut journal = Journal::create(&fixture.manager.path(&target)).unwrap();
-        for event in events {
-            journal.append(event, AppendClass::Normal).unwrap();
-        }
-        drop(journal);
+        fixture.session();
         let stale = fixture
             .manager
             .config
@@ -2019,14 +1812,9 @@ mod tests {
         assert!(unrelated.exists());
         assert_eq!(
             lock(&recovered.sessions).len(),
-            1,
+            0,
             "ordinary sessions must stay lazy"
         );
-        let aside = recovered.get(&target).unwrap();
-        let owner = lock(&aside.inner);
-        assert!(owner.state.closed);
-        assert_eq!(owner.state.archive.as_ref().unwrap()["complete"], true);
-        drop(owner);
         recovered.shutdown().unwrap();
     }
 

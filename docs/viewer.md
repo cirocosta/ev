@@ -85,11 +85,9 @@ conversations in them that wait for you. When you open a conversation, the
 sidebar unfolds the conversations above it.
 
 These guides show only where work came from. Archiving a conversation archives
-its subagents, but not its forks. Existing tool-free aside sessions remain
-readable and retain their legacy close-to-archive behavior. New branches are
-ordinary forks. An archived fork or legacy aside shows with the archived conversations,
-not in the branch of its source. A fork or aside of an archived conversation
-also moves to the top level. A conversation whose source is not listed shows at
+its subagents, but not its forks. An archived fork shows with the archived
+conversations, not in the branch of its source. A fork of an archived
+conversation also moves to the top level. A conversation whose source is not listed shows at
 the top level too. Each conversation shows once in each list.
 
 ## Fork a conversation
@@ -116,8 +114,6 @@ separately; resume one explicitly without losing the other. The target link lets
 you inspect a fork that may already exist after a partial failure. Edited text is
 not part of a retry of the frozen prompt and remains unsent. Fork creation accepts
 a plain first prompt; remove attachments and review comments before creating it.
-Old unfinished aside creation records remain visible with their original IDs;
-they are not retried or converted.
 
 Native screenshots use synthetic local sessions:
 [composer](images/forks/composer.png), [preview](images/forks/preview.png),

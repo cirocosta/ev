@@ -147,7 +147,6 @@ impl Root {
         self.workbench = state.workbench;
         self.tabs = self.workbench.references();
         self.rebind_workbench(cx);
-        self.reconcile_aside_closes(cx);
         if let Some(key) = self.workbench.focused.clone()
             && let Some(client) = self.client_for(&key.0)
         {
@@ -499,57 +498,6 @@ impl Root {
                 let _ = send.send(result);
             })
             .detach();
-    }
-
-    pub(super) fn reconcile_aside_closes(&mut self, cx: &mut Context<Self>) {
-        let accepted: Vec<Key> = self
-            .workbench
-            .pending_closes
-            .iter()
-            .filter(|key| {
-                self.listed(key).is_some_and(|info| {
-                    info.aside_closing || (info.aside.is_some() && info.status == "closed")
-                })
-            })
-            .cloned()
-            .collect();
-        for key in accepted {
-            self.workbench
-                .pending_closes
-                .retain(|pending| pending != &key);
-            self.close_tab(&key, cx);
-        }
-    }
-
-    pub(super) fn close_recorded_aside(&mut self, key: &Key, cx: &mut Context<Self>) {
-        if !self.closing_asides.insert(key.clone()) {
-            return;
-        }
-        if !self.workbench.pending_closes.contains(key) {
-            self.workbench.pending_closes.push(key.clone());
-        }
-        self.save_workbench(cx);
-        let store = self.persistence.store.clone();
-        let Some(client) = self.client_for(&key.0) else {
-            self.closing_asides.remove(key);
-            self.report("failed", "Aside close not accepted", "Machine unavailable. The aside remains open. Close it again after reconnecting to retry.", cx);
-            return;
-        };
-        let key = key.clone();
-        let target = key.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move {
-                if let Some(store) = store { store.flush().map_err(|error| error.to_string())?; }
-                client.close_aside(&target.1).map_err(|error| error.to_string())
-            }).await;
-            let _ = this.update(cx, |root, cx| {
-                root.closing_asides.remove(&key);
-                match result {
-                    Ok(_) => { root.workbench.pending_closes.retain(|pending| pending != &key); root.closed_tabs.push(key.clone()); root.close_tab(&key, cx); root.save_workbench(cx); }
-                    Err(error) => { root.report("failed", "Aside close not accepted", format!("{error}. The aside remains visible. Close it again to reconcile and retry; do not assume it archived."), cx); cx.notify(); }
-                }
-            });
-        }).detach();
     }
 
     pub(super) fn workbench_keep_open(
@@ -954,87 +902,5 @@ mod tests {
                 "restore must not take native focus"
             );
         });
-    }
-}
-
-#[cfg(test)]
-mod close_tests {
-    use super::*;
-    use crate::{attention::Seen, root::fixture};
-    use gpui::{AppContext as _, TestAppContext};
-    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-    #[test]
-    fn explicit_aside_close_stays_visible_until_ack_and_never_changes_background_focus() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = ev_client::Client::new(
-            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
-            "viewer",
-        );
-        let (release, wait) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut request = String::new();
-            reader.read_line(&mut request).unwrap();
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse().unwrap();
-                }
-            }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).unwrap();
-            wait.recv_timeout(std::time::Duration::from_secs(5))
-                .unwrap();
-            let reply = r#"{"id":"00000000000000000000000000000005","cwd":"","aside_closing":true,"status":"running","updated":"2026-10-19T00:00:00Z"}"#;
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                reply.len()
-            )
-            .unwrap();
-            (request, body)
-        });
-        let mut cx = TestAppContext::single();
-        let root = cx.new(|cx| {
-            let (_, rx) = async_channel::bounded(1);
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
-            let mut listing = fixture::listing((5..7).map(fixture::session));
-            listing[0].server.client = client;
-            root.machines = Ok(listing);
-            root
-        });
-        let key = ("mac".into(), format!("{:032x}", 5));
-        let foreground = ("mac".into(), format!("{:032x}", 6));
-        root.update(&mut cx, |root, cx| {
-            root.ensure_tab(key.clone(), &crate::bench_client(), cx);
-            root.ensure_tab(foreground.clone(), &crate::bench_client(), cx);
-            root.select_tab(&foreground, cx);
-            root.close_recorded_aside(&key, cx);
-            assert!(root.tabs.contains(&key));
-            assert_eq!(root.workbench.pending_closes, vec![key.clone()]);
-            assert_eq!(root.selected.as_ref(), Some(&foreground));
-        });
-        release.send(()).unwrap();
-        cx.run_until_parked();
-        root.read_with(&cx, |root, _| {
-            assert!(!root.tabs.contains(&key));
-            assert_eq!(root.workbench.pending_closes.len(), 0);
-            assert_eq!(root.selected.as_ref(), Some(&foreground));
-        });
-        let (request, body) = worker.join().unwrap();
-        assert_eq!(
-            request,
-            "POST /v1/sessions/00000000000000000000000000000005/aside-close HTTP/1.1\r\n"
-        );
-        assert_eq!(body, b"{}");
     }
 }

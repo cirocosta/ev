@@ -142,9 +142,6 @@ impl Root {
     }
 
     pub(super) fn tab_mark(&self, key: &Key) -> crate::attention::Mark {
-        if self.workbench.pending_closes.contains(key) {
-            return crate::attention::Mark::Failed;
-        }
         self.listed(key)
             .map_or(crate::attention::Mark::Quiet, |session| {
                 crate::attention::mark(&key.0, session, Some(&self.seen))
@@ -469,15 +466,6 @@ impl Root {
     /// Closed Tab; tabs closed for them, such as deleted sessions, are not.
     pub(super) fn close_tab_by_reader(&mut self, key: &Key, cx: &mut Context<Self>) {
         if !self.tabs.contains(key) || !self.leave_archive_review(cx) {
-            return;
-        }
-        let aside = self
-            .retained
-            .get(key)
-            .is_some_and(|view| view.read(cx).is_recorded_aside())
-            || self.listed(key).is_some_and(|info| info.aside.is_some());
-        if aside {
-            self.close_recorded_aside(key, cx);
             return;
         }
         self.closed_tabs.retain(|closed| closed != key);

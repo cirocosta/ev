@@ -67,8 +67,6 @@ impl SessionView {
     pub(crate) fn has_local_work(&self, cx: &gpui::App) -> bool {
         self.fork_composer.is_some()
             || !self.fork_recoveries.is_empty()
-            || self.aside.is_some()
-            || !self.aside_attempts.is_empty()
             || self.file_blocks_close(cx)
             || !self.editor.read(cx).text().trim().is_empty()
             || !self.attaching.pending.is_empty()
@@ -527,9 +525,6 @@ impl SessionView {
             self.notice = Some(reason.into());
             return;
         }
-        if self.aside_command(command, draft, cx) {
-            return;
-        }
         // starting the voice takes control: it sends what is asked as us.
         let starts_voice = command == Command::Voice
             && matches!(value.as_deref().map(str::trim), None | Some("" | "on"))
@@ -611,35 +606,6 @@ impl SessionView {
             (Command::Voice, value) => self.voice_command(value.as_deref(), claim, draft, cx),
             _ => {}
         }
-    }
-
-    fn aside_command(
-        &mut self,
-        command: Command,
-        draft: Option<u64>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.is_recorded_aside() {
-            return false;
-        }
-        if command == Command::Archive {
-            self.finish_draft(draft, true, cx);
-            cx.emit(super::CloseAside);
-            return true;
-        }
-        if matches!(
-            command,
-            Command::Goal
-                | Command::Plan
-                | Command::Voice
-                | Command::Files
-                | Command::Changes
-                | Command::Fork
-        ) {
-            self.notice = Some("This is a tool-free aside. Start a normal session in a workspace for tools, files, goals, or voice.".into());
-            return true;
-        }
-        false
     }
 
     /// Clears only the accepted revision; typing while a request runs is never lost.
@@ -973,9 +939,7 @@ impl SessionView {
         } else {
             self.chips()
         };
-        let voice = if self.is_recorded_aside() {
-            None
-        } else if self.dictation.is_some() {
+        let voice = if self.dictation.is_some() {
             self.dictation_bar(view, cx)
         } else {
             self.voice_bar(view, cx)
@@ -1020,16 +984,14 @@ impl SessionView {
             } else {
                 self.notice.clone()
             },
-            aside: self
-                .aside_card(view, cx)
-                .or_else(|| self.resume_question(view)),
+            aside: self.resume_question(view),
             destination: self.fork_destination(view),
             destination_status: self.fork_status(view),
             submit_label: self.fork_submit_label(),
             stop: self.composer_stop(cx),
             context: self.context_dock(view, surface_height, cx),
             surface_height,
-            closed: self.transcript.state.closed || self.transcript.state.aside_closing,
+            closed: self.transcript.state.closed,
             empty: (empty && self.fork_composer.is_none())
                 || self.fork_composer_pending()
                 || self.dictation.is_some()
@@ -1515,48 +1477,6 @@ mod tests {
         });
         cx.run_until_parked();
         requests.read_with(&cx, |count, _| assert_eq!(*count, 2));
-    }
-
-    #[test]
-    fn archive_of_a_recorded_aside_still_closes_the_aside() {
-        let mut cx = gpui::TestAppContext::single();
-        let view = cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "machine".into(),
-                "aside".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
-            view.transcript.state.session.aside = Some(ev_protocol::Aside::default());
-            view.set_box("/archive", cx);
-            view
-        });
-        let events = cx.new(|cx| {
-            cx.subscribe(
-                &view,
-                |counts: &mut (usize, usize), _, _: &super::super::CloseAside, _| {
-                    counts.0 += 1;
-                },
-            )
-            .detach();
-            cx.subscribe(
-                &view,
-                |counts: &mut (usize, usize), _, _: &super::super::RequestArchive, _| {
-                    counts.1 += 1;
-                },
-            )
-            .detach();
-            (0_usize, 0_usize)
-        });
-        view.update(&mut cx, |view, cx| {
-            view.command(Command::Archive, None, cx);
-            assert_eq!(view.box_text(cx), "");
-        });
-        cx.run_until_parked();
-        events.read_with(&cx, |counts, _| assert_eq!(*counts, (1, 0)));
     }
 
     #[test]

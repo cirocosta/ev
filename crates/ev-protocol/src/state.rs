@@ -22,7 +22,6 @@ const TITLE_CHARS: usize = 80;
 /// recent references without retaining or hashing assistant text.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
-    pub aside_closing: bool,
     pub session: Session,
     pub delegations: Vec<crate::DelegationState>,
     /// The start of the first input; `meta.title`, when set, wins.
@@ -109,9 +108,6 @@ impl State {
             message,
         };
         let result = match e.kind.as_str() {
-            crate::TYPE_ASIDE_CLOSE => self
-                .check_aside_close_event()
-                .map(|()| self.aside_closing = true),
             crate::TYPE_DELEGATION => self.apply_delegation(e),
             TYPE_SESSION => self.apply_session(e),
             crate::TYPE_FILE_EDIT => self.apply_file_edit(e),

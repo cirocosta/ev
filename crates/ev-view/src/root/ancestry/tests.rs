@@ -43,22 +43,15 @@ fn walk_open<'a>(forest: &mut Forest<'a>) -> Vec<(&'a str, u8, usize)> {
     rows
 }
 
-/// A root with a subagent that delegated again, a fork, and an aside
-/// of the fork.
+/// A root with a subagent that delegated again, a fork, and a fork of
+/// the fork.
 fn family() -> Vec<SessionInfo> {
-    let mut aside = session("aside", None, Some("fork"));
-    aside.aside = Some(
-        serde_json::from_value(serde_json::json!({
-            "policy": "fixed", "request_hash": "h", "display_cwd": "/tmp/family",
-        }))
-        .unwrap(),
-    );
     vec![
         session("root", None, None),
         session("agent", Some("root"), None),
         session("deep", Some("agent"), None),
         session("fork", None, Some("root")),
-        aside,
+        session("refork", None, Some("fork")),
     ]
 }
 
@@ -74,7 +67,7 @@ fn branches_follow_listing_order_beneath_their_origin() {
             ("agent", 1, 1),
             ("deep", 2, 0),
             ("fork", 1, 1),
-            ("aside", 2, 0),
+            ("refork", 2, 0),
         ]
     );
     // a listing without origins needs no forest.
@@ -230,7 +223,7 @@ fn reveal_unfolds_every_ancestor_in_the_root_project(cx: &mut TestAppContext) {
     let root = root_with(cx, sessions);
     root.update(cx, |root, _| {
         root.reveal("mac", "deep");
-        root.reveal("mac", "aside");
+        root.reveal("mac", "refork");
         for id in ["root", "agent", "fork"] {
             assert!(root.unfolded.contains(&("mac".into(), id.into())));
         }
@@ -247,7 +240,7 @@ fn reveal_unfolds_every_ancestor_in_the_root_project(cx: &mut TestAppContext) {
                 ("agent".into(), 1),
                 ("deep".into(), 2),
                 ("fork".into(), 1),
-                ("aside".into(), 2),
+                ("refork".into(), 2),
             ]
         );
     });
@@ -275,20 +268,20 @@ fn live_fork_of_an_archived_origin_stays_listed_once(cx: &mut TestAppContext) {
     sessions[0].status = "closed".into();
     let root = root_with(cx, sessions);
     root.update(cx, |root, _| {
-        root.reveal("mac", "aside");
+        root.reveal("mac", "refork");
         let ids = |root: &Root| -> Vec<String> {
             project_sessions(root).into_iter().map(|r| r.0).collect()
         };
         assert_eq!(
             ids(root),
-            ["fork", "aside"],
+            ["fork", "refork"],
             "the archived origin stays put"
         );
         root.archives
             .insert(Archive::Sessions(Group::project("host/family".into())));
         root.unfolded.insert(("mac".into(), "root".into()));
         root.unfolded.insert(("mac".into(), "agent".into()));
-        assert_eq!(ids(root), ["fork", "aside", "root", "agent", "deep"]);
+        assert_eq!(ids(root), ["fork", "refork", "root", "agent", "deep"]);
     });
 }
 
@@ -329,7 +322,7 @@ fn folding_keeps_the_selection_and_shows_hidden_attention(cx: &mut TestAppContex
         })
     };
     draw(cx);
-    // root, agent, deep, and the fork, whose aside stays folded.
+    // root, agent, deep, and the fork, whose own fork stays folded.
     assert_eq!(drawn(cx).len(), 4);
     let fold = cx.debug_bounds("kids/mac/root").expect("the root's toggle");
     cx.simulate_click(fold.center(), Modifiers::default());
@@ -349,9 +342,8 @@ fn folding_keeps_the_selection_and_shows_hidden_attention(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn closed_asides_stay_with_the_archived(cx: &mut TestAppContext) {
+fn archived_forks_stay_with_the_archived(cx: &mut TestAppContext) {
     let mut sessions = family();
-    // closing an aside archives it.
     sessions[4].fork = Some(ev_protocol::Fork {
         session: "root".into(),
         seq: 3,
@@ -389,7 +381,7 @@ fn closed_asides_stay_with_the_archived(cx: &mut TestAppContext) {
         assert_eq!(counts, [3, 1], "a count says what unfolding shows");
         root.archives
             .insert(Archive::Sessions(Group::project("host/family".into())));
-        assert_eq!(project_sessions(root).last(), Some(&("aside".into(), 0)));
+        assert_eq!(project_sessions(root).last(), Some(&("refork".into(), 0)));
     });
 }
 

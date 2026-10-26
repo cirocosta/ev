@@ -169,9 +169,7 @@ Retry a fork with the same target ID
 and boundary; a different request with that ID fails. To send an optional first
 prompt, claim the resulting session and submit a queued input with a stable input
 ID and unchanged payload. These are separate operations: retain both identities
-across partial failures. Forks use ordinary archive behavior. New aside creation
-is retired; the old creation route returns not found. Existing aside journals and
-`POST /sessions/{id}/aside-close` remain supported without migration.
+across partial failures. Forks use ordinary archive behavior.
 
 Creation uses server defaults for omitted settings. An explicit `cwd` is a path
 on the server. See [projects](projects.md) for managed workspace creation.

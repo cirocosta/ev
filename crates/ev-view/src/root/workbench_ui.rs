@@ -239,7 +239,6 @@ impl Root {
             view.workbench_mode(self.selected.as_ref() == Some(key), cx);
         });
         let focus = key.clone();
-        let retry_close = key.clone();
         let body = div()
             .id(crate::cards::hashed("workbench-surface", key))
             .debug_selector({
@@ -252,27 +251,7 @@ impl Root {
             .capture_any_mouse_down(cx.listener(move |root, _, window, cx| {
                 root.select_surface(&focus, window, cx);
             }))
-            .child(AnyView::from(view.clone()))
-            .when(self.workbench.pending_closes.contains(key), |surface| {
-                surface.relative().child(
-                    div()
-                        .absolute()
-                        .top(px(crate::theme::BAR + crate::theme::TABS))
-                        .left_0()
-                        .right_0()
-                        .px_3()
-                        .py_1()
-                        .bg(theme::panel())
-                        .text_xs()
-                        .text_color(theme::danger())
-                        .id(crate::cards::hashed("aside-close-pending", key))
-                        .cursor_pointer()
-                        .child("Close pending: not yet acknowledged. Click to reconcile and retry.")
-                        .on_click(cx.listener(move |root, _, _, cx| {
-                            root.close_recorded_aside(&retry_close, cx);
-                        })),
-                )
-            });
+            .child(AnyView::from(view.clone()));
         view.read(cx)
             .measured_surface(body.into_any_element(), view.downgrade())
     }
@@ -619,7 +598,6 @@ mod tests {
             assert_eq!(root.workbench.columns[0].tabs.len(), 3);
             assert_eq!(root.retained.len(), 3);
             assert_eq!(root.closed_tabs, [] as [Key; 0]);
-            assert_eq!(root.workbench.pending_closes, [] as [Key; 0]);
             assert_eq!(root.selected.as_ref(), Some(&key(5)));
         });
     }

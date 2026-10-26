@@ -290,7 +290,6 @@ fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
         .unwrap();
     let target = ev_client::new_input_id();
     let fork = client.fork(&source.id, &target, boundary).unwrap();
-    assert!(fork.aside.is_none());
     assert_eq!(fork.cwd, source.cwd);
     assert_eq!(fork.status, "idle");
     client.claim(&target).unwrap();
@@ -352,11 +351,6 @@ fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
         "closed"
     );
     assert_eq!(fs::read(&path).unwrap(), original);
-    assert!(
-        !fs::read_to_string(fork_path)
-            .unwrap()
-            .contains("aside.close")
-    );
 }
 
 #[test]
