@@ -116,7 +116,7 @@ impl Tail {
     fn status(&self) -> String {
         if self.completed {
             return match self.exit {
-                Some(0) => "Completed · exit 0".into(),
+                Some(0) => "Completed".into(),
                 Some(code) => format!("Failed · exit {code}"),
                 None => "Completed".into(),
             };
@@ -180,6 +180,14 @@ impl Terminal {
 
     pub(crate) fn set_metadata(&mut self, metadata: Option<String>) {
         self.metadata = metadata;
+    }
+
+    fn status_detail(&self) -> Option<String> {
+        if self.tail.completed && self.tail.exit == Some(0) && self.timing.is_some() {
+            None
+        } else {
+            Some(self.tail.status())
+        }
     }
 
     fn metadata(&self) -> Option<gpui::Div> {
@@ -381,8 +389,6 @@ impl Render for Terminal {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let color = if self.tail.exit.is_some_and(|code| code != 0) {
             theme::danger()
-        } else if self.tail.completed {
-            theme::added()
         } else {
             theme::muted()
         };
@@ -441,14 +447,14 @@ impl Render for Terminal {
                             .items_center()
                             .ml_2()
                             .gap_1()
-                            .child(
+                            .children(self.status_detail().map(|status| {
                                 div()
                                     .debug_selector(|| "terminal-status".into())
                                     .flex_none()
                                     .text_xs()
                                     .text_color(color)
-                                    .child(self.tail.status()),
-                            )
+                                    .child(status)
+                            }))
                             .children(self.timing.clone().map(timing)),
                     ),
             )

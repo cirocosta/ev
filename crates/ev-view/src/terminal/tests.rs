@@ -190,7 +190,23 @@ fn observation_is_not_realtime_liveness_and_late_bytes_keep_completion() {
     let mut success = Tail::default();
     done.exit_code = Some(0);
     success.observe(&done);
-    assert_eq!(success.status(), "Completed · exit 0");
+    assert_eq!(success.status(), "Completed");
+}
+
+#[test]
+fn successful_terminal_uses_existing_timing_and_keeps_failure_details() {
+    let mut terminal = Terminal::new("true".into(), Rc::new(|_| {}), Rc::new(|_| {}));
+    let mut done = observation("");
+    done.running = Some(false);
+    done.exit_code = Some(0);
+    terminal.tail.observe(&done);
+    assert_eq!(terminal.status_detail().as_deref(), Some("Completed"));
+    terminal.timing = Some("12ms".into());
+    assert_eq!(terminal.status_detail(), None);
+    done.exit_code = Some(7);
+    terminal.tail.observe(&done);
+    assert_eq!(terminal.status_detail().as_deref(), Some("Failed · exit 7"));
+    assert_eq!(terminal.timing.as_deref(), Some("12ms"));
 }
 
 #[gpui::test]
