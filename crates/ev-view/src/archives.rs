@@ -1,5 +1,7 @@
 //! A library of retained session records, independent of their workspaces.
 
+use std::collections::HashSet;
+
 use ev_client::SessionInfo;
 use gpui::{
     Context, Entity, EventEmitter, Focusable, IntoElement, ListAlignment, ListState, ParentElement,
@@ -27,6 +29,11 @@ pub(crate) struct Record {
 impl Record {
     fn key(&self) -> (String, String) {
         (self.machine.clone(), self.session.id.clone())
+    }
+
+    /// Whether `key` names this record, without copying either.
+    fn is(&self, (machine, id): &(String, String)) -> bool {
+        self.machine == *machine && self.session.id == *id
     }
 
     fn summary(&self) -> &str {
@@ -85,13 +92,54 @@ pub(crate) enum Action {
     Delete(Vec<(String, String)>),
 }
 
+/// Records chosen for a bulk action, in the order they were picked, with
+/// a set so membership stays cheap for every drawn row.
+#[derive(Default)]
+struct Checked {
+    order: Vec<(String, String)>,
+    set: HashSet<(String, String)>,
+}
+
+impl Checked {
+    fn contains(&self, key: &(String, String)) -> bool {
+        self.set.contains(key)
+    }
+
+    fn insert(&mut self, key: (String, String)) {
+        if self.set.insert(key.clone()) {
+            self.order.push(key);
+        }
+    }
+
+    fn toggle(&mut self, key: (String, String)) {
+        if self.set.remove(&key) {
+            self.order.retain(|k| *k != key);
+        } else {
+            self.insert(key);
+        }
+    }
+
+    fn retain(&mut self, keep: impl Fn(&(String, String)) -> bool) {
+        self.order.retain(&keep);
+        self.set.retain(keep);
+    }
+
+    fn clear(&mut self) {
+        self.order.clear();
+        self.set.clear();
+    }
+
+    fn keys(&self) -> &[(String, String)] {
+        &self.order
+    }
+}
+
 pub(crate) struct Library {
     records: Vec<Record>,
     visible: Vec<usize>,
     search: Entity<Editor>,
     selected: Option<(String, String)>,
-    /// records chosen for a bulk action, in the order they were picked.
-    checked: Vec<(String, String)>,
+    checked: Checked,
     /// where a shift-click range starts.
     anchor: Option<(String, String)>,
     list: ListState,
@@ -129,7 +177,7 @@ impl Library {
             visible: Vec::new(),
             search,
             selected,
-            checked: Vec::new(),
+            checked: Checked::default(),
             anchor: None,
             list: ListState::new(0, ListAlignment::Top, px(240.)),
             focus: cx.focus_handle(),
@@ -193,12 +241,21 @@ impl Library {
         self.visible = visible;
         // only what is on screen may be deleted in bulk.
         let (records, visible) = (&self.records, &self.visible);
+        let shown: HashSet<(&str, &str)> = visible
+            .iter()
+            .map(|i| {
+                (
+                    records[*i].machine.as_str(),
+                    records[*i].session.id.as_str(),
+                )
+            })
+            .collect();
         self.checked
-            .retain(|key| visible.iter().any(|i| records[*i].key() == *key));
+            .retain(|(machine, id)| shown.contains(&(machine.as_str(), id.as_str())));
         if !self
             .visible
             .iter()
-            .any(|i| Some(self.records[*i].key()) == self.selected)
+            .any(|i| self.is_selected(&self.records[*i]))
         {
             self.selected = self.visible.first().map(|i| self.records[*i].key());
         }
@@ -237,7 +294,7 @@ impl Library {
     fn cycle_focus(&self, reverse: bool, window: &mut Window, cx: &Context<Self>) {
         let mut handles = vec![self.search.focus_handle(cx)];
         handles.push(self.controls[LIST].clone());
-        if let Some(record) = self.records.iter().find(|r| Some(r.key()) == self.selected) {
+        if let Some(record) = self.records.iter().find(|r| self.is_selected(r)) {
             handles.extend(self.controls[RECORD..=TIMELINE].iter().cloned());
             if record.session.review.is_some() {
                 handles.push(self.controls[CONTEXT].clone());
@@ -259,7 +316,7 @@ impl Library {
 
     fn activate(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(index) = self.controls.iter().position(|h| h.is_focused(window)) {
-            let Some(record) = self.records.iter().find(|r| Some(r.key()) == self.selected) else {
+            let Some(record) = self.records.iter().find(|r| self.is_selected(r)) else {
                 return;
             };
             match index {
@@ -314,7 +371,7 @@ impl Library {
         let current = self
             .visible
             .iter()
-            .position(|i| Some(self.records[*i].key()) == self.selected)
+            .position(|i| self.is_selected(&self.records[*i]))
             .unwrap_or(0);
         let next = if forward {
             (current + 1).min(self.visible.len() - 1)
@@ -331,46 +388,37 @@ impl Library {
         self.visible.len()
     }
 
+    fn is_selected(&self, record: &Record) -> bool {
+        self.selected.as_ref().is_some_and(|key| record.is(key))
+    }
+
     fn toggle(&mut self, key: (String, String)) {
-        if let Some(at) = self.checked.iter().position(|k| *k == key) {
-            self.checked.remove(at);
-        } else {
-            self.checked.push(key.clone());
-        }
+        self.checked.toggle(key.clone());
         self.anchor = Some(key);
     }
 
     /// Checks every visible record between the anchor and `key`.
     fn check_range(&mut self, key: &(String, String)) {
-        let position = |key: &(String, String)| {
-            self.visible
-                .iter()
-                .position(|i| self.records[*i].key() == *key)
-        };
+        let position =
+            |key: &(String, String)| self.visible.iter().position(|i| self.records[*i].is(key));
         let Some(end) = position(key) else {
             return;
         };
         let start = self.anchor.as_ref().and_then(position).unwrap_or(end);
         for index in start.min(end)..=start.max(end) {
-            let key = self.records[self.visible[index]].key();
-            if !self.checked.contains(&key) {
-                self.checked.push(key);
-            }
+            self.checked.insert(self.records[self.visible[index]].key());
         }
     }
 
     fn check_all(&mut self) {
         for index in &self.visible {
-            let key = self.records[*index].key();
-            if !self.checked.contains(&key) {
-                self.checked.push(key);
-            }
+            self.checked.insert(self.records[*index].key());
         }
     }
 
     fn delete_checked(&mut self, cx: &mut Context<Self>) {
-        if !self.checked.is_empty() {
-            cx.emit(Action::Delete(self.checked.clone()));
+        if !self.checked.keys().is_empty() {
+            cx.emit(Action::Delete(self.checked.keys().to_vec()));
         }
     }
 
@@ -487,11 +535,11 @@ impl Library {
             .gap_3()
             .text_xs()
             .text_color(theme::faint());
-        let checked = !self.checked.is_empty();
+        let checked = !self.checked.keys().is_empty();
         bar.child(if checked {
             div()
                 .text_color(theme::text())
-                .child(format!("{} selected", self.checked.len()))
+                .child(format!("{} selected", self.checked.keys().len()))
         } else {
             div().child(format!("{} records", self.visible.len()))
         })
@@ -522,7 +570,7 @@ impl Library {
     }
 
     fn detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let record = self.records.iter().find(|r| Some(r.key()) == self.selected);
+        let record = self.records.iter().find(|r| self.is_selected(r));
         let Some(record) = record else {
             return div().flex_1().p_8().flex().flex_col().gap_3()
                 .child(div().text_lg().child(if self.records.is_empty() { "A place for work worth revisiting" } else { "No matching sessions" }))
@@ -893,19 +941,19 @@ mod tests {
         let check = cx.debug_bounds("archive-check/b/false").unwrap();
         cx.simulate_click(check.center(), gpui::Modifiers::default());
         library.read_with(cx, |library, _| {
-            assert_eq!(library.checked, [key("b")]);
+            assert_eq!(library.checked.keys(), [key("b")]);
             assert_eq!(library.selected, Some(key("a")));
         });
         // shift extends from the last toggle; command toggles a row.
         let row = cx.debug_bounds("archive-record/c").unwrap();
         cx.simulate_click(row.center(), gpui::Modifiers::shift());
         library.read_with(cx, |library, _| {
-            assert_eq!(library.checked, [key("b"), key("c")]);
+            assert_eq!(library.checked.keys(), [key("b"), key("c")]);
         });
         let row = cx.debug_bounds("archive-record/b").unwrap();
         cx.simulate_click(row.center(), gpui::Modifiers::command());
         library.read_with(cx, |library, _| {
-            assert_eq!(library.checked, [key("c")]);
+            assert_eq!(library.checked.keys(), [key("c")]);
             assert_eq!(library.selected, Some(key("a")));
         });
         cx.update(|window, cx| window.draw(cx).clear());
@@ -918,7 +966,7 @@ mod tests {
         // records that disappear leave the selection.
         library.update(cx, |library, cx| {
             library.refresh(vec![named("a"), named("b")], cx);
-            assert_eq!(library.checked, [key("a"), key("b")]);
+            assert_eq!(library.checked.keys(), [key("a"), key("b")]);
         });
         // nor may records hidden by a search be deleted unseen.
         library.update(cx, |library, cx| {
@@ -928,7 +976,7 @@ mod tests {
         });
         cx.run_until_parked();
         library.update(cx, |library, cx| {
-            assert_eq!(library.checked, [] as [(String, String); 0]);
+            assert_eq!(library.checked.keys(), [] as [(String, String); 0]);
             library.delete_checked(cx);
         });
         assert_eq!(
