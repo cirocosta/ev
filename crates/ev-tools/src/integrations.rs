@@ -60,6 +60,9 @@ impl ToolExtension for BrowserTools {
             .unwrap_or_else(ToolResult::failure),
         )
     }
+    fn in_use(&self) -> bool {
+        self.browser.is_open()
+    }
     fn close(&self) {
         self.browser.close();
     }
@@ -78,6 +81,12 @@ impl ComputerTools {
     }
 }
 impl ToolExtension for ComputerTools {
+    fn in_use(&self) -> bool {
+        // a desktop action holds it; otherwise ask what it keeps.
+        self.computer
+            .try_lock()
+            .map_or(true, |computer| computer.is_open())
+    }
     fn specs(&self) -> Vec<ToolSpec> {
         vec![spec(
             "computer",

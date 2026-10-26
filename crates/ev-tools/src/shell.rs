@@ -194,6 +194,23 @@ impl Manager {
             })
             .collect()
     }
+    /// Whether no shell runs and every shell's output was read: dropping
+    /// the shells then loses nothing a later poll would show.
+    pub fn settled(&self) -> bool {
+        self.registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .processes
+            .iter()
+            .all(|process| {
+                let state = process
+                    .state
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.exit_code.is_some() && state.output.is_empty() && !state.truncated
+            })
+    }
     /// Wake every observation so it sees a cancel flag set since it began
     /// waiting; set the flag first.
     pub fn wake(&self) {

@@ -101,6 +101,10 @@ impl Computer {
     pub fn new(_session_id: impl AsRef<str>) -> Self {
         Self::default()
     }
+    /// Whether it holds the native helper or window references.
+    pub fn is_open(&self) -> bool {
+        self.backend.is_some() || !self.refs.is_empty()
+    }
     pub fn execute(
         &mut self,
         request: &Request,

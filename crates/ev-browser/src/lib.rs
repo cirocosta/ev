@@ -237,6 +237,14 @@ impl Browser {
         }
         Ok(())
     }
+    /// Whether a browser runs, or a request holds it.
+    pub fn is_open(&self) -> bool {
+        match self.owner.try_lock() {
+            Ok(owner) => owner.runtime.is_some(),
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner().runtime.is_some(),
+            Err(std::sync::TryLockError::WouldBlock) => true,
+        }
+    }
     pub fn try_close(&self) -> Result<()> {
         self.closed.store(true, Ordering::Release);
         let mut owner = self

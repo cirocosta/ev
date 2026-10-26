@@ -88,6 +88,11 @@ pub trait ToolExtension: Send + Sync {
     }
     fn begin_turn(&self) {}
     fn end_turn(&self) {}
+    /// Whether it holds a resource, such as an open browser, that closing
+    /// would lose.
+    fn in_use(&self) -> bool {
+        false
+    }
     fn close(&self) {}
 }
 
@@ -192,6 +197,14 @@ impl ToolSet {
         for extension in &self.extensions {
             extension.end_turn();
         }
+    }
+    /// Whether no local shell runs or holds output not yet read.
+    pub fn shells_settled(&self) -> bool {
+        self.shells.settled()
+    }
+    /// Whether an extension holds a resource closing would lose.
+    pub fn in_use(&self) -> bool {
+        self.extensions.iter().any(|extension| extension.in_use())
     }
     /// Wake shell observations to see a cancel flag just set.
     pub fn wake(&self) {
