@@ -1,15 +1,26 @@
-//! A turn's provider calls reuse the messages its earlier calls decoded;
-//! each request still sends the bytes a fresh decode builds.
+//! A turn's provider calls reuse the messages its earlier calls decoded,
+//! and the Codex adapter the encoding of what they sent; each request
+//! still sends the bytes a fresh decode and encoding build.
 use super::*;
 use std::sync::Weak;
 
-/// Replies in turn, and compares each request's provider body with the
-/// body of a request the session builds afresh.
+/// Replies in turn, and compares each request with fresh builds.
 #[derive(Clone)]
 struct Comparing {
     replies: Arc<Mutex<VecDeque<Message>>>,
     session: Arc<OnceLock<Weak<Session>>>,
-    compared: Arc<Mutex<Vec<(usize, bool)>>>,
+    compared: Arc<Mutex<Vec<Compared>>>,
+    /// One adapter for every call, whose encodings each later call reuses.
+    codex: Arc<ev_provider::codex::Codex>,
+}
+#[derive(Debug, Clone, Copy)]
+struct Compared {
+    messages: usize,
+    /// The request's body is the body of the request the session builds
+    /// afresh, decoding every message again.
+    decoded: bool,
+    /// What the adapter sends is the encoding of a body built afresh.
+    encoded: bool,
 }
 impl Provider for Comparing {
     fn model(&self) -> &'static str {
@@ -25,16 +36,13 @@ impl Provider for Comparing {
         let settings: Settings =
             serde_json::from_value(lock(&session.inner).state.session["settings"].clone()).unwrap();
         let fresh = session.request(&settings, &session.toolset());
-        let codex = ev_provider::codex::Codex::new(ev_provider::codex::Config {
-            model: settings.model.clone(),
-            effort: String::new(),
-            home: PathBuf::from("/nonexistent"),
-            codex_home: PathBuf::from("/nonexistent"),
-            version: "test".into(),
-        })
-        .unwrap();
+        let codex = codex(&settings.model);
         let body = |request: &Request| serde_json::to_vec(&codex.body(request).unwrap()).unwrap();
-        lock(&self.compared).push((request.messages.len(), body(request) == body(&fresh)));
+        lock(&self.compared).push(Compared {
+            messages: request.messages.len(),
+            decoded: body(request) == body(&fresh),
+            encoded: self.codex.encode(request, false).unwrap() == body(request),
+        });
         Ok(Response {
             message: lock(&self.replies).pop_front().unwrap_or_else(|| Message {
                 role: "assistant".into(),
@@ -45,9 +53,49 @@ impl Provider for Comparing {
         })
     }
 }
+fn codex(model: &str) -> ev_provider::codex::Codex {
+    ev_provider::codex::Codex::new(ev_provider::codex::Config {
+        model: model.into(),
+        effort: String::new(),
+        home: PathBuf::from("/nonexistent"),
+        codex_home: PathBuf::from("/nonexistent"),
+        version: "test".into(),
+    })
+    .unwrap()
+}
 impl RuntimeFactory for Comparing {
     fn provider(&self, _settings: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
         Ok(Box::new(self.clone()))
+    }
+}
+
+impl Comparing {
+    fn new(replies: Vec<Message>) -> Self {
+        Self {
+            replies: Arc::new(Mutex::new(replies.into())),
+            session: Arc::default(),
+            compared: Arc::default(),
+            codex: Arc::new(codex("test-model")),
+        }
+    }
+    /// A manager whose sessions this answers, and a session to answer.
+    fn start(&self) -> (PathBuf, Manager, Arc<Session>) {
+        let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
+        fs::create_dir(&root).unwrap();
+        let mut config = private_config(root.join("sessions"));
+        config.runtime = Some(Arc::new(self.clone()));
+        let manager = Manager::open(config).unwrap();
+        let session = manager
+            .create(
+                &new_id(),
+                root.to_str().unwrap(),
+                vec!["PATH=/usr/bin:/bin".into()],
+                settings_for_test(),
+                None,
+            )
+            .unwrap();
+        self.session.set(Arc::downgrade(&session)).unwrap();
+        (root, manager, session)
     }
 }
 
@@ -63,38 +111,51 @@ fn a_turns_requests_match_fresh_ones_byte_for_byte() {
         }],
         ..Default::default()
     };
-    let comparing = Comparing {
-        replies: Arc::new(Mutex::new((0..4).map(call).collect())),
-        session: Arc::default(),
-        compared: Arc::default(),
-    };
-    let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
-    fs::create_dir(&root).unwrap();
-    let mut config = private_config(root.join("sessions"));
-    config.runtime = Some(Arc::new(comparing.clone()));
-    let manager = Manager::open(config).unwrap();
-    let session = manager
-        .create(
-            &new_id(),
-            root.to_str().unwrap(),
-            vec!["PATH=/usr/bin:/bin".into()],
-            Settings {
-                provider: "test".into(),
-                model: "test-model".into(),
-                permissions: "full-access".into(),
-                ..Default::default()
-            },
-            None,
-        )
-        .unwrap();
-    comparing.session.set(Arc::downgrade(&session)).unwrap();
+    let comparing = Comparing::new((0..4).map(call).collect());
+    let (root, manager, session) = comparing.start();
     session.submit("client", input("run four steps")).unwrap();
     done(&session);
     let compared = lock(&comparing.compared).clone();
     // one call per step and the last; each sends more messages.
     assert_eq!(compared.len(), 5, "{compared:?}");
-    assert!(compared.windows(2).all(|pair| pair[0].0 < pair[1].0));
-    assert!(compared.iter().all(|(_, same)| *same), "{compared:?}");
+    assert!(
+        compared
+            .windows(2)
+            .all(|pair| pair[0].messages < pair[1].messages)
+    );
+    assert!(
+        compared.iter().all(|call| call.decoded && call.encoded),
+        "{compared:?}"
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_message_changed_in_place_is_encoded_again() {
+    let reply = |text: &str| Message {
+        role: "assistant".into(),
+        text: text.into(),
+        ..Default::default()
+    };
+    let invalid = "```svg\n<svg><unclosed>\n```";
+    let valid = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\"/></svg>\n```";
+    let comparing = Comparing::new(vec![reply(invalid), reply(valid), reply("done")]);
+    let (root, manager, session) = comparing.start();
+    // the repair request becomes a record of its outcome once it ends,
+    // where the next turn's requests send it.
+    session.submit("client", input("draw a diagram")).unwrap();
+    done(&session);
+    assert!(
+        session
+            .events()
+            .iter()
+            .any(|event| event["diagram_repair"]["status"] == "corrected")
+    );
+    session.submit("client", input("thanks")).unwrap();
+    wait(|| lock(&comparing.compared).len() == 3);
+    let compared = lock(&comparing.compared).clone();
+    assert!(compared.iter().all(|call| call.encoded), "{compared:?}");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

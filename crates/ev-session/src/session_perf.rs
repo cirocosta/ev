@@ -334,10 +334,22 @@ fn fanout(session: &Arc<Session>, name: &str, event: &Arc<Value>) {
     }
 }
 
+fn codex_config(root: &Path, settings: &Settings) -> ev_provider::codex::Config {
+    ev_provider::codex::Config {
+        model: settings.model.clone(),
+        effort: String::new(),
+        home: root.join("home"),
+        codex_home: root.join("codex"),
+        version: "perf".into(),
+    }
+}
+
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_server_request_build() {
-    perf::header("one provider call's request: Session::request, estimate, Codex body");
+    perf::header(
+        "one provider call's request: Session::request, estimate, Codex body, encoding, zstd",
+    );
     let root = perf::scratch("request");
     let directory = root.join("sessions");
     fs::create_dir_all(&directory).unwrap();
@@ -347,14 +359,7 @@ fn bench_server_request_build() {
         permissions: "full-access".into(),
         ..Settings::default()
     };
-    let codex = ev_provider::codex::Codex::new(ev_provider::codex::Config {
-        model: settings.model.clone(),
-        effort: String::new(),
-        home: root.join("home"),
-        codex_home: root.join("codex"),
-        version: "perf".into(),
-    })
-    .unwrap();
+    let codex = ev_provider::codex::Codex::new(codex_config(&root, &settings)).unwrap();
     for (n, events) in [1000, 4000].into_iter().enumerate() {
         let id = perf::id(n as u64 + 1);
         let records = perf::journal(&id, root.to_str().unwrap(), events, Mix::Real);
@@ -432,6 +437,7 @@ fn bench_server_request_build() {
             size,
             &samples,
         );
+        sends(&root, &settings, &codex, &request, (&case, count, size));
         drop(session);
         manager.shutdown().unwrap();
     }
@@ -471,4 +477,61 @@ fn bench_server_dormant_attach() {
     );
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
+}
+
+/// What a call sends for `request`, as the Codex adapter builds it; `of`
+/// names the case and its journal's records and bytes.
+fn sends(
+    root: &Path,
+    settings: &Settings,
+    codex: &ev_provider::codex::Codex,
+    request: &ev_provider::Request,
+    of: (&str, u64, u64),
+) {
+    let (case, count, size) = of;
+    let budget = Duration::from_secs(2);
+    // what a call sends, as the adapter builds it: a turn's first
+    // call encodes every message; a later one, after two more
+    // messages, only those.
+    let samples = perf::repeat(2, 10, budget, || {
+        let fresh = ev_provider::codex::Codex::new(codex_config(root, settings)).unwrap();
+        let timer = Timer::start();
+        black_box(fresh.encode(request, false).unwrap());
+        timer.stop()
+    });
+    perf::report(
+        "request.build",
+        &format!("{case} codex encode, first call"),
+        count,
+        size,
+        &samples,
+    );
+    let mut earlier = request.clone();
+    earlier.messages.truncate(earlier.messages.len() - 2);
+    let samples = perf::repeat(2, 10, budget, || {
+        codex.encode(&earlier, false).unwrap();
+        let timer = Timer::start();
+        black_box(codex.encode(request, false).unwrap());
+        timer.stop()
+    });
+    perf::report(
+        "request.build",
+        &format!("{case} codex encode, later call"),
+        count,
+        size,
+        &samples,
+    );
+    let json = codex.encode(request, false).unwrap();
+    let samples = perf::repeat(2, 10, budget, || {
+        let timer = Timer::start();
+        black_box(ev_provider::codex::compress(&json).unwrap());
+        timer.stop()
+    });
+    perf::report(
+        "request.build",
+        &format!("{case} zstd of {} KiB", json.len() >> 10),
+        count,
+        size,
+        &samples,
+    );
 }

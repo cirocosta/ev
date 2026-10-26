@@ -37,6 +37,8 @@ pub struct Codex {
     compaction_client: reqwest::Client,
     endpoint: String,
     budget: Option<(usize, usize)>,
+    /// What earlier calls sent, by message.
+    sent: std::sync::Mutex<Vec<Option<Encoded>>>,
 }
 impl Codex {
     pub fn new(config: Config) -> Result<Self, Error> {
@@ -51,6 +53,7 @@ impl Codex {
             compaction_client: shared.compaction.clone(),
             endpoint: "https://chatgpt.com/backend-api/codex/responses".into(),
             budget: None,
+            sent: std::sync::Mutex::default(),
         })
     }
     #[must_use]
@@ -85,6 +88,23 @@ impl Codex {
     pub fn body(&self, request: &Request) -> Result<Value, Error> {
         body(&self.config.model, &self.config.effort, request)
     }
+    /// The JSON a call sends for `request`: the encoding of `body`, with
+    /// a compaction trigger when `compact`. It reuses the encoding of each
+    /// message an earlier call of this provider sent unchanged, such as
+    /// the history before a turn's newest tool results.
+    pub fn encode(&self, request: &Request, compact: bool) -> Result<Vec<u8>, Error> {
+        let mut sent = self
+            .sent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        encode(
+            &self.config.model,
+            &self.config.effort,
+            request,
+            compact,
+            &mut sent,
+        )
+    }
     #[expect(
         clippy::too_many_lines,
         reason = "retry budgets, partial output and usage accounting share one loop"
@@ -97,13 +117,7 @@ impl Codex {
         compact: bool,
     ) -> Result<Response, Error> {
         crate::check_cancel(cancel)?;
-        let mut body = self.body(request)?;
-        if compact {
-            body["input"]
-                .as_array_mut()
-                .expect("request input is an array")
-                .push(json!({"type":"compaction_trigger"}));
-        }
+        let json = self.encode(request, compact)?;
         let auth = CodexAuth {
             codex_home: self.config.codex_home.clone(),
         };
@@ -123,12 +137,7 @@ impl Codex {
         } else {
             &self.client
         };
-        let json = serde_json::to_vec(&body)?;
-        let compressed = if json.len() >= COMPRESS_FROM {
-            Some(zstd::bulk::compress(&json, 3).map_err(Error::Io)?)
-        } else {
-            None
-        };
+        let compressed = compress(&json)?;
         for attempt in 1..=max_attempts {
             let mut state = Stream::new(&self.config.model, progress, start, compact);
             let request = |zstd: bool| {
@@ -272,52 +281,27 @@ impl Provider for Codex {
     }
 }
 fn body(model: &str, effort: &str, request: &Request) -> Result<Value, Error> {
-    let output_limit = request.output_limit()?;
+    let mut body = envelope(model, effort, request)?;
     let mut input = Vec::new();
     let mut images = Budget::new(request);
     for message in images::messages(request) {
-        let replay = message.replay.as_ref().filter(|r| {
-            r.model == model && ["", "codex", "codex-output"].contains(&r.provider.as_str())
-        });
-        let full =
-            replay.is_some_and(|r| r.provider == "codex-output" && message.role == "assistant");
-        if let Some(replay) = replay {
-            for raw in &replay.items {
-                let mut raw = raw.clone();
-                if full
-                    && raw["type"] == "function_call"
-                    && raw.get("arguments").is_none()
-                    && let Some(call) = message
-                        .tool_calls
-                        .iter()
-                        .find(|c| raw["call_id"].as_str() == Some(c.id.as_str()))
-                {
-                    raw["arguments"] = Value::String(serde_json::to_string(&call.arguments)?);
-                }
-                input.push(raw);
-            }
-        }
-        if full {
-            continue;
-        }
-        if message.role == "tool" {
-            input.push(json!({"type":"function_call_output","call_id":message.tool_call_id,"output":message.text}));
-            continue;
-        }
-        let content = images.parts(&message, false, None, model);
-        if !content.is_empty() {
-            let mut value = json!({"type":"message","role":message.role,"content":content});
-            if !message.phase.is_empty() {
-                value["phase"] = json!(message.phase);
-            }
-            input.push(value);
-        }
-        for call in &message.tool_calls {
-            input.push(json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":serde_json::to_string(&call.arguments)?}));
-        }
+        items(model, &message, &mut images, &mut input)?;
     }
+    body["input"] = Value::Array(input);
+    Ok(body)
+}
+/// The zstd body a call sends for `json`, if it is worth compressing.
+pub fn compress(json: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+    if json.len() < COMPRESS_FROM {
+        return Ok(None);
+    }
+    zstd::bulk::compress(json, 3).map(Some).map_err(Error::Io)
+}
+/// The body without its input, which goes where `input` is null.
+fn envelope(model: &str, effort: &str, request: &Request) -> Result<Value, Error> {
+    let output_limit = request.output_limit()?;
     let tools:Vec<_>=request.tools.iter().map(|t|json!({"type":"function","name":t.name,"description":t.description,"parameters":t.parameters,"strict":false})).collect();
-    let mut body = json!({"model":model,"prompt_cache_key":if request.cache_key.is_empty(){&request.session}else{&request.cache_key},"instructions":if request.instructions.is_empty(){"You are a helpful coding assistant."}else{&request.instructions},"input":input,"tools":tools,"store":false,"stream":true,"parallel_tool_calls":true,"include":["reasoning.encrypted_content"]});
+    let mut body = json!({"model":model,"prompt_cache_key":if request.cache_key.is_empty(){&request.session}else{&request.cache_key},"instructions":if request.instructions.is_empty(){"You are a helpful coding assistant."}else{&request.instructions},"input":Value::Null,"tools":tools,"store":false,"stream":true,"parallel_tool_calls":true,"include":["reasoning.encrypted_content"]});
     if !effort.is_empty() && effort != "auto" {
         body["reasoning"] = json!({"effort":effort,"summary":"auto"});
     }
@@ -325,6 +309,149 @@ fn body(model: &str, effort: &str, request: &Request) -> Result<Value, Error> {
         body["max_output_tokens"] = json!(limit);
     }
     Ok(body)
+}
+/// The input items of one message of `images::messages`.
+fn items(
+    model: &str,
+    message: &Message,
+    images: &mut Budget,
+    input: &mut Vec<Value>,
+) -> Result<(), Error> {
+    let replay = message.replay.as_ref().filter(|r| {
+        r.model == model && ["", "codex", "codex-output"].contains(&r.provider.as_str())
+    });
+    let full = replay.is_some_and(|r| r.provider == "codex-output" && message.role == "assistant");
+    if let Some(replay) = replay {
+        for raw in &replay.items {
+            let mut raw = raw.clone();
+            if full
+                && raw["type"] == "function_call"
+                && raw.get("arguments").is_none()
+                && let Some(call) = message
+                    .tool_calls
+                    .iter()
+                    .find(|c| raw["call_id"].as_str() == Some(c.id.as_str()))
+            {
+                raw["arguments"] = Value::String(serde_json::to_string(&call.arguments)?);
+            }
+            input.push(raw);
+        }
+    }
+    if full {
+        return Ok(());
+    }
+    if message.role == "tool" {
+        input.push(json!({"type":"function_call_output","call_id":message.tool_call_id,"output":message.text}));
+        return Ok(());
+    }
+    let content = images.parts(message, false, None, model);
+    if !content.is_empty() {
+        let mut value = json!({"type":"message","role":message.role,"content":content});
+        if !message.phase.is_empty() {
+            value["phase"] = json!(message.phase);
+        }
+        input.push(value);
+    }
+    for call in &message.tool_calls {
+        input.push(json!({"type":"function_call","call_id":call.id,"name":call.name,"arguments":serde_json::to_string(&call.arguments)?}));
+    }
+    Ok(())
+}
+/// What an earlier call of the provider sent for one message of
+/// `images::messages`, which a call sends again while the message is
+/// equal. A message with images has none: its parts depend on the images
+/// after it and on the blob store.
+struct Encoded {
+    message: Message,
+    /// Its input items, encoded and joined by commas.
+    items: Vec<u8>,
+}
+/// The JSON of `body(request)`, followed by a compaction trigger when
+/// `compact`, as `serde_json::to_vec` writes it, reusing what `sent`
+/// holds for each message equal to the one before at its position.
+fn encode(
+    model: &str,
+    effort: &str,
+    request: &Request,
+    compact: bool,
+    sent: &mut Vec<Option<Encoded>>,
+) -> Result<Vec<u8>, Error> {
+    let envelope = envelope(model, effort, request)?;
+    let mut json = Vec::with_capacity(
+        sent.iter()
+            .flatten()
+            .map(|e| e.items.len() + 1)
+            .sum::<usize>()
+            + (64 << 10),
+    );
+    let mut first = true;
+    json.push(b'{');
+    for (key, value) in envelope.as_object().expect("the body is an object") {
+        if !std::mem::take(&mut first) {
+            json.push(b',');
+        }
+        serde_json::to_writer(&mut json, key)?;
+        json.push(b':');
+        if key != "input" {
+            serde_json::to_writer(&mut json, value)?;
+            continue;
+        }
+        json.push(b'[');
+        let start = json.len();
+        let mut images = Budget::new(request);
+        let mut index = 0;
+        for message in images::messages(request) {
+            let reused = sent
+                .get(index)
+                .and_then(Option::as_ref)
+                .filter(|sent| sent.message == *message);
+            if let Some(sent) = reused {
+                join(&mut json, start, &sent.items);
+            } else {
+                let mut values = Vec::new();
+                items(model, &message, &mut images, &mut values)?;
+                let mut encoded = Vec::new();
+                for value in &values {
+                    if !encoded.is_empty() {
+                        encoded.push(b',');
+                    }
+                    serde_json::to_writer(&mut encoded, value)?;
+                }
+                join(&mut json, start, &encoded);
+                let entry = message.attachments.is_empty().then(|| Encoded {
+                    message: message.into_owned(),
+                    items: encoded,
+                });
+                if index < sent.len() {
+                    sent[index] = entry;
+                } else {
+                    sent.push(entry);
+                }
+            }
+            index += 1;
+        }
+        sent.truncate(index);
+        if compact {
+            join(
+                &mut json,
+                start,
+                &serde_json::to_vec(&json!({"type":"compaction_trigger"}))?,
+            );
+        }
+        json.push(b']');
+    }
+    json.push(b'}');
+    Ok(json)
+}
+/// Append encoded items to an array whose items begin at `start`.
+fn join(json: &mut Vec<u8>, start: usize, items: &[u8]) {
+    if items.is_empty() {
+        return;
+    }
+    if json.len() > start {
+        json.push(b',');
+    }
+    json.extend_from_slice(items);
 }
 struct Item {
     value: Value,
@@ -639,6 +766,111 @@ fn usage(value: &Value) -> Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Attachment, Replay};
+
+    /// What a fresh build sends: the encoding of `body`.
+    fn fresh(request: &Request, compact: bool) -> Vec<u8> {
+        let mut body = body("gpt-test", "high", request).unwrap();
+        if compact {
+            body["input"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"type":"compaction_trigger"}));
+        }
+        serde_json::to_vec(&body).unwrap()
+    }
+
+    #[test]
+    fn encoding_reuses_only_equal_messages_and_matches_a_fresh_body() {
+        let text = |role: &str, text: &str| Message {
+            role: role.into(),
+            text: text.into(),
+            ..Message::default()
+        };
+        let image = |name: &str| Attachment {
+            r#ref: "0".repeat(64),
+            name: name.into(),
+            mime: "image/png".into(),
+            size: 1,
+            ..Attachment::default()
+        };
+        let call = Message {
+            role: "assistant".into(),
+            phase: "commentary".into(),
+            tool_calls: vec![ToolCall {
+                id: "c1".into(),
+                name: "shell".into(),
+                arguments: json!({"command":"ls","é":"\u{0}"}),
+            }],
+            ..Message::default()
+        };
+        let replayed = Message {
+            role: "assistant".into(),
+            text: "seen".into(),
+            tool_calls: call.tool_calls.clone(),
+            replay: Some(Replay {
+                provider: "codex-output".into(),
+                model: "gpt-test".into(),
+                items: vec![json!({"type":"function_call","call_id":"c1","name":"shell"})],
+            }),
+            ..Message::default()
+        };
+        let result = Message {
+            role: "tool".into(),
+            tool_call_id: "c1".into(),
+            text: "out".into(),
+            attachments: vec![image("shot")],
+            ..Message::default()
+        };
+        let mut request = Request {
+            session: "s".into(),
+            instructions: "be brief".into(),
+            messages: vec![
+                text("user", "hello"),
+                call.clone(),
+                result.clone(),
+                replayed,
+                text("user", "next"),
+            ],
+            ..Request::default()
+        };
+        let mut sent = Vec::new();
+        let mut check = |request: &Request, compact: bool| {
+            let encoded = encode("gpt-test", "high", request, compact, &mut sent).unwrap();
+            assert_eq!(
+                String::from_utf8(encoded).unwrap(),
+                String::from_utf8(fresh(request, compact)).unwrap()
+            );
+        };
+        check(&request, false);
+        check(&request, false);
+        // a call appends results; compaction sends the same history.
+        request.messages.push(call.clone());
+        request.messages.push(result);
+        check(&request, false);
+        check(&request, true);
+        // an earlier message changes in place, keeping its size.
+        request.messages[0].text = "hallo".into();
+        check(&request, false);
+        request.messages[1].tool_calls[0].arguments = json!({"command":"la","é":"\u{0}"});
+        check(&request, false);
+        // messages shift, and enough images arrive to age the first.
+        request.messages.remove(0);
+        for n in 0..9 {
+            request.messages.push(Message {
+                attachments: vec![image(&format!("i{n}"))],
+                ..text("user", "look")
+            });
+        }
+        check(&request, false);
+        request.messages.truncate(2);
+        request.max_output_tokens = Some(64);
+        request.instructions = "be terse".into();
+        check(&request, false);
+        request.messages.clear();
+        check(&request, false);
+    }
+
     fn run(events: Vec<Value>, compact: bool) -> Result<Response, Error> {
         let mut progress = |_| {};
         let mut stream = Stream::new("test-model", &mut progress, Instant::now(), compact);
