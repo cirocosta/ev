@@ -140,6 +140,22 @@ impl PartialEq<Value> for MessageRecord {
     }
 }
 
+/// A provider conversation whose retained records have not decoded yet.
+#[derive(Debug, Clone)]
+pub struct Conversation {
+    /// The compaction checkpoint and summary that precede the records.
+    prefix: Vec<model::Message>,
+    records: Vec<MessageRecord>,
+}
+impl Conversation {
+    pub fn decode(self) -> Vec<model::Message> {
+        let mut messages = self.prefix;
+        messages.reserve(self.records.len());
+        messages.extend(self.records.iter().map(MessageRecord::message));
+        messages
+    }
+}
+
 /// One received peer mail and whether a message delivered it to the model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Inbound {
@@ -334,10 +350,17 @@ impl AuthoritativeState {
 
     /// Projects provider-compatible compaction while retaining the original log.
     pub fn conversation(&self, provider: &str, model: &str) -> Vec<model::Message> {
+        self.conversation_records(provider, model).decode()
+    }
+
+    /// [`Self::conversation`] before its records decode. Copying a record
+    /// kept as a journal line copies no bytes, so an owner can decode them
+    /// after releasing its lock.
+    pub fn conversation_records(&self, provider: &str, model: &str) -> Conversation {
         let (start, replay) = self.compaction(provider, model);
-        let mut result = Vec::with_capacity(self.message_records.len().saturating_sub(start) + 1);
+        let mut prefix = Vec::new();
         if let Some(replay) = replay {
-            result.push(model::Message {
+            prefix.push(model::Message {
                 role: "assistant".into(),
                 replay: Some(replay),
                 ..Default::default()
@@ -345,18 +368,16 @@ impl AuthoritativeState {
         }
         let summary = text(&self.compact, "summary");
         if !summary.is_empty() {
-            result.push(model::Message {
+            prefix.push(model::Message {
                 role: "assistant".into(),
                 text: format!("Summary of the earlier conversation:\n{summary}"),
                 ..Default::default()
             });
         }
-        result.extend(
-            self.message_records[start.min(self.message_records.len())..]
-                .iter()
-                .map(decode),
-        );
-        result
+        Conversation {
+            prefix,
+            records: self.message_records[start.min(self.message_records.len())..].to_vec(),
+        }
     }
 
     /// Every retained model message, decoded from its record.

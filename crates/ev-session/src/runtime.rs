@@ -317,15 +317,17 @@ impl Session {
         settings: &Settings,
         tools: Option<&ev_tools::ToolSet>,
     ) -> Request {
-        let (session, messages) = {
+        let (session, conversation) = {
             let owner = lock(&self.inner);
             (
                 owner.state.session.clone(),
                 owner
                     .state
-                    .conversation(&settings.provider, &settings.model),
+                    .conversation_records(&settings.provider, &settings.model),
             )
         };
+        // the records decode outside the session's lock.
+        let messages = conversation.decode();
         let instructions = crate::prompts::compose(&session, self.config.annotations);
         let mut specs = tools.map_or_else(Vec::new, ev_tools::ToolSet::specs);
         if tools.is_some() {
