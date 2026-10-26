@@ -489,7 +489,7 @@ fn closed_history_restart_reuses_durable_finding_before_source_transition() {
     let mut receipt = Journal::create(&receipts.join(format!("{id}.jsonl"))).unwrap();
     receipt
         .append(
-            json!({"finding":finding,"candidates":candidates,"through":report["through"]}),
+            &json!({"finding":finding,"candidates":candidates,"through":report["through"]}),
             AppendClass::Normal,
         )
         .unwrap();

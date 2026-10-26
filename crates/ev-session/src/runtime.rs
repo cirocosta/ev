@@ -681,8 +681,7 @@ impl Session {
                 .ok_or_else(|| SessionError::conflict("compaction needs an active turn"))?;
             let attempt = owner
                 .journal
-                .records
-                .iter()
+                .records(0)
                 .rev()
                 .take_while(|event| text(event, "type") != "turn.start")
                 .filter(|event| {

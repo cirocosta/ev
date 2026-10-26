@@ -157,24 +157,31 @@ impl Manager {
             if let Some(error) = &owner.broken {
                 return Err(error.clone());
             }
-            let records = owner.journal.records.clone();
+            let lines = owner.journal.lines().to_vec();
             drop(owner);
-            return Ok(records.iter().map(|event| Value::clone(event)).collect());
+            return Ok(lines
+                .iter()
+                .map(|line| crate::journal::decode(line))
+                .collect());
         }
         let path = self.path(id);
-        let journal = Journal::open(&path).map_err(|error| {
+        let mut state = AuthoritativeState::default();
+        let mut records = Vec::new();
+        Journal::open_with(&path, |event, line| {
+            state
+                .apply_line(&event, line)
+                .map_err(|error| SessionError::invalid(error.to_string()))?;
+            records.push(event);
+            Ok(())
+        })
+        .map_err(|error| {
             if path.exists() {
                 error
             } else {
                 SessionError::not_found()
             }
         })?;
-        validate_records(&journal.records)?;
-        Ok(journal
-            .records
-            .iter()
-            .map(|event| Value::clone(event))
-            .collect())
+        Ok(records)
     }
 
     fn publish_branch(&self, source: &str, target: &str, events: &[Value]) -> Result<()> {
@@ -187,7 +194,7 @@ impl Manager {
         {
             let mut journal = Journal::create(&log)?;
             for event in events {
-                journal.append(event.clone(), AppendClass::Normal)?;
+                journal.append(event, AppendClass::Normal)?;
             }
             journal.sync()?;
         }
@@ -442,12 +449,11 @@ impl Manager {
         let session = if let Some(session) = loaded {
             session
         } else {
-            let journal = match Journal::open(&self.path(id)) {
-                Ok(journal) => journal,
+            let (journal, state) = match crate::open_journal(&self.path(id)) {
+                Ok(opened) => opened,
                 Err(_) if !self.path(id).exists() => return Ok(()),
                 Err(error) => return Err(error),
             };
-            let state = validate_records(&journal.records)?;
             let session = Session::new(self.config.clone(), journal, Vec::new());
             lock(&session.inner).state = state;
             *lock(&session.manager) = Some(self.downgrade());
@@ -1068,16 +1074,6 @@ pub(crate) fn validate_history(events: &[Value]) -> Result<AuthoritativeState> {
     for event in events {
         state
             .apply(event)
-            .map_err(|error| SessionError::invalid(error.to_string()))?;
-    }
-    Ok(state)
-}
-/// [`validate_history`] of journal records, which the state then shares.
-pub(crate) fn validate_records(records: &[Arc<Value>]) -> Result<AuthoritativeState> {
-    let mut state = AuthoritativeState::default();
-    for event in records {
-        state
-            .apply_shared(event)
             .map_err(|error| SessionError::invalid(error.to_string()))?;
     }
     Ok(state)

@@ -8,7 +8,6 @@ use http_body_util::BodyExt as _;
 use serde_json::Value;
 use std::hint::black_box;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt as _;
 
@@ -143,7 +142,7 @@ fn bench_server_stream_open() {
 
         // reference: encoding each record again, as streams did before they
         // forwarded the journal's bytes.
-        let samples = reencode(&session.records(), budget);
+        let samples = reencode(&session.events(), budget);
         perf::report(
             "stream.encode",
             &format!("{case} line per record"),
@@ -191,7 +190,7 @@ fn network(
 }
 
 /// Encode every record with the stream's `line` into 64 KiB chunks.
-fn reencode(values: &[Arc<Value>], budget: Duration) -> Vec<Sample> {
+fn reencode(values: &[Value], budget: Duration) -> Vec<Sample> {
     perf::repeat(1, 5, budget, || {
         let timer = Timer::start();
         let mut chunks = Vec::new();

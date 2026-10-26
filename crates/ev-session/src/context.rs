@@ -1,8 +1,7 @@
 //! Capture requested skill bodies and planning guidance in durable history.
-use crate::journal::AppendClass;
+use crate::journal::{AppendClass, decode};
 use crate::{
-    Arc, AtomicBool, BTreeMap, Inner, Ordering, Result, Session, SessionError, Value, json, lock,
-    text,
+    AtomicBool, BTreeMap, Inner, Ordering, Result, Session, SessionError, Value, json, lock, text,
 };
 use ev_protocol::Skill;
 use ev_protocol::authority::MessageRecord;
@@ -33,7 +32,7 @@ impl Session {
             let Inner {
                 journal, requests, ..
             } = &mut *owner;
-            requests.update(&turn, &journal.records);
+            requests.update(&turn, journal.lines());
             (turn, catalog, requests.messages.clone())
         };
         let input = messages
@@ -146,41 +145,39 @@ pub(crate) struct TurnRequests {
     messages: Vec<Value>,
 }
 impl TurnRequests {
-    fn update(&mut self, turn: &str, records: &[Arc<Value>]) {
-        if self.turn != turn || self.scanned > records.len() {
+    fn update(&mut self, turn: &str, lines: &[bytes::Bytes]) {
+        if self.turn != turn || self.scanned > lines.len() {
             *self = Self {
                 turn: turn.into(),
                 ..Self::default()
             };
             // the turn starts at its latest turn.start; search back to it.
-            if let Some(start) = records.iter().rposition(|event| starts(event, turn)) {
+            if let Some(start) = lines.iter().rposition(|line| starts(&decode(line), turn)) {
                 self.started = true;
-                self.collect(&records[start..]);
+                for line in &lines[start..] {
+                    self.collect(decode(line));
+                }
             }
-            self.scanned = records.len();
+            self.scanned = lines.len();
             return;
         }
-        for event in &records[self.scanned..] {
-            if starts(event, turn) {
+        for line in &lines[self.scanned..] {
+            let event = decode(line);
+            if starts(&event, turn) {
                 self.started = true;
                 self.messages.clear();
             }
             if self.started {
-                self.collect(std::slice::from_ref(event));
+                self.collect(event);
             }
         }
-        self.scanned = records.len();
+        self.scanned = lines.len();
     }
-    fn collect(&mut self, records: &[Arc<Value>]) {
-        self.messages.extend(
-            records
-                .iter()
-                .filter_map(|event| event.get("message"))
-                .filter(|message| {
-                    !text(message, "input").is_empty() || !text(message, "skill").is_empty()
-                })
-                .cloned(),
-        );
+    fn collect(&mut self, mut event: Value) {
+        let message = event["message"].take();
+        if !text(&message, "input").is_empty() || !text(&message, "skill").is_empty() {
+            self.messages.push(message);
+        }
     }
 }
 fn starts(event: &Value, turn: &str) -> bool {
@@ -303,14 +300,16 @@ mod tests {
     }
     #[test]
     fn turn_requests_follow_appends_restarts_and_turn_changes() {
-        let start = |id: &str| Arc::new(json!({"type":"turn.start","turn_start":{"id":id}}));
+        let line =
+            |record: Value| -> bytes::Bytes { crate::journal::encode(&record).unwrap().into() };
+        let start = |id: &str| line(json!({"type":"turn.start","turn_start":{"id":id}}));
         let input = |text: &str| {
-            Arc::new(json!({"type":"message","message":{"role":"user","text":text,"input":"i"}}))
+            line(json!({"type":"message","message":{"role":"user","text":text,"input":"i"}}))
         };
         let skill = |path: &str| {
-            Arc::new(json!({"type":"message","message":{"role":"user","text":"body","skill":path}}))
+            line(json!({"type":"message","message":{"role":"user","text":"body","skill":path}}))
         };
-        let reply = Arc::new(json!({"type":"message","message":{"role":"assistant","text":"ok"}}));
+        let reply = line(json!({"type":"message","message":{"role":"assistant","text":"ok"}}));
         let texts = |requests: &TurnRequests| -> Vec<String> {
             requests
                 .messages

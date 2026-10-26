@@ -605,10 +605,7 @@ impl Manager {
         let _copying = (!discard).then(|| lock(&session.checkpoint));
         let (description, recorded) = {
             let owner = lock(&session.inner);
-            (
-                owner.state.session.clone(),
-                recorded_uid(&owner.journal.records),
-            )
+            (owner.state.session.clone(), recorded_uid(&owner.journal))
         };
         let Some(pod) = session_pod(&description) else {
             return Ok(());
@@ -768,7 +765,7 @@ impl Manager {
             let owner = lock(&session.inner);
             (
                 owner.state.session.clone(),
-                recorded_uid(&owner.journal.records),
+                recorded_uid(&owner.journal),
                 owner.state.closed,
             )
         };
@@ -945,7 +942,7 @@ impl Manager {
                 let Some(session) = session.upgrade() else {
                     return Ok(None);
                 };
-                let recorded = recorded_uid(&lock(&session.inner).journal.records);
+                let recorded = recorded_uid(&lock(&session.inner).journal);
                 if recorded.is_none() || pods.uid(&pod).map_err(io::Error::other)? != recorded {
                     return Ok(None);
                 }
@@ -961,7 +958,7 @@ impl Manager {
             let session = session
                 .upgrade()
                 .ok_or_else(|| io::Error::other("the session has ended"))?;
-            let recorded = recorded_uid(&lock(&session.inner).journal.records)
+            let recorded = recorded_uid(&lock(&session.inner).journal)
                 .ok_or_else(|| io::Error::other("the session's pod is not ready"))?;
             if pods.uid(&pod).map_err(io::Error::other)? == Some(recorded) {
                 return pods.connect(&pod);
@@ -1091,16 +1088,21 @@ fn git_config(home: &Path, workspace: &Path) -> BTreeMap<String, String> {
 }
 
 /// The pod UID that `workspace_ready` recorded.
-pub(crate) fn recorded_uid(records: &[std::sync::Arc<Value>]) -> Option<String> {
-    records
+pub(crate) fn recorded_uid(journal: &crate::Journal) -> Option<String> {
+    // only these record types name a pod; skip decoding the others.
+    let ready = memchr::memmem::Finder::new("\"workspace_ready\"");
+    let restart = memchr::memmem::Finder::new("\"pod.restart\"");
+    journal
+        .lines()
         .iter()
         .rev()
-        .find_map(|record| match text(record, "type") {
-            "workspace_ready" => Some(text(&record["workspace_ready"], "pod_uid")),
-            "pod.restart" => Some(text(&record["pod_restart"], "uid")),
+        .filter(|line| ready.find(line).is_some() || restart.find(line).is_some())
+        .map(|line| crate::journal::decode(line))
+        .find_map(|record| match text(&record, "type") {
+            "workspace_ready" => Some(text(&record["workspace_ready"], "pod_uid").to_owned()),
+            "pod.restart" => Some(text(&record["pod_restart"], "uid").to_owned()),
             _ => None,
         })
-        .map(str::to_owned)
         .filter(|uid| !uid.is_empty())
 }
 

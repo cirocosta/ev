@@ -187,7 +187,7 @@ impl Session {
             owner.auditing = true;
             (
                 goal,
-                owner.journal.records.clone(),
+                owner.journal.lines().to_vec(),
                 text(&end, "id").to_owned(),
                 goal_revision(&owner),
             )
@@ -221,7 +221,10 @@ impl Session {
                 return;
             }
         }
-        let events: Vec<Value> = events.iter().map(|event| Value::clone(event)).collect();
+        let events: Vec<Value> = events
+            .iter()
+            .map(|line| crate::journal::decode(line))
+            .collect();
         let result = if let Some(auditor) = &self.config.auditor {
             auditor.audit(&events, &goal, cancel)
         } else {
@@ -311,8 +314,7 @@ impl Session {
 fn goal_revision(owner: &Inner) -> u64 {
     owner
         .journal
-        .records
-        .iter()
+        .mentioning("\"goal\"")
         .rev()
         .find(|e| text(e, "type") == "goal" && text(&e["goal"], "action") != "audit")
         .and_then(|e| e["seq"].as_u64())

@@ -47,8 +47,7 @@ impl Session {
                 let mut stopped = None;
                 for event in owner
                     .journal
-                    .records
-                    .iter()
+                    .records(0)
                     .rev()
                     .take_while(|event| text(event, "type") != "turn.start")
                     .filter(|event| {

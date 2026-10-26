@@ -480,9 +480,8 @@ fn finished(session: &Session, children: usize) -> bool {
         && owner.state.view.delegations.iter().all(|d| d.delivered)
         && owner
             .journal
-            .records
-            .iter()
-            .any(|r| text(r, "type") == "turn.end")
+            .mentioning("\"turn.end\"")
+            .any(|r| text(&r, "type") == "turn.end")
 }
 
 fn time(record: &Value) -> chrono::DateTime<chrono::FixedOffset> {
@@ -496,7 +495,7 @@ fn between(
 }
 
 /// Turn durations and failed turns in one journal.
-fn turn_times(records: &[Arc<Value>], into: &mut Vec<Duration>) -> usize {
+fn turn_times(records: &[Value], into: &mut Vec<Duration>) -> usize {
     let mut started = HashMap::new();
     let mut failed = 0;
     for record in records {
@@ -674,7 +673,7 @@ fn turns(parents: u64, children: usize) -> Viewers {
     let mut ended = wall_start.fixed_offset();
     let mut records = 0;
     for session in &sessions {
-        let journal = session.records();
+        let journal = session.events();
         failed += turn_times(&journal, &mut parent_turns);
         let mut intents = HashMap::new();
         for record in &journal {
@@ -695,7 +694,7 @@ fn turns(parents: u64, children: usize) -> Viewers {
         records += journal.len() - 1;
         ended = ended.max(time(journal.last().unwrap()));
         for child in intents.keys() {
-            let child = manager.get(child).unwrap().records();
+            let child = manager.get(child).unwrap().events();
             failed += turn_times(&child, &mut child_turns);
             records += child.len();
             ended = ended.max(time(child.last().unwrap()));

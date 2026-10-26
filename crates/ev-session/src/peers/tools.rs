@@ -670,8 +670,7 @@ impl Session {
         let owner = lock(&self.inner);
         let capture = owner
             .journal
-            .records
-            .iter()
+            .mentioning("\"prompt\"")
             .rev()
             .find(|event| text(event, "type") == "prompt")
             .and_then(|event| event["seq"].as_u64())

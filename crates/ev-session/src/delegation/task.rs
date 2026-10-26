@@ -30,12 +30,13 @@ impl Task {
             activities: Vec::new(),
         }
     }
-    pub fn observe(&mut self, records: &[impl std::borrow::Borrow<Value>]) {
+    /// Follow the child's journal lines from the last observed one.
+    pub fn observe(&mut self, lines: &[bytes::Bytes]) {
         if self.outcome.is_some() {
             return;
         }
-        for event in &records[self.cursor.min(records.len())..] {
-            let event = event.borrow();
+        for line in &lines[self.cursor.min(lines.len())..] {
+            let event = &crate::journal::decode(line);
             match text(event, "type") {
                 "turn.start" => self.current = text(&event["turn_start"], "id").into(),
                 "message" => self.message(&event["message"]),
@@ -76,7 +77,7 @@ impl Task {
                 break;
             }
         }
-        self.cursor = records.len();
+        self.cursor = lines.len();
     }
     fn message(&mut self, message: &Value) {
         if text(message, "input") == self.input && self.turn.is_none() {
@@ -119,11 +120,17 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn lines(records: &[Value]) -> Vec<bytes::Bytes> {
+        records
+            .iter()
+            .map(|record| crate::journal::encode(record).unwrap().into())
+            .collect()
+    }
     #[test]
     fn first_task_outcome_is_stable_when_later_human_work_finishes() {
         let mut task = Task::new("accepted".into());
-        task.observe(&[
-        json!({"type":"turn.start","turn_start":{"id":"first"}}),json!({"type":"message","message":{"role":"user","input":"accepted","text":"task"}}),json!({"type":"message","message":{"role":"assistant","text":"original answer"}}),json!({"type":"turn.end","turn_end":{"id":"first","status":"done"}}),json!({"type":"turn.start","turn_start":{"id":"later"}}),json!({"type":"message","message":{"role":"assistant","text":"unrelated later answer"}}),json!({"type":"turn.end","turn_end":{"id":"later","status":"error"}})]);
+        task.observe(&lines(&[
+        json!({"type":"turn.start","turn_start":{"id":"first"}}),json!({"type":"message","message":{"role":"user","input":"accepted","text":"task"}}),json!({"type":"message","message":{"role":"assistant","text":"original answer"}}),json!({"type":"turn.end","turn_end":{"id":"first","status":"done"}}),json!({"type":"turn.start","turn_start":{"id":"later"}}),json!({"type":"message","message":{"role":"assistant","text":"unrelated later answer"}}),json!({"type":"turn.end","turn_end":{"id":"later","status":"error"}})]));
         assert_eq!(
             task.outcome,
             Some(Outcome {
@@ -135,20 +142,20 @@ mod tests {
     #[test]
     fn discarded_accepted_input_is_terminal_without_a_turn() {
         let mut task = Task::new("accepted".into());
-        task.observe(&[
+        task.observe(&lines(&[
             json!({"type":"discard","discard":{"input":"accepted","reason":"restart"}}),
-        ]);
+        ]));
         assert_eq!(task.outcome.unwrap().status, "interrupted");
     }
     #[test]
     fn failed_task_retains_partial_answer_and_concrete_failure() {
         let mut task = Task::new("accepted".into());
-        task.observe(&[
+        task.observe(&lines(&[
             json!({"type":"turn.start","turn_start":{"id":"task"}}),
             json!({"type":"message","message":{"role":"user","input":"accepted"}}),
             json!({"type":"message","message":{"role":"assistant","text":"partial progress"}}),
             json!({"type":"turn.end","turn_end":{"id":"task","status":"error","error":"provider disconnected"}}),
-        ]);
+        ]));
         assert_eq!(
             task.outcome.unwrap().text,
             "partial progress\n\nprovider disconnected"
@@ -163,12 +170,12 @@ mod tests {
             json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"read","name":"read_file","arguments":{"path":"file"}}]}}),
             json!({"type":"message","message":{"role":"tool","tool_call_id":"read","failed":true}}),
         ];
-        task.observe(&records);
+        task.observe(&lines(&records));
         let activities = task.activities();
         assert_eq!(activities.len(), 2);
         assert_eq!(activities[0]["tool"], "read_file");
         assert_eq!(activities[1]["failed"], true);
-        task.observe(&records);
+        task.observe(&lines(&records));
         assert_eq!(task.activities().len(), 0);
     }
 }

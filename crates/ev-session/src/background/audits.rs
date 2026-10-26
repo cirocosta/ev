@@ -55,7 +55,6 @@ impl Background {
                 since,
                 ..Default::default()
             };
-            let events: Vec<Value> = events.iter().map(|event| Value::clone(event)).collect();
             let result = if let Some(auditor) = &self.manager.config.auditor {
                 auditor.audit(&events, &goal, cancel)
             } else {
@@ -95,7 +94,7 @@ impl Background {
 
 struct AuditTarget {
     marker: String,
-    events: Vec<std::sync::Arc<Value>>,
+    events: Vec<Value>,
     objective: String,
     since: u64,
 }
@@ -121,20 +120,25 @@ fn audit_target(session: &crate::Session) -> Option<AuditTarget> {
         return None;
     }
     let marker = text(ended, "id").to_owned();
-    let records = &owner.journal.records;
+    let lines = owner.journal.lines().to_vec();
+    drop(owner);
+    // the records decode outside the session's lock.
+    let records: Vec<Value> = lines
+        .iter()
+        .map(|line| crate::journal::decode(line))
+        .collect();
     let start = records
         .iter()
         .rposition(|event| text(&event["turn_start"], "id") == marker)?;
-    let objective = trusted_objective(records, start);
+    let objective = trusted_objective(&records, start);
     if objective.trim().is_empty() {
         return None;
     }
+    let since = records[start]["seq"].as_u64().unwrap_or_default();
     Some(AuditTarget {
         marker,
-        events: owner.journal.records.clone(),
-        since: owner.journal.records[start]["seq"]
-            .as_u64()
-            .unwrap_or_default(),
+        events: records,
+        since,
         objective,
     })
 }

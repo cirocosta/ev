@@ -3,18 +3,19 @@
 //! Reads fold committed records without loading, recovering, or claiming a
 //! session. Receipt appends one `mail` event and never schedules a turn; an
 //! already running turn delivers mail at its next steering boundary.
-use crate::journal::{AppendClass, Journal};
+use crate::journal::{AppendClass, Journal, decode};
 use crate::{
     ErrorCode, Inner, Manager, Result, Session, SessionError, Value, json, lock, now, summarize,
     text, validate_id,
 };
+use bytes::Bytes;
 use ev_protocol::authority::AuthoritativeState;
 use ev_protocol::peer::{
     MAX_PAGE, MAX_PAGE_BYTES, MAX_RECORD_TEXT, Mail, MailReceipt, PeerAddress, PeerEdge, PeerList,
     PeerPage, PeerRecord, PeerSummary,
 };
 use std::fmt::Write as _;
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::atomic::Ordering;
 
 mod policy;
 #[cfg(test)]
@@ -68,7 +69,7 @@ impl Manager {
     fn passive<T>(
         &self,
         id: &str,
-        read: impl FnOnce(&AuthoritativeState, &[Arc<Value>]) -> T,
+        read: impl FnOnce(&AuthoritativeState, &[Bytes]) -> T,
     ) -> Result<T> {
         validate_id(id)?;
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
@@ -77,26 +78,25 @@ impl Manager {
                 return Err(SessionError::not_found());
             }
             // journal records exclude a write whose durability is uncertain.
-            return Ok(read(&owner.state, &owner.journal.records));
+            return Ok(read(&owner.state, owner.journal.lines()));
         }
         if !self.path(id).is_file() {
             return Err(SessionError::not_found());
         }
-        let mut records = Vec::new();
+        let mut lines = Vec::new();
         let mut state = AuthoritativeState::default();
-        Journal::fold(&self.path(id), |event| {
-            let event = Arc::new(event);
+        Journal::fold(&self.path(id), |event, line| {
             state
-                .apply_shared(&event)
+                .apply_line(&event, &line)
                 .map_err(|e| SessionError::invalid(e.to_string()))?;
-            records.push(event);
+            lines.push(line);
             Ok(())
         })?;
         // companions keep their journals outside the session directory.
         if text(&state.session, "id") != id || state.delete.is_some() {
             return Err(SessionError::not_found());
         }
-        Ok(read(&state, &records))
+        Ok(read(&state, &lines))
     }
 
     /// One session's summary, delegation edges, and public records after
@@ -177,7 +177,7 @@ impl Manager {
         // the operation fence keeps loading and lifecycle work out while the
         // journal's writer lock is held; recovery stays with the next load.
         // another writer holds the journal; nothing was written, so a retry is safe.
-        let mut journal = Journal::open(&self.path(id)).map_err(|error| {
+        let (mut journal, state) = crate::open_journal(&self.path(id)).map_err(|error| {
             if error.code == ErrorCode::Conflict {
                 SessionError::unavailable(format!(
                     "the recipient journal is busy; retry with the same key: {error}"
@@ -186,12 +186,6 @@ impl Manager {
                 error
             }
         })?;
-        let mut state = AuthoritativeState::default();
-        for event in &journal.records {
-            state
-                .apply_shared(event)
-                .map_err(|e| SessionError::invalid(e.to_string()))?;
-        }
         if text(&state.session, "id") != id {
             return Err(SessionError::not_found());
         }
@@ -203,7 +197,7 @@ impl Manager {
         state
             .validate_event(&event)
             .map_err(|e| SessionError::invalid(e.to_string()))?;
-        if let Err(error) = journal.append(event, AppendClass::Normal) {
+        if let Err(error) = journal.append(&event, AppendClass::Normal) {
             return Err(if error.code == ErrorCode::Conflict {
                 error
             } else {
@@ -354,22 +348,23 @@ fn info_summary(info: &Value) -> PeerSummary {
 
 /// Public records after `after`, bounded by count and encoded bytes. The
 /// cursor also passes events that have no public projection.
-fn project(records: &[Arc<Value>], after: u64, limit: usize) -> (Vec<PeerRecord>, u64, bool) {
+fn project(lines: &[Bytes], after: u64, limit: usize) -> (Vec<PeerRecord>, u64, bool) {
     let start = usize::try_from(after)
         .unwrap_or(usize::MAX)
-        .min(records.len());
+        .min(lines.len());
     let mut page = Vec::new();
     let mut next = after;
     let mut bytes = 0;
     if limit == 0 {
-        return (page, next, start < records.len());
+        return (page, next, start < lines.len());
     }
-    for (index, event) in records.iter().enumerate().skip(start) {
+    for (index, line) in lines.iter().enumerate().skip(start) {
+        let event = decode(line);
         let seq = event["seq"].as_u64().unwrap_or_default();
         if seq <= after {
             continue;
         }
-        if let Some(record) = public_record(records, index) {
+        if let Some(record) = public_record(&event, lines, index) {
             let size = serde_json::to_vec(&record).map_or(usize::MAX, |b| b.len());
             if page.len() == limit || (!page.is_empty() && bytes + size > MAX_PAGE_BYTES) {
                 return (page, next, true);
@@ -382,10 +377,9 @@ fn project(records: &[Arc<Value>], after: u64, limit: usize) -> (Vec<PeerRecord>
     (page, next, false)
 }
 
-/// The public projection of one message event, without replay, arguments,
-/// facts, or attachment bytes.
-pub(crate) fn public_record(records: &[Arc<Value>], index: usize) -> Option<PeerRecord> {
-    let event = &records[index];
+/// The public projection of one message event, record `index` of `lines`,
+/// without replay, arguments, facts, or attachment bytes.
+pub(crate) fn public_record(event: &Value, lines: &[Bytes], index: usize) -> Option<PeerRecord> {
     if text(event, "type") != "message" {
         return None;
     }
@@ -395,7 +389,7 @@ pub(crate) fn public_record(records: &[Arc<Value>], index: usize) -> Option<Peer
     let mut tool = String::new();
     match role {
         "user" | "assistant" => {}
-        "tool" => tool = tool_name(records, index, text(m, "tool_call_id")),
+        "tool" => tool = tool_name(lines, index, text(m, "tool_call_id")),
         _ => return None,
     }
     if role == "assistant" && body.is_empty() {
@@ -445,10 +439,10 @@ pub(crate) fn origin(m: &Value) -> &'static str {
     }
 }
 
-fn tool_name(records: &[Arc<Value>], index: usize, call: &str) -> String {
+fn tool_name(lines: &[Bytes], index: usize, call: &str) -> String {
     // a result follows its call within the same turn.
-    for event in records[..index].iter().rev() {
-        if text(event, "type") == "turn.start" {
+    for event in lines[..index].iter().rev().map(|line| decode(line)) {
+        if text(&event, "type") == "turn.start" {
             break;
         }
         if let Some(found) = event["message"]["tool_calls"]

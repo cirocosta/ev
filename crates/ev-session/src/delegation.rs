@@ -278,8 +278,7 @@ impl Session {
                 let owner = lock(&self.inner);
                 owner
                     .journal
-                    .records
-                    .iter()
+                    .mentioning("\"delegation\"")
                     .filter(|e| {
                         text(e, "type") == "delegation"
                             && text(&e["delegation"], "action") == "start"
@@ -436,8 +435,8 @@ impl Session {
                 }
                 let seen = {
                     let source = lock(&child.inner);
-                    task.observe(&source.journal.records);
-                    source.journal.records.len()
+                    task.observe(source.journal.lines());
+                    source.journal.len()
                 };
                 for activity in task.activities() {
                     session.child_activity(&id, "", activity);
@@ -452,7 +451,7 @@ impl Session {
                 let source = lock(&child.inner);
                 // records appended since the observation above sent their
                 // notification already; waiting would miss it for a second.
-                if source.journal.records.len() == seen {
+                if source.journal.len() == seen {
                     drop(
                         child
                             .changed

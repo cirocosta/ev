@@ -483,12 +483,12 @@ impl Background {
         let companion = self.companion(id)?;
         let mut companion = self.acquire(&companion, cancel)?;
         if companion.broken {
-            let (recovered, _) = companion.journal.retry()?.ok_or_else(|| {
+            let (recovered, line) = companion.journal.retry()?.ok_or_else(|| {
                 SessionError::unavailable("companion storage failed; restart before retrying")
             })?;
             companion
                 .state
-                .apply(&recovered)
+                .apply_line(&recovered, &line)
                 .map_err(|error| SessionError::invalid(error.to_string()))?;
             companion.broken = false;
         }
@@ -622,22 +622,21 @@ impl Background {
         ev_store::fs::private_dir(&directory).map_err(store_error)?;
         let id = ev_protocol::companion_id(root);
         let path = directory.join(format!("{id}.jsonl"));
+        let mut state = AuthoritativeState::default();
         let journal = if path.exists() {
-            Journal::open(&path)?
+            Journal::open_with(&path, |event, line| {
+                state
+                    .apply_line(&event, line)
+                    .map_err(|e| SessionError::invalid(e.to_string()))
+            })?
         } else {
             Journal::create(&path)?
         };
         let mut companion = Companion {
             journal,
-            state: AuthoritativeState::default(),
+            state,
             broken: false,
         };
-        for event in &companion.journal.records {
-            companion
-                .state
-                .apply(event)
-                .map_err(|e| SessionError::invalid(e.to_string()))?;
-        }
         if companion.state.last_seq == 0 {
             companion.append(
                 "session",
@@ -668,7 +667,7 @@ impl Companion {
         self.state
             .validate_event(&event)
             .map_err(|e| SessionError::invalid(e.to_string()))?;
-        if let Err(error) = self.journal.append(event.clone(), AppendClass::Normal) {
+        if let Err(error) = self.journal.append(&event, AppendClass::Normal) {
             self.broken = true;
             return Err(error);
         }
@@ -729,7 +728,10 @@ fn companion_batch(owner: &Inner) -> Result<Batch> {
         sources: Vec::new(),
         milestones: acknowledgements(label),
     };
-    for event in &owner.journal.records {
+    // a record's sequence number is its index plus one.
+    let base = usize::try_from(batch.base).unwrap_or(usize::MAX);
+    for event in owner.journal.records(base) {
+        let event = &event;
         if event["seq"].as_u64().unwrap_or(0) <= batch.base || !source_kind(text(event, "type")) {
             continue;
         }

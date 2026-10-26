@@ -21,7 +21,7 @@ impl Session {
             .collect()
     }
     pub fn memory_history(&self, id: &str) -> Vec<Version> {
-        self.records()
+        self.events_mentioning("\"memory\"")
             .iter()
             .filter(|e| text(e, "type") == "memory" && text(&e["memory"], "id") == id)
             .filter_map(|e| serde_json::from_value(e["memory"].clone()).ok())
@@ -140,8 +140,7 @@ impl Session {
         let version = if let Some(updated) = request.get("revert").and_then(Value::as_str) {
             let old_version = owner
                 .journal
-                .records
-                .iter()
+                .mentioning("\"memory\"")
                 .filter(|e| text(e, "type") == "memory" && text(&e["memory"], "id") == id)
                 .filter_map(|e| serde_json::from_value::<Version>(e["memory"].clone()).ok())
                 .find(|v| {

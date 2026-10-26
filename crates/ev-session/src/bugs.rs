@@ -551,16 +551,19 @@ impl Session {
             .ok_or_else(SessionError::not_found)?;
         let through = usize::try_from(report["through"].as_u64().unwrap_or_default())
             .map_err(|_| SessionError::invalid("bug report boundary is invalid"))?;
-        if through > owner.journal.records.len() {
+        if through > owner.journal.len() {
             return Err(SessionError::invalid(
                 "bug report boundary exceeds its journal",
             ));
         }
-        let records = owner.journal.records[..through].to_vec();
+        let lines = owner.journal.lines()[..through].to_vec();
         drop(owner);
         Ok((
             report,
-            records.iter().map(|event| Value::clone(event)).collect(),
+            lines
+                .iter()
+                .map(|line| crate::journal::decode(line))
+                .collect(),
         ))
     }
     fn change_bug(&self, change: Value) -> Result<()> {
@@ -593,8 +596,7 @@ impl Session {
             Journal::create(&path)?
         };
         let recorded = journal
-            .records
-            .iter()
+            .records(0)
             .rev()
             .find(|record| record.get("finding").is_some());
         let finding = if let Some(recorded) = recorded {
@@ -622,7 +624,7 @@ impl Session {
             check_cancel(cancel)?;
             let finding = Finding::parse(&message, &sources, &candidates)?;
             journal.append(
-                json!({"finding":finding,"candidates":candidates,"through":report["through"]}),
+                &json!({"finding":finding,"candidates":candidates,"through":report["through"]}),
                 AppendClass::Normal,
             )?;
             finding

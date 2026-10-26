@@ -321,7 +321,8 @@ impl Session {
         outcome
     }
     pub fn changes(&self) -> Result<Value> {
-        let events = self.records();
+        // file edits and tool results with edit facts both name an "edit".
+        let events = self.events_mentioning("\"edit\"");
         // a pod reports its own edits; never read a server file it names.
         let confined = {
             let owner = lock(&self.inner);

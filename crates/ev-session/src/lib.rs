@@ -442,12 +442,12 @@ impl Manager {
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionError::closed());
         }
-        let journal = match Journal::open(&self.path(id)) {
-            Ok(journal) => journal,
+        let (journal, state) = match open_journal(&self.path(id)) {
+            Ok(opened) => opened,
             Err(_error) if !self.path(id).exists() => return Err(SessionError::not_found()),
             Err(error) => return Err(error),
         };
-        if journal.records.is_empty() {
+        if journal.is_empty() {
             drop(journal);
             fs::remove_file(self.path(id))?;
             return Err(SessionError::not_found());
@@ -460,12 +460,7 @@ impl Manager {
         *lock(&session.manager) = Some(self.downgrade());
         {
             let mut owner = lock(&session.inner);
-            let Inner { journal, state, .. } = &mut *owner;
-            for (event, line) in journal.records.iter().zip(journal.lines()) {
-                state
-                    .apply_line(event, line)
-                    .map_err(|e| SessionError::invalid(e.to_string()))?;
-            }
+            owner.state = state;
             if text(&owner.state.session, "id") != id {
                 return Err(SessionError::invalid(
                     "journal session id does not match its filename",
@@ -530,7 +525,7 @@ impl Manager {
             return Ok(summary.clone());
         }
         let mut state = AuthoritativeState::default();
-        Journal::fold(&self.path(id), |event| {
+        Journal::fold(&self.path(id), |event, _| {
             state
                 .apply(&event)
                 .map_err(|e| SessionError::invalid(e.to_string()))
@@ -547,17 +542,13 @@ impl Manager {
         peeks.changed = true;
         Ok(summary)
     }
-    /// A session's durable records, shared with a loaded session rather
-    /// than copied.
-    pub fn raw_events(&self, id: &str) -> Result<Vec<Arc<Value>>> {
+    /// A session's durable records.
+    pub fn raw_events(&self, id: &str) -> Result<Vec<Value>> {
         validate_id(id)?;
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
-            return Ok(session.records());
+            return Ok(session.events());
         }
-        Ok(Journal::snapshot(&self.path(id))?
-            .into_iter()
-            .map(Arc::new)
-            .collect())
+        Journal::snapshot(&self.path(id))
     }
     pub fn list(&self) -> Result<Vec<Value>> {
         let mut ids: Vec<_> = fs::read_dir(&self.config.directory)?
@@ -814,15 +805,21 @@ impl Session {
     pub fn cwd(&self) -> String {
         text(&lock(&self.inner).state.session, "cwd").to_owned()
     }
+    /// The durable records, decoded outside the session's lock.
     pub fn events(&self) -> Vec<Value> {
-        self.records()
-            .iter()
-            .map(|event| Value::clone(event))
-            .collect()
+        let lines = lock(&self.inner).journal.lines().to_vec();
+        lines.iter().map(|line| journal::decode(line)).collect()
     }
-    /// The durable records, sharing their values with the journal.
-    pub fn records(&self) -> Vec<Arc<Value>> {
-        lock(&self.inner).journal.records.clone()
+    /// The durable records whose lines contain `needle`, as with
+    /// `Journal::mentioning`, decoded outside the session's lock.
+    pub(crate) fn events_mentioning(&self, needle: &str) -> Vec<Value> {
+        let lines = lock(&self.inner).journal.lines().to_vec();
+        let finder = memchr::memmem::Finder::new(needle.as_bytes());
+        lines
+            .iter()
+            .filter(|line| finder.find(line).is_some())
+            .map(|line| journal::decode(line))
+            .collect()
     }
     pub fn shells(&self) -> Vec<ev_tools::shell::Info> {
         let tools = self.tools.get().cloned();
@@ -869,7 +866,7 @@ impl Session {
     }
     pub fn subscribe(self: &Arc<Self>, after: u64, claim: &str) -> Result<Subscription> {
         let mut owner = lock(&self.inner);
-        if after > owner.journal.records.len() as u64 {
+        if after > owner.journal.len() as u64 {
             return Err(SessionError::new(
                 ErrorCode::Cursor,
                 "the session log is shorter than the client's; attach again",
@@ -1032,8 +1029,8 @@ impl Session {
         }
         if owner.state.approval.as_ref().map(|a| text(a, "id")) != Some(decision.approval.as_str())
         {
-            if owner.journal.records.iter().any(|e| {
-                text(e, "type") == "decision"
+            if owner.journal.mentioning("\"decision\"").any(|e| {
+                text(&e, "type") == "decision"
                     && text(&e["decision"], "approval") == decision.approval
                     && e["decision"]["approved"].as_bool() == Some(decision.approved)
             }) {
@@ -1427,6 +1424,18 @@ fn frame(kind: &str, key: &str, value: Value) -> Value {
     let mut frame = json!({"time":now(),"type":kind});
     frame[key] = value;
     frame
+}
+
+/// Open the journal at `path` and fold its records into a new authority,
+/// which keeps message records as the journal's lines.
+fn open_journal(path: &Path) -> Result<(Journal, AuthoritativeState)> {
+    let mut state = AuthoritativeState::default();
+    let journal = Journal::open_with(path, |event, line| {
+        state
+            .apply_line(&event, line)
+            .map_err(|e| SessionError::invalid(e.to_string()))
+    })?;
+    Ok((journal, state))
 }
 
 /// The parent session on this server that a new session's description

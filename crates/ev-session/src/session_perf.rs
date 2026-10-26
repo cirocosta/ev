@@ -86,7 +86,7 @@ fn bench_server_session_load() {
             let timer = Timer::start();
             let session = manager.get(&id).unwrap();
             let sample = timer.stop();
-            assert_eq!(lock(&session.inner).journal.records.len() as u64, count);
+            assert_eq!(lock(&session.inner).journal.len() as u64, count);
             drop(session);
             drop(manager);
             sample
@@ -120,12 +120,12 @@ fn bench_server_session_load() {
         );
 
         let journal = Journal::open(&path).unwrap();
+        let records: Vec<_> = journal.records(0).collect();
         let samples = perf::repeat(1, 5, budget, || {
             let timer = Timer::start();
             let mut state = AuthoritativeState::default();
-            for event in &journal.records {
-                state.apply_shared(event).unwrap();
-            }
+            let lines = records.iter().zip(journal.lines());
+            lines.for_each(|(event, line)| state.apply_line(event, line).unwrap());
             let sample = timer.stop();
             drop(black_box(state));
             sample
@@ -143,7 +143,7 @@ fn bench_server_session_load() {
         let samples = perf::repeat(1, 5, budget, || {
             let timer = Timer::start();
             let mut state = AuthoritativeState::default();
-            Journal::fold(&path, |event| {
+            Journal::fold(&path, |event, _| {
                 state
                     .apply(&event)
                     .map_err(|e| SessionError::invalid(e.to_string()))
@@ -266,7 +266,7 @@ fn fanout(session: &Arc<Session>, name: &str, event: &Arc<Value>) {
     for subscribers in [1_usize, 4, 16] {
         let subscriptions: Vec<_> = (0..subscribers)
             .map(|_| {
-                let after = lock(&session.inner).journal.records.len() as u64;
+                let after = lock(&session.inner).journal.len() as u64;
                 session.subscribe(after, "").unwrap()
             })
             .collect();

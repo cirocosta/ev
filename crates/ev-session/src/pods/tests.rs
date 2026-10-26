@@ -271,7 +271,7 @@ fn a_pod_runs_the_tools_and_hands_its_workspace_back_on_close() {
     assert_eq!(pod.image, IMAGE);
     assert_eq!(pod.limits, ev_remote::compute::Limits::default());
     assert!(lock(&session.inner).state.runnable());
-    assert!(recorded_uid(&lock(&session.inner).journal.records).is_some());
+    assert!(recorded_uid(&lock(&session.inner).journal).is_some());
 
     let tools = session.toolset();
     let never = AtomicBool::new(false);
@@ -328,7 +328,7 @@ fn a_lost_pod_starts_again_from_the_last_copy() {
     let id = new_id();
     let session = fixture.create(&id, "kind-ev").unwrap();
     let pod = Fixture::pod(&session);
-    let first = recorded_uid(&lock(&session.inner).journal.records).unwrap();
+    let first = recorded_uid(&lock(&session.inner).journal).unwrap();
     let tools = session.toolset();
     let never = AtomicBool::new(false);
     let write = |path: &str| {
@@ -358,7 +358,7 @@ fn a_lost_pod_starts_again_from_the_last_copy() {
     let again = read("turn.md");
     assert!(!again.text.starts_with("note:"), "{}", again.text);
     assert!(read("late.md").failed);
-    let second = recorded_uid(&lock(&session.inner).journal.records).unwrap();
+    let second = recorded_uid(&lock(&session.inner).journal).unwrap();
     assert_ne!(first, second);
 
     // a pod this session never used is replaced, not used.
@@ -1469,10 +1469,10 @@ fn an_ssh_pod_takes_its_workspace_from_the_machine_through_the_real_provider() {
         format!("{id}\n")
     );
     assert!(home.join("unpacked").exists());
-    assert!(recorded_uid(&lock(&session.inner).journal.records).is_some());
+    assert!(recorded_uid(&lock(&session.inner).journal).is_some());
     assert_eq!(
         compute.uid(&pod).unwrap(),
-        recorded_uid(&lock(&session.inner).journal.records)
+        recorded_uid(&lock(&session.inner).journal)
     );
 
     compute.delete(&pod).unwrap();
@@ -1580,7 +1580,7 @@ fn live_docker_pods_survive_restarts_and_interrupted_closes() {
         assert!(!result.failed, "{command}: {}", result.text);
         result.text
     };
-    let uid = |session: &Session| recorded_uid(&lock(&session.inner).journal.records).unwrap();
+    let uid = |session: &Session| recorded_uid(&lock(&session.inner).journal).unwrap();
     let settled = |id: &str, session: &Session| {
         fixture.manager.archive(id, "client", false, false).unwrap();
         assert_eq!(
@@ -1774,7 +1774,7 @@ fn live_ssh_machines_run_tools_revive_their_worker_and_clean_up() {
         assert!(!result.failed, "{command}: {}", result.text);
         result.text
     };
-    let uid = || recorded_uid(&lock(&session.inner).journal.records).unwrap();
+    let uid = || recorded_uid(&lock(&session.inner).journal).unwrap();
 
     // the tools run in the machine's directory, with the context's
     // variables as values.

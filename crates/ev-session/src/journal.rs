@@ -30,7 +30,9 @@ impl AppendClass {
 
 #[must_use]
 pub(crate) struct EncodedRecord<'event> {
-    event: &'event Arc<Value>,
+    /// The encoded event stays borrowed, so it cannot change before the
+    /// bytes are written.
+    event: std::marker::PhantomData<&'event Value>,
     bytes: Bytes,
     class: AppendClass,
 }
@@ -75,7 +77,6 @@ impl Storage for File {
 pub(crate) struct Journal {
     storage: Box<dyn Storage>,
     pub size: u64,
-    pub records: Vec<Arc<Value>>,
     /// Each record's journaled line, newline included, shared with the
     /// authority's retained messages and with subscribers. The lines of
     /// one load share its buffer.
@@ -120,7 +121,6 @@ impl Journal {
         Ok(Self {
             storage: Box::new(file),
             size: 0,
-            records: Vec::new(),
             lines: Vec::new(),
             ends: Vec::new(),
             pending: None,
@@ -136,9 +136,10 @@ impl Journal {
         })?;
         Ok(records)
     }
-    /// Pass each record of a journal to `each` without retaining them.
-    pub fn fold(path: &Path, mut each: impl FnMut(Value) -> Result<()>) -> Result<()> {
-        scan(&open_bounded(path)?, |event, _| each(event)).map(|_| ())
+    /// Pass each record of a journal and its line to `each` without
+    /// retaining them.
+    pub fn fold(path: &Path, each: impl FnMut(Value, Bytes) -> Result<()>) -> Result<()> {
+        scan(&open_bounded(path)?, each).map(|_| ())
     }
     /// Whether the journal's bytes contain `needle`, without decoding records.
     /// A cheap superset test before a full snapshot: ev writes strings with
@@ -149,6 +150,14 @@ impl Journal {
         Ok(memchr::memmem::find(&bytes, needle).is_some())
     }
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with(path, |_, _| Ok(()))
+    }
+    /// Open the journal, passing each record and its line to `each` in
+    /// order; the journal keeps only the lines.
+    pub fn open_with(
+        path: &Path,
+        mut each: impl FnMut(Value, &Bytes) -> Result<()>,
+    ) -> Result<Self> {
         let mut options = OpenOptions::new();
         options.read(true).write(true).append(true);
         private_options(&mut options);
@@ -165,10 +174,9 @@ impl Journal {
                 "session journal must be a bounded regular file",
             ));
         }
-        let mut records = Vec::new();
         let mut lines = Vec::new();
         let (ends, size) = scan(&file, |event, line| {
-            records.push(Arc::new(event));
+            each(event, &line)?;
             lines.push(line);
             Ok(())
         })?;
@@ -185,7 +193,6 @@ impl Journal {
         Ok(Self {
             storage: Box::new(file),
             size,
-            records,
             lines,
             ends,
             pending: None,
@@ -201,7 +208,7 @@ impl Journal {
         let bytes = Bytes::from(encode(event)?);
         self.check_capacity(bytes.len(), class)?;
         Ok(EncodedRecord {
-            event,
+            event: std::marker::PhantomData,
             bytes,
             class,
         })
@@ -227,18 +234,17 @@ impl Journal {
     pub fn append_encoded(&mut self, record: EncodedRecord<'_>) -> Result<Bytes> {
         self.check_pending()?;
         self.check_capacity(record.bytes.len(), record.class)?;
-        self.commit(Arc::clone(record.event), record.bytes)
+        self.commit(record.bytes)
     }
-    pub fn append(&mut self, event: Value, class: AppendClass) -> Result<()> {
+    pub fn append(&mut self, event: &Value, class: AppendClass) -> Result<()> {
         self.check_pending()?;
-        let bytes = Bytes::from(encode(&event)?);
+        let bytes = Bytes::from(encode(event)?);
         self.check_capacity(bytes.len(), class)?;
-        self.commit(Arc::new(event), bytes).map(drop)
+        self.commit(bytes).map(drop)
     }
-    fn commit(&mut self, event: Arc<Value>, bytes: Bytes) -> Result<Bytes> {
+    fn commit(&mut self, bytes: Bytes) -> Result<Bytes> {
         self.pending = Some(bytes);
         let written = self.write_pending()?;
-        self.records.push(event);
         self.lines.push(written.clone());
         self.ends.push(self.size);
         Ok(written)
@@ -273,7 +279,6 @@ impl Journal {
         let event = Arc::new(serde_json::from_slice::<Value>(bytes)?);
         self.storage.truncate(self.size)?;
         let written = self.write_pending()?;
-        self.records.push(Arc::clone(&event));
         self.lines.push(written.clone());
         self.ends.push(self.size);
         Ok(Some((event, written)))
@@ -281,6 +286,32 @@ impl Journal {
     /// Each record's journaled line, newline included.
     pub fn lines(&self) -> &[Bytes] {
         &self.lines
+    }
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+    /// The records from index `start` on, decoded when read. In a session
+    /// journal, a record's sequence number is its index plus one.
+    pub fn records(&self, start: usize) -> impl DoubleEndedIterator<Item = Value> + '_ {
+        self.lines[start.min(self.lines.len())..]
+            .iter()
+            .map(|line| decode(line))
+    }
+    /// The records whose lines contain `needle`, decoded when read: a cheap
+    /// superset test for a quoted record type, key, or id, as with
+    /// [`Self::mentions`].
+    pub fn mentioning<'a>(
+        &'a self,
+        needle: &'a str,
+    ) -> impl DoubleEndedIterator<Item = Value> + 'a {
+        let finder = memchr::memmem::Finder::new(needle.as_bytes());
+        self.lines
+            .iter()
+            .filter(move |line| finder.find(line).is_some())
+            .map(|line| decode(line))
     }
     /// The journaled lines of the records from index `after` on, byte for
     /// byte as they were written.
@@ -296,6 +327,11 @@ impl Journal {
     pub fn sync(&mut self) -> Result<()> {
         self.storage.sync().map_err(Into::into)
     }
+}
+
+/// A journaled line's record: it decoded once before it was kept.
+pub(crate) fn decode(line: &[u8]) -> Value {
+    serde_json::from_slice(line).expect("journaled records decode")
 }
 
 pub(crate) fn encode(event: &Value) -> Result<Vec<u8>> {
@@ -463,7 +499,6 @@ mod tests {
         Journal {
             storage: Box::new(storage),
             size,
-            records: Vec::new(),
             lines: Vec::new(),
             ends: Vec::new(),
             pending: None,
@@ -482,7 +517,6 @@ mod tests {
                 fail_write_after: None,
             }),
             size: MAX_LOG_BYTES - record_size,
-            records: Vec::new(),
             lines: Vec::new(),
             ends: Vec::new(),
             pending: None,
@@ -493,11 +527,7 @@ mod tests {
         assert_eq!(journal.size, MAX_LOG_BYTES);
         let written = bytes.lock().unwrap().len();
         assert!(journal.encode_checked(&event, AppendClass::Normal).is_err());
-        assert!(
-            journal
-                .append(Value::clone(&event), AppendClass::Normal)
-                .is_err()
-        );
+        assert!(journal.append(&event, AppendClass::Normal).is_err());
         assert_eq!(bytes.lock().unwrap().len(), written);
         assert!(!journal.pending());
         let encoded = journal
@@ -515,11 +545,11 @@ mod tests {
         let written = bytes.lock().unwrap().len();
         for class in [AppendClass::Normal, AppendClass::Finalization] {
             assert!(journal.encode_checked(&event, class).is_err());
-            assert!(journal.append(Value::clone(&event), class).is_err());
+            assert!(journal.append(&event, class).is_err());
         }
         assert_eq!(journal.size, MAX_LOG_BYTES + ENDING_HEADROOM);
         assert_eq!(bytes.lock().unwrap().len(), written);
-        assert_eq!(journal.records.len(), 3);
+        assert_eq!(journal.len(), 3);
         assert!(!journal.pending());
     }
     #[test]
@@ -530,14 +560,12 @@ mod tests {
         let record_size = u64::try_from(encode(&event).unwrap().len()).unwrap();
         let mut journal = memory_journal(MAX_LOG_BYTES - record_size, storage);
         let encoded = journal.encode_checked(&event, AppendClass::Normal).unwrap();
-        journal
-            .append(Value::clone(&event), AppendClass::Normal)
-            .unwrap();
+        journal.append(&event, AppendClass::Normal).unwrap();
         let before = bytes.lock().unwrap().clone();
         let error = journal.append_encoded(encoded).unwrap_err();
         assert_eq!(error.code, ErrorCode::Conflict);
         assert_eq!(journal.size, MAX_LOG_BYTES);
-        assert_eq!(journal.records.len(), 1);
+        assert_eq!(journal.len(), 1);
         assert_eq!(*bytes.lock().unwrap(), before);
         assert!(!journal.pending());
     }
@@ -549,15 +577,9 @@ mod tests {
         let record_size = u64::try_from(encode(&event).unwrap().len()).unwrap();
         let mut journal = memory_journal(MAX_LOG_BYTES - record_size, storage);
         let encoded = journal.encode_checked(&event, AppendClass::Normal).unwrap();
-        journal
-            .append(Value::clone(&event), AppendClass::Normal)
-            .unwrap();
+        journal.append(&event, AppendClass::Normal).unwrap();
         journal.fail_next_sync();
-        assert!(
-            journal
-                .append(Value::clone(&event), AppendClass::Finalization)
-                .is_err()
-        );
+        assert!(journal.append(&event, AppendClass::Finalization).is_err());
         let pending = journal.pending.clone();
         let before = bytes.lock().unwrap().clone();
         drop(
@@ -567,13 +589,11 @@ mod tests {
         );
         let error = journal.append_encoded(encoded).unwrap_err();
         assert_eq!(error.code, ErrorCode::Unavailable);
-        let error = journal
-            .append(Arc::unwrap_or_clone(event), AppendClass::Normal)
-            .unwrap_err();
+        let error = journal.append(&event, AppendClass::Normal).unwrap_err();
         assert_eq!(error.code, ErrorCode::Unavailable);
         assert_eq!(journal.pending, pending);
         assert_eq!(journal.size, MAX_LOG_BYTES);
-        assert_eq!(journal.records.len(), 1);
+        assert_eq!(journal.len(), 1);
         assert_eq!(*bytes.lock().unwrap(), before);
     }
     #[test]
@@ -602,7 +622,7 @@ mod tests {
             let encoded = journal.encode_checked(&event, AppendClass::Normal).unwrap();
             assert!(journal.append_encoded(encoded).is_err());
             assert_eq!(journal.size, 0);
-            assert_eq!(journal.records.len(), 0);
+            assert_eq!(journal.len(), 0);
             assert_eq!(journal.pending.as_ref().unwrap(), &encoded_bytes);
             Arc::make_mut(&mut event)["text"] = serde_json::json!("changed after failed write");
             let (retried, written) = journal.retry().unwrap().unwrap();
@@ -610,22 +630,25 @@ mod tests {
             // the retried bytes, not a new encoding of the changed value.
             assert_eq!(written, encoded_bytes);
             assert_eq!(*bytes.lock().unwrap(), encoded_bytes);
-            assert_eq!(journal.records.len(), 1);
-            assert_eq!(*journal.records[0], expected);
+            assert_eq!(journal.len(), 1);
+            assert_eq!(journal.records(0).next().unwrap(), expected);
             assert_eq!(journal.size, u64::try_from(encoded_bytes.len()).unwrap());
             assert!(!journal.pending());
         }
     }
     #[test]
-    fn direct_append_moves_the_owned_value_into_retained_records() {
+    fn appended_lines_are_kept_as_written_and_decode_on_read() {
         let mut journal = memory_journal(0, FaultFile::default());
-        let event = serde_json::json!({"text":"owned buffer".repeat(1024)});
-        let pointer = event["text"].as_str().unwrap().as_ptr();
-        journal.append(event, AppendClass::Normal).unwrap();
+        let event = Arc::new(serde_json::json!({"seq":1,"text":"kept line".repeat(1024)}));
+        let encoded = journal.encode_checked(&event, AppendClass::Normal).unwrap();
+        let written = journal.append_encoded(encoded).unwrap();
+        // subscribers get the retained line, not a copy.
+        assert_eq!(journal.lines()[0].as_ptr(), written.as_ptr());
         assert_eq!(
-            journal.records[0]["text"].as_str().unwrap().as_ptr(),
-            pointer
+            journal.records(0).collect::<Vec<_>>(),
+            [Value::clone(&event)]
         );
+        assert_eq!(journal.len(), 1);
     }
     #[test]
     fn uncertain_complete_write_is_replaced_before_retry() {
@@ -637,7 +660,6 @@ mod tests {
                 fail_write_after: None,
             }),
             size: 0,
-            records: vec![],
             lines: Vec::new(),
             ends: Vec::new(),
             pending: None,
@@ -646,18 +668,10 @@ mod tests {
         };
         let event =
             Arc::new(serde_json::json!({"seq":1,"type":"session","future":{"secret":"preserved"}}));
-        assert!(
-            journal
-                .append(Value::clone(&event), AppendClass::Normal)
-                .is_err()
-        );
-        assert_eq!(journal.records.len(), 0);
+        assert!(journal.append(&event, AppendClass::Normal).is_err());
+        assert_eq!(journal.len(), 0);
         assert!(journal.pending());
-        assert!(
-            journal
-                .append(Value::clone(&event), AppendClass::Normal)
-                .is_err()
-        );
+        assert!(journal.append(&event, AppendClass::Normal).is_err());
         let (retried, written) = journal.retry().unwrap().unwrap();
         assert_eq!(retried, event);
         assert_eq!(written, encode(&event).unwrap());
@@ -669,7 +683,7 @@ mod tests {
                 .fold(0usize, |count, byte| count + usize::from(*byte == b'\n')),
             1
         );
-        assert_eq!(journal.records.len(), 1);
+        assert_eq!(journal.len(), 1);
     }
     #[test]
     fn torn_terminal_record_is_truncated_but_interior_damage_is_rejected() {
@@ -683,7 +697,7 @@ mod tests {
         std::fs::write(&path, b"{\"seq\":1}\n{\"seq\":2").unwrap();
         {
             let j = Journal::open(&path).unwrap();
-            assert_eq!(j.records.len(), 1);
+            assert_eq!(j.len(), 1);
         }
         assert_eq!(std::fs::read(&path).unwrap(), b"{\"seq\":1}\n");
         std::fs::write(&path, b"{\"seq\":1}\ninvalid\n{\"seq\":3}\n").unwrap();
@@ -788,7 +802,6 @@ mod ownership_tests {
         let journal = Journal {
             storage: Box::new(file),
             size: 0,
-            records: Vec::new(),
             lines: Vec::new(),
             ends: Vec::new(),
             pending: None,
