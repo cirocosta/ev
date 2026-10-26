@@ -4,8 +4,18 @@ use std::sync::Arc;
 use schemars::{JsonSchema, json_schema};
 
 /// The OpenType features that can be configured for a given font.
-#[derive(Default, Clone, Eq, PartialEq, Hash)]
+#[derive(Clone, Eq, PartialEq, Hash)]
 pub struct FontFeatures(pub Arc<Vec<(String, u32)>>);
+
+impl Default for FontFeatures {
+    /// Shares one empty list: every text style starts from the default,
+    /// and a new `Arc` for each was a few percent of a frame's allocations.
+    fn default() -> Self {
+        static NONE: std::sync::LazyLock<Arc<Vec<(String, u32)>>> =
+            std::sync::LazyLock::new(Arc::default);
+        Self(NONE.clone())
+    }
+}
 
 impl FontFeatures {
     /// Disables `calt`.
