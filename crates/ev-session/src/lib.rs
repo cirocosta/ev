@@ -569,6 +569,20 @@ impl Manager {
         Journal::snapshot(&self.path(id))
     }
     pub fn list(&self) -> Result<Vec<Value>> {
+        let mut list = Vec::new();
+        for described in self.describe_journals()?.1 {
+            match described {
+                Ok(summary) => list.push(summary),
+                Err(e) if e.code == ErrorCode::NotFound || e.code == ErrorCode::Closed => {}
+                Err(e) => return Err(e),
+            }
+        }
+        list.sort_by(|a, b| text(b, "updated").cmp(text(a, "updated")));
+        Ok(list)
+    }
+    /// Describe every journal in the directory, by id, and keep the
+    /// summaries for the next start.
+    fn describe_journals(&self) -> Result<(Vec<String>, Vec<Result<Value>>)> {
         let mut ids: Vec<_> = fs::read_dir(&self.config.directory)?
             .filter_map(std::result::Result::ok)
             .filter_map(|entry| {
@@ -585,16 +599,7 @@ impl Manager {
         let described = self.describe_all(&ids);
         summaries::save(&self.config.directory, &mut lock(&self.peeks), &ids);
         drop(listing);
-        let mut list = Vec::new();
-        for described in described {
-            match described {
-                Ok(summary) => list.push(summary),
-                Err(e) if e.code == ErrorCode::NotFound || e.code == ErrorCode::Closed => {}
-                Err(e) => return Err(e),
-            }
-        }
-        list.sort_by(|a, b| text(b, "updated").cmp(text(a, "updated")));
-        Ok(list)
+        Ok((ids, described))
     }
     /// Describe sessions in `ids` order on a few threads: a summary that is
     /// not cached decodes and folds the whole journal.
@@ -1677,6 +1682,7 @@ fn summarize(
     );
     object.insert("turn".into(), json!(state.turn.as_deref().unwrap_or("")));
     object.insert("queued".into(), json!(state.queue().len()));
+    object.insert("pending_bug_reports".into(), json!(bugs::pending(state)));
     object.insert("activity".into(), json!(activity));
     for field in ["model", "effort"] {
         object.insert(field.into(), state.session["settings"][field].clone());

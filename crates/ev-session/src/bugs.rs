@@ -9,7 +9,8 @@ pub use evidence::{Citation, Finding};
 pub use github::GitHub;
 
 use crate::{
-    Config, Journal, Manager, Result, Session, SessionError, Settings, json, lock, text, valid_id,
+    AuthoritativeState, Config, Journal, Manager, Result, Session, SessionError, Settings, json,
+    lock, text,
 };
 use ev_protocol::model::{Message, ToolCall, ToolSpec};
 use serde::{Deserialize, Serialize};
@@ -136,7 +137,7 @@ impl BugService {
                     .state
                     .bug_reports
                     .iter()
-                    .filter(|report| !matches!(text(report, "phase"), "submitted" | "dismissed"))
+                    .filter(|report| !finished(report))
                     .map(|report| text(report, "id").to_owned())
                     .collect::<Vec<_>>(),
             )
@@ -321,7 +322,7 @@ fn worker_loop(shared: &Arc<Shared>) {
                     .state
                     .bug_reports
                     .iter()
-                    .filter(|report| !matches!(text(report, "phase"), "submitted" | "dismissed"))
+                    .filter(|report| !finished(report))
                     .map(|report| text(report, "id").to_owned())
                     .collect::<BTreeSet<_>>()
             })
@@ -722,34 +723,35 @@ fn validate_url(url: &str) -> Result<()> {
         Ok(())
     }
 }
+/// Whether a report needs no more work.
+pub(crate) fn finished(report: &Value) -> bool {
+    matches!(text(report, "phase"), "submitted" | "dismissed")
+}
+/// How many of the session's reports still need work.
+pub(crate) fn pending(state: &AuthoritativeState) -> usize {
+    state
+        .bug_reports
+        .iter()
+        .filter(|report| !finished(report))
+        .count()
+}
 impl Manager {
+    /// Resume the reports sessions left pending. The first call finds
+    /// them from listing summaries, which a listing at startup folds
+    /// anyway, and loads only the sessions with one.
     pub fn resume_bug_reports(&self) -> Result<()> {
         let Some(service) = &self.config.bugs else {
             return Ok(());
         };
         if !service.indexed.swap(true, Ordering::AcqRel) {
             let scan = (|| -> Result<()> {
-                for entry in std::fs::read_dir(&self.config.directory)? {
-                    let entry = entry?;
-                    let name = entry.file_name();
-                    let Some(id) = name
-                        .to_str()
-                        .and_then(|name| name.strip_suffix(".jsonl"))
-                        .filter(|id| valid_id(id))
-                    else {
+                let (ids, described) = self.describe_journals()?;
+                for (id, summary) in ids.iter().zip(described) {
+                    // unrelated corrupt history must not disable reports.
+                    let Ok(summary) = summary else {
                         continue;
                     };
-                    // unrelated corrupt history must not disable server startup.
-                    // most journals never mention a report; skip decoding them.
-                    if !Journal::mentions(&entry.path(), b"\"bug.report\"").unwrap_or(false) {
-                        continue;
-                    }
-                    let Ok(events) = Journal::snapshot(&entry.path()) else {
-                        continue;
-                    };
-                    if events
-                        .iter()
-                        .any(|event| text(event, "type") == "bug.report")
+                    if summary["pending_bug_reports"].as_u64().unwrap_or(0) > 0
                         && let Ok(session) = self.get(id)
                     {
                         service.resume(&session)?;

@@ -169,7 +169,7 @@ impl Session {
             && state
                 .bug_reports
                 .iter()
-                .all(|report| matches!(text(report, "phase"), "submitted" | "dismissed"))
+                .all(crate::bugs::finished)
             && state
                 .workspace
                 .as_ref()

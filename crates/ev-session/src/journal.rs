@@ -166,14 +166,6 @@ impl Journal {
     pub fn fold(path: &Path, each: impl FnMut(Value, Bytes) -> Result<()>) -> Result<()> {
         scan(&open_bounded(path)?, each).map(|_| ())
     }
-    /// Whether the journal's bytes contain `needle`, without decoding records.
-    /// A cheap superset test before a full snapshot: ev writes strings with
-    /// `serde_json`, which escapes no printable ASCII but `"` and `\`.
-    pub fn mentions(path: &Path, needle: &[u8]) -> Result<bool> {
-        let mut bytes = Vec::new();
-        open_bounded(path)?.read_to_end(&mut bytes)?;
-        Ok(memchr::memmem::find(&bytes, needle).is_some())
-    }
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_with(path, |_, _| Ok(()))
     }

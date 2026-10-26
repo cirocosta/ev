@@ -554,3 +554,63 @@ fn deleting_source_removes_its_private_investigation_receipt() {
     fixture.manager.delete(&source).unwrap();
     assert!(!receipt.exists());
 }
+
+#[test]
+fn restart_loads_only_sessions_with_pending_reports() {
+    let backend = Backend::new();
+    let mut fixture = Fixture::new(backend.clone(), 1);
+    fixture.queue();
+    assert!(fixture.service.wait_idle(Duration::from_secs(3)));
+    let finished = text(&fixture.session.info(), "id").to_owned();
+    assert_eq!(fixture.session.info()["pending_bug_reports"], 0);
+    let settings = Settings {
+        provider: "test".into(),
+        model: "fixture".into(),
+        permissions: "full-access".into(),
+        ..Default::default()
+    };
+    let cwd = fixture.root.to_str().unwrap().to_owned();
+    let plain = new_id();
+    fixture
+        .manager
+        .create(&plain, &cwd, vec![], settings.clone(), None)
+        .unwrap();
+    let pending = new_id();
+    fixture.session = fixture
+        .manager
+        .create(&pending, &cwd, vec![], settings, None)
+        .unwrap();
+    fixture.session.claim("user").unwrap();
+    // the hourly budget is spent, so this report stays queued.
+    fixture.queue();
+    assert!(fixture.service.wait_idle(Duration::from_secs(1)));
+    assert_eq!(fixture.session.info()["pending_bug_reports"], 1);
+    let mut config = (*fixture.manager.config).clone();
+    fixture.manager.shutdown().unwrap();
+    for kept in [true, false] {
+        if !kept {
+            // without kept summaries the scan folds the journals instead.
+            std::fs::remove_file(fixture.root.join("sessions/.summaries.json")).unwrap();
+        }
+        let service = BugService::with_options(
+            backend.clone(),
+            BugOptions {
+                hourly_budget: 0,
+                ..Default::default()
+            },
+        );
+        config.bugs = Some(service.clone());
+        let manager = Manager::open(config.clone()).unwrap();
+        manager.resume_bug_reports().unwrap();
+        let loaded: Vec<_> = lock(&manager.sessions).keys().cloned().collect();
+        assert_eq!(
+            loaded,
+            std::slice::from_ref(&pending),
+            "kept summaries: {kept}"
+        );
+        assert!(lock(&service.shared.queue).known.contains_key(&pending));
+        assert!(!lock(&service.shared.queue).known.contains_key(&finished));
+        manager.shutdown().unwrap();
+    }
+    std::fs::remove_dir_all(&fixture.root).unwrap();
+}
