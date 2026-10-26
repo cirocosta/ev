@@ -197,12 +197,13 @@ a failed worker must not prevent cleanup of the remaining resources.
 
 Execution passes cwd and environment explicitly to child processes and requests.
 It does not change the server process's cwd, environment, or umask for a session.
-Tools use the server account's access. A managed project workspace is a separate
+Tools use the server account's access. A managed workspace is a separate
 working directory, not an operating-system sandbox.
 
-Managed projects record workspace intent and the selected commit before
-materialization. Recovery uses that recorded binding. A volume session records
-its resolved inputs before the server composes its volume, and runs only after
+Sessions use existing unmanaged directories or empty managed directories, with
+optional explicit organizational project associations. Creation-time Git inputs
+name endpoints and branches directly, with no saved repository catalog. A volume
+session records its resolved commits before composing its volume, and runs only after
 the volume is published; see [volumes](volumes.md). The volume store in
 `ev-store` knows handles, copies, and labels, not sessions or Git. A pod
 session keeps its journal and model calls here and sends only core tool calls

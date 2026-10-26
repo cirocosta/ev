@@ -1,4 +1,4 @@
-//! Organizational projects are separate from configured Git resources.
+//! Organizational projects group sessions independently of working-copy inputs.
 use crate::{Client, Error, HEAD_TIMEOUT, answer, decode, encode, escape, http};
 pub use ev_protocol::WorkProject;
 use serde::{Deserialize, Serialize};

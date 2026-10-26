@@ -1,6 +1,6 @@
 use ev_store::{
     Error,
-    project::{Catalog, Definition, Provisioner, RemovalPolicy, recipe_key},
+    project::{Definition, Provisioner, RemovalPolicy, recipe_key},
 };
 use std::{
     fs,
@@ -56,39 +56,7 @@ fn definition(path: &Path) -> Definition {
     }
 }
 #[test]
-fn catalog_compare_and_swap_preserves_unrelated_settings() {
-    let directory = private_temp().unwrap();
-    let source = private_temp().unwrap();
-    repository(source.path());
-    let path = directory.path().join("settings.json");
-    fs::write(
-        &path,
-        b"{\"tailscale\":false,\"service_providers\":[{\"id\":\"native\"}]}",
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    let catalog = Catalog::open(&path).unwrap();
-    let definition = definition(source.path());
-    catalog.put("ev", definition.clone(), None).unwrap();
-    assert!(matches!(
-        catalog.put("ev", definition.clone(), None),
-        Err(Error::Conflict(_))
-    ));
-    let settings: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(settings["tailscale"], false);
-    assert_eq!(settings["service_providers"][0]["id"], "native");
-    catalog.remove("ev", definition).unwrap();
-    assert!(catalog.list().unwrap().is_empty());
-}
-#[test]
-fn catalog_rejects_duplicate_keys_and_secret_endpoints() {
-    let directory = private_temp().unwrap();
-    let path = directory.path().join("settings.json");
-    fs::write(&path, b"{\"projects\":{},\"projects\":{}}").unwrap();
-    assert!(Catalog::open(&path).is_err());
+fn git_sources_reject_secret_endpoints_and_revision_branches() {
     for endpoint in [
         "https://user:password@example.com/repo",
         "https://user@example.com/repo",
@@ -101,7 +69,7 @@ fn catalog_rejects_duplicate_keys_and_secret_endpoints() {
                 repository: endpoint.into(),
                 base_branch: "main".into()
             }
-            .validate("ev")
+            .validate_source()
             .is_err()
         );
     }
@@ -117,7 +85,7 @@ fn catalog_rejects_duplicate_keys_and_secret_endpoints() {
                 repository: "https://example.com/repo".into(),
                 base_branch: branch.into()
             }
-            .validate("ev")
+            .validate_source()
             .is_err()
         );
     }

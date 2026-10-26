@@ -7,7 +7,7 @@ use std::time::Duration;
 use ev_protocol::{ComputePool, VolumeInfo, VolumeInput};
 use serde::{Deserialize, Serialize};
 
-use crate::projects::read_stream;
+use crate::prepared::read_stream;
 use crate::{Client, Error, HEAD_TIMEOUT, SILENCE, SessionInfo, answer, encode, escape, http};
 
 /// A volume session request. Its identity is `id` with `inputs`: resending

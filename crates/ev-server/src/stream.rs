@@ -369,20 +369,6 @@ fn line(value: &Value) -> Result<Vec<u8>, serde_json::Error> {
     Ok(bytes)
 }
 
-pub(crate) fn project(app: App, request: Value, environment: Vec<String>) -> Response {
-    let manager = app.sessions.clone();
-    prepared(
-        app,
-        "Preparing project workspace",
-        Duration::from_mins(10),
-        move |cancel, _| {
-            Ok(manager
-                .create_project_cancel(request, environment, cancel)?
-                .info())
-        },
-    )
-}
-
 pub(crate) fn volumes(app: App, request: Value, environment: Vec<String>) -> Response {
     let manager = app.sessions.clone();
     // a network caller must not reach a cluster the server's owner did not

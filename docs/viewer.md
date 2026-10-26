@@ -26,14 +26,14 @@ scope, type a name or context words, use the arrow keys to select a result, and
 press Enter. Escape closes the palette. See [Command palette](command-palette.md)
 for ranking, scope shortcuts, suggestions, and live updates.
 
-Cmd-N opens a local empty session with the same composer used in conversations.
+Home and Cmd-N reopen one retained unsent draft with the conversation composer.
 Nothing is created on the server until **Send**. Cmd-Shift-N keeps the explicit
 directory-session workflow.
 
 ## Start with a prompt
 
 Write what you want to do, then optionally type `@` to choose context from the
-executing server. The highlighted inline tokens carry catalog identities; typing
+executing server. The highlighted inline tokens carry the selected context; typing
 or pasting the same words alone does not attach anything. Editing inside a token
 removes its attachment.
 
@@ -44,7 +44,9 @@ Dictation is available only after binding to the created session.
 
 - **Project** organizes the session. At most one can be selected; it does not
   implicitly select a repository.
-- **Repository** copies a configured Git resource into the new workspace.
+- **Copy Git repository** takes an explicit endpoint, required branch, and optional
+  full lowercase hexadecimal commit. It copies the checkout at creation time; it
+  does not save an alias or attach a live repository.
 - **Choose folder** uses the native directory picker and is offered only over a
   local Unix socket. The directory is copied, never used as the session's cwd.
 - **Previous work** copies a volume from a closed session. The server must also
@@ -52,11 +54,10 @@ Dictation is available only after binding to the created session.
 
 Multiple different inputs get separate, safely named destination directories.
 Repeating the same source mention does not copy it again. Without inputs, Send
-starts a general session. The initial message and creation identity are frozen
-before provisioning; retries retain them. The server checks a repository's
-selected endpoint and base branch against its catalog before resolving the input.
-Changed definitions are rejected; retries of accepted sessions keep their recorded
-sources even if the catalog changes later.
+starts an empty managed session. The initial message, explicit input sources, and
+creation identity are frozen before provisioning; retries retain them. The server
+validates each Git endpoint and branch and pins the resolved commit before the
+session runs. Accepted retries retain that commit even if the branch moves.
 
 While suggestions are open, arrows select and Enter accepts a result. Otherwise
 Enter sends. Shift-Enter inserts a newline. Tab from this prompt focuses the
@@ -65,10 +66,10 @@ Escape closes suggestions without leaving the draft. Normal session composers
 keep their existing shortcuts.
 
 **Manage projects** creates and edits a name and optional description, with no
-repository field. Its **Repositories** page manages the compatibility Git
-resources used as inputs. Project names appear in the sidebar, including empty
+repository field. Git copies are entered only in the creation composer, not a
+management page. Project names appear in the sidebar, including empty
 projects; a project's **New session** action inserts only its project mention.
-See [Projects](projects.md#move-and-archive-a-project) for grouping, archival, and CLI workflows.
+See [Projects](projects.md#move-and-archive-a-project) for grouping and archival.
 
 Native macOS screenshots below use a sample image and an isolated local server.
 

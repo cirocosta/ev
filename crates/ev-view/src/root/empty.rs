@@ -25,6 +25,19 @@ impl Root {
                 let choice = self.placements.projects.get(&key)?.auto()?;
                 Some((key, choice.machine.clone(), String::new()))
             })
+            .or_else(|| {
+                let mut keys: Vec<_> = self
+                    .placements
+                    .projects
+                    .keys()
+                    .filter(|key| key.starts_with(super::listing::PROJECT_PREFIX))
+                    .collect();
+                keys.sort();
+                keys.into_iter().find_map(|key| {
+                    let choice = self.placements.projects.get(key)?.auto()?;
+                    Some((key.clone(), choice.machine.clone(), String::new()))
+                })
+            })
     }
 
     pub(super) fn empty_state(&mut self, cx: &mut Context<Self>) -> AnyElement {

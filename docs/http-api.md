@@ -167,7 +167,7 @@ The Rust client provides `new_input_id()` for these request identities.
 | `POST /sessions/{id}/close` | Archive; `{"keep_workspace":true}` retains a managed workspace. |
 | `POST /sessions/{id}/archive-cleanup` | `{}`; confirm resource teardown for a closed, completed archive without changing its recorded decisions. |
 
-Association responses separate acknowledged and current revisions; see [association protocol](projects.md#association-protocol) for retries and catalog compatibility.
+Association responses separate acknowledged and current revisions; see [association protocol](projects.md#association-protocol) for retries and organizational project state.
 
 Retry a fork with the same target ID
 and boundary; a different request with that ID fails. To send an optional first
@@ -176,7 +176,8 @@ ID and unchanged payload. These are separate operations: retain both identities
 across partial failures. Forks use ordinary archive behavior.
 
 Creation uses server defaults for omitted settings. An explicit `cwd` is a path
-on the server. See [projects](projects.md) for managed workspace creation.
+on the server. Use `general:true` for an empty managed directory, or creation-time
+[volume inputs](volumes.md) for copied working files.
 For session settings changes, empty fields keep their current values. Supplying
 `provider` without `model` selects that provider's default model; if none exists,
 supply a model. See [providers](providers.md) for selection and credentials.

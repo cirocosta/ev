@@ -354,7 +354,7 @@ fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
 }
 
 #[test]
-fn desktop_sdk_roundtrips_files_memory_catalog_routines_and_session_metadata() {
+fn desktop_sdk_roundtrips_files_memory_and_session_metadata() {
     use ev_client::Create;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -441,7 +441,7 @@ fn desktop_sdk_roundtrips_files_memory_catalog_routines_and_session_metadata() {
     );
     assert!(client.file(&session.id, "../home/settings.json").is_err());
     desktop_work_projects(&client);
-    desktop_memory_catalog_routines(&client, &session.id, &cwd);
+    desktop_memory(&client, &session.id);
     desktop_watch_and_provider_settings(&client);
     client.close(&session.id, &Close::default()).unwrap();
     assert_eq!(
@@ -511,8 +511,8 @@ fn desktop_work_projects(client: &Client) {
     client.close(&session.id, &Close::default()).unwrap();
 }
 
-fn desktop_memory_catalog_routines(client: &Client, session: &str, cwd: &Path) {
-    use ev_client::{FactChange, FactDraft, ProjectDefinition};
+fn desktop_memory(client: &Client, session: &str) {
+    use ev_client::{FactChange, FactDraft};
     let fact = client
         .add_fact(&FactDraft {
             level: "machine".into(),
@@ -539,17 +539,6 @@ fn desktop_memory_catalog_routines(client: &Client, session: &str, cwd: &Path) {
             .iter()
             .any(|f| f.id == fact.id)
     );
-    let definition = ProjectDefinition {
-        repository: "https://example.com/sdk.git".into(),
-        base_branch: "main".into(),
-    };
-    client.put_project("sdk", &definition, None).unwrap();
-    assert!(client.projects().unwrap().iter().any(|p| p.alias == "sdk"));
-    assert!(
-        client.put_project("sdk", &definition, None).is_err(),
-        "catalog create must not overwrite an existing alias"
-    );
-    client.remove_project("sdk", &definition).unwrap();
 }
 
 fn desktop_watch_and_provider_settings(client: &Client) {

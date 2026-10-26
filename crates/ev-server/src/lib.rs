@@ -70,7 +70,6 @@ struct App {
     providers: Arc<ev_provider::config::Store>,
     memory: Arc<ev_store::memory::Store>,
     memory_enabled: bool,
-    projects: ev_store::project::Catalog,
     notifications: Arc<ev_store::notify::Center>,
     notice_queue: Arc<notifications::Queue>,
     results: Arc<ev_store::routine::Store>,
@@ -279,7 +278,6 @@ fn make_app(
         config.state_dir.join("memory"),
         host::memory_name(&hostname),
     )?);
-    let projects = ev_store::project::Catalog::open(config.config_dir.join("settings.json"))?;
     let notifications = Arc::new(ev_store::notify::Center::open(
         config.state_dir.join("notifications.json"),
     )?);
@@ -402,7 +400,6 @@ fn make_app(
         providers,
         memory,
         memory_enabled,
-        projects,
         notifications,
         notice_queue,
         results,

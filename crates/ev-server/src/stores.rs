@@ -4,7 +4,6 @@ use axum::http::Method;
 use axum::response::Response;
 use ev_protocol::FactSource;
 use ev_store::memory::{Draft, Edit};
-use ev_store::project::Definition;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -64,45 +63,6 @@ pub(crate) fn dispatch(
                 return Err(ServerError::invalid("project id must match route"));
             }
             app.sessions.work_projects()?.remove(&request.previous)?;
-            Ok(json_response(json!({"removed":true})))
-        }
-        ("GET", ["v1", "projects"]) => {
-            let projects: Vec<_> = app
-                .projects
-                .list()?
-                .into_iter()
-                .map(|(alias, definition)| project(&alias, &definition))
-                .collect();
-            Ok(json_response(json!(projects)))
-        }
-        ("GET", ["v1", "projects", alias]) => {
-            Ok(json_response(project(alias, &app.projects.get(alias)?)))
-        }
-        ("PUT", ["v1", "projects", alias]) => {
-            let value: Value = decode(body, &["definition", "previous"])?;
-            if !value
-                .as_object()
-                .is_some_and(|o| o.contains_key("previous"))
-            {
-                return Err(ServerError::invalid(
-                    "provide previous project definition, or null for a new project",
-                ));
-            }
-            let request: ProjectMutation =
-                serde_json::from_value(value).map_err(|e| ServerError::invalid(e.to_string()))?;
-            let definition = request
-                .definition
-                .ok_or_else(|| ServerError::invalid("provide the project definition"))?;
-            app.projects
-                .put(alias, definition.clone(), request.previous)?;
-            Ok(json_response(project(alias, &definition)))
-        }
-        ("DELETE", ["v1", "projects", alias]) => {
-            let request: ProjectMutation = decode(body, &["previous"])?;
-            let previous = request
-                .previous
-                .ok_or_else(|| ServerError::invalid("provide the previous project definition"))?;
-            app.projects.remove(alias, previous)?;
             Ok(json_response(json!({"removed":true})))
         }
         ("GET", ["v1", "memory"]) => memory_list(app, query),
@@ -255,9 +215,6 @@ pub(crate) fn dispatch(
         _ => Err(ServerError::not_found("unknown store route")),
     }
 }
-fn project(alias: &str, definition: &Definition) -> Value {
-    json!({"alias":alias,"repository":definition.repository,"base_branch":definition.base_branch,"repository_key":definition.identity(),"endpoint_hash":definition.endpoint_hash()})
-}
 fn memory_list(app: &App, query: &HashMap<String, String>) -> Result<Response, ServerError> {
     let all = query.get("all").is_some_and(|s| s == "1");
     let mut level = query.get("level").map_or("", String::as_str);
@@ -298,12 +255,6 @@ fn memory_list(app: &App, query: &HashMap<String, String>) -> Result<Response, S
     Ok(json_response(
         json!({"facts":facts,"seq":seq,"epoch":app.memory.epoch(),"machine":app.memory.machine(),"project":project,"tidied":tidied,"replaced":replaced}),
     ))
-}
-#[derive(Deserialize)]
-struct ProjectMutation {
-    #[serde(default)]
-    definition: Option<Definition>,
-    previous: Option<Definition>,
 }
 #[derive(Deserialize)]
 struct Decision {

@@ -82,17 +82,22 @@ fn frame(root: &gpui::Entity<Root>, cx: &mut VisualTestContext) -> Duration {
 }
 
 #[gpui::test]
-fn configured_project_without_sessions_renders_and_can_start(cx: &mut TestAppContext) {
+fn organizational_project_without_sessions_renders_and_can_start(cx: &mut TestAppContext) {
     let mut machines = listing(std::iter::empty());
-
+    machines[0].work_projects = Ok(vec![ev_client::WorkProject {
+        id: "f".repeat(32),
+        name: "Research".into(),
+        description: None,
+        archived: false,
+    }]);
     let (root, cx) = window(cx, machines, false);
     root.update(cx, |root, cx| {
         root.replace();
-        root.opened.insert(Group::project("host/repo".into()));
+        root.opened.insert(Group::project(format!("\0project:{}", "f".repeat(32))));
         let (rows, _) = root.side_rows(None);
-        assert!(rows.iter().any(|r| matches!(&r.side, super::sidebar::Side::Project { group, count: (0, 0), .. } if group.key == "host/repo")));
+        assert!(rows.iter().any(|r| matches!(&r.side, super::sidebar::Side::Project { group, count: (0, 0), .. } if group.key == format!("\0project:{}", "f".repeat(32)))));
         assert!(rows.iter().any(|r| matches!(&r.side, super::sidebar::Side::New { auto: Some(_), .. })));
-        assert_eq!(root.start_of(&[], &super::Keys::new(&[])).unwrap().0, "host/repo");
+        assert_eq!(root.start_of(&[], &super::Keys::new(&[])).unwrap().0, format!("\0project:{}", "f".repeat(32)));
         cx.notify();
     });
     frame(&root, cx);
@@ -625,7 +630,12 @@ fn empty_state_separates_waiting_from_creation(cx: &mut TestAppContext) {
 #[gpui::test]
 fn empty_state_keeps_the_destination_with_its_action(cx: &mut TestAppContext) {
     let mut machines = listing(std::iter::empty());
-
+    machines[0].work_projects = Ok(vec![ev_client::WorkProject {
+        id: "f".repeat(32),
+        name: "Research".into(),
+        description: None,
+        archived: false,
+    }]);
     let (root, cx) = window(cx, machines, false);
     root.update(cx, |root, cx| {
         root.replace();
@@ -706,7 +716,7 @@ fn page_titles_stay_in_the_window_bar_when_sidebar_collapses(cx: &mut TestAppCon
         ("memory-bar", |root, cx| {
             root.show_memory("github.com/x/y", cx);
         }),
-        ("page-title", |root, cx| root.show_work_projects(cx)),
+        ("directory-bar", |root, cx| root.show_directory(cx)),
         ("setup-bar", |root, cx| {
             let create = ev_client::Create {
                 id: "0".repeat(32),

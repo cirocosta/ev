@@ -243,29 +243,6 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
         let voice = app.voice.get_or_init(|| crate::voice::Service::new(&app));
         return Ok(json_response(json!(voice.control(&client, control).await?)));
     }
-    if method == Method::POST && path == "/v1/project-sessions" {
-        require_client(&client)?;
-        if bytes.len() > 64 << 10 {
-            return Err(ServerError::invalid(
-                "project request must be at most 64 KiB",
-            ));
-        }
-        let mut request: Value = decode(
-            &bytes,
-            &[
-                "id",
-                "alias",
-                "repository",
-                "endpoint_hash",
-                "base",
-                "project_id",
-                "settings",
-                "env",
-            ],
-        )?;
-        let environment = request_environment(&app, &mut request)?;
-        return Ok(crate::stream::project(app, request, environment));
-    }
     if method == Method::POST && path == "/v1/volume-sessions" {
         require_client(&client)?;
         if bytes.len() > 64 << 10 {
@@ -503,7 +480,7 @@ fn dispatch(
                 json!({"now":now,"since":since,"sessions":sessions}),
             ))
         }
-        (_, ["v1", "projects" | "project-catalog" | "memory", ..]) => {
+        (_, ["v1", "project-catalog" | "memory", ..]) => {
             require_client(client)?;
             crate::stores::dispatch(app, method, &fields, query, client, body)
         }
@@ -561,14 +538,7 @@ fn dispatch(
         (_, ["v1", feature, ..])
             if matches!(
                 *feature,
-                "projects"
-                    | "project-sessions"
-                    | "memory"
-                    | "mcp"
-                    | "notifications"
-                    | "voice"
-                    | "ssh"
-                    | "activity"
+                "memory" | "mcp" | "notifications" | "voice" | "ssh" | "activity"
             ) =>
         {
             Err(ServerError::unsupported(feature))
@@ -1307,9 +1277,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn project_stream_serializes_session_error_code_as_text() {
+    async fn prepared_stream_serializes_session_error_code_as_text() {
         let (_root, app) = fixture(true);
-        let response = crate::stream::project(app.clone(), json!({}), Vec::new());
+        let response = crate::stream::volumes(app.clone(), json!({}), Vec::new());
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = tokio::time::timeout(
             std::time::Duration::from_secs(5),

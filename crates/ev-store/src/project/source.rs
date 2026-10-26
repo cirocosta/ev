@@ -1,13 +1,7 @@
-use crate::{Error, Result, fs, hex, invalid};
+use crate::{Result, hex, invalid};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
-
-pub type Definitions = BTreeMap<String, Definition>;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -188,103 +182,6 @@ pub fn normalize_repository(endpoint: &str) -> String {
         host
     } else {
         format!("{host}/{path}")
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Catalog {
-    path: PathBuf,
-}
-impl Catalog {
-    pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
-        let catalog = Self { path: path.into() };
-        catalog.list()?;
-        Ok(catalog)
-    }
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-    pub fn list(&self) -> Result<Definitions> {
-        Ok(self.snapshot()?.1)
-    }
-    pub fn get(&self, alias: &str) -> Result<Definition> {
-        self.list()?
-            .remove(alias)
-            .ok_or_else(|| Error::NotFound("no such project".into()))
-    }
-    pub fn put(&self, alias: &str, next: Definition, previous: Option<Definition>) -> Result<()> {
-        next.check_local()?;
-        self.mutate(alias, Some(next), previous)
-    }
-    pub fn remove(&self, alias: &str, previous: Definition) -> Result<()> {
-        self.mutate(alias, None, Some(previous))
-    }
-    #[allow(clippy::needless_pass_by_value)] // matches the owned optional next/previous API.
-    pub fn mutate(
-        &self,
-        alias: &str,
-        next: Option<Definition>,
-        previous: Option<Definition>,
-    ) -> Result<()> {
-        if next.is_none() && previous.is_none() {
-            return Err(invalid("removal requires the previous definition"));
-        }
-        for definition in [&next, &previous].into_iter().flatten() {
-            definition.validate(alias)?;
-        }
-        let lock_path = self.path.with_file_name(format!(
-            "{}.lock",
-            self.path
-                .file_name()
-                .ok_or_else(|| invalid("settings path has no file name"))?
-                .to_string_lossy()
-        ));
-        let lock = fs::open_file(&lock_path, fs::OpenMode::ReadWriteCreate)?;
-        lock.lock()?;
-        let (mut settings, mut projects) = self.snapshot()?;
-        if projects.get(alias) != previous.as_ref() {
-            return Err(Error::Conflict(
-                "project changed; reload the catalog and retry".into(),
-            ));
-        }
-        match next {
-            Some(definition) => {
-                projects.insert(alias.into(), definition);
-            }
-            None => {
-                projects.remove(alias);
-            }
-        }
-        settings.insert("projects".into(), serde_json::to_value(projects)?);
-        let mut bytes = serde_json::to_vec_pretty(&settings)?;
-        bytes.push(b'\n');
-        if bytes.len() > 4 << 20 {
-            return Err(invalid("settings exceed 4 MiB; reduce the project catalog"));
-        }
-        fs::replace(&self.path, &bytes)
-    }
-    fn snapshot(&self) -> Result<(Map<String, Value>, Definitions)> {
-        let bytes = match fs::read(&self.path, 4 << 20) {
-            Ok(bytes) => bytes,
-            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((Map::new(), Definitions::new()));
-            }
-            Err(error) => return Err(error),
-        };
-        let settings = fs::unique_json(&bytes)?
-            .as_object()
-            .cloned()
-            .ok_or_else(|| invalid("settings must be an object"))?;
-        let projects = match settings.get("projects") {
-            None => Definitions::new(),
-            Some(value) => serde_json::from_value::<Definitions>(value.clone()).map_err(|_| {
-                invalid("project definitions require repository and base_branch strings only")
-            })?,
-        };
-        for (alias, definition) in &projects {
-            definition.validate(alias)?;
-        }
-        Ok((settings, projects))
     }
 }
 

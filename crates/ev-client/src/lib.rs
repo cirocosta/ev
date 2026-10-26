@@ -5,13 +5,11 @@
 //!
 //! Calls block, so the viewer runs them on threads of their own.
 
-mod catalog;
 mod work_projects;
 pub use work_projects::WorkProject;
 mod children;
 #[cfg(test)]
 mod general_tests;
-pub use catalog::ProjectDefinition;
 
 mod file;
 pub use file::WorkspaceFiles;
@@ -21,7 +19,7 @@ mod management;
 mod memory;
 mod notify;
 mod peers;
-mod projects;
+mod prepared;
 mod volumes;
 pub use ev_protocol::machine::Disk;
 pub use ev_protocol::{ComputePool, VolumeInfo, VolumeInput};
@@ -35,7 +33,6 @@ pub use raw_follow::ConnectionStatus;
 pub mod remotes;
 mod ssh;
 mod voice;
-pub use projects::{ConfiguredProject, ProjectCreate};
 pub use ssh::{SSHAlias, SSHAliases, SSHOperation, SSHRequest};
 
 use std::fmt;

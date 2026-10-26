@@ -25,6 +25,31 @@ routing framework, project overview pages, or a cluster overview.
   can be recreated from their stable identity rather than retaining duplicate
   polling/watch tasks in history.
 
+### Existing destination map
+
+This is a source-level navigation map, not a live GUI verification. Back and
+Forward revisit destinations; Escape dismisses the current local surface.
+Projects and Cluster section headers still fold their sidebar sections.
+
+```mermaid
+flowchart LR
+  NAV["Window navigation"] --> HOME["Home: one retained creation draft"]
+  NAV --> PROJECTS["Manage projects: existing organizational manager"]
+  NAV --> ARCHIVE["Archive library"]
+  NAV --> MACHINE["Machine detail"]
+  NAV --> SETTINGS["Settings: separate focus return"]
+  NAV --> WORK["Conversation workbench: tabs and panes"]
+  HOME --> CONTEXT["Optional explicit project, Git copy, folder or settled output"]
+  CONTEXT --> SETUP["Send: existing setup"]
+  HOME --> SETUP
+  SETUP --> WORK
+  ARCHIVE --> RECORD["Archived conversation record"]
+  RECORD --> WORK
+  PROJECTS --> HOME
+  MACHINE --> HOME
+  HEADERS["Projects / Cluster headers"] --> FOLD["Fold only; not destinations"]
+```
+
 ## Conversations and projects
 
 Only an explicitly supplied, nonempty `project_id` associates a conversation with

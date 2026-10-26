@@ -30,11 +30,10 @@ new entry, or the exact previous entry for an edit. Delete with
 `DELETE /v1/project-catalog/{id}` and `{"previous":{...}}`. Stale edits return
 409. Catalog removal never removes sessions or execution files.
 `ev-client` exposes `WorkProject`, `work_projects`, `put_work_project`, and
-`remove_work_project` separately from the Git resource API.
+`remove_work_project`. Git inputs use the separate volume creation API.
 
-General session requests (`POST /v1/sessions` with `general:true`), volume
-session requests, and Git project session requests (`POST /v1/project-sessions`)
-accept optional `project_id`. It must exist at first admission; retain it with
+Directory or general session requests (`POST /v1/sessions`) and volume session
+requests (`POST /v1/volume-sessions`) accept optional `project_id`. It must exist at first admission; retain it with
 the session ID across retries. The journal header records it, session summaries
 expose the effective association, and forks inherit it at the chosen message boundary. Retries of accepted sessions still work after
 catalog deletion. A retry that names a different project, or omits it, is refused:
@@ -82,40 +81,18 @@ is unchanged. Older servers without this endpoint return not found; clients must
 not substitute a local grouping override. Catalog archive/restore uses the existing
 full-record PUT CAS with `archived` (legacy omitted fields decode false).
 
-## Configure a Git resource
+## Choose a Git input
 
-Configure the resource on the machine that will execute the session. That machine
-needs Git and access to the repository, including any SSH keys or Git credentials.
+The executing server needs Git and access to the repository, including any SSH
+keys or Git credentials. In the Home composer, type `@`, choose **Copy Git
+repository**, and enter an endpoint, branch, and optional full lowercase
+hexadecimal commit. This creates one copied input when you send the prompt; it
+never saves a repository alias or attaches a live checkout.
 
-In the viewer, open **Projects**, choose **Manage projects**, then
-**Repositories** and **New repository**. Enter an alias, repository, and base
-branch.
-
-Alternatively, merge this entry into that server's `$EV_HOME/settings.json`:
-
-```json
-{
-  "projects": {
-    "app": {
-      "repository": "https://github.com/example/app.git",
-      "base_branch": "main"
-    }
-  }
-}
-```
-
-Replace the example repository with one you can access. See
-[configuration](configuration.md) for the settings path and file permissions.
-An alias starts with a letter or digit and contains at most 64 ASCII letters,
-digits, dots, underscores, or dashes. Each definition has exactly `repository`
-and `base_branch`.
-
-Repositories accept HTTPS, SSH, an absolute local path, or a `file:///` URL.
-Local paths refer to repositories on the executing machine. Keep passwords and
-tokens out of URLs. The base must name a branch, not a tag, commit, or `refs/` path.
-
-Changing a definition affects new requests. It does not retarget an existing
-workspace. Removing the definition leaves sessions and repository files intact.
+Endpoints accept credential-free HTTPS, SSH, an absolute local path, or a
+`file:///` URL. Local paths refer to the executing machine. The branch must name
+a branch, not a tag, commit, or `refs/` path. The server validates access and
+resolves the commit before recording the session.
 
 ## Start an isolated task
 
@@ -137,8 +114,9 @@ creates a session in the same directory; it does not copy another workspace.
 
 ## Know what the workspace contains
 
-Workspaces live at `$EV_STATE/managed/workspaces/ID` on the executing server.
-Each has a private `.git`, including its refs, index, configuration, and objects.
+Git inputs live in the session volume at
+`$EV_STATE/volumes/live/HANDLE/data` on the executing server. Each copied checkout
+has a private `.git`, including its refs, index, configuration, and objects.
 It does not depend on a linked worktree or shared object hardlinks. A separate
 acquisition cache under `managed/repositories/` supports later requests.
 Account for the disk space used by each checkout and its build output.
@@ -153,26 +131,15 @@ Personal ev instructions and skills still apply; see [tools](tools.md).
 
 ## Close and clean up
 
-Closing archives the session history and normally attempts workspace removal.
-Save needed files and commits first. To archive while retaining the checkout:
+Closing archives the session history and retains a volume session's output.
+Deleting the session removes its owned volume after dependency checks. Existing
+unmanaged working directories are never owned or removed by closing a session.
+See [volumes](volumes.md#outputs-and-lifetime) for copies, forks, and deletion.
 
-```sh
-ev close --keep-workspace SESSION_ID
-```
-
-Use `ev close SESSION_ID` to request normal cleanup. ev refuses removal when it
-finds local work or an active session depending on the workspace. The history may
-already be archived when cleanup fails. Inspect the error and workspace before
-retrying.
-
-`--discard-workspace` allows cleanup to discard local work. It still requires
-valid ownership and bindings. Keep and discard are mutually exclusive. A
-completed archive choice cannot change; keeping is also refused after removal
-has started or when the archive has been reviewed.
-
-For ownership errors, preserve the files and journal. Inspect the workspace with
-`git status` and `git log`. Do not edit `.git/ev-owner.json` or journal records to
-force recovery. See [troubleshooting](troubleshooting.md).
+Ordinary workspace cleanup still verifies ownership and refuses unsafe removal
+or active dependents. Preserve files and journals after an ownership error;
+do not edit ownership records to force cleanup. See
+[troubleshooting](troubleshooting.md).
 
 Project archive captures reachable machines and owned descendants before review.
 An unavailable machine or unresolved parent-machine identity blocks capture rather

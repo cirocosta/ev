@@ -1339,7 +1339,6 @@ mod tests {
             root.machines = Ok(super::super::fixture::listing(
                 [super::super::fixture::session(5)].into_iter(),
             ));
-            if let Ok(machines) = &mut root.machines {}
             root.show_directory(cx);
             let page = root.directory_session.clone().unwrap();
             page.update(cx, |_, cx| {

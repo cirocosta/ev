@@ -58,8 +58,6 @@ struct Rank<'a> {
     short: bool,
     load: u32,
     other: bool,
-    /// The place of its newest session among the project's.
-    recent: usize,
     name: &'a str,
 }
 
@@ -78,12 +76,11 @@ fn place(sites: &[Site], eligible: &[&str], preferred: Option<&str>) -> Placemen
             preferred: preferred == Some(site.name),
         };
         match found {
-            Some(recent) if site.online => {
+            Some(_) if site.online => {
                 let rank = Rank {
                     short: site.host.is_some_and(short_of_memory),
                     load: load.map_or(u32::MAX, step),
                     other: !choice.preferred,
-                    recent,
                     name: site.name,
                 };
                 ranked.push((rank, choice));
@@ -130,8 +127,6 @@ fn won(best: &Rank, next: &Rank) -> &'static str {
         "least loaded"
     } else if best.other != next.other {
         "last chosen"
-    } else if best.recent != next.recent {
-        "most recent"
     } else {
         ""
     }
