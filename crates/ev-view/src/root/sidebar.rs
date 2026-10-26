@@ -82,12 +82,11 @@ impl Root {
         let Some(&entry) = all.iter().find(|(m, s)| *m == machine && s.id == id) else {
             return;
         };
-        let projects = all.clone();
         // a machine's own list nests only under origins on that machine.
         let local: Vec<Entry> = all.iter().copied().filter(|(m, _)| *m == machine).collect();
-        for (scope, owner) in [(projects, None), (local, Some(machine.to_string()))] {
+        for (scope, owner) in [(&all, None), (&local, Some(machine.to_string()))] {
             // a nested conversation shows under its root, in the root's project.
-            let (top, closed) = match Forest::new(&scope, &self.seen)
+            let (top, closed) = match Forest::new(scope, &self.seen)
                 .and_then(|forest| Some((forest.find(entry)?, forest)))
             {
                 Some((i, forest)) => {
@@ -309,8 +308,7 @@ impl Root {
                 Some(Reveal::Project(key)) => Some(key.as_str()),
                 _ => None,
             };
-            let projects = all.clone();
-            found = self.group_rows(&projects, None, find, &at, &mut out);
+            found = self.group_rows(&all, None, find, &at, &mut out);
             out.push(SideRow::new(INDENT, Side::NewGeneral));
             out.push(SideRow::new(INDENT, Side::NewDirectory));
             out.push(SideRow::new(INDENT, Side::ManageProjects));
