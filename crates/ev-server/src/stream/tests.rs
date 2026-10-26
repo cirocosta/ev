@@ -212,21 +212,34 @@ async fn read_records(body: &mut Body, received: &mut Vec<u8>, count: usize) {
     }
 }
 
+fn unload(app: &App) {
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while app.sessions.unload_idle(Duration::ZERO).is_empty() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the session stayed loaded"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Wait until `body` ends, failing after 5 s.
+async fn ends(body: &mut Body) {
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match tokio::time::timeout_at(until, body.frame()).await {
+            Ok(None | Some(Err(_))) => return,
+            Ok(Some(Ok(_))) => {}
+            Err(elapsed) => panic!("the stream did not end: {elapsed}"),
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_viewer_follows_an_unloaded_session_across_loads_without_loading_it() {
     let (root, app, session) = fixture();
     let id = session_id();
     drop(session);
-    let unload = |app: &App| {
-        let until = std::time::Instant::now() + Duration::from_secs(5);
-        while app.sessions.unload_idle(Duration::ZERO).is_empty() {
-            assert!(
-                std::time::Instant::now() < until,
-                "the session stayed loaded"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    };
     unload(&app);
     let response = events(app.clone(), id.clone(), 0, None).await.unwrap();
     let mut body = response.into_body();
@@ -246,5 +259,130 @@ async fn a_viewer_follows_an_unloaded_session_across_loads_without_loading_it() 
         unload(&app);
     }
     drop(body);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_dropped_for_a_full_queue_gets_each_record_once() {
+    let (root, app, session) = fixture();
+    let response = events(app.clone(), session_id(), 0, None).await.unwrap();
+    let mut body = response.into_body();
+    let mut received = Vec::new();
+    read_records(&mut body, &mut received, records(&journal(&root)).len()).await;
+    // the stream reads nothing meanwhile, so its 1024 frame queue fills
+    // and the session drops it; the stream attaches again.
+    for n in 0..1500 {
+        let change = MetaChange {
+            title: Some(format!("title {n}")),
+            ..MetaChange::default()
+        };
+        session.set_meta("client", change).unwrap();
+    }
+    let journaled = records(&journal(&root));
+    read_records(&mut body, &mut received, journaled.len()).await;
+    assert_eq!(records(&received), journaled);
+    drop(body);
+    drop(session);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forwarding_stops_at_a_record_out_of_order() {
+    let (_root, app, session) = fixture();
+    let subscription = session.subscribe_passive(1).unwrap();
+    let published = |seq: u64| ev_session::Published {
+        event: std::sync::Arc::new(json!({"seq":seq,"type":"meta"})),
+        line: Bytes::from(format!("{{\"seq\":{seq}}}\n")),
+    };
+    // a gap and a repeat.
+    for (first, next) in [(3, 1), (1, 1)] {
+        let mut cursor = next;
+        let (bytes, in_order) = forward(&subscription, published(first), &mut cursor);
+        assert!(bytes.is_empty() && !in_order, "seq {first} after {next}");
+        assert_eq!(cursor, next);
+    }
+    // a gap behind a record in order: the record goes, the gap waits.
+    let change = MetaChange {
+        title: Some("later".into()),
+        ..MetaChange::default()
+    };
+    session.set_meta("client", change).unwrap();
+    let mut cursor = 5;
+    let (bytes, in_order) = forward(&subscription, published(6), &mut cursor);
+    assert_eq!(&bytes[..], b"{\"seq\":6}\n");
+    assert!(!in_order);
+    assert_eq!(cursor, 6);
+    drop(subscription);
+    drop(session);
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_followed_session_ends_its_streams() {
+    for loaded in [false, true] {
+        let (_root, app, session) = fixture();
+        let id = session_id();
+        session.close("client").unwrap();
+        drop(session);
+        let app = if loaded {
+            app
+        } else {
+            // a restart leaves the closed session unloaded.
+            app.sessions.shutdown().unwrap();
+            let config = (*app.config).clone();
+            drop(app);
+            let (shutdown, _) = tokio::sync::watch::channel(false);
+            crate::make_app(config, "secret".into(), shutdown).unwrap()
+        };
+        assert_eq!(app.sessions.loaded_infos().len(), usize::from(loaded));
+        let response = events(app.clone(), id.clone(), 0, None).await.unwrap();
+        let mut body = response.into_body();
+        let mut received = Vec::new();
+        read_records(&mut body, &mut received, 2).await;
+        let sessions = app.sessions.clone();
+        tokio::task::spawn_blocking(move || sessions.delete(&id).unwrap())
+            .await
+            .unwrap();
+        ends(&mut body).await;
+        app.sessions.shutdown().unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dormant_stream_ends_at_shutdown_and_leaves_no_watch() {
+    let (_root, app, session) = fixture();
+    let id = session_id();
+    drop(session);
+    unload(&app);
+    for shutdown in [false, true] {
+        let response = events(app.clone(), id.clone(), 0, None).await.unwrap();
+        let mut body = response.into_body();
+        let mut received = Vec::new();
+        read_records(&mut body, &mut received, 1).await;
+        assert_eq!(app.sessions.describe(&id).unwrap()["watchers"], 1);
+        if shutdown {
+            app.shutdown.send_replace(true);
+            ends(&mut body).await;
+        } else {
+            drop(body);
+        }
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while app.sessions.describe(&id).unwrap()["watchers"] != 0 {
+            assert!(std::time::Instant::now() < until, "a watch stayed");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    app.sessions.shutdown().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claiming_stream_keeps_the_session_loaded() {
+    let (_root, app, session) = fixture();
+    drop(session);
+    let response = events(app.clone(), session_id(), 0, Some("client".into()))
+        .await
+        .unwrap();
+    assert_eq!(app.sessions.unload_idle(Duration::ZERO).len(), 0);
+    drop(response);
     app.sessions.shutdown().unwrap();
 }
