@@ -5,7 +5,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
@@ -21,6 +21,10 @@ pub struct Config {
     pub context_tokens: usize,
     pub auto_compact_tokens: usize,
     pub headers: BTreeMap<String, String>,
+    /// Mark prompt cache breakpoints with `cache_control`, which chat
+    /// endpoints pass to Anthropic models. Other models do not cache by
+    /// breakpoint, and some endpoints refuse the field.
+    pub cache_control: bool,
 }
 impl Config {
     pub fn new(name: String, model: String, url: String, key: KeySource) -> Self {
@@ -34,6 +38,7 @@ impl Config {
             context_tokens: 128_000,
             auto_compact_tokens: 0,
             headers: BTreeMap::new(),
+            cache_control: false,
         }
     }
 }
@@ -60,10 +65,27 @@ impl Chat {
         })
     }
     pub fn body(&self, request: &Request) -> Result<Value, Error> {
+        self.body_marked(request, self.breakpoints())
+    }
+    /// Whether requests mark cache breakpoints: the connection asks for
+    /// them and its endpoint has not refused them.
+    fn breakpoints(&self) -> bool {
+        self.config.cache_control && !lock_refused().contains(&self.config.url)
+    }
+    fn body_marked(&self, request: &Request, breakpoints: bool) -> Result<Value, Error> {
         let output_limit = request.output_limit()?;
+        // a breakpoint goes on a text part, so text is always sent as
+        // parts, and a request keeps the bytes of the one before it.
+        let text = |text: &str| {
+            if breakpoints {
+                json!([{"type":"text","text":text}])
+            } else {
+                json!(text)
+            }
+        };
         let mut messages = Vec::new();
         if !request.instructions.is_empty() {
-            messages.push(json!({"role":"system","content":request.instructions}));
+            messages.push(json!({"role":"system","content":text(&request.instructions)}));
         }
         let mut images = Budget::new(request);
         for message in images::messages(request) {
@@ -71,7 +93,7 @@ impl Chat {
                 if message.text.is_empty() && !message.tool_calls.is_empty() {
                     Value::Null
                 } else {
-                    json!(message.text)
+                    text(&message.text)
                 }
             } else {
                 json!(images.parts(&message, true, self.config.vision, &self.config.model))
@@ -105,6 +127,9 @@ impl Chat {
             }
             messages.push(projected);
         }
+        if breakpoints {
+            mark_breakpoints(&mut messages);
+        }
         let tools:Vec<_>=request.tools.iter().map(|t|json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.parameters}})).collect();
         let mut body = json!({"model":self.config.model,"messages":messages,"tools":tools,"stream":true,"stream_options":{"include_usage":true}});
         if let Some(limit) = output_limit {
@@ -119,7 +144,8 @@ impl Chat {
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Response, Error> {
         crate::check_cancel(cancel)?;
-        let body = self.body(request)?;
+        let mut breakpoints = self.breakpoints();
+        let mut body = self.body_marked(request, breakpoints)?;
         let key = (self.config.key)()?;
         let mut metrics = Stats::default();
         let start = Instant::now();
@@ -163,6 +189,13 @@ impl Chat {
                         error
                     };
                     let error = mask(error, &key);
+                    if breakpoints && !observed && refuses_breakpoints(&error) {
+                        // send it again as an endpoint that ignores them reads it.
+                        lock_refused().insert(self.config.url.clone());
+                        breakpoints = false;
+                        body = self.body_marked(request, false)?;
+                        continue;
+                    }
                     if request.single_attempt || observed {
                         return Err(error.with_usage(usage));
                     }
@@ -206,6 +239,46 @@ impl Provider for Chat {
                     && r.model == self.config.model
             })
             .map_or(0, |r| r.items.iter().map(|i| i.to_string().len()).sum())
+    }
+}
+/// Endpoints that refused a request for its cache breakpoints; later
+/// requests to them go without.
+fn lock_refused() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
+    static REFUSED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+    REFUSED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+fn refuses_breakpoints(error: &Error) -> bool {
+    matches!(error, Error::Provider { status: 400 | 422, message, .. } if message.contains("cache_control"))
+}
+/// The most breakpoints a request may mark.
+const BREAKPOINTS: usize = 4;
+/// Mark where an Anthropic model caches the prompt: after the tools and
+/// system message, at the end, and where the request before ended, just
+/// before the newest assistant message. A cached prefix is read only at
+/// a breakpoint, or within 20 content blocks before one; the last mark
+/// keeps a long batch of tool results from passing beyond that reach.
+fn mark_breakpoints(messages: &mut [Value]) {
+    let text_part = |message: &Value| {
+        message["content"]
+            .as_array()
+            .and_then(|parts| parts.iter().rposition(|part| part["type"] == "text"))
+    };
+    let before = |end: usize| (0..end).rev().find(|&i| text_part(&messages[i]).is_some());
+    let mut marks = Vec::new();
+    if messages.first().is_some_and(|m| m["role"] == "system") {
+        marks.push(0);
+    }
+    marks.extend(before(messages.len()));
+    if let Some(assistant) = messages.iter().rposition(|m| m["role"] == "assistant") {
+        marks.extend(before(assistant));
+    }
+    marks.sort_unstable();
+    marks.dedup();
+    for index in marks.into_iter().take(BREAKPOINTS) {
+        let part = text_part(&messages[index]).expect("marked message has a text part");
+        messages[index]["content"][part]["cache_control"] = json!({"type":"ephemeral"});
     }
 }
 fn rejected(status: u16, value: &Value, retry_after: Option<Duration>) -> Error {
@@ -537,6 +610,90 @@ fn count(value: &Value, key: &str) -> Result<i64, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn marked(body: &Value) -> Vec<usize> {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.to_string().contains("cache_control"))
+            .map(|(i, _)| i)
+            .collect()
+    }
+    #[test]
+    fn breakpoints_mark_the_system_the_end_and_where_the_last_request_ended() {
+        let message = |role: &str, text: &str| Message {
+            role: role.into(),
+            text: text.into(),
+            ..Message::default()
+        };
+        let call = Message {
+            role: "assistant".into(),
+            tool_calls: vec![ToolCall {
+                id: "c".into(),
+                name: "t".into(),
+                arguments: json!({}),
+            }],
+            ..Message::default()
+        };
+        let mut tool = message("tool", "result");
+        tool.tool_call_id = "c".into();
+        let request = Request {
+            instructions: "system".into(),
+            messages: vec![message("user", "first"), call, tool],
+            ..Request::default()
+        };
+        let mut config = Config::new(
+            "router".into(),
+            "claude-sonnet-5".into(),
+            "https://example.com/v1/chat/completions".into(),
+            Arc::new(|| Ok(String::new())),
+        );
+        let plain = Chat::new(config.clone()).unwrap().body(&request).unwrap();
+        assert!(!plain.to_string().contains("cache_control"));
+        assert_eq!(plain["messages"][3]["content"], "result");
+        config.cache_control = true;
+        let body = Chat::new(config).unwrap().body(&request).unwrap();
+        // the system, the tool result at the end, and the user input the
+        // request before ended with; the assistant call has no text.
+        assert_eq!(marked(&body), [0, 1, 3]);
+        assert_eq!(
+            body["messages"][3]["content"],
+            json!([{"type":"text","text":"result","cache_control":{"type":"ephemeral"}}])
+        );
+        assert_eq!(body["messages"][2]["content"], Value::Null);
+        let mut many = request.clone();
+        for _ in 0..10 {
+            many.messages.push(message("user", "more"));
+        }
+        let body = Chat::new(Config {
+            cache_control: true,
+            ..Config::new(
+                "router".into(),
+                "claude-sonnet-5".into(),
+                "https://example.com/v1/chat/completions".into(),
+                Arc::new(|| Ok(String::new())),
+            )
+        })
+        .unwrap()
+        .body(&many)
+        .unwrap();
+        assert!(marked(&body).len() <= BREAKPOINTS);
+    }
+    #[test]
+    fn only_anthropic_chat_models_mark_breakpoints() {
+        assert!(crate::caches_by_breakpoint(
+            "openrouter",
+            "anthropic/claude-opus-5.5"
+        ));
+        assert!(crate::caches_by_breakpoint("router", "claude-sonnet-5"));
+        assert!(!crate::caches_by_breakpoint(
+            "openrouter",
+            "openai/gpt-6.1-sol"
+        ));
+        assert!(!crate::caches_by_breakpoint("router", "zai-org/GLM-5.3"));
+        assert!(!crate::caches_by_breakpoint("chat", "claude-sonnet-5"));
+    }
     #[allow(clippy::needless_pass_by_value)] // test builders consume inline fixture values.
     fn chunk(delta: Value, finish: Value) -> Value {
         json!({"choices":[{"index":0,"delta":delta,"finish_reason":finish}]})

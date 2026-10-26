@@ -327,6 +327,7 @@ impl Factory {
             Arc::new(move || Ok(key.clone())),
         );
         cfg.version.clone_from(&self.version);
+        cfg.cache_control = caches_by_breakpoint(&captured.adapter, selected);
         let metadata = catalog::describe_remote(
             &self.home,
             &captured.id,
@@ -354,6 +355,16 @@ impl Factory {
     }
 }
 
+/// Whether `model` on a chat connection of `adapter` is an Anthropic
+/// model, which caches a prompt only where the request marks it: named
+/// `anthropic/...` on `openrouter` and `claude-...` on `router`.
+fn caches_by_breakpoint(adapter: &str, model: &str) -> bool {
+    match adapter {
+        "openrouter" => model.starts_with("anthropic/"),
+        "router" => model.starts_with("claude-"),
+        _ => false,
+    }
+}
 pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<(), Error> {
     if cancel.load(Ordering::Acquire) {
         Err(Error::Cancelled)

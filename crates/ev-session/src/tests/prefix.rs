@@ -252,15 +252,32 @@ fn split(mut body: Value, sections: &[&str]) -> Rendered {
         tools,
     }
 }
-fn chat(request: &Request) -> Rendered {
-    let chat = ev_provider::chat::Chat::new(ev_provider::chat::Config::new(
+fn chat_body(request: &Request, cache_control: bool) -> Value {
+    let mut config = ev_provider::chat::Config::new(
         "router".into(),
         "claude-sonnet-5".into(),
         "http://127.0.0.1:9/v1/chat/completions".into(),
         Arc::new(|| Ok(String::new())),
-    ))
-    .unwrap();
-    split(chat.body(request).unwrap(), &["tools", "messages"])
+    );
+    config.cache_control = cache_control;
+    ev_provider::chat::Chat::new(config)
+        .unwrap()
+        .body(request)
+        .unwrap()
+}
+fn chat(request: &Request) -> Rendered {
+    split(chat_body(request, false), &["tools", "messages"])
+}
+/// As a chat connection to an Anthropic model sends it, with breakpoints.
+fn chat_marked(request: &Request) -> Rendered {
+    split(chat_body(request, true), &["tools", "messages"])
+}
+/// The messages of a chat body that mark a breakpoint.
+fn marks(body: &Value) -> Vec<usize> {
+    let messages = body["messages"].as_array().unwrap();
+    (0..messages.len())
+        .filter(|&i| messages[i].to_string().contains("cache_control"))
+        .collect()
 }
 fn codex(request: &Request) -> Rendered {
     let codex = ev_provider::codex::Codex::new(ev_provider::codex::Config {
@@ -345,7 +362,11 @@ fn successive_requests_extend_the_previous_prompt() {
             .map(|m| &m.text)
             .collect();
         assert!(failed.is_empty(), "{failed:?}");
-        for (name, render) in [("chat", chat as fn(&Request) -> Rendered), ("codex", codex)] {
+        for (name, render) in [
+            ("chat", chat as fn(&Request) -> Rendered),
+            ("chat marked", chat_marked),
+            ("codex", codex),
+        ] {
             let rendered: Vec<_> = requests.iter().map(render).collect();
             let found = breaks(&rendered);
             // each selection adds a tool after the others; three images
@@ -357,6 +378,19 @@ fn successive_requests_extend_the_previous_prompt() {
                     .collect::<Vec<_>>(),
                 [&Break::ToolsAdded, &Break::ToolsAdded, &Break::ImageAged],
                 "{name}: {found:?}"
+            );
+        }
+        // an Anthropic model reads the cache at a breakpoint the request
+        // before wrote: where that request ended is marked again.
+        let bodies: Vec<_> = requests.iter().map(|r| chat_body(r, true)).collect();
+        for (index, pair) in bodies.windows(2).enumerate() {
+            let (previous, next) = (marks(&pair[0]), marks(&pair[1]));
+            let end = pair[1]["messages"].as_array().unwrap().len() - 1;
+            assert!(next.len() <= 4, "{index}: {next:?}");
+            assert_eq!((next[0], next.last()), (0, Some(&end)), "{index}");
+            assert!(
+                next.contains(previous.last().unwrap()),
+                "{index}: {previous:?} {next:?}"
             );
         }
     });

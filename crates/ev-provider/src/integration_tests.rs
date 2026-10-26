@@ -118,6 +118,51 @@ fn finish() -> String {
         + "data: [DONE]\n\n"
 }
 #[test]
+fn an_endpoint_that_refuses_breakpoints_gets_requests_without_them() {
+    let (address, handle, count) = server(vec![
+        (
+            400,
+            "{\"error\":{\"message\":\"messages.0.content.0.cache_control: Extra inputs are not permitted\"}}".into(),
+        ),
+        (200, finish()),
+        (200, finish()),
+    ]);
+    let mut config = chat::Config::new(
+        "router".into(),
+        "claude-sonnet-5".into(),
+        address,
+        Arc::new(|| Ok("fixture-key".into())),
+    );
+    config.cache_control = true;
+    let request = Request {
+        instructions: "system".into(),
+        messages: vec![Message {
+            role: "user".into(),
+            text: "hello".into(),
+            ..Message::default()
+        }],
+        ..Request::default()
+    };
+    for _ in 0..2 {
+        let provider = chat::Chat::new(config.clone()).unwrap();
+        let response = provider
+            .complete(&request, &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+        assert_eq!(response.message.text, "answer");
+    }
+    assert_eq!(count.load(Ordering::Acquire), 3);
+    let requests: Vec<_> = handle
+        .join()
+        .unwrap()
+        .iter()
+        .map(|r| String::from_utf8_lossy(r).into_owned())
+        .collect();
+    assert!(requests[0].contains("cache_control"));
+    // the refusal holds for the endpoint, also for the next provider.
+    assert!(!requests[1].contains("cache_control"));
+    assert!(!requests[2].contains("cache_control"));
+}
+#[test]
 fn actual_http_stream_retries_only_before_output() {
     let (address, handle, count) = server(vec![
         (503, "{\"error\":{\"message\":\"busy\"}}".into()),

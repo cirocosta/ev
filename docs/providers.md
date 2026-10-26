@@ -65,6 +65,11 @@ The built-in AI Model Router and OpenRouter connections can use
 Chat Completions connection needs a saved key. An explicit saved key or
 **Log out** selection prevents fallback to an environment key.
 
+For Anthropic models on OpenRouter (`anthropic/...`) and the AI Model Router
+(`claude-...`), requests mark prompt cache breakpoints with `cache_control`.
+If an endpoint refuses that field, ev sends the request again without it and
+leaves it out for that endpoint until the server restarts.
+
 Saved keys are bound to the connection's adapter and endpoint. After changing
 that destination, select authentication again. Provider configuration and auth
 files are private files under `EV_HOME`; configuration snapshots omit keys.
