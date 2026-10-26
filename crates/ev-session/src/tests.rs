@@ -1762,7 +1762,7 @@ fn concurrent_creates_and_loads_of_different_ids_all_succeed() {
 }
 
 #[test]
-fn a_reserved_id_holds_back_its_own_create_and_fences_but_not_other_ids() {
+fn a_reserved_id_holds_back_its_own_create_and_running_holds_back_fences() {
     let (root, manager, _) = fixture(&Script::new(Vec::new()));
     let (held, other) = (new_id(), new_id());
     let cwd = root.to_str().unwrap();
@@ -1771,6 +1771,9 @@ fn a_reserved_id_holds_back_its_own_create_and_fences_but_not_other_ids() {
     manager
         .create(&other, cwd, Vec::new(), settings_for_test(), None)
         .unwrap();
+    // a reservation waiting for a slot does not hold a fence back.
+    drop(manager.operation());
+    let running = reservation.run();
     let released = Arc::new(AtomicBool::new(false));
     let (create, fence) = thread::scope(|scope| {
         let create = scope.spawn(|| {
@@ -1786,11 +1789,74 @@ fn a_reserved_id_holds_back_its_own_create_and_fences_but_not_other_ids() {
         });
         thread::sleep(Duration::from_millis(50));
         released.store(true, Ordering::Release);
+        drop(running);
         drop(reservation);
         (create.join().unwrap(), fence.join().unwrap())
     });
-    assert!(fence, "the fence waited for the reservation");
+    assert!(fence, "the fence waited for the run");
     assert_eq!(text(&create.info(), "id"), held);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_failed_load_releases_its_id_for_a_retry() {
+    let (root, manager, session) = fixture(&Script::new(Vec::new()));
+    let source = text(&session.info(), "id").to_owned();
+    manager.shutdown().unwrap();
+    drop((manager, session));
+    let sessions = root.join("sessions");
+    let records = fs::read_to_string(sessions.join(format!("{source}.jsonl"))).unwrap();
+    // a journal whose session id does not match its name fails to load.
+    let id = new_id();
+    let path = sessions.join(format!("{id}.jsonl"));
+    fs::write(&path, &records).unwrap();
+    let mut config = private_config(sessions);
+    config.runtime = Some(Arc::new(Script::new(Vec::new())));
+    let manager = Manager::open(config).unwrap();
+    let failures = at_once(8, |_| manager.get(&id).err().unwrap());
+    assert!(failures.iter().all(|e| e.code == ErrorCode::Invalid));
+    assert!(!lock(&manager.sessions).contains_key(&id));
+    fs::write(&path, records.replace(&source, &id)).unwrap();
+    let loaded = at_once(8, |_| manager.get(&id).unwrap());
+    assert!(loaded.iter().all(|s| Arc::ptr_eq(s, &loaded[0])));
+    assert_eq!(text(&loaded[0].info(), "id"), id);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn loads_racing_a_delete_never_resurrect_the_session() {
+    let (root, manager, session) = fixture(&Script::new(Vec::new()));
+    let id = text(&session.info(), "id").to_owned();
+    session.close("owner").unwrap();
+    manager.shutdown().unwrap();
+    drop((manager, session));
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(Script::new(Vec::new())));
+    let manager = Manager::open(config).unwrap();
+    let results = at_once(9, |n| {
+        if n == 0 {
+            manager.delete(&id).map(|()| None)
+        } else {
+            manager.get(&id).map(Some)
+        }
+    });
+    assert!(results[0].is_ok(), "{:?}", results[0].as_ref().err());
+    for result in &results[1..] {
+        if let Err(error) = result {
+            assert!(
+                [ErrorCode::NotFound, ErrorCode::Closed].contains(&error.code),
+                "{error}"
+            );
+        }
+    }
+    assert!(!root.join("sessions").join(format!("{id}.jsonl")).exists());
+    assert!(!lock(&manager.sessions).contains_key(&id));
+    assert_eq!(
+        manager.get(&id).err().map(|e| e.code),
+        Some(ErrorCode::NotFound)
+    );
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

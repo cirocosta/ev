@@ -1,28 +1,43 @@
 //! The manager's operation lock: per-id admissions for creates and loads,
-//! and an exclusive fence for lifecycle work.
+//! a bound on their file work, and an exclusive fence for lifecycle work.
 //!
-//! A create or load reserves its id under the lock, then opens, replays,
-//! or writes the journal without it, so different ids proceed in parallel
-//! and the same id has one writer. Lifecycle work (archive, delete, fork,
-//! volumes, mail, shutdown) fences: it waits until no create or load is in
-//! flight and holds the lock for its whole operation, as before. New
-//! admissions wait while a fence waits, so a stream of creates cannot
-//! starve it.
+//! A create or load reserves its id under the lock, waits for one of
+//! `WORKERS` slots, then opens, replays, or writes the journal without the
+//! lock, so different ids proceed in parallel and the same id has one
+//! writer. Lifecycle work (archive, delete, fork, volumes, mail, shutdown)
+//! fences: it waits until no create or load runs and holds the lock for
+//! its whole operation, as before. A reservation still waiting for a slot
+//! does not hold a fence back, so a burst of queued loads cannot stall
+//! lifecycle work; once it runs, it rechecks what a fence may have created
+//! or loaded meanwhile. New admissions and runs wait while a fence waits,
+//! so a stream of creates cannot starve it.
 use std::collections::HashSet;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+
+/// Loads and create discoveries that may run at once. A load reads a
+/// whole journal and a discovery runs `git`, so a burst of child launches
+/// stays bounded, as the old single lock bounded it to one.
+const WORKERS: usize = 16;
 
 #[derive(Default)]
 pub(crate) struct Operations {
     state: Mutex<Admissions>,
-    /// Signalled when a reservation ends.
+    /// Signalled when a reservation or a fence ends, and when the last run
+    /// ends while a fence waits.
     settled: Condvar,
+    /// Signalled when a slot frees or a fence ends.
+    freed: Condvar,
 }
 
 #[derive(Default)]
 pub(crate) struct Admissions {
-    /// Ids whose create or load runs outside the lock.
-    pending: HashSet<String>,
-    /// Fences waiting for `pending` to drain.
+    /// Ids a create or load works on outside the lock.
+    reserved: HashSet<String>,
+    /// Reserved creates and loads doing file work; fences wait for none.
+    running: usize,
+    /// Of `running`, those holding one of `WORKERS` slots.
+    slots: usize,
+    /// Fences waiting for `running` to drain.
     fences: usize,
 }
 
@@ -33,18 +48,19 @@ impl Operations {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The lock with no create or load in flight.
+    /// The lock with no create or load running.
     pub(crate) fn fence(&self) -> Operation<'_> {
         let mut state = self.lock();
         state.fences += 1;
         let mut state = self
             .settled
-            .wait_while(state, |state| !state.pending.is_empty())
+            .wait_while(state, |state| state.running > 0)
             .unwrap_or_else(PoisonError::into_inner);
         state.fences -= 1;
-        // admissions wait for no fence; they wake now and take the lock
-        // once this guard drops.
+        // admissions and runs wait for no fence; they wake now and take
+        // the lock once this guard drops.
         self.settled.notify_all();
+        self.freed.notify_all();
         state
     }
 
@@ -54,15 +70,15 @@ impl Operations {
         let state = self.lock();
         self.settled
             .wait_while(state, |state| {
-                state.fences > 0 || state.pending.contains(id)
+                state.fences > 0 || state.reserved.contains(id)
             })
             .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Reserve `id` and release the lock: until the reservation drops,
-    /// admissions of `id` and fences wait.
+    /// admissions of `id` wait.
     pub(crate) fn reserve<'a>(&'a self, mut operation: Operation<'a>, id: &str) -> Reservation<'a> {
-        operation.pending.insert(id.to_owned());
+        operation.reserved.insert(id.to_owned());
         drop(operation);
         Reservation {
             operations: self,
@@ -78,10 +94,60 @@ pub(crate) struct Reservation<'a> {
     id: String,
 }
 
+impl<'a> Reservation<'a> {
+    /// Wait for a slot, while no fence waits, and run: fences wait until
+    /// the run drops. A fence may have created or loaded the reserved id
+    /// before this returns.
+    pub(crate) fn run(&self) -> Running<'a> {
+        let operations = self.operations;
+        let state = operations.lock();
+        let mut state = operations
+            .freed
+            .wait_while(state, |state| state.fences > 0 || state.slots >= WORKERS)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.running += 1;
+        state.slots += 1;
+        Running {
+            operations,
+            slot: true,
+        }
+    }
+}
+
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        self.operations.lock().pending.remove(&self.id);
+        self.operations.lock().reserved.remove(&self.id);
         self.operations.settled.notify_all();
+    }
+}
+
+/// File work for a reservation; fences wait until it drops.
+pub(crate) struct Running<'a> {
+    operations: &'a Operations,
+    slot: bool,
+}
+
+impl Running<'_> {
+    /// Free the slot but keep fences out, for work that needs no bound.
+    pub(crate) fn leave_slot(&mut self) {
+        if std::mem::take(&mut self.slot) {
+            self.operations.lock().slots -= 1;
+            self.operations.freed.notify_one();
+        }
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut state = self.operations.lock();
+        state.running -= 1;
+        if self.slot {
+            state.slots -= 1;
+            self.operations.freed.notify_one();
+        }
+        if state.running == 0 && state.fences > 0 {
+            self.operations.settled.notify_all();
+        }
     }
 }
 
@@ -94,10 +160,11 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn a_fence_waits_for_reservations_and_blocks_new_admissions() {
+    fn a_fence_waits_for_runs_and_blocks_new_admissions() {
         let operations = Arc::new(Operations::default());
         let reservation = operations.reserve(operations.admit("a"), "a");
-        // another id is admitted while "a" is reserved.
+        let running = reservation.run();
+        // another id is admitted while "a" runs.
         drop(operations.admit("b"));
         let fenced = Arc::new(AtomicBool::new(false));
         let fence = thread::spawn({
@@ -122,9 +189,86 @@ mod tests {
         });
         thread::sleep(Duration::from_millis(20));
         assert!(!fenced.load(Ordering::Acquire), "the fence waits for a");
+        drop(running);
         drop(reservation);
         fence.join().unwrap();
         admitted.join().unwrap();
+    }
+
+    #[test]
+    fn a_fence_waits_for_running_loads_not_queued_ones() {
+        let operations = Arc::new(Operations::default());
+        let holders: Vec<_> = (0..WORKERS)
+            .map(|n| operations.reserve(operations.admit(&n.to_string()), &n.to_string()))
+            .collect();
+        let held: Vec<_> = holders.iter().map(Reservation::run).collect();
+        let queued = thread::spawn({
+            let operations = operations.clone();
+            move || {
+                let reservation = operations.reserve(operations.admit("queued"), "queued");
+                drop(reservation.run());
+            }
+        });
+        while !operations.lock().reserved.contains("queued") {
+            thread::yield_now();
+        }
+        let fence = thread::spawn({
+            let operations = operations.clone();
+            move || {
+                let fence = operations.fence();
+                // the queued load is still reserved but does not hold the
+                // fence back.
+                assert!(fence.reserved.contains("queued"));
+                assert_eq!((fence.running, fence.slots), (0, 0));
+            }
+        });
+        while operations.lock().fences == 0 {
+            thread::yield_now();
+        }
+        thread::sleep(Duration::from_millis(20));
+        assert!(!fence.is_finished(), "the fence waits for running loads");
+        drop(held);
+        fence.join().unwrap();
+        queued.join().unwrap();
+        drop(holders);
+        let state = operations.lock();
+        assert!(state.reserved.is_empty());
+        assert_eq!((state.running, state.slots, state.fences), (0, 0, 0));
+    }
+
+    #[test]
+    fn runs_are_bounded_and_a_left_slot_still_holds_fences() {
+        let operations = Operations::default();
+        let ids: Vec<_> = (0..=WORKERS).map(|n| n.to_string()).collect();
+        let reservations: Vec<_> = ids
+            .iter()
+            .map(|id| operations.reserve(operations.admit(id), id))
+            .collect();
+        let mut held: Vec<_> = reservations[..WORKERS]
+            .iter()
+            .map(Reservation::run)
+            .collect();
+        thread::scope(|scope| {
+            let waiter = scope.spawn(|| drop(reservations[WORKERS].run()));
+            thread::sleep(Duration::from_millis(20));
+            assert!(!waiter.is_finished(), "a run over the bound waits");
+            held[0].leave_slot();
+            waiter.join().unwrap();
+        });
+        assert_eq!(operations.lock().slots, WORKERS - 1);
+        // a run that left its slot still holds a fence back.
+        let first = held.remove(0);
+        drop(held);
+        thread::scope(|scope| {
+            let fence = scope.spawn(|| drop(operations.fence()));
+            thread::sleep(Duration::from_millis(20));
+            assert!(!fence.is_finished(), "the fence waits for the run");
+            drop(first);
+            fence.join().unwrap();
+        });
+        drop(reservations);
+        let state = operations.lock();
+        assert_eq!((state.running, state.slots), (0, 0));
     }
 
     #[test]

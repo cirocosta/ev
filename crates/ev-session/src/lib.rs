@@ -193,7 +193,7 @@ impl Manager {
     ) -> Result<Arc<Session>> {
         let id = self.check_new(&description)?;
         let parent_id = local_parent(&description);
-        let (reservation, parent) = loop {
+        let (reservation, mut running, parent) = loop {
             let operation = self.admit(&id);
             if self.stopped.load(Ordering::Acquire) {
                 return Err(SessionError::closed());
@@ -202,9 +202,19 @@ impl Manager {
                 return Ok(session);
             }
             let reservation = self.operations.reserve(operation, &id);
-            // file work stays outside the lock; while `id` is reserved, no
-            // other create, load, or fenced operation adds its journal.
+            // file work stays outside the lock. A fence (fork, volumes) may
+            // create `id` while this waits for a slot, so check after it;
+            // while this runs, no other create, load, or fence adds the
+            // journal of `id`.
+            let running = reservation.run();
+            if self.stopped.load(Ordering::Acquire) {
+                return Err(SessionError::closed());
+            }
+            if let Some(session) = lock(&self.sessions).get(&id).cloned() {
+                return Ok(session);
+            }
             if self.path(&id).exists() {
+                drop(running);
                 drop(reservation);
                 match self.get(&id) {
                     Ok(session) => return Ok(session),
@@ -221,23 +231,29 @@ impl Manager {
             if let Some(parent_id) = parent_id {
                 parent = lock(&self.sessions).get(parent_id).cloned();
                 if parent.is_none() {
-                    // a load can wait for a fence, which waits for `id`.
+                    // the load needs a slot of its own; holding this one
+                    // could exhaust the bound and deadlock.
+                    drop(running);
                     drop(reservation);
                     self.get(parent_id)?;
                     continue;
                 }
             }
-            break (reservation, parent);
+            break (reservation, running, parent);
         };
+        // discovery reads files and runs `git` under the slot; the journal
+        // needs no bound, since each loaded session keeps it open anyway.
         self.discover(&mut description)?;
+        running.leave_slot();
         // the parent's state lock can be held across a sync, so check it
-        // under the reservation, as late as possible: archive closes the
-        // parent after it releases the fence.
+        // while running, as late as possible: archive closes the parent
+        // after it releases the fence.
         if let Some(parent) = &parent {
             admit_child(parent)?;
         }
         let session = self.write_new(&id, description, environment)?;
         lock(&self.sessions).insert(id, session.clone());
+        drop(running);
         drop(reservation);
         Ok(session)
     }
@@ -383,8 +399,15 @@ impl Manager {
             return Err(SessionError::closed());
         }
         let reservation = self.operations.reserve(operation, id);
+        let running = reservation.run();
+        // a fence (mail, fork) may have loaded `id` while this waited for
+        // a slot.
+        if let Some(session) = lock(&self.sessions).get(id).cloned() {
+            return Ok(session);
+        }
         let session = self.open_session(id)?;
         self.publish_loaded(id, &session)?;
+        drop(running);
         drop(reservation);
         Ok(session)
     }
