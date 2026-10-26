@@ -128,6 +128,8 @@ pub(crate) struct Folds {
     /// Process origins explicitly opened as their original tool observations.
     #[serde(default)]
     pub(super) shells: rustc_hash::FxHashSet<Key>,
+    #[serde(default)]
+    pub(super) mcp_sections: rustc_hash::FxHashSet<(Key, u8)>,
     /// Plans the reader opened or folded, by their first call: a plan is
     /// open while its turn runs, and folds once the turn ends.
     pub(super) plans: rustc_hash::FxHashSet<Key>,
@@ -410,6 +412,7 @@ pub(super) struct ToolView {
     pub sessions: Option<tools::SessionResult>,
     /// The readable coordination summary, parsed once rather than per frame.
     pub coordination: Option<String>,
+    pub mcp: Option<tools::mcp::Preview>,
 }
 
 /// The tool that asks the reader questions.
@@ -429,6 +432,7 @@ fn joins_runs(
 ) -> bool {
     matches!(item, Item::Tool(tool) if tool.child.is_none() && tool.call.name != ASK
         && tool.call.name != "codemode"
+        && !tools::is_mcp(&tool.call)
         && (!matches!(tool.call.name.as_str(), "shell" | "experiment") || shell_safe)
         && tool.result.as_ref().is_none_or(|r| r.attachments.is_none()
             && !r.interrupted && (!r.failed || r.skipped)))
@@ -780,6 +784,7 @@ pub(super) fn tool_view_with(
                 browser: tools::browser_snapshot(&tool.call, result),
                 sessions: tools::session_result(&tool.call, result),
                 coordination: tools::coordination_summary(&tool.call, result),
+                mcp: tools::mcp::preview(&tool.call, result),
             })
         })
         .clone()
@@ -1294,11 +1299,13 @@ fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
                 use std::hash::{Hash, Hasher};
                 let mut hash = std::hash::DefaultHasher::new();
                 tool.result.as_ref().map(|r| &r.text).hash(&mut hash);
-                hash.finish() & !15
+                hash.finish() & !127
             } else {
                 0
             };
-            text | u64::from(tool.result.is_some())
+            text | (0..3).fold(0, |bits, section| {
+                bits | (u64::from(folds.mcp_sections.contains(&(key, section))) << (4 + section))
+            }) | u64::from(tool.result.is_some())
                 | u64::from(folds.calls.contains(&key)) << 1
                 | u64::from(folds.full.contains(&key)) << 2
                 | u64::from(folds.raw.contains(&key)) << 3
@@ -1834,6 +1841,23 @@ mod tests {
             &collapsed,
             &tool_view_with(&cache, key, &pending, false)
         ));
+    }
+
+    #[test]
+    fn mcp_sections_have_independent_row_shapes_and_do_not_group() {
+        let t = Transcript::from_events(&fixture::mcp_session(0, false));
+        let turn = t.turns().next().unwrap();
+        assert!(runs(turn).is_empty());
+        let mut folds = Folds::default();
+        let key = Key::top(0, 3);
+        let original = item_shape(turn, &folds, key);
+        for section in 0..3 {
+            folds.mcp_sections.insert((key, section));
+            assert_ne!(item_shape(turn, &folds, key), original);
+            assert!(!folds.calls.contains(&key));
+            folds.mcp_sections.remove(&(key, section));
+            assert_eq!(item_shape(turn, &folds, key), original);
+        }
     }
 
     fn rows(

@@ -18,6 +18,7 @@ pub(crate) mod disclosure;
 #[cfg(test)]
 mod feed_tests;
 mod layer;
+mod mcp;
 mod memory_detail;
 mod output;
 mod path;
@@ -769,6 +770,10 @@ pub struct Shown {
 
 /// Display-only facts and their independent original-output disclosure.
 pub enum Listing<'a> {
+    Mcp {
+        preview: Option<&'a tools::mcp::Preview>,
+        sections: [bool; 3],
+    },
     Program {
         source: bool,
     },
@@ -801,8 +806,12 @@ impl Listing<'_> {
         row: usize,
         full: bool,
         view: &Entity<SessionView>,
+        body: &Body,
     ) -> (Div, bool) {
         match self {
+            Listing::Mcp { preview, sections } => {
+                (mcp::body(key, tool, preview, sections, view, body), false)
+            }
             Listing::Program { .. } | Listing::Coordination { .. } => (div(), false),
             Listing::Machines { rows, raw } => (machine_body(key, rows, raw, view), raw),
             Listing::Browser { snapshot, raw } => (browser::body(key, snapshot, raw, view), raw),
@@ -855,6 +864,10 @@ pub fn tool(
     {
         return change::card(row, key, tool, diff, &shown, cwd, view);
     }
+    let mcp_preview = match &listing {
+        Some(Listing::Mcp { preview, .. }) => *preview,
+        _ => None,
+    };
     let expanded = shown.expanded;
     let toggle = view.clone();
     let color = match status {
@@ -872,14 +885,18 @@ pub fn tool(
         .when(tool.call.name == "ask", |line| {
             line.child(div().w(px(MARK_WIDTH)).flex_none())
         })
-        .child(activity_label(
-            key,
-            tool,
-            cwd,
-            (color, expanded),
-            machine,
-            view,
-        ))
+        .child(
+            if let Some(tools::mcp::Preview::Issue { key, .. }) = mcp_preview {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(format!("Read issue {key} · atlassian"))
+                    .into_any_element()
+            } else {
+                activity_label(key, tool, cwd, (color, expanded), machine, view)
+            },
+        )
         .children(details(tools::details(&tool.call, result)));
     if tool.call.name == "skill" {
         let id = tool.call.id.clone();
@@ -927,7 +944,7 @@ pub fn tool(
                 card.child(coordination(summary, row, show_all))
             }
         } else if let Some(listing) = listing {
-            let (summary, raw) = listing.body(key, tool, row, shown.full, view);
+            let (summary, raw) = listing.body(key, tool, row, shown.full, view, body);
             card.child(summary).when(raw, |card| {
                 card.child(expanded_body(body, row, shown.full, show_all))
             })

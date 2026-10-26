@@ -413,6 +413,12 @@ impl SessionView {
         cx.notify();
     }
 
+    pub(crate) fn toggle_mcp_section(&mut self, key: Key, section: u8, cx: &mut Context<Self>) {
+        flip(&mut self.folds.mcp_sections, (key, section));
+        self.relayout_from(false, key.row_entry());
+        cx.notify();
+    }
+
     /// Shows a structured result as raw output, without changing its text cap.
     pub fn toggle_raw(&mut self, key: Key, cx: &mut Context<Self>) {
         flip(&mut self.folds.raw, key);

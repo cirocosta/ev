@@ -585,7 +585,17 @@ impl SessionView {
         let shown = self.tool_view(key, tool);
         let (status, body) = (&shown.status, &shown.body);
         let raw = self.folds.raw.contains(&key);
-        let listing = tool_listing(&shown, raw, tool);
+        let listing = if tools::is_mcp(&tool.call) {
+            Some(cards::Listing::Mcp {
+                preview: shown.mcp.as_ref(),
+                sections: std::array::from_fn(|i| {
+                    self.folds.mcp_sections.contains(&(key, i as u8))
+                        != (shown.mcp.is_none() && i != 0)
+                }),
+            })
+        } else {
+            tool_listing(&shown, raw, tool)
+        };
         if let Some(tests) = &shown.tests {
             // only this session's runs list their files, in the rows under
             // the call.

@@ -10,6 +10,7 @@ use crate::diff::{self, Diff};
 
 mod activity_view;
 mod browser;
+pub(crate) mod mcp;
 mod program;
 mod sessions;
 pub use browser::{BrowserNode, BrowserSnapshot, browser_snapshot};

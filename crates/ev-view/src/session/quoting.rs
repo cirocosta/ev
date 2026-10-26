@@ -441,6 +441,23 @@ mod tests {
     }
 
     #[gpui::test]
+    fn mcp_disclosures_toggle_independently(cx: &mut gpui::TestAppContext) {
+        let view = quoting_view(cx);
+        view.update(cx, |view, cx| {
+            let key = install_tool(view);
+            view.folds.calls.insert(key);
+            view.toggle_mcp_section(key, 0, cx);
+            view.toggle_mcp_section(key, 1, cx);
+            view.toggle_mcp_section(key, 2, cx);
+            view.toggle_mcp_section(key, 1, cx);
+            assert!(view.folds.mcp_sections.contains(&(key, 0)));
+            assert!(!view.folds.mcp_sections.contains(&(key, 1)));
+            assert!(view.folds.mcp_sections.contains(&(key, 2)));
+            assert!(view.folds.calls.contains(&key));
+        });
+    }
+
+    #[gpui::test]
     fn copy_mcp_original_resolves_top_and_child_keys(cx: &mut gpui::TestAppContext) {
         let view = quoting_view(cx);
         let key = view.update(cx, |view, _| {
