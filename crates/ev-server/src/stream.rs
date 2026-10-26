@@ -18,6 +18,17 @@ pub(crate) enum Source {
     Notifications(ev_store::notify::Subscription),
 }
 impl Source {
+    /// A session frame already waiting, if any.
+    fn ready_line(&mut self) -> Option<Bytes> {
+        match self {
+            Self::Session(subscription) => subscription
+                .receiver
+                .try_recv()
+                .ok()
+                .map(|published| published.line),
+            Self::Memory(_) | Self::Notifications(_) => None,
+        }
+    }
     async fn next_line(&mut self) -> Result<Bytes, ()> {
         match self {
             // the session encoded each frame once for all its subscribers.
@@ -134,7 +145,7 @@ pub(crate) fn values(
                 ()=sender.closed()=>return,
                 _=shutdown.changed()=>return,
                 _=heartbeat.tick()=>match line(&ping) {Ok(bytes)=>Bytes::from(bytes),Err(_)=>return},
-                frame=source.next_line()=>match frame {Ok(bytes)=>bytes,Err(())=>return},
+                frame=source.next_line()=>match frame {Ok(bytes)=>coalesce(&mut source, bytes),Err(())=>return},
             };
             if !send_bytes(&sender, bytes).await {
                 return;
@@ -151,6 +162,23 @@ pub(crate) fn values(
         .into_response();
     response.extensions_mut().insert(crate::gzip::ReplayStream);
     response
+}
+/// `first` and the frames already waiting after it, up to 64 KB, as one
+/// write: a streaming turn publishes many small text deltas.
+fn coalesce(source: &mut Source, first: Bytes) -> Bytes {
+    let Some(next) = source.ready_line() else {
+        return first;
+    };
+    let mut buffer = Vec::with_capacity((first.len() + next.len()).max(4 << 10));
+    buffer.extend_from_slice(&first);
+    buffer.extend_from_slice(&next);
+    while buffer.len() < 64 << 10 {
+        let Some(next) = source.ready_line() else {
+            break;
+        };
+        buffer.extend_from_slice(&next);
+    }
+    Bytes::from(buffer)
 }
 async fn send(
     sender: &tokio::sync::mpsc::Sender<Result<Bytes, Infallible>>,

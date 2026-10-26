@@ -143,3 +143,46 @@ async fn streamed_bytes_match_per_subscriber_encoding_across_replay_and_reconnec
 fn session_id() -> String {
     "0123456789abcdef0123456789abcdef".into()
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_live_frames_leave_in_fewer_writes() {
+    let (root, app, session) = fixture();
+    let response = events(app.clone(), session_id(), 0, None).await.unwrap();
+    let mut body = response.into_body();
+    let journaled = journal(&root);
+    let mut received = Vec::new();
+    read(&mut body, &mut received, journaled.len() + 1).await;
+    let live = journaled.len() + memchr(&received[journaled.len()..]) + 1;
+    read(&mut body, &mut received, live).await;
+    // the stream reads nothing while these publish, so they wait.
+    let witness = session.subscribe(1, "").unwrap();
+    for n in 0..100 {
+        let change = MetaChange {
+            title: Some(format!("title {n}")),
+            ..MetaChange::default()
+        };
+        session.set_meta("client", change).unwrap();
+    }
+    let lines: Vec<u8> = witness
+        .receiver
+        .try_iter()
+        .flat_map(|frame| frame.line.to_vec())
+        .collect();
+    let mut writes = 0;
+    while received.len() < live + lines.len() {
+        let frame = tokio::time::timeout(Duration::from_secs(5), body.frame())
+            .await
+            .expect("stream frame")
+            .unwrap()
+            .unwrap();
+        if let Ok(data) = frame.into_data() {
+            writes += 1;
+            received.extend_from_slice(&data);
+        }
+    }
+    assert_eq!(&received[live..], lines);
+    assert!(writes < 50, "{writes} writes for 100 frames");
+    drop(body);
+    drop(witness);
+    app.sessions.shutdown().unwrap();
+}
