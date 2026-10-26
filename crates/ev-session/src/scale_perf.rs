@@ -205,8 +205,8 @@ fn bench_server_scale_loaded_sessions() {
 }
 
 /// What one create spends under the operation lock, step by step and
-/// uncontended: instruction and skill discovery, `git config`, and the
-/// directory and record syncs.
+/// uncontended: instruction and skill discovery, `git config` and its
+/// cached answer, and the directory and record syncs.
 fn create_steps() {
     let root = perf::scratch("scale-steps");
     let home = root.join("home");
@@ -248,6 +248,10 @@ fn create_steps() {
                 .output()
                 .unwrap(),
         );
+    });
+    let origins = crate::origins::Origins::default();
+    step("git origin, cached", &mut || {
+        std::hint::black_box(origins.origin(cwd));
     });
     let mut created = 0;
     step("new file + dir sync_all", &mut || {

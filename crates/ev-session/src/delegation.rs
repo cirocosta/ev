@@ -36,6 +36,7 @@ pub(crate) struct ManagerLink {
     dormancy: Weak<crate::attach::Dormancy>,
     followers: Weak<Followers>,
     passive: Weak<crate::peers::Passive>,
+    origins: Weak<crate::origins::Origins>,
 }
 impl ManagerLink {
     pub(crate) fn upgrade(&self) -> Option<Manager> {
@@ -52,6 +53,7 @@ impl ManagerLink {
             dormancy: self.dormancy.upgrade()?,
             followers: self.followers.upgrade()?,
             passive: self.passive.upgrade()?,
+            origins: self.origins.upgrade()?,
         })
     }
 }
@@ -70,6 +72,7 @@ impl Manager {
             dormancy: Arc::downgrade(&self.dormancy),
             followers: Arc::downgrade(&self.followers),
             passive: Arc::downgrade(&self.passive),
+            origins: Arc::downgrade(&self.origins),
         }
     }
 }

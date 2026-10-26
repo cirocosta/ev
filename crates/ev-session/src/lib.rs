@@ -17,6 +17,7 @@ mod lifecycle;
 mod marks;
 mod memory;
 mod operations;
+mod origins;
 mod peers;
 #[cfg(feature = "perf")]
 #[doc(hidden)]
@@ -160,6 +161,8 @@ pub struct Manager {
     followers: Arc<delegation::Followers>,
     /// What passive peer reads folded from unloaded journals.
     passive: Arc<peers::Passive>,
+    /// Repository origins `git` reported for session directories.
+    origins: Arc<origins::Origins>,
 }
 impl Manager {
     pub fn open(mut config: Config) -> Result<Self> {
@@ -186,6 +189,7 @@ impl Manager {
             dormancy: Arc::default(),
             followers: Arc::default(),
             passive: Arc::default(),
+            origins: Arc::default(),
         };
         manager.recover_lifecycle()?;
         // finish volume creations and removals a crash interrupted; later
@@ -347,6 +351,14 @@ impl Manager {
     /// Fill in the instructions, skills, and repository of an unmanaged
     /// session from its directory.
     fn discover(&self, description: &mut Value) -> Result<()> {
+        self.discover_with(description, |cwd| self.origins.origin(cwd))
+    }
+    /// `discover`, with `origin` answering for the repository.
+    fn discover_with(
+        &self,
+        description: &mut Value,
+        origin: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<()> {
         if managed(description) {
             return Ok(());
         }
@@ -375,14 +387,9 @@ impl Manager {
             }
         }
         if description.get("repository").is_none()
-            && let Ok(output) = std::process::Command::new("git")
-                .args(["-C", &cwd, "config", "--get", "remote.origin.url"])
-                .output()
-            && output.status.success()
+            && let Some(origin) = origin(&cwd)
         {
-            let origin = String::from_utf8_lossy(&output.stdout);
-            description["repository"] =
-                json!(ev_store::project::normalize_repository(origin.trim()));
+            description["repository"] = json!(ev_store::project::normalize_repository(&origin));
         }
         Ok(())
     }
