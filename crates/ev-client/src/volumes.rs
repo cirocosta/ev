@@ -175,11 +175,8 @@ impl Client {
     ) -> Result<SessionInfo, Error> {
         let body = self.post_stream(VOLUME_SESSIONS, &encode(request)?, ATTEMPT)?;
         let info = read_stream(body, &request.id, &mut progress, ready)?;
-        if request.project_id.is_some() && info.project_id != request.project_id {
-            return Err(Error::Decode(
-                "session project does not match request; retry with the same ID".into(),
-            ));
-        }
+        // the server validates immutable creation intent; the summary may report
+        // a later organizational move when retrying that exact creation request.
         Ok(info)
     }
 }
@@ -237,6 +234,35 @@ mod tests {
         assert!(run(frame("a", true), "a").is_ok());
         assert!(run(frame("a", false), "a").is_err());
         assert!(run(frame("a", true), "b").is_err());
+    }
+
+    #[test]
+    fn volume_creation_retry_accepts_effective_project_after_move() {
+        let mut request = chosen_by_labels();
+        request.project_id = Some("b".repeat(32));
+        let original = serde_json::json!({"id":request.id,"cwd":"/v","status":"idle",
+            "updated":"2026-10-25T00:00:00Z","project_id":request.project_id,
+            "volume":{"handle":"h"},"provisioning":{"ready":true}});
+        let change = ev_protocol::ProjectAssociation {
+            request_id: "d".repeat(32),
+            expected_revision: 0,
+            project_id: "c".repeat(32),
+        };
+        let ack = serde_json::json!({"request":change,"revision":1,"current_revision":1,"current_project_id":change.project_id});
+        let mut moved = original.clone();
+        moved["project_id"] = change.project_id.clone().into();
+        moved["project_revision"] = 1.into();
+        let frame = |result| format!("{}\n", serde_json::json!({"type":"result","result":result}));
+        let (client, task) =
+            crate::general_tests::server(vec![frame(original), ack.to_string(), frame(moved)]);
+        client
+            .create_volume_session(&request, |_| ControlFlow::Continue(()))
+            .unwrap();
+        client.associate_project(&request.id, &change).unwrap();
+        let retried = client.create_volume_session(&request, |_| ControlFlow::Continue(()));
+        let requests = task.join().unwrap();
+        assert_eq!(requests[0].1, requests[2].1);
+        assert_eq!(retried.unwrap().project_id, Some(change.project_id));
     }
 
     fn chosen_by_labels() -> VolumeSessionCreate {

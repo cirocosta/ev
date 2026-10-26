@@ -124,3 +124,31 @@ fn plain_close_posts_the_default_disposition() {
         serde_json::json!({"keep_workspace": false, "force": false})
     );
 }
+
+#[test]
+fn general_creation_retry_accepts_effective_project_after_move() {
+    let mut request = request();
+    request.project_id = Some("b".repeat(32));
+    let original = serde_json::json!({"id":request.id,"general":true,"cwd":"/server/general/a",
+        "status":"idle","updated":"2026-10-25T00:00:00Z","project_id":request.project_id});
+    let change = ev_protocol::ProjectAssociation {
+        request_id: "d".repeat(32),
+        expected_revision: 0,
+        project_id: "c".repeat(32),
+    };
+    let ack = serde_json::json!({"request":change,"revision":1,"current_revision":1,"current_project_id":change.project_id});
+    let mut moved = original.clone();
+    moved["project_id"] = change.project_id.clone().into();
+    moved["project_revision"] = 1.into();
+    let (client, task) = server(vec![
+        original.to_string(),
+        ack.to_string(),
+        moved.to_string(),
+    ]);
+    client.create(&request).unwrap();
+    client.associate_project(&request.id, &change).unwrap();
+    let retried = client.create(&request);
+    let requests = task.join().unwrap();
+    assert_eq!(requests[0].1, requests[2].1);
+    assert_eq!(retried.unwrap().project_id, Some(change.project_id));
+}

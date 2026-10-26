@@ -277,7 +277,7 @@ impl ArchiveReview {
 pub struct SessionInfo {
     #[serde(default)]
     pub fork: Option<ev_protocol::Fork>,
-    /// Explicit association, or the stable effective mapping for legacy sessions.
+    /// The effective organizational association, including durable moves.
     #[serde(default)]
     pub project_id: Option<String>,
     #[serde(default)]
@@ -861,11 +861,8 @@ impl Client {
             ));
         }
         let info: SessionInfo = self.send(SESSIONS, request)?;
-        if request.project_id.is_some() && info.project_id != request.project_id {
-            return Err(Error::Decode(
-                "session project does not match request; retry with the same ID".into(),
-            ));
-        }
+        // the server validates immutable creation intent; the summary may report
+        // a later organizational move when retrying that exact creation request.
         if request.general
             && (!info.general
                 || info.id != request.id
