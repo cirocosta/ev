@@ -505,6 +505,9 @@ impl Root {
             Some(super::Page::Starting(view)) => {
                 view.update(cx, super::starting::Starting::close_draft)
             }
+            Some(super::Page::NewSession(view)) => {
+                view.update(cx, crate::new_session::NewSession::close_draft)
+            }
             None => self
                 .session
                 .as_ref()

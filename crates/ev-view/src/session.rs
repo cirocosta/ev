@@ -189,6 +189,7 @@ pub struct SessionView {
     children: HashMap<(usize, usize), Child>,
     full_surfaces: Rc<HashSet<(String, String)>>,
     editor: Entity<Editor>,
+    initial: Option<initial::State>,
     draft: Option<crate::draft_editor::Surface>,
     dictation: Option<dictating::Active>,
     dictation_generation: u64,
@@ -436,7 +437,9 @@ impl SessionView {
         let reviewing = reviewing::Reviewing::new(&machine, &id, cx);
         Self::fetch_models(client.clone(), 0, cx);
         Self::fetch_goal_support(client.clone(), 0, cx);
-        Self::fetch_verdicts(client.clone(), id.clone(), cx);
+        if !id.is_empty() {
+            Self::fetch_verdicts(client.clone(), id.clone(), cx);
+        }
         let voice = Self::voice_events(cx);
         Self {
             machine,
@@ -492,6 +495,7 @@ impl SessionView {
             full_surfaces: Rc::new(HashSet::new()),
             _editor: Self::box_events(&editor, cx),
             editor,
+            initial: None,
             draft: None,
             dictation: None,
             dictation_generation: 0,
@@ -635,11 +639,7 @@ impl SessionView {
             }))
     }
 
-    fn render_traced(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn render_traced(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view: Entity<Self> = cx.entity();
         self.prepare_search(window, cx);
         let conversation = !self.files.visible && !self.changing.open;
@@ -651,6 +651,9 @@ impl SessionView {
                 self.asking.focus_now(window);
             }
             self.focus_naming(window, cx);
+        }
+        if self.initial.is_some() {
+            return self.empty_surface(window, cx);
         }
         let inspector = (!self.presentation.external)
             .then(|| {
@@ -730,6 +733,7 @@ impl SessionView {
                     .child(body),
             )
             .children(inspector)
+            .into_any_element()
     }
 }
 
@@ -773,6 +777,7 @@ mod fixture;
 mod following;
 mod fork_composer;
 mod forking;
+pub(crate) mod initial;
 mod judging;
 pub(crate) mod labelling;
 mod listing;
