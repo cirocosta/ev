@@ -353,8 +353,9 @@ fn make_app(
         .and_then(|value| value.as_bool())
         .unwrap_or(false)
         || std::env::var("EV_ANNOTATIONS").as_deref() == Ok("on");
+    // the background's first pass resumes pending bug reports, so
+    // listeners need not wait for it.
     let sessions = Arc::new(ev_session::Manager::open(session_config)?);
-    sessions.resume_bug_reports()?;
     let host = Arc::new(host::Cache::default());
     let host_owner = host.clone();
     let loaded = Arc::downgrade(&sessions);

@@ -219,3 +219,87 @@ fn conditional(
     );
     drop(loaded);
 }
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_startup() {
+    perf::header("make_app until it serves, and the bug report scan, on N journals");
+    let rt = runtime();
+    let _context = rt.enter();
+    let root = perf::scratch("startup");
+    let directory = root.join("state").join("sessions");
+    std::fs::create_dir_all(&directory).unwrap();
+    let cwd = root.to_str().unwrap();
+    let mut records = perf::journal(&perf::id(0), cwd, 24, Mix::Real);
+    let tail = perf::encode(&records[1..]);
+    let each = (perf::encode(&records[..1]).len() + tail.len()) as u64;
+    let sessions = 1000;
+    for n in 1..=sessions {
+        let id = perf::id(n);
+        records[0]["session"]["id"] = serde_json::json!(id);
+        let mut bytes = perf::encode(&records[..1]);
+        bytes.extend_from_slice(&tail);
+        perf::write(&directory, &id, &bytes);
+    }
+    let size = sessions * each;
+    let summaries = directory.join(".summaries.json");
+    let budget = Duration::from_secs(2);
+    for cold in [true, false] {
+        let state = if cold { "cold" } else { "kept" };
+        if !cold {
+            app(&root).sessions.list().unwrap();
+        }
+        let samples = perf::repeat(0, 5, budget, || {
+            if cold {
+                let _ = std::fs::remove_file(&summaries);
+            }
+            let timer = Timer::start();
+            black_box(app(&root));
+            timer.stop()
+        });
+        perf::report(
+            "startup.make_app",
+            &format!("{sessions}, {state} summaries"),
+            sessions,
+            size,
+            &samples,
+        );
+        let samples = perf::repeat(0, 5, budget, || {
+            if cold {
+                let _ = std::fs::remove_file(&summaries);
+            }
+            let timer = Timer::start();
+            let app = app(&root);
+            app.sessions.resume_bug_reports().unwrap();
+            black_box(app);
+            timer.stop()
+        });
+        perf::report(
+            "startup.bug_scan",
+            &format!("{sessions}, {state} summaries"),
+            sessions,
+            size,
+            &samples,
+        );
+        // a listing at startup, as notifications and viewers run, shares
+        // the folds of a scan driven by summaries.
+        let samples = perf::repeat(0, 5, budget, || {
+            if cold {
+                let _ = std::fs::remove_file(&summaries);
+            }
+            let timer = Timer::start();
+            let app = app(&root);
+            app.sessions.resume_bug_reports().unwrap();
+            black_box(app.sessions.list().unwrap());
+            timer.stop()
+        });
+        perf::report(
+            "startup.bug_scan_list",
+            &format!("{sessions}, {state} summaries"),
+            sessions,
+            size,
+            &samples,
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
