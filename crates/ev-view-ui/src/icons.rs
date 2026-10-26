@@ -82,6 +82,7 @@ icons! {
     Bookmark => "bookmark",
     Pin => "pin",
     Undo => "undo-2",
+    Redo => "redo-2",
     Play => "play",
     Repeat => "repeat",
     Target => "target",

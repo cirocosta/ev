@@ -313,3 +313,21 @@ fn toolbar_swatches_tools_and_disabled_history(cx: &mut TestAppContext) {
     click(cx, "annotation-Redo");
     editor.read_with(cx, |editor, _| assert_eq!(editor.shapes.len(), 1));
 }
+
+#[gpui::test]
+fn empty_apply_stays_idle_including_after_undo(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    editor.update(cx, |editor, cx| {
+        assert!(!editor.enabled(Control::Done));
+        editor.done(cx);
+        assert!(!editor.saving);
+    });
+    stroke(&editor, cx);
+    editor.read_with(cx, |editor, _| assert!(editor.enabled(Control::Done)));
+    click(cx, "annotation-Undo");
+    editor.update(cx, |editor, cx| {
+        assert!(!editor.enabled(Control::Done));
+        editor.done(cx);
+        assert!(!editor.saving);
+    });
+}

@@ -700,7 +700,7 @@ impl SessionView {
             Some(draft) => body.child(draft.split(feed, cx)),
             None => body.child(feed).children(composer),
         };
-        let preview = self.preview_overlay(window, &view);
+        let preview = self.preview_overlay(window, &view, cx);
         let surface = Self::session_actions(div().flex().size_full(), cx);
         timeline::interactions(surface, cx)
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {

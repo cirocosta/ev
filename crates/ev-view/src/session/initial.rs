@@ -197,7 +197,7 @@ impl SessionView {
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
                 view.attach_paths(paths.paths(), cx);
             }))
-            .children(self.preview_overlay(window, &view))
+            .children(self.preview_overlay(window, &view, cx))
             .child(body)
             .into_any_element()
     }

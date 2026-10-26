@@ -967,56 +967,7 @@ impl SessionView {
         )
     }
 
-    fn annotation_tools(&self, preview: &Preview, view: &Entity<Self>) -> Option<AnyElement> {
-        use crate::annotation::geometry::{Color, Tool};
-        if preview.source.is_none()
-            || self.submitting.is_some()
-            || !self.markup_target_ready(preview.target)
-        {
-            return None;
-        }
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .flex_wrap()
-                .justify_center()
-                .text_size(px(12.))
-                .children(
-                    [
-                        ("Arrow", Tool::Arrow, Color::Red),
-                        ("Rectangle", Tool::Rectangle, Color::Red),
-                        ("Red", Tool::Arrow, Color::Red),
-                        ("Blue", Tool::Arrow, Color::Blue),
-                        ("Yellow", Tool::Arrow, Color::Yellow),
-                    ]
-                    .map(|(label, tool, color)| {
-                        let view = view.clone();
-                        clickable(label)
-                            .debug_selector(move || format!("preview-{label}"))
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(theme::hover())
-                            .text_color(theme::text())
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                view.update(cx, |view, cx| {
-                                    view.annotate_with(tool, color, window, cx);
-                                });
-                            })
-                            .child(label)
-                    }),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn preview_caption(preview: &Preview, view: &Entity<Self>) -> AnyElement {
+    fn preview_caption(&self, preview: &Preview, view: &Entity<Self>) -> AnyElement {
         let dismiss = view.clone();
         let dismiss_keys = view.clone();
         div()
@@ -1026,51 +977,53 @@ impl SessionView {
             .gap_3()
             .child(
                 div()
+                    .id("preview-caption")
+                    .debug_selector(|| "preview-caption".into())
                     .min_w_0()
                     .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .id("preview-caption")
-                            .debug_selector(|| "preview-caption".into())
-                            .truncate()
-                            .text_sm()
-                            .text_color(theme::text())
-                            .child(preview.name.clone()),
-                    )
-                    .child(div().text_xs().text_color(theme::muted()).child(format!(
-                        "{} · {}×{}",
-                        theme::bytes(preview.size),
+                    .truncate()
+                    .text_sm()
+                    .text_color(theme::text())
+                    .child(format!(
+                        "{} · {}×{} · {}",
+                        preview.name,
                         preview.width,
-                        preview.height
-                    ))),
+                        preview.height,
+                        theme::bytes(preview.size)
+                    )),
             )
-            .child(
-                clickable("preview-close")
-                    .debug_selector(|| "preview-close".into())
-                    .flex_none()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .text_xs()
-                    .text_color(theme::muted())
-                    .hover(|button| button.bg(theme::hover()).text_color(theme::text()))
-                    .focusable()
-                    .tab_index(0)
-                    .on_key_down(move |event, window, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+            .children(
+                self.attaching
+                    .markup
+                    .as_ref()
+                    .map(|markup| markup.toolbar.clone()),
+            )
+            .when(self.attaching.markup.is_none(), |header| {
+                header.child(
+                    clickable("preview-close")
+                        .debug_selector(|| "preview-close".into())
+                        .flex_none()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .text_xs()
+                        .text_color(theme::muted())
+                        .hover(|button| button.bg(theme::hover()).text_color(theme::text()))
+                        .focusable()
+                        .tab_index(0)
+                        .on_key_down(move |event, window, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                dismiss_keys.update(cx, |v, cx| v.close_preview(window, cx));
+                            }
+                        })
+                        .on_click(move |_, window, cx| {
                             cx.stop_propagation();
-                            dismiss_keys.update(cx, |v, cx| v.close_preview(window, cx));
-                        }
-                    })
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        dismiss.update(cx, |v, cx| v.close_preview(window, cx));
-                    })
-                    .child("Close"),
-            )
+                            dismiss.update(cx, |v, cx| v.close_preview(window, cx));
+                        })
+                        .child("Close"),
+                )
+            })
             .into_any_element()
     }
 
@@ -1101,7 +1054,7 @@ impl SessionView {
             .shadow_lg()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(Self::preview_caption(preview, view))
+            .child(self.preview_caption(preview, view))
             .child(picture)
             .children(preview.error.clone().map(|error| {
                 div()
@@ -1110,13 +1063,6 @@ impl SessionView {
                     .text_color(theme::danger())
                     .child(error)
             }))
-            .child(div().max_w(px((vw - 56.).max(1.))).children(
-                if let Some(markup) = &self.attaching.markup {
-                    Some(markup.toolbar.clone().into_any_element())
-                } else {
-                    self.annotation_tools(preview, view)
-                },
-            ))
             .into_any_element()
     }
 
@@ -1125,9 +1071,15 @@ impl SessionView {
         &mut self,
         window: &mut Window,
         view: &Entity<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        self.start_markup(cx);
         if std::mem::take(&mut self.attaching.refocus_preview) {
-            self.attaching.focus.focus(window);
+            if let Some(markup) = &self.attaching.markup {
+                markup.editor.read(cx).focus(window);
+            } else {
+                self.attaching.focus.focus(window);
+            }
         }
         let preview = self.attaching.preview.as_ref()?;
         let viewport = window.viewport_size();

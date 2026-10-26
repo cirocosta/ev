@@ -8,6 +8,7 @@ pub mod perf;
 mod tests;
 
 use crate::icons::{self, Icon};
+use crate::theme;
 use geometry::{Color, MAX_SHAPES, Position, Shape, Tool};
 use gpui::{
     BorderStyle, Bounds, Context, Div, EventEmitter, FocusHandle, KeyDownEvent, MouseButton,
@@ -179,7 +180,7 @@ impl Editor {
     }
 
     fn done(&mut self, cx: &mut Context<Self>) {
-        if self.saving {
+        if !self.enabled(Control::Done) {
             return;
         }
         self.set_saving(true, cx);
@@ -221,43 +222,28 @@ impl Editor {
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
+            .flex_none()
             .flex_col()
-            .items_center()
-            .gap_2()
-            .p_3()
-            .text_color(rgb(0x00f1_f4f8))
-            .child(
+            .child(div().flex().items_center().gap_0p5().children([
+                self.button(Control::Tool(Tool::Arrow), cx),
+                self.button(Control::Tool(Tool::Rectangle), cx),
+                self.button(Control::Color(Color::Red), cx),
+                self.button(Control::Color(Color::Blue), cx),
+                self.button(Control::Color(Color::Yellow), cx),
+                self.button(Control::Undo, cx),
+                self.button(Control::Redo, cx),
+                self.button(Control::Cancel, cx),
+                self.button(Control::Done, cx),
+            ]))
+            .children(self.error.clone().filter(|_| self.inline).map(|error| {
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_center()
-                    .gap_1()
-                    .p_1()
-                    .rounded_lg()
-                    .bg(rgb(0x0026_2c38))
-                    .shadow_md()
-                    .children([
-                        self.button(Control::Tool(Tool::Arrow), cx),
-                        self.button(Control::Tool(Tool::Rectangle), cx),
-                        self.button(Control::Color(Color::Red), cx),
-                        self.button(Control::Color(Color::Blue), cx),
-                        self.button(Control::Color(Color::Yellow), cx),
-                        self.button(Control::Undo, cx),
-                        self.button(Control::Redo, cx),
-                        self.button(Control::Cancel, cx),
-                        self.button(Control::Done, cx),
-                    ]),
-            )
-            .children(
-                self.inline
-                    .then(|| self.error.clone())
-                    .flatten()
-                    .map(|error| div().px_2().text_color(rgb(0x00ff_aaaa)).child(error)),
-            )
-            .child(div().text_xs().text_color(if self.inline { crate::theme::muted() } else { rgb(0x00aa_b3c2) }).child(
-                "A Arrow · R Rectangle · Cmd/Ctrl Z Undo · Cmd/Ctrl Shift Z Redo · Esc Cancel",
-            ))
+                    .id("annotation-error")
+                    .debug_selector(|| "annotation-error".into())
+                    .max_w(px(280.))
+                    .text_xs()
+                    .text_color(theme::danger())
+                    .child(error)
+            }))
     }
 
     fn enabled(&self, control: Control) -> bool {
@@ -268,7 +254,7 @@ impl Editor {
             return false;
         }
         match control {
-            Control::Undo => !self.shapes.is_empty(),
+            Control::Undo | Control::Done => !self.shapes.is_empty(),
             Control::Redo => !self.redo.is_empty(),
             _ => true,
         }
@@ -285,53 +271,52 @@ impl Editor {
     fn button(&self, control: Control, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let label = control.label();
         let enabled = self.enabled(control);
+        let color = if !enabled {
+            theme::faint()
+        } else if matches!(control, Control::Done) {
+            theme::ground()
+        } else {
+            theme::text()
+        };
         let mut button = div()
             .id(label)
             .debug_selector(move || format!("annotation-{label}"))
+            .tooltip(move |_, cx| cx.new(|_| crate::cards::Tip(control.tip())).into())
             .flex()
+            .flex_none()
             .items_center()
             .justify_center()
-            .gap_1()
-            .px_2()
-            .py_1()
+            .h(px(28.))
+            .min_w(px(24.))
             .rounded_md()
             .text_size(px(12.))
-            .text_color(rgb(if !enabled {
-                0x0098_a2b3
-            } else if matches!(control, Control::Done) {
-                0x0017_1b24
-            } else {
-                0x00f1_f4f8
-            }))
-            .bg(rgb(if matches!(control, Control::Done) {
-                0x00f1_f4f8
-            } else if self.selected(control) {
-                0x0046_536b
-            } else {
-                0x0026_2c38
-            }));
-        if let Some(icon) = control.icon() {
-            button = button.child(icons::icon(icon, 16., rgb(0x00ff_ffff)));
-        }
+            .text_color(color)
+            .when(matches!(control, Control::Cancel | Control::Done), |b| {
+                b.px_2()
+            })
+            .when(matches!(control, Control::Done) && enabled, |b| {
+                b.bg(theme::text())
+            })
+            .when(self.selected(control), |b| b.bg(theme::selected()));
         button = match control {
-            Control::Color(color) => button.child(
+            Control::Color(swatch) => button.child(
                 div()
-                    .size(px(18.))
+                    .size(px(12.))
                     .rounded_full()
-                    .bg(rgb(color.rgb()))
-                    .border_2()
-                    .border_color(rgb(if self.selected(control) {
-                        0x00ff_ffff
-                    } else {
-                        0x0059_6273
-                    })),
+                    .bg(rgb(swatch.rgb()))
+                    .border_1()
+                    .border_color(theme::border()),
             ),
             Control::Done if self.saving => button.child("Saving…"),
-            _ => button.child(label),
+            _ => match control.icon() {
+                Some(icon) => button.child(icons::icon(icon, 14., color)),
+                None => button.child(label),
+            },
         };
         if enabled {
             button = button
                 .cursor_pointer()
+                .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
                 .on_click(cx.listener(move |this, _, _, cx| this.control(control, cx)));
         }
         button
@@ -393,11 +378,22 @@ impl Control {
         }
     }
 
+    fn tip(self) -> &'static str {
+        match self {
+            Self::Tool(Tool::Arrow) => "Arrow (A)",
+            Self::Tool(Tool::Rectangle) => "Rectangle (R)",
+            Self::Undo => "Undo (Cmd/Ctrl Z)",
+            Self::Redo => "Redo (Cmd/Ctrl Shift Z)",
+            _ => self.label(),
+        }
+    }
+
     fn icon(self) -> Option<Icon> {
         match self {
             Self::Tool(Tool::Arrow) => Some(Icon::ArrowUpRight),
             Self::Tool(Tool::Rectangle) => Some(Icon::Square),
             Self::Undo => Some(Icon::Undo),
+            Self::Redo => Some(Icon::Redo),
             _ => None,
         }
     }
@@ -467,8 +463,8 @@ impl Render for Editor {
             .size_full()
             .flex()
             .flex_col()
-            .when(!self.inline, |this| this.bg(rgb(0x0010_141c)))
-            .text_color(rgb(0x00ff_ffff))
+            .when(!self.inline, |this| this.bg(theme::ground()))
+            .text_color(theme::text())
             .on_key_down(cx.listener(Self::key))
             .capture_key_up(|_, _, cx| cx.stop_propagation())
             .when(!self.inline, |this| this.child(self.toolbar(cx)))
@@ -476,7 +472,7 @@ impl Render for Editor {
                 self.error
                     .clone()
                     .filter(|_| !self.inline)
-                    .map(|error| div().px_2().text_color(rgb(0x00ff_aaaa)).child(error)),
+                    .map(|error| div().px_2().text_color(theme::danger()).child(error)),
             )
             .child(
                 div()
