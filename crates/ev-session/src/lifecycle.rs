@@ -1205,8 +1205,9 @@ fn rewrite_fork_header(
         object.insert("discovery".into(),json!({"owner":source_id,"root":original.session["workspace"]["path"],"repository":original.session["workspace"]["repository"]}));
     }
     // a fork shares the source's directory, as with any other fork; the
-    // volume stays owned by the source.
-    for field in ["parent", "workspace", "volume", "pod"] {
+    // volume stays owned by the source. a workflow session recorded before
+    // workflows were removed keeps its routine, which a fork must not run.
+    for field in ["parent", "routine", "workspace", "volume", "pod"] {
         object.remove(field);
     }
     Ok(())
