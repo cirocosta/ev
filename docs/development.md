@@ -122,6 +122,23 @@ cases against [perf-baseline.json](../perf-baseline.json). It measures frame
 work, allocations, and available CPU counters. Read the emitted verification
 status; headless tests do not measure real font shaping or desktop frame timing.
 `make view` and `make install` build the viewer with the `release` profile.
+For an optimized local install with debug info and incremental compilation disabled:
+
+```sh
+make dev-install
+```
+
+This installs the same binaries to the same `BINDIR` as `make install`
+(default `~/.cargo/bin`), replacing the installed executables. Keep that directory
+on `PATH`. It uses the existing release profile with
+`CARGO_PROFILE_RELEASE_DEBUG=1` and `CARGO_INCREMENTAL=0`, not a separate profile.
+Pass `CARGO_TARGET_DIR` to reuse a workspace's build cache, for example:
+
+```sh
+make dev-install CARGO_TARGET_DIR="$PWD/.agi.local/target"
+```
+
+`BINDIR`, `INSTALL_VIEW`, and other install options still apply.
 `make macos-app` uses the separate `dist` profile with fat LTO and one codegen
 unit for both binaries. Cross-crate LTO can still make distribution builds
 expensive; splitting viewer crates does not establish a measured build-time or

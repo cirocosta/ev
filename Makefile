@@ -1,4 +1,4 @@
-.PHONY: workers build install test test-short test-install check check-modules docs-check fmt validate validate-install view view-run view-install view-check view-test view-perf view-perf-baseline server-perf server-scale mermaid mermaid-install macos-app macos-icon macos-test
+.PHONY: workers build install dev-install test test-short test-install check check-modules docs-check fmt validate validate-install view view-run view-install view-check view-test view-perf view-perf-baseline server-perf server-scale mermaid mermaid-install macos-app macos-icon macos-test
 
 INSTALL_WORKERS ?=
 BINDIR ?= $(HOME)/.cargo/bin
@@ -26,6 +26,10 @@ build:
 	install -d bin
 	install -m 0755 "$(CARGO_TARGET_DIR)/release/ev" bin/ev
 	install -m 0755 "$(VALIDATE_BIN)" bin/ev-validate
+
+# optimized local installs with debug info; share the existing release cache.
+dev-install:
+	CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_INCREMENTAL=0 $(MAKE) install CLI_PROFILE=release VIEW_PROFILE=release
 
 # native install needs no cross toolchain; portable workers are explicit.
 install:
