@@ -4,12 +4,12 @@ use super::{prepare, prepared::Prepared, syntax};
 use crate::bench::{Timer, headless};
 use std::{collections::HashMap, fmt::Write as _, hint::black_box};
 
-fn handoff(mut blocks: Vec<Prepared>) {
+fn handoff(blocks: Vec<Prepared>) {
     let mut highlights = HashMap::new();
-    for block in &mut blocks {
-        block.highlights(&mut highlights);
-    }
-    let blocks: Vec<_> = blocks.into_iter().map(Prepared::restore).collect();
+    let blocks: Vec<_> = blocks
+        .into_iter()
+        .map(|block| block.restore(&mut highlights))
+        .collect();
     drop(black_box((blocks, highlights)));
 }
 

@@ -58,41 +58,35 @@ impl Prepared {
         }
     }
 
-    /// transfers worker-owned spans once, immediately before restoring the blocks.
-    pub(super) fn highlights(&mut self, out: &mut super::syntax::Highlights) {
+    /// transfers worker-owned spans while consuming the blocks on the UI thread.
+    pub(super) fn restore(self, out: &mut super::syntax::Highlights) -> Block {
         match self {
             Self::Frontmatter(metadata, spans) => {
                 out.insert(
                     crate::markdown::code_hash(Some("yaml"), &metadata.source),
-                    std::mem::take(spans),
+                    spans,
                 );
+                Block::Frontmatter(metadata)
             }
-            Self::Code(language, text, spans) => {
-                out.insert(
-                    crate::markdown::code_hash(Some(language.as_str()), text),
-                    std::mem::take(spans),
-                );
-            }
-            Self::List(_, items) => items.iter_mut().flatten().for_each(|b| b.highlights(out)),
-            Self::Quote(blocks) => blocks.iter_mut().for_each(|b| b.highlights(out)),
-            _ => {}
-        }
-    }
-
-    pub(super) fn restore(self) -> Block {
-        match self {
-            Self::Frontmatter(metadata, _) => Block::Frontmatter(metadata),
             Self::Paragraph(text) => Block::Paragraph(text),
             Self::Heading(level, text) => Block::Heading(level, text),
-            Self::Code(language, text, _) => Block::Code { language, text },
+            Self::Code(language, text, spans) => {
+                out.insert(
+                    crate::markdown::code_hash(Some(language.as_str()), &text),
+                    spans,
+                );
+                Block::Code { language, text }
+            }
             Self::List(start, items) => Block::List {
                 start,
                 items: items
                     .into_iter()
-                    .map(|item| item.into_iter().map(Self::restore).collect())
+                    .map(|item| item.into_iter().map(|block| block.restore(out)).collect())
                     .collect(),
             },
-            Self::Quote(blocks) => Block::Quote(blocks.into_iter().map(Self::restore).collect()),
+            Self::Quote(blocks) => {
+                Block::Quote(blocks.into_iter().map(|block| block.restore(out)).collect())
+            }
             Self::Rule => Block::Rule,
             Self::Image(source, alt) => Block::Image { source, alt },
             Self::Svg(source, hash, size) => Block::Svg { source, hash, size },

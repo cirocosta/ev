@@ -58,14 +58,11 @@ impl FilePreview {
                 .await;
             let _ = this.update(cx, |preview, cx| {
                 match parsed {
-                    Ok(mut blocks) => {
+                    Ok(blocks) => {
                         let highlights = Rc::make_mut(&mut preview.highlights);
-                        for block in &mut blocks {
-                            block.highlights(highlights);
-                        }
                         preview.blocks = blocks
                             .into_iter()
-                            .map(prepared::Prepared::restore)
+                            .map(|block| block.restore(highlights))
                             .collect();
                         preview.status = preview
                             .blocks
