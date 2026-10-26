@@ -93,6 +93,45 @@ impl Manager {
         ))
     }
 
+    /// Associate an unmanaged directory at creation without allocating or copying it.
+    pub fn create_in_project(
+        &self,
+        id: &str,
+        cwd: &str,
+        environment: Vec<String>,
+        settings: Settings,
+        project_id: &str,
+    ) -> Result<Arc<Session>> {
+        validate_id(id)?;
+        let _operation = self.operation();
+        if let Some(existing) = self.existing_lifecycle(id)? {
+            let owner = lock(&existing.inner);
+            let header = &owner.state.session;
+            if header["project_id"].as_str() != Some(project_id)
+                || text(header, "cwd") != cwd
+                || header["general"].as_bool().unwrap_or(false)
+                || header["workspace"].is_object()
+                || header["volume"].is_object()
+                || header["parent"].is_object()
+                || header["fork"].is_object()
+            {
+                return Err(SessionError::invalid(
+                    "session id belongs to a different creation request",
+                ));
+            }
+            drop(owner);
+            return Ok(existing);
+        }
+        let _admission = self
+            .work_projects()?
+            .admit_active(project_id)
+            .map_err(store_error)?;
+        self.create_raw_locked(
+            json!({"id":id,"cwd":cwd,"settings":settings,"project_id":project_id}),
+            environment,
+        )
+    }
+
     pub fn create_general_in_project(
         &self,
         id: &str,
@@ -1416,6 +1455,64 @@ mod tests {
             &fork,
             &fixture.manager.fork(&id, &target, boundary).unwrap()
         ));
+    }
+
+    #[test]
+    fn unmanaged_creation_can_explicitly_associate_without_owning_the_directory() {
+        let fixture = Fixture::new();
+        let project = ev_protocol::WorkProject {
+            id: new_id(),
+            name: "Research".into(),
+            description: None,
+            archived: false,
+        };
+        fixture
+            .manager
+            .work_projects()
+            .unwrap()
+            .put(project.clone(), None)
+            .unwrap();
+        let id = new_id();
+        let cwd = fixture.root.to_str().unwrap();
+        let session = fixture
+            .manager
+            .create_in_project(&id, cwd, Vec::new(), settings(), &project.id)
+            .unwrap();
+        let header = session.events()[0]["session"].clone();
+        assert_eq!(header["project_id"], project.id);
+        assert_eq!(header["cwd"], cwd);
+        assert!(!header["workspace"].is_object());
+        assert!(!header["volume"].is_object());
+        fixture
+            .manager
+            .work_projects()
+            .unwrap()
+            .remove(&project)
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            &session,
+            &fixture
+                .manager
+                .create_in_project(&id, cwd, Vec::new(), settings(), &project.id)
+                .unwrap()
+        ));
+        assert!(
+            fixture
+                .manager
+                .create_in_project(&id, cwd, Vec::new(), settings(), &new_id())
+                .is_err()
+        );
+        assert!(
+            fixture
+                .manager
+                .create_in_project(&new_id(), cwd, Vec::new(), settings(), &project.id)
+                .is_err()
+        );
+        fixture
+            .manager
+            .archive(&id, "client", false, false)
+            .unwrap();
+        assert!(fixture.root.is_dir());
     }
 
     #[test]

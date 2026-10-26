@@ -605,9 +605,16 @@ fn create(app: &App, client: &str, body: &[u8]) -> Result<Response, ServerError>
                 .info(),
         ));
     }
-    if request.project_id.is_some() {
-        return Err(ServerError::invalid(
-            "project_id requires general or volume session creation",
+    if let Some(project_id) = request.project_id.as_deref() {
+        if request.parent.is_some() {
+            return Err(ServerError::invalid(
+                "a child inherits its project association",
+            ));
+        }
+        return Ok(json_response(
+            app.sessions
+                .create_in_project(&request.id, &cwd, environment, settings, project_id)?
+                .info(),
         ));
     }
     Ok(json_response(
@@ -1190,7 +1197,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn organizational_project_catalog_cas_and_general_association() {
+    async fn organizational_project_catalog_cas_and_workspace_associations() {
         let (_root, app) = fixture(true);
         let id = "a".repeat(32);
         let project = json!({"id":id,"name":"Work","description":"independent of Git"});
@@ -1212,6 +1219,17 @@ mod tests {
         let response = request(app.clone(), "POST", "/v1/sessions", &create).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(value(response).await["project_id"], id);
+        let directory =
+            json!({"id":"e".repeat(32),"cwd":app.config.cwd,"project_id":id}).to_string();
+        for _ in 0..2 {
+            let response = request(app.clone(), "POST", "/v1/sessions", &directory).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let info = value(response).await;
+            assert_eq!(info["project_id"], id);
+            assert_eq!(info["cwd"], json!(app.config.cwd));
+            assert!(info["workspace"].is_null());
+            assert!(info["volume"].is_null());
+        }
         let missing =
             json!({"id":"c".repeat(32),"general":true,"project_id":"d".repeat(32)}).to_string();
         assert_eq!(
