@@ -156,6 +156,8 @@ pub struct Manager {
     generation: Arc<AtomicU64>,
     /// What unloaded sessions' viewers and next loads need.
     dormancy: Arc<attach::Dormancy>,
+    /// The local children parents follow, on threads they share.
+    followers: Arc<delegation::Followers>,
 }
 impl Manager {
     pub fn open(mut config: Config) -> Result<Self> {
@@ -180,6 +182,7 @@ impl Manager {
             environments: Arc::default(),
             generation: Arc::default(),
             dormancy: Arc::default(),
+            followers: Arc::default(),
         };
         manager.recover_lifecycle()?;
         // finish volume creations and removals a crash interrupted; later
@@ -771,6 +774,8 @@ pub struct Session {
     /// Held to free an idle pod; each pod tool call holds it shared.
     pod_freeing: std::sync::RwLock<()>,
     manager: Mutex<Option<ManagerLink>>,
+    /// The followers of the parent that follows this child, and its id.
+    follower: Mutex<Option<(std::sync::Weak<delegation::Followers>, String)>>,
     observer_cancel: Arc<Signal>,
     /// A child's verified task tree for one turn.
     peer_tree: Mutex<Option<(String, peers::Tree)>>,
@@ -900,6 +905,7 @@ impl Session {
             memory_edits: Mutex::new(()),
             lifecycle: Mutex::new(()),
             manager: Mutex::new(Some(manager.downgrade())),
+            follower: Mutex::default(),
             observer_cancel: Arc::default(),
             peer_tree: Mutex::new(None),
             summary_version: AtomicU64::new(0),
@@ -1452,6 +1458,7 @@ impl Session {
         self.summary_changed();
         self.publish(owner, event, line);
         self.changed.notify_all();
+        self.touch_follower();
         self.notify_changed(owner, kind);
         Ok(())
     }
@@ -1548,6 +1555,7 @@ impl Session {
             self.publish(owner, Arc::clone(event), line);
         }
         self.changed.notify_all();
+        self.touch_follower();
         for (kind, _) in &admitted {
             self.notify_changed(owner, kind);
         }
@@ -1649,6 +1657,7 @@ impl Session {
         if !kinds.is_empty() {
             self.summary_changed();
             self.changed.notify_all();
+            self.touch_follower();
             for kind in &kinds {
                 self.notify_changed(owner, kind);
             }

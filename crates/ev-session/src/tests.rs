@@ -1,5 +1,6 @@
 mod attach;
 mod codemode;
+mod followers;
 mod groups;
 mod listing;
 mod prefix;

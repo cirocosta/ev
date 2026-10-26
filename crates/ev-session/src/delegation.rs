@@ -1,11 +1,15 @@
 //! Durable local child intent and observations; detaching never cancels a child.
 use crate::ErrorCode;
 use crate::journal::AppendClass;
+mod follow;
 mod task;
+pub(crate) use follow::Followers;
+#[cfg(test)]
+pub(crate) use follow::WORKERS as FOLLOW_WORKERS;
 
 use crate::{
     Arc, AtomicBool, BTreeMap, Config, Decision, Duration, HashMap, Inner, Input, Manager, Mutex,
-    Ordering, Parent, RemoteHandle, Result, Session, SessionError, Value, json, lock, text,
+    Ordering, RemoteHandle, Result, Session, SessionError, Value, json, lock, text,
 };
 use ev_protocol::model::ToolCall;
 use sha2::{Digest as _, Sha256};
@@ -30,6 +34,7 @@ pub(crate) struct ManagerLink {
     environments: Weak<Mutex<HashMap<String, BTreeMap<String, String>>>>,
     generation: Weak<std::sync::atomic::AtomicU64>,
     dormancy: Weak<crate::attach::Dormancy>,
+    followers: Weak<Followers>,
 }
 impl ManagerLink {
     pub(crate) fn upgrade(&self) -> Option<Manager> {
@@ -44,6 +49,7 @@ impl ManagerLink {
             environments: self.environments.upgrade()?,
             generation: self.generation.upgrade()?,
             dormancy: self.dormancy.upgrade()?,
+            followers: self.followers.upgrade()?,
         })
     }
 }
@@ -60,6 +66,7 @@ impl Manager {
             environments: Arc::downgrade(&self.environments),
             generation: Arc::downgrade(&self.generation),
             dormancy: Arc::downgrade(&self.dormancy),
+            followers: Arc::downgrade(&self.followers),
         }
     }
 }
@@ -306,174 +313,14 @@ impl Session {
             self.follow_delegation(intent);
         }
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one worker owns the complete local launch and observation lifetime"
-    )]
     fn follow_delegation(self: &Arc<Self>, intent: Value) {
         if !text(&intent, "machine").is_empty() {
             self.follow_remote(intent);
             return;
         }
-        let parent = Arc::downgrade(self);
-        thread::spawn(move || {
-            let Some(session) = parent.upgrade() else {
-                return;
-            };
-            let Ok(manager) = session.manager() else {
-                return;
-            };
-            let id = text(&intent, "child").to_owned();
-            let (parent_id, parent_cwd, environment) = {
-                let owner = lock(&session.inner);
-                (
-                    text(&owner.state.session, "id").to_owned(),
-                    text(&owner.state.session, "cwd").to_owned(),
-                    owner
-                        .environment
-                        .iter()
-                        .map(|(k, v)| format!("{k}={v}"))
-                        .collect::<Vec<_>>(),
-                )
-            };
-            let launch = || -> Result<Arc<Session>> {
-                let factory = &session.config.provider;
-                let mut settings = ev_provider::config::Store::new(
-                    factory.home.clone(),
-                    factory.codex_home.clone(),
-                    factory.environment.clone(),
-                )
-                .defaults()
-                .unwrap_or_default();
-                for key in ["provider", "model", "effort"] {
-                    let value = text(&intent, key);
-                    if !value.is_empty() {
-                        match key {
-                            "provider" => {
-                                settings.provider = value.into();
-                                if text(&intent, "model").is_empty() {
-                                    settings.model.clear();
-                                }
-                            }
-                            "model" => settings.model = value.into(),
-                            "effort" => settings.effort = value.into(),
-                            _ => {}
-                        }
-                    }
-                }
-                settings.permissions = text(&intent, "permissions").into();
-                let cwd = if text(&intent, "cwd").is_empty() {
-                    parent_cwd.as_str()
-                } else {
-                    text(&intent, "cwd")
-                };
-                let parent = Parent {
-                    session: parent_id.clone(),
-                    call: text(&intent, "call").into(),
-                    machine: String::new(),
-                };
-                let child = match manager.get(&id) {
-                    Ok(child) => child,
-                    Err(error) if error.code == ErrorCode::NotFound => manager.create(
-                        &id,
-                        cwd,
-                        environment.clone(),
-                        settings,
-                        Some(parent.clone()),
-                    )?,
-                    Err(error) => return Err(error),
-                };
-                let accepted = {
-                    let owner = lock(&child.inner);
-                    let binding: Option<Parent> =
-                        serde_json::from_value(owner.state.session["parent"].clone())?;
-                    if binding.as_ref() != Some(&parent) {
-                        return Err(SessionError::conflict(
-                            "child session belongs to another parent or tool call",
-                        ));
-                    }
-                    owner.state.seen(&derive(&format!("{id}/task")))
-                };
-                if !accepted {
-                    child.submit(
-                        "parent",
-                        Input {
-                            id: derive(&format!("{id}/task")),
-                            text: text(&intent, "task").into(),
-                            mode: "queue".into(),
-                            ..Default::default()
-                        },
-                    )?;
-                }
-                Ok(child)
-            };
-            let mut delay = Duration::from_millis(250);
-            let child = loop {
-                match launch() {
-                    Ok(child) => break child,
-                    // shutdown refuses the launch; recording it would end a
-                    // delegation that resumes when the parent loads again.
-                    Err(_) if manager.stopped.load(Ordering::Acquire) => return,
-                    // storage can run short of descriptors in a burst, so
-                    // retry before recording a failure as final.
-                    Err(error) if error.code == ErrorCode::Unavailable && delay <= LAUNCH_RETRY => {
-                        thread::sleep(delay);
-                        delay *= 2;
-                        let owner = lock(&session.inner);
-                        if owner.stopping || owner.state.closed {
-                            return;
-                        }
-                    }
-                    Err(error) => {
-                        session.update_delegation(&id, "error", &error.to_string());
-                        return;
-                    }
-                }
-            };
-            session.update_delegation(&id, "running", "");
-            drop(session);
-            let mut task = task::Task::new(derive(&format!("{id}/task")));
-            loop {
-                let Some(session) = parent.upgrade() else {
-                    return;
-                };
-                {
-                    let owner = lock(&session.inner);
-                    if owner.stopping || owner.state.closed || owner.broken.is_some() {
-                        return;
-                    }
-                }
-                if manager.stopped.load(Ordering::Acquire) {
-                    return;
-                }
-                let seen = {
-                    let source = lock(&child.inner);
-                    task.observe(source.journal.lines());
-                    source.journal.len()
-                };
-                for activity in task.activities() {
-                    session.child_activity(&id, "", activity);
-                }
-                if let Some(outcome) = task.outcome.clone() {
-                    session.update_delegation(&id, &outcome.status, &outcome.text);
-                    session.finish_delegated_approval(&id);
-                    return;
-                }
-                session.reconcile_child_approval(&child, &id, task.turn.as_deref());
-                drop(session);
-                let source = lock(&child.inner);
-                // records appended since the observation above sent their
-                // notification already; waiting would miss it for a second.
-                if source.journal.len() == seen {
-                    drop(
-                        child
-                            .changed
-                            .wait_timeout(source, Duration::from_secs(1))
-                            .unwrap_or_else(std::sync::PoisonError::into_inner),
-                    );
-                }
-            }
-        });
+        if let Ok(manager) = self.manager() {
+            manager.followers.launch(Arc::downgrade(self), intent);
+        }
     }
     fn update_delegation(self: &Arc<Self>, id: &str, status: &str, body: &str) {
         let mut owner = lock(&self.inner);
