@@ -225,11 +225,7 @@ mod tests {
     struct Scratch(PathBuf);
     impl Scratch {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "ev-auth-{}-{}",
-                std::process::id(),
-                Utc::now().timestamp_nanos_opt().unwrap()
-            ));
+            let path = std::env::temp_dir().join(format!("ev-auth-{}", crate::unique()));
             fs::create_dir_all(&path).unwrap();
             Self(path)
         }

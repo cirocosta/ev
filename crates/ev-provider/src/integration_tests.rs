@@ -16,11 +16,7 @@ use std::{
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "ev-provider-fixture-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
+        let p = std::env::temp_dir().join(format!("ev-provider-fixture-{}", crate::unique()));
         fs::create_dir_all(&p).unwrap();
         Self(p)
     }
