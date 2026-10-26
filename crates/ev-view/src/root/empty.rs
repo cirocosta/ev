@@ -15,34 +15,15 @@ impl Root {
         all.iter()
             // a subagent's workspace is not where the reader works (#323).
             // nor is a general chat's private folder.
-            .filter(|e| !archived(e.1) && e.1.parent.is_none() && !e.1.general)
+            .filter(|e| {
+                !archived(e.1)
+                    && e.1.parent.is_none()
+                    && e.1.project_id.as_deref().is_some_and(|id| !id.is_empty())
+            })
             .find_map(|e| {
                 let key = keys.of(e.1);
                 let choice = self.placements.projects.get(&key)?.auto()?;
-                Some((
-                    key,
-                    choice.machine.clone(),
-                    choice.cwd.clone().unwrap_or_default(),
-                ))
-            })
-            .or_else(|| {
-                // a configured project can start before its first session.
-                let mut keys: Vec<_> = self
-                    .placements
-                    .projects
-                    .iter()
-                    .filter(|(_, p)| p.choices.iter().any(|c| c.project.is_some()))
-                    .map(|(k, _)| k)
-                    .collect();
-                keys.sort();
-                keys.into_iter().find_map(|key| {
-                    let c = self.placements.projects.get(key)?.auto()?;
-                    Some((
-                        key.clone(),
-                        c.machine.clone(),
-                        c.cwd.clone().unwrap_or_default(),
-                    ))
-                })
+                Some((key, choice.machine.clone(), String::new()))
             })
     }
 

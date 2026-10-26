@@ -992,16 +992,9 @@ mod tests {
                 s
             });
             let mut machines = super::super::fixture::listing(sessions.into_iter());
-            machines[0].projects = Ok(vec![ev_client::ConfiguredProject {
-                alias: "a".into(),
-                repository: "https://host/a".into(),
-                base_branch: "main".into(),
-                repository_key: "host/a".into(),
-                endpoint_hash: "hash".into(),
-            }]);
+
             let mut remote = machines[0].clone();
             remote.server.machine = "remote".into();
-            remote.projects = Ok(vec![]);
             remote.sessions = Ok(vec![
                 target("remote", "child", Some("archived"), "closed").session,
             ]);

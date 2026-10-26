@@ -31,9 +31,7 @@ const ACTIVITY_WINDOW: &str = "1h";
 pub struct MachineSessions {
     pub server: Server,
     pub sessions: Result<Vec<SessionInfo>, String>,
-    pub projects: Result<Vec<ev_client::ConfiguredProject>, String>,
     pub work_projects: Result<Vec<ev_client::WorkProject>, String>,
-    pub project_error: Option<String>,
     /// Why the machine missed the last listing, while `sessions` holds
     /// what it listed before, so its rows neither vanish nor move.
     pub stale: Option<String>,
@@ -250,9 +248,9 @@ fn list_all(servers: &[Server], listed: &mut HashMap<String, Listed>) -> Vec<Mac
                 handle.join().unwrap_or_else(|_| MachineSessions {
                     server: server.clone(),
                     sessions: Err("listing panicked".into()),
-                    projects: Err("listing panicked".into()),
+
                     work_projects: Err("listing panicked".into()),
-                    project_error: Some("listing panicked".into()),
+
                     stale: None,
                     heard: None,
                 })
@@ -267,16 +265,11 @@ fn list_all(servers: &[Server], listed: &mut HashMap<String, Listed>) -> Vec<Mac
 /// once.
 fn list_one(server: &Server, last: &mut Listed) -> MachineSessions {
     let client = &server.client;
-    let (sessions, projects, work_projects) = thread::scope(|scope| {
+    let (sessions, work_projects) = thread::scope(|scope| {
         let work_projects = scope.spawn(|| client.work_projects().map_err(|e| e.to_string()));
-        let projects = scope.spawn(|| client.projects().map_err(|e| e.to_string()));
         let sessions = client.list_again(last).map_err(|err| err.to_string());
-        let projects = projects
-            .join()
-            .unwrap_or_else(|_| Err("listing panicked".into()));
         (
             sessions,
-            projects,
             work_projects
                 .join()
                 .unwrap_or_else(|_| Err("listing panicked".into())),
@@ -286,9 +279,8 @@ fn list_one(server: &Server, last: &mut Listed) -> MachineSessions {
     MachineSessions {
         server: server.clone(),
         sessions,
-        projects,
         work_projects,
-        project_error: None,
+
         stale: None,
         heard,
     }
@@ -311,12 +303,6 @@ fn remember(
             && let Some(i) = last
         {
             m.work_projects.clone_from(&known[i].work_projects);
-        }
-        if let Err(why) = &m.projects {
-            m.project_error = Some(why.clone());
-            if let Some(i) = last {
-                m.projects.clone_from(&known[i].projects);
-            }
         }
         match (&m.sessions, last) {
             (Ok(_), Some(i)) => known[i] = m.clone(),
@@ -738,9 +724,9 @@ mod tests {
             sessions: sessions
                 .map(|ids| ids.iter().map(info).collect())
                 .map_err(String::from),
-            projects: Ok(Vec::new()),
+
             work_projects: Ok(Vec::new()),
-            project_error: None,
+
             stale: None,
             heard: sessions.is_ok().then(Instant::now),
         }

@@ -1000,7 +1000,6 @@ impl Root {
 mod tests {
     use super::super::Seen;
     use super::*;
-    use ev_client::ConfiguredProject;
     use gpui::TestAppContext;
 
     fn root(cx: &mut TestAppContext) -> (Entity<Root>, &mut gpui::VisualTestContext) {
@@ -1340,15 +1339,7 @@ mod tests {
             root.machines = Ok(super::super::fixture::listing(
                 [super::super::fixture::session(5)].into_iter(),
             ));
-            if let Ok(machines) = &mut root.machines {
-                machines[0].projects = Ok(vec![ConfiguredProject {
-                    alias: "configured".into(),
-                    repository: "/remote/work".into(),
-                    base_branch: "main".into(),
-                    repository_key: "repo".into(),
-                    endpoint_hash: "hash".into(),
-                }]);
-            }
+            if let Ok(machines) = &mut root.machines {}
             root.show_directory(cx);
             let page = root.directory_session.clone().unwrap();
             page.update(cx, |_, cx| {

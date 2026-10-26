@@ -497,7 +497,7 @@ fn place_all(_: &mut App) -> Vec<Sample> {
             let start = Timer::start();
             let placed = placement::all(&machines, &preferred);
             let took = start.stop();
-            assert_eq!(placed.projects.len(), PROJECTS);
+            assert!(placed.projects.contains_key(super::listing::GENERAL_KEY));
             took
         })
         .collect()

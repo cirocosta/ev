@@ -1,5 +1,5 @@
 //! The placement menu of a project's "New session" row: Auto first, then
-//! each machine with a checkout of the project, and greyed, those where a
+//! each machine offering the organizational project, and greyed, those where a
 //! session cannot start. The choices come from the last listing, so the
 //! menu opens without asking any server.
 
@@ -13,7 +13,6 @@ use super::card::META;
 use super::listing::project_name;
 use crate::cards::clickable;
 use crate::icons::{self, Icon};
-use crate::inspector::tilde;
 use crate::placement::{self, Choice};
 use crate::theme;
 
@@ -101,7 +100,7 @@ impl Root {
         };
         let Some((machine, cwd)) = target
             .filter(|c| c.usable())
-            .map(|c| (c.machine.clone(), c.cwd.clone().unwrap_or_default()))
+            .map(|c| (c.machine.clone(), String::new()))
         else {
             return;
         };
@@ -119,7 +118,7 @@ impl Root {
         };
         let auto_hint = match auto {
             Some(c) => c.why,
-            None => "no machine online has a checkout",
+            None => "no eligible machine online",
         };
         let key = project.clone();
         let auto_row = menu_row(format!("placing/{project}/auto"), auto.is_some())
@@ -182,15 +181,11 @@ impl Root {
         )
     }
 
-    /// A machine of the menu: its name, its checkout, and its load, with
+    /// A machine of the menu: its name and load, with
     /// a faint word on why Auto picked it or not.
     fn choice_row(project: &str, c: &Choice, picked: bool, cx: &mut Context<Self>) -> AnyElement {
         let usable = c.usable();
         let (key, machine) = (project.to_string(), c.machine.clone());
-        let path = c.project.as_ref().map_or_else(
-            || c.cwd.as_deref().map(tilde).unwrap_or_default(),
-            |p| format!("{}: {} ({})", p.alias, p.repository, p.base_branch),
-        );
         let mut detail: Vec<String> = Vec::new();
         if let Some(load) = c.load.filter(|_| c.online) {
             detail.push(format!("load {load:.2}"));
@@ -228,7 +223,7 @@ impl Root {
                     .truncate()
                     .text_size(px(META))
                     .text_color(theme::faint())
-                    .child(path),
+                    .child("Empty managed workspace"),
             )
             .child(faint(detail.join(" \u{b7} ")))
             .into_any_element()

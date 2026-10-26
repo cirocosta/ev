@@ -84,13 +84,7 @@ fn frame(root: &gpui::Entity<Root>, cx: &mut VisualTestContext) -> Duration {
 #[gpui::test]
 fn configured_project_without_sessions_renders_and_can_start(cx: &mut TestAppContext) {
     let mut machines = listing(std::iter::empty());
-    machines[0].projects = Ok(vec![ev_client::ConfiguredProject {
-        alias: "fixture".into(),
-        repository: "https://host/repo".into(),
-        base_branch: "main".into(),
-        repository_key: "host/repo".into(),
-        endpoint_hash: "hash".into(),
-    }]);
+
     let (root, cx) = window(cx, machines, false);
     root.update(cx, |root, cx| {
         root.replace();
@@ -631,13 +625,7 @@ fn empty_state_separates_waiting_from_creation(cx: &mut TestAppContext) {
 #[gpui::test]
 fn empty_state_keeps_the_destination_with_its_action(cx: &mut TestAppContext) {
     let mut machines = listing(std::iter::empty());
-    machines[0].projects = Ok(vec![ev_client::ConfiguredProject {
-        alias: "fixture".into(),
-        repository: "https://host/owner/a-project-with-a-long-but-readable-name".into(),
-        base_branch: "main".into(),
-        repository_key: "host/owner/a-project-with-a-long-but-readable-name".into(),
-        endpoint_hash: "hash".into(),
-    }]);
+
     let (root, cx) = window(cx, machines, false);
     root.update(cx, |root, cx| {
         root.replace();

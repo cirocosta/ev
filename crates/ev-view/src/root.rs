@@ -60,7 +60,9 @@ use card::Hover;
 use empty::Facts;
 use frame::Part;
 use listing::trail;
-pub(crate) use listing::{Entry, Keys, archived, entries, machine_projects, project_name};
+pub(crate) use listing::{
+    Entry, GENERAL_KEY, Keys, PROJECT_PREFIX, archived, entries, machine_projects, project_name,
+};
 pub use open::OpenTarget;
 use open::{Page, Wanted};
 use sidebar::{Archive, Group, SideRow};

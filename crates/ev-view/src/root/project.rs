@@ -394,13 +394,7 @@ mod tests {
             source.repo = "host/repo".into();
             let mut machines = super::super::fixture::listing(std::iter::once(source));
             machines[0].server.client = client;
-            machines[0].projects = Ok(vec![ev_client::ConfiguredProject {
-                alias: "a".into(),
-                repository: "https://host/repo".into(),
-                base_branch: "main".into(),
-                repository_key: "host/repo".into(),
-                endpoint_hash: "pin".into(),
-            }]);
+
             root.machines = Ok(machines);
             root.replace();
             root

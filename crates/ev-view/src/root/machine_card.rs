@@ -2,7 +2,6 @@
 //! memory, sessions, and checkouts at a glance, from the listings the
 //! sidebar already polls. It shows and hides as a session's card does.
 
-use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use ev_client::SessionInfo;
@@ -31,53 +30,30 @@ impl Root {
         let card = Self::card_panel("machine-card", cx)
             .child(heading(m))
             .children(health(m))
-            .children(
-                m.project_error
-                    .as_ref()
-                    .map(|error| meta(format!("Projects unavailable: {error}"))),
-            )
             .child(counts(sessions, self.needing(&mine)))
-            .children(self.checkouts(name))
+            .children(Self::project_names(m))
             .child(about(m))
             .child(self.machine_footer(name, cx));
         beside_row(card)
     }
 
-    /// The projects with a checkout on the machine, newest first.
-    fn checkouts(&self, machine: &str) -> Option<Div> {
-        let keys = self.placements.checkouts.get(machine)?;
-        let names: Vec<String> = keys
+    /// Organizational projects explicitly available on this machine.
+    fn project_names(machine: &MachineSessions) -> Option<Div> {
+        let projects = machine.work_projects.as_ref().ok()?;
+        let names: Vec<_> = projects
             .iter()
+            .filter(|p| !p.archived)
             .take(PROJECTS)
-            .map(|(k, _)| self.project_label(k))
+            .map(|p| p.name.as_str())
             .collect();
-        let more = keys.len().saturating_sub(PROJECTS);
-        let noun = if keys.len() == 1 {
-            "project"
-        } else {
-            "projects"
-        };
-        let mut line = format!("{} {noun}: {}", keys.len(), names.join(", "));
-        if more > 0 {
-            let _ = write!(line, ", {more} more");
+        if names.is_empty() {
+            return None;
         }
-        Some(meta(line))
+        Some(meta(format!("Projects: {}", names.join(", "))))
     }
 
     fn machine_footer(&self, machine: &str, cx: &mut Context<Self>) -> Div {
-        // a session here starts in the machine's newest project, or in the
-        // server's own directory when none has a checkout here.
-        let (project, cwd) = self
-            .placements
-            .checkouts
-            .get(machine)
-            .and_then(|keys| keys.first())
-            .map_or((None, String::new()), |(key, cwd)| (Some(key), cwd.clone()));
-        let key = project.cloned();
-        let label: SharedString = match project {
-            Some(key) => format!("New session in {}", self.project_label(key)).into(),
-            None => "New session".into(),
-        };
+        let label: SharedString = "New session".into();
         let (page, here) = (machine.to_string(), machine.to_string());
         div()
             .pt_2()
@@ -104,11 +80,7 @@ impl Root {
                             return;
                         }
                         root.hide_card(cx);
-                        if let Some(key) = &key {
-                            root.start_project(key, Some(&here), cwd.clone(), cx);
-                        } else {
-                            root.draft_for_project(super::listing::GENERAL_KEY, Some(&here), cx);
-                        }
+                        root.draft_for_project(super::listing::GENERAL_KEY, Some(&here), cx);
                     }),
                 ),
             )

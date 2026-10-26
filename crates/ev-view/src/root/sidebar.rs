@@ -408,7 +408,7 @@ impl Root {
                 .is_none()
                 .then(|| self.placements.projects.get(&group.key)?.auto())
                 .flatten()
-                .map(|c| (c.machine.clone(), c.cwd.clone().unwrap_or_default()));
+                .map(|c| (c.machine.clone(), String::new()));
             let new = Side::New {
                 group: group.clone(),
                 at: if members.is_empty() || group.key == super::listing::GENERAL_KEY {

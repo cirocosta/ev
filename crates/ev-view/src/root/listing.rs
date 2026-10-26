@@ -491,13 +491,7 @@ mod tests {
     #[test]
     fn repository_catalog_does_not_create_project_groups() {
         let mut machines = crate::root::fixture::listing(std::iter::empty());
-        machines[0].projects = Ok(vec![ev_client::ConfiguredProject {
-            alias: "repo".into(),
-            repository: "https://host/repo".into(),
-            base_branch: "main".into(),
-            repository_key: "host/repo".into(),
-            endpoint_hash: "hash".into(),
-        }]);
+
         machines[0].work_projects = Err("unavailable".into());
         let (groups, configured) = configured_groups(&[], &Keys::new(&[]), &machines, None);
         assert!(groups.is_empty());
