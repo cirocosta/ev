@@ -625,7 +625,7 @@ fn create(app: &App, client: &str, body: &[u8]) -> Result<Response, ServerError>
         }
         return Ok(json_response(
             app.sessions
-                .create_in_project(&request.id, &cwd, environment, settings, project_id)?
+                .create_in_project(&request.id, &cwd, environment, &settings, project_id)?
                 .info(),
         ));
     }

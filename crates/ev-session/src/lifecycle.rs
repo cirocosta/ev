@@ -99,13 +99,13 @@ impl Manager {
         id: &str,
         cwd: &str,
         environment: Vec<String>,
-        settings: Settings,
+        settings: &Settings,
         project_id: &str,
     ) -> Result<Arc<Session>> {
         validate_id(id)?;
-        let _operation = self.operation();
-        if let Some(existing) = self.existing_lifecycle(id)? {
-            let owner = lock(&existing.inner);
+        // the session a retry or a concurrent request created must be this one.
+        let same = |session: Arc<Session>| {
+            let owner = lock(&session.inner);
             let header = &owner.state.session;
             if header["project_id"].as_str() != Some(project_id)
                 || text(header, "cwd") != cwd
@@ -120,16 +120,25 @@ impl Manager {
                 ));
             }
             drop(owner);
-            return Ok(existing);
+            Ok(session)
+        };
+        let existing = {
+            let _operation = self.operation();
+            self.existing_lifecycle(id)?
+        };
+        if let Some(existing) = existing {
+            return same(existing);
         }
         let _admission = self
             .work_projects()?
             .admit_active(project_id)
             .map_err(store_error)?;
-        self.create_raw_locked(
+        // discovery reads the directory and runs git outside the operation
+        // lock, which every other create and load waits for.
+        same(self.create_raw(
             json!({"id":id,"cwd":cwd,"settings":settings,"project_id":project_id}),
             environment,
-        )
+        )?)
     }
 
     pub fn create_general_in_project(
@@ -1476,7 +1485,7 @@ mod tests {
         let cwd = fixture.root.to_str().unwrap();
         let session = fixture
             .manager
-            .create_in_project(&id, cwd, Vec::new(), settings(), &project.id)
+            .create_in_project(&id, cwd, Vec::new(), &settings(), &project.id)
             .unwrap();
         let header = session.events()[0]["session"].clone();
         assert_eq!(header["project_id"], project.id);
@@ -1493,7 +1502,7 @@ mod tests {
             &session,
             &fixture
                 .manager
-                .create_in_project(&id, cwd, Vec::new(), settings(), &project.id)
+                .create_in_project(&id, cwd, Vec::new(), &settings(), &project.id)
                 .unwrap()
         ));
         assert!(
@@ -1506,13 +1515,13 @@ mod tests {
         assert!(
             fixture
                 .manager
-                .create_in_project(&id, cwd, Vec::new(), settings(), &new_id())
+                .create_in_project(&id, cwd, Vec::new(), &settings(), &new_id())
                 .is_err()
         );
         assert!(
             fixture
                 .manager
-                .create_in_project(&new_id(), cwd, Vec::new(), settings(), &project.id)
+                .create_in_project(&new_id(), cwd, Vec::new(), &settings(), &project.id)
                 .is_err()
         );
         fixture
