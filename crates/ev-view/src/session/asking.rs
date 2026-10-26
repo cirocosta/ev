@@ -108,8 +108,9 @@ impl SessionView {
                     && *slot != text
                 {
                     *slot = text;
-                    // the owner consumes composer geometry before redrawing its pane.
-                    cx.notify();
+                    // the editor's change redraws this view, its ancestor, which
+                    // measures the box again; the transcript stays as drawn.
+                    view.panes.box_changed();
                 }
             }),
         ]
@@ -317,21 +318,54 @@ mod tests {
     }
 
     #[gpui::test]
-    fn custom_answer_changes_notify_the_composer_owner(cx: &mut TestAppContext) {
-        let view = session(cx, "");
-        cx.run_until_parked();
-        let notifications = std::rc::Rc::new(std::cell::Cell::new(0));
-        let count = notifications.clone();
-        let _observer = cx.update(|cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)));
+    fn custom_answer_changes_redraw_the_box_not_the_transcript(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let (_, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.transcript.state.question = Some(question());
+            view.sync_question(cx);
+            view
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear());
+        };
+        draw(cx);
+        assert!(view.read_with(cx, |view, _| view.answering()));
         let editor = view.read_with(cx, |view, _| view.asking.editor.clone());
+        let renders = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |view, cx| {
+                (
+                    view.panes.transcript_renders(cx),
+                    view.panes.composer_renders(cx),
+                    view.panes.box_height(),
+                )
+            })
+        };
+        let (transcript, mut composer, line) = renders(cx);
+        for answer in ["w", "wr", "wrapped custom"] {
+            editor.update(cx, |editor, cx| editor.set_text(answer, cx));
+            draw(cx);
+            let now = renders(cx);
+            assert_eq!(now.0, transcript, "typing {answer:?} redrew the transcript");
+            assert!(now.1 > composer, "typing {answer:?} left the box as drawn");
+            composer = now.1;
+        }
+        // a wrapping answer takes a taller box, which the next frame measures.
         editor.update(cx, |editor, cx| {
             editor.set_text(&"wrapped custom answer ".repeat(30), cx);
         });
-        cx.run_until_parked();
-        assert!(
-            notifications.get() > 0,
-            "composer geometry belongs to SessionView"
-        );
+        draw(cx);
+        let (_, after, height) = renders(cx);
+        assert!(after > composer);
+        assert!(height > line, "the box kept its one-line height");
         view.read_with(cx, |view, cx| {
             assert_eq!(
                 view.asking.draft.as_ref().unwrap().texts[0],

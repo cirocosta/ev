@@ -324,6 +324,11 @@ impl Panes {
         self.composer.read(cx).renders
     }
 
+    #[cfg(test)]
+    pub(super) fn box_height(&self) -> Option<Pixels> {
+        self.size.height.get()
+    }
+
     /// Notes a change of the box's text, which may change its height.
     pub(super) fn box_changed(&self) {
         self.size.stale.set(true);
