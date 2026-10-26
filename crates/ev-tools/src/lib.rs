@@ -193,6 +193,10 @@ impl ToolSet {
             extension.end_turn();
         }
     }
+    /// Wake shell observations to see a cancel flag just set.
+    pub fn wake(&self) {
+        self.shells.wake();
+    }
     pub fn close(&self) {
         for extension in &self.extensions {
             extension.close();

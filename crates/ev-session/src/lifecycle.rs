@@ -903,6 +903,7 @@ impl Session {
             cancel.store(true, Ordering::Release);
         }
         self.changed.notify_all();
+        self.wake_tools();
         while owner.cancel.is_some()
             || owner.side_cancel.is_some()
             || owner.saving

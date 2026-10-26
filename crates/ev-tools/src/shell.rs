@@ -72,6 +72,9 @@ struct State {
     drained: bool,
     stop_reader: Option<Instant>,
 }
+/// How often an observation checks again for a cancel flag set without
+/// [`Manager::wake`].
+const OBSERVATION_RECHECK: Duration = Duration::from_millis(250);
 struct Process {
     id: String,
     command: String,
@@ -190,6 +193,30 @@ impl Manager {
                     .and_then(|code| i32::try_from(code).ok()),
             })
             .collect()
+    }
+    /// Wake every observation so it sees a cancel flag set since it began
+    /// waiting; set the flag first.
+    pub fn wake(&self) {
+        let processes: Vec<_> = self
+            .registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .processes
+            .iter()
+            .cloned()
+            .collect();
+        for process in processes {
+            // an observation between its flag check and its wait holds the
+            // state lock, so taking it first loses no wakeup.
+            drop(
+                process
+                    .state
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            process.state.1.notify_all();
+        }
     }
     pub fn close(&self) {
         let processes = {
@@ -385,9 +412,11 @@ impl Process {
             && Instant::now() < deadline
             && !cancelled.load(Ordering::Acquire)
         {
+            // exits and `wake` signal; a cancel flag set without a wake is
+            // seen within the recheck.
             let remaining = deadline
                 .saturating_duration_since(Instant::now())
-                .min(Duration::from_millis(10));
+                .min(OBSERVATION_RECHECK);
             state = self
                 .state
                 .1
@@ -565,6 +594,33 @@ pub fn program(name: &str, directory: &Path, environment: &BTreeMap<String, Stri
 #[cfg(test)]
 mod construction_tests {
     use super::*;
+    #[test]
+    fn a_wake_ends_an_observation_cancelled_while_it_waits() {
+        let environment: BTreeMap<String, String> =
+            [("PATH".to_owned(), "/usr/bin:/bin".to_owned())].into();
+        let manager = Manager::new(environment);
+        let cancelled = AtomicBool::new(false);
+        let id = manager
+            .run("sleep 5", Path::new("/"), Duration::ZERO, &cancelled)
+            .unwrap()
+            .id;
+        let took = thread::scope(|scope| {
+            let observer = scope.spawn(|| {
+                let begun = Instant::now();
+                manager
+                    .poll(&id, Duration::from_secs(5), &cancelled)
+                    .unwrap();
+                begun.elapsed()
+            });
+            thread::sleep(Duration::from_millis(50));
+            cancelled.store(true, Ordering::Release);
+            manager.wake();
+            observer.join().unwrap()
+        });
+        // without the wake it would wait for its recheck.
+        assert!(took < OBSERVATION_RECHECK, "{took:?}");
+        manager.close();
+    }
     #[test]
     fn programs_resolve_through_the_child_path_as_execvp_does() {
         use std::os::unix::fs::PermissionsExt;

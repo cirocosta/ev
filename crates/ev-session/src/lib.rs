@@ -1027,8 +1027,16 @@ impl Session {
         if let Some(cancel) = &owner.cancel {
             cancel.store(true, Ordering::Release);
             self.changed.notify_all();
+            self.wake_tools();
         }
         Ok(())
+    }
+    /// Wake tool waits, such as shell observations, to see a cancel flag
+    /// just set.
+    fn wake_tools(&self) {
+        if let Some(tools) = self.tools.get() {
+            tools.wake();
+        }
     }
     pub fn decide(&self, client: &str, decision: Decision) -> Result<()> {
         let mut owner = lock(&self.inner);
@@ -1203,6 +1211,7 @@ impl Session {
             cancel.store(true, Ordering::Release);
         }
         self.changed.notify_all();
+        self.wake_tools();
         while owner.cancel.is_some()
             || owner.side_cancel.is_some()
             || owner.saving
@@ -1286,6 +1295,7 @@ impl Session {
                     }
                     // waits for a decision or an answer end on a break.
                     self.changed.notify_all();
+                    self.wake_tools();
                 }
                 return Err(error);
             }
