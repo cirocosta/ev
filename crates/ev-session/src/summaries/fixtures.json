@@ -1,0 +1,650 @@
+{
+  "summaries": {
+    "approval": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-18T17:54:42.832414+02:00",
+      "cwd": "/private/tmp/ev-live",
+      "effort": "low",
+      "ended": {
+        "status": "done",
+        "time": "2026-10-18T17:54:52.711866+02:00",
+        "turn": "4a0b953e352a640d494dd9fca58a620a",
+        "usage": {
+          "input_tokens": 2093,
+          "output_tokens": 51
+        }
+      },
+      "id": "21df190f70c233c7560ce9e5e2c9aa22",
+      "last_seq": 10,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "gpt-6.1-sol",
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 10,
+      "status": "idle",
+      "title": "Use the subagent tool on machine xps with the task: write the file /tmp/ev-relay",
+      "turn": "",
+      "updated": "2026-10-18T17:54:52.711866+02:00",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "child": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-18T18:09:01+02:00",
+      "cwd": "/home/user/dev",
+      "effort": "low",
+      "ended": {
+        "status": "done",
+        "time": "2026-10-18T18:09:05+02:00",
+        "turn": "t1",
+        "usage": {
+          "input_tokens": 900,
+          "output_tokens": 40
+        }
+      },
+      "id": "5d78c9487205aaaabbbbccccddddeeee",
+      "last_seq": 12,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "gpt-6.1-sol",
+      "parent": {
+        "call": "call_f399e5bb35ec43649ca870dcad117475",
+        "session": "207745e9cfc40af4edcafccf48e5cbf1"
+      },
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 12,
+      "status": "idle",
+      "title": "Run `nproc` on this machine and report the output. Do not change files.",
+      "turn": "",
+      "updated": "2026-10-18T18:09:05+02:00",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "continuous-shell": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-20T12:00:00Z",
+      "cwd": "/synthetic/terminal-study",
+      "effort": null,
+      "ended": {
+        "status": "done",
+        "time": "2026-10-20T12:00:00Z",
+        "turn": "second"
+      },
+      "id": "synthetic-terminal",
+      "last_seq": 26,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "synthetic",
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 26,
+      "status": "idle",
+      "title": "",
+      "turn": "",
+      "updated": "2026-10-20T12:00:00Z",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "edge": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-18T10:00:00+02:00",
+      "cwd": "/tmp/edge",
+      "effort": "low",
+      "ended": {
+        "error": "model refused",
+        "status": "error",
+        "time": "2026-10-18T10:00:12+02:00",
+        "turn": "t1",
+        "usage": {
+          "input_tokens": 100,
+          "output_tokens": 7
+        }
+      },
+      "id": "c3a1ab727d7818f46ffd0f3433f2227b",
+      "last_seq": 14,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "gpt-6.1-sol",
+      "parent": {
+        "call": "call_c49a4cf2b6254af385dc90c205db296e",
+        "machine": "ciros-macbook-air",
+        "session": "21df190f70c233c7560ce9e5e2c9aa22"
+      },
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 12,
+      "status": "closed",
+      "title": "first task",
+      "turn": "",
+      "updated": "2026-10-18T10:00:15+02:00",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "facts": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-18T21:41:58.729952+02:00",
+      "cwd": "/tmp/ev-tf-work",
+      "effort": "low",
+      "ended": {
+        "status": "done",
+        "time": "2026-10-18T21:42:08.987602+02:00",
+        "turn": "dbd9e0eae0436ce2e98b421ac4877958",
+        "usage": {
+          "input_tokens": 5273,
+          "output_tokens": 251
+        }
+      },
+      "id": "ae8643d375aebe864225a04ec6a785c2",
+      "last_seq": 16,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "gpt-6.1-sol",
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 16,
+      "status": "idle",
+      "title": "Create hello.txt with two lines (hello, world). Then edit the second line to say",
+      "turn": "",
+      "updated": "2026-10-18T21:42:08.987602+02:00",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "idle": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-18T10:00:00Z",
+      "cwd": "/w",
+      "effort": null,
+      "ended": {
+        "status": "done",
+        "time": "2026-10-18T10:06:40Z",
+        "turn": "t2",
+        "usage": {
+          "input_tokens": 200,
+          "output_tokens": 20
+        }
+      },
+      "id": "0123456789abcdef0123456789abcdef",
+      "last_seq": 17,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "m",
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 17,
+      "status": "idle",
+      "title": "first",
+      "turn": "",
+      "updated": "2026-10-18T10:06:40Z",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "interrupted": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-18T17:54:23.355682+02:00",
+      "cwd": "/private/tmp/ev-live",
+      "effort": "low",
+      "ended": {
+        "status": "interrupted",
+        "time": "2026-10-18T17:54:34.279680+02:00",
+        "turn": "7a7ebb25097ba1ee47166188cf6a1a2b",
+        "usage": {
+          "input_tokens": 1002,
+          "output_tokens": 54
+        }
+      },
+      "id": "3725f2e82fc2a25c09fb9a40ee129f5c",
+      "last_seq": 7,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "gpt-6.1-sol",
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 7,
+      "status": "idle",
+      "title": "Use the subagent tool on machine xps with the task: run 'sleep 60 && echo late' ",
+      "turn": "",
+      "updated": "2026-10-18T17:54:34.279680+02:00",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "multiturn": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-18T22:21:56.587848+02:00",
+      "cwd": "/tmp/ev-df-work",
+      "effort": "medium",
+      "ended": {
+        "status": "done",
+        "time": "2026-10-18T22:22:36.095028+02:00",
+        "turn": "b66d27df34b052593972816598d30df2",
+        "usage": {
+          "input_tokens": 19860,
+          "output_tokens": 578
+        }
+      },
+      "id": "22c278105e6ba81e83c2d2619b3ecba9",
+      "last_seq": 40,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "gpt-6.1-sol",
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 39,
+      "status": "closed",
+      "title": "Run the tests in this module and tell me which cases fail and why. Do not change",
+      "turn": "",
+      "updated": "2026-10-18T22:22:36.379215+02:00",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "plan": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-18T22:00:00+02:00",
+      "cwd": "/tmp/w",
+      "effort": null,
+      "ended": {
+        "status": "done",
+        "time": "2026-10-18T22:00:16+02:00",
+        "turn": "t1",
+        "usage": {
+          "input_tokens": 10,
+          "output_tokens": 5
+        }
+      },
+      "id": "5f0c0e2b6d1a4c3e9b8a7f6e5d4c3b2a",
+      "last_seq": 17,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "m",
+      "pending_bug_reports": 0,
+      "plan": {
+        "goal": "go test passes",
+        "steps": [
+          {
+            "status": "done",
+            "text": "write module"
+          },
+          {
+            "status": "done",
+            "text": "write test"
+          },
+          {
+            "status": "done",
+            "text": "run test"
+          }
+        ],
+        "title": "Go module"
+      },
+      "queued": 0,
+      "settled": true,
+      "source_seq": 17,
+      "status": "idle",
+      "title": "make a module",
+      "turn": "",
+      "updated": "2026-10-18T22:00:16+02:00",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "question": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-18T18:00:00+02:00",
+      "cwd": "/w",
+      "effort": null,
+      "ended": {
+        "status": "interrupted",
+        "time": "2026-10-18T18:00:17+02:00",
+        "turn": "t2",
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0
+        }
+      },
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "last_seq": 18,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "m",
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 18,
+      "status": "idle",
+      "title": "add a settings page",
+      "turn": "",
+      "updated": "2026-10-18T18:00:17+02:00",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "recall": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-19T05:09:48.028813+02:00",
+      "cwd": "/tmp/ev-me-proj",
+      "effort": "low",
+      "ended": {
+        "status": "done",
+        "time": "2026-10-19T05:09:54.975674+02:00",
+        "turn": "0841c31b3eb47304930c91d678f428c5",
+        "usage": {
+          "cached_input_tokens": 1664,
+          "input_tokens": 5841,
+          "output_tokens": 116
+        }
+      },
+      "id": "74ce85a4a774a11bec035525dc7c7d79",
+      "last_seq": 11,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "gpt-6.1-sol",
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 11,
+      "status": "idle",
+      "title": "Run the tests.",
+      "turn": "",
+      "updated": "2026-10-19T05:09:54.975674+02:00",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "remember": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-19T05:09:26.258758+02:00",
+      "cwd": "/tmp/ev-me-proj",
+      "effort": "low",
+      "ended": {
+        "status": "done",
+        "time": "2026-10-19T05:09:43.822167+02:00",
+        "turn": "81277b4be053f7d73d65ee12fe378887",
+        "usage": {
+          "cached_input_tokens": 13568,
+          "input_tokens": 17159,
+          "output_tokens": 457
+        }
+      },
+      "id": "73134bc99dc42752a3546b1fa56670ad",
+      "last_seq": 20,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "gpt-6.1-sol",
+      "pending_bug_reports": 0,
+      "plan": {
+        "goal": "",
+        "steps": [
+          {
+            "status": "done",
+            "text": "Inspect test setup and reproduce failure"
+          },
+          {
+            "status": "done",
+            "text": "Determine environment or invocation needed and rerun tests"
+          },
+          {
+            "status": "done",
+            "text": "Report verified command without changing files"
+          }
+        ],
+        "title": "Find passing test invocation"
+      },
+      "queued": 0,
+      "settled": true,
+      "source_seq": 20,
+      "status": "idle",
+      "title": "make test fails here. Figure out how to run the tests so they pass, without edit",
+      "turn": "",
+      "updated": "2026-10-19T05:09:43.822167+02:00",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "shell": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-18T16:45:13.080163+02:00",
+      "cwd": "/Users/user/workspace/user/gx",
+      "effort": "low",
+      "ended": {
+        "status": "done",
+        "time": "2026-10-18T16:45:37.008857+02:00",
+        "turn": "4c5f7a60aad73709c30eca3c96ef5e90",
+        "usage": {
+          "input_tokens": 2512,
+          "output_tokens": 334
+        }
+      },
+      "id": "f7f1ab15bd3fbe1110dc62eba53be6a6",
+      "last_seq": 10,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "gpt-6.1-sol",
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 10,
+      "status": "idle",
+      "title": "using subagents, tell me, how many files do we have here? use 3 luna subagents",
+      "turn": "",
+      "updated": "2026-10-18T16:45:37.008857+02:00",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "subagent": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-18T18:08:57.042453+02:00",
+      "cwd": "/tmp/ev-live",
+      "effort": "low",
+      "ended": {
+        "status": "done",
+        "time": "2026-10-18T18:09:09.302515+02:00",
+        "turn": "2b5e7d5f265b24c2f80cfd27e1b1aa15",
+        "usage": {
+          "input_tokens": 3475,
+          "output_tokens": 103
+        }
+      },
+      "id": "207745e9cfc40af4edcafccf48e5cbf1",
+      "last_seq": 10,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "gpt-6.1-sol",
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 10,
+      "status": "idle",
+      "title": "Pick the idle machine of my tailnet with the most CPUs, other than this one, and",
+      "turn": "",
+      "updated": "2026-10-18T18:09:09.302515+02:00",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "tests": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-18T22:58:35.669825+02:00",
+      "cwd": "/tmp/ev-ts-work",
+      "effort": "low",
+      "ended": {
+        "status": "done",
+        "time": "2026-10-18T22:58:42.657514+02:00",
+        "turn": "0bcffd1bd316524f63ce7293cb8b4e0e",
+        "usage": {
+          "cached_input_tokens": 1152,
+          "input_tokens": 4227,
+          "output_tokens": 149
+        }
+      },
+      "id": "ab414eaa25a390645e8b3aefe455b36d",
+      "last_seq": 10,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "gpt-6.1-sol",
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 10,
+      "status": "idle",
+      "title": "run the tests",
+      "turn": "",
+      "updated": "2026-10-18T22:58:42.657514+02:00",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "timed": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-18T22:02:47.087989+02:00",
+      "cwd": "/tmp/ev-tl/work",
+      "effort": "low",
+      "ended": {
+        "status": "done",
+        "time": "2026-10-18T22:03:04.613218+02:00",
+        "turn": "796e48ab29309bac8dc8a8734c341b49",
+        "usage": {
+          "cached_input_tokens": 2304,
+          "input_tokens": 5936,
+          "output_tokens": 141
+        }
+      },
+      "id": "6e71733415291d22666c657e941ab292",
+      "last_seq": 14,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "gpt-6.1-sol",
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 14,
+      "status": "idle",
+      "title": "Run these three shell commands one at a time: 'uname -a', 'sleep 2 && date', and",
+      "turn": "",
+      "updated": "2026-10-18T22:03:04.613218+02:00",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "timed-child": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-10-18T22:02:58.192725+02:00",
+      "cwd": "/tmp/ev-tl/work",
+      "effort": "low",
+      "ended": {
+        "status": "done",
+        "time": "2026-10-18T22:03:02.388518+02:00",
+        "turn": "ea6426dbce9e578890c383842bed604c",
+        "usage": {
+          "input_tokens": 1431,
+          "output_tokens": 53
+        }
+      },
+      "id": "3101c761a308c47148089703573fe786",
+      "last_seq": 8,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "gpt-6.1-sol",
+      "parent": {
+        "call": "call_7c04e7adab2a47899d5d3190d5321483",
+        "session": "6e71733415291d22666c657e941ab292"
+      },
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 8,
+      "status": "idle",
+      "title": "On this machine, run wc -l /etc/hosts and report the line count.",
+      "turn": "",
+      "updated": "2026-10-18T22:03:02.388518+02:00",
+      "watchers": 0,
+      "workflow_pending": false
+    },
+    "timeline-study": {
+      "activity": "",
+      "controller": "",
+      "created": "2026-11-02T10:00:00Z",
+      "cwd": "/synthetic/flame-study",
+      "effort": null,
+      "ended": {
+        "status": "done",
+        "time": "2026-11-02T10:05:13Z",
+        "turn": "verify",
+        "usage": {
+          "cached_input_tokens": 36000,
+          "input_tokens": 48000,
+          "output_tokens": 1600
+        }
+      },
+      "id": "synthetic-timeline",
+      "last_seq": 26,
+      "meta": {
+        "description": null,
+        "title": null
+      },
+      "model": "gpt-6.1-sol",
+      "pending_bug_reports": 0,
+      "queued": 0,
+      "settled": true,
+      "source_seq": 26,
+      "status": "idle",
+      "title": "",
+      "turn": "",
+      "updated": "2026-11-02T10:05:13Z",
+      "watchers": 0,
+      "workflow_pending": false
+    }
+  },
+  "version": 1
+}

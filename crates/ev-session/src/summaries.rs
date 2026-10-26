@@ -1,7 +1,7 @@
 //! Listing summaries of unloaded sessions, kept across restarts. Each
 //! summary is tied to the journal stamp it was folded from, so a journal
-//! that changed is described again; the file names the build that wrote
-//! it, since another build may summarize differently.
+//! that changed is described again; the file names the summary format
+//! that wrote it, since another format may summarize differently.
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::fs;
@@ -21,21 +21,14 @@ pub(crate) struct Peeks {
     pub changed: bool,
 }
 
-/// The running build: a rebuilt executable has another size or time.
-fn build() -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = fs::metadata(std::env::current_exe().ok()?).ok()?;
-    Some(format!(
-        "{}:{}:{}:{}",
-        env!("CARGO_PKG_VERSION"),
-        metadata.len(),
-        metadata.mtime(),
-        metadata.mtime_nsec()
-    ))
-}
+/// The format of the summaries this build writes. Bump it whenever
+/// `summarize` or the authoritative fold changes what a journal
+/// summarizes to: a saved summary of another format is folded again.
+/// `fixtures_summarize_as_this_version_recorded` fails until it is.
+pub(crate) const VERSION: u64 = 1;
 
-/// The summaries `directory` keeps for this build; none when it keeps
-/// none, they are unreadable, or another build wrote them.
+/// The summaries `directory` keeps for this format; none when it keeps
+/// none, they are unreadable, or another format wrote them.
 pub(crate) fn load(directory: &Path) -> Peeks {
     let path = directory.join(FILE);
     let read = || -> Option<HashMap<String, (String, Value)>> {
@@ -43,7 +36,7 @@ pub(crate) fn load(directory: &Path) -> Peeks {
             return None;
         }
         let saved: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
-        if saved["build"].as_str() != Some(build()?.as_str()) {
+        if saved["version"].as_u64() != Some(VERSION) {
             return None;
         }
         let summaries = saved["summaries"].as_object()?;
@@ -71,7 +64,6 @@ pub(crate) fn save(directory: &Path, peeks: &mut Peeks, ids: &[String]) {
         return;
     }
     peeks.changed = false;
-    let Some(build) = build() else { return };
     let summaries: Map<String, Value> = ids
         .iter()
         .filter_map(|id| {
@@ -79,7 +71,7 @@ pub(crate) fn save(directory: &Path, peeks: &mut Peeks, ids: &[String]) {
             Some((id.clone(), json!({"stamp": stamp, "summary": summary})))
         })
         .collect();
-    let Ok(bytes) = serde_json::to_vec(&json!({"build": build, "summaries": summaries})) else {
+    let Ok(bytes) = serde_json::to_vec(&json!({"version": VERSION, "summaries": summaries})) else {
         return;
     };
     let temporary = directory.join(format!("{FILE}.{}", std::process::id()));
@@ -104,7 +96,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn summaries_load_only_for_the_build_that_saved_them() {
+    fn summaries_load_only_for_the_format_that_saved_them() {
         let root = std::env::temp_dir().join(format!("ev-summaries-{}", crate::new_id()));
         fs::create_dir(&root).unwrap();
         let directory = root.as_path();
@@ -126,11 +118,60 @@ mod tests {
         assert!(!loaded.changed);
         let path = directory.join(FILE);
         let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        saved["build"] = json!("another build");
+        saved["version"] = json!(VERSION + 1);
         fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
         assert!(load(directory).map.is_empty());
         fs::write(&path, b"not json").unwrap();
         assert!(load(directory).map.is_empty());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The protocol fixtures' summaries as `VERSION` writes them. When
+    /// they change, bump `VERSION`; then record them again with
+    /// `EV_UPDATE_SUMMARIES=1`.
+    #[test]
+    fn fixtures_summarize_as_this_version_recorded() {
+        let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut paths: Vec<_> = fs::read_dir(crate_root.join("../ev-protocol/tests/fixtures"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "jsonl")
+            })
+            .collect();
+        paths.sort();
+        assert!(paths.len() > 10, "the protocol fixtures moved");
+        let mut summaries = Map::new();
+        for path in paths {
+            let mut state = ev_protocol::authority::AuthoritativeState::default();
+            crate::journal::Journal::fold(&path, |event, _| {
+                state
+                    .apply(&event)
+                    .map_err(|e| crate::SessionError::invalid(e.to_string()))
+            })
+            .unwrap();
+            let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+            summaries.insert(name, crate::summarize(&state, "", 0, "", false));
+        }
+        let current = json!({"version": VERSION, "summaries": summaries});
+        let record = crate_root.join("src/summaries/fixtures.json");
+        let recorded: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        if recorded == current {
+            return;
+        }
+        assert_ne!(
+            recorded["version"],
+            json!(VERSION),
+            "the fixtures summarize differently: bump summaries::VERSION, \
+             then rerun with EV_UPDATE_SUMMARIES=1"
+        );
+        if std::env::var_os("EV_UPDATE_SUMMARIES").is_some() {
+            let mut bytes = serde_json::to_vec_pretty(&current).unwrap();
+            bytes.push(b'\n');
+            fs::write(&record, bytes).unwrap();
+            return;
+        }
+        panic!("summaries::VERSION changed: rerun with EV_UPDATE_SUMMARIES=1");
     }
 }
