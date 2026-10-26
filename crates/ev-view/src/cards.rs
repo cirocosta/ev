@@ -902,17 +902,7 @@ pub fn tool(
         let id = tool.call.id.clone();
         line = line.debug_selector(move || format!("skill-call-{id}"));
     }
-    if let Some((verb, hint)) = &shown.live {
-        line = line.child(
-            div()
-                .ml_2()
-                .flex_none()
-                .max_w(px(260.))
-                .truncate()
-                .text_color(theme::faint())
-                .child(format!("{verb} {hint}").trim_end().to_string()),
-        );
-    }
+    line = live_hint(line, &shown);
     line = line.children(timing(tools::timing::completed(result)));
     if tool.call.name == "ask" && *status == Status::Skipped {
         line = line.child(
@@ -956,6 +946,21 @@ pub fn tool(
         }
     }
     card.into_any_element()
+}
+
+fn live_hint(mut line: gpui::Stateful<Div>, shown: &Shown) -> gpui::Stateful<Div> {
+    if let Some((verb, hint)) = &shown.live {
+        line = line.child(
+            div()
+                .ml_2()
+                .flex_none()
+                .max_w(px(260.))
+                .truncate()
+                .text_color(theme::faint())
+                .child(format!("{verb} {hint}").trim_end().to_string()),
+        );
+    }
+    line
 }
 
 fn experiment_body(call: &ev_protocol::ToolCall) -> Option<Div> {

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use super::{Chart, Children, Detail, Identity, Kind, Marker, Span, Transcript, ms};
-use ev_protocol::{Entry, Item, ShellEnd, ToolCallItem, ToolResult};
+use ev_protocol::{Entry, Item, ShellEnd, ShellLifetime, ToolCallItem, ToolResult};
 
 pub(super) struct Process {
     owner: Option<(usize, usize)>,
@@ -16,7 +16,15 @@ pub(super) struct Process {
     end: i64,
     label: String,
     detail: String,
-    markers: Vec<(i64, Kind, String, bool, Option<(usize, usize)>)>,
+    markers: Vec<ProcessMarker>,
+}
+
+struct ProcessMarker {
+    time: i64,
+    kind: Kind,
+    detail: String,
+    failed: bool,
+    target: Option<(usize, usize)>,
 }
 
 pub(super) fn collect(t: &Transcript, children: &Children) -> Vec<Process> {
@@ -34,8 +42,8 @@ pub(super) fn intervals(processes: &[Process]) -> impl Iterator<Item = (i64, i64
         std::iter::once((p.start, p.end)).chain(
             p.markers
                 .iter()
-                .filter(|m| m.0 < p.start || m.0 > p.end)
-                .map(|m| (m.0, m.0)),
+                .filter(|m| m.time < p.start || m.time > p.end)
+                .map(|m| (m.time, m.time)),
         )
     })
 }
@@ -51,6 +59,11 @@ fn tool(t: &Transcript, at: (usize, usize)) -> Option<&ToolCallItem> {
 }
 
 fn collect_in(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec<Process>) {
+    collect_measured(t, owner, out);
+    collect_legacy(t, owner, out);
+}
+
+fn collect_measured(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec<Process>) {
     // resolve lifecycle origins once, including calls whose result has not arrived.
     let mut calls = HashMap::new();
     let mut handles = HashMap::new();
@@ -105,13 +118,13 @@ fn collect_in(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec<Proce
         }
         let start = ms(life.started);
         let mut end = start;
-        let mut markers = vec![(
-            start,
-            Kind::ProcessStart,
-            "measured start".into(),
-            false,
-            origin,
-        )];
+        let mut markers = vec![ProcessMarker {
+            time: start,
+            kind: Kind::ProcessStart,
+            detail: "measured start".into(),
+            failed: false,
+            target: origin,
+        }];
         if let Some(observed) = observed {
             for o in &observed.observations {
                 if let Some(result) = tool(t, o.at).and_then(|c| c.result.as_ref()) {
@@ -119,73 +132,25 @@ fn collect_in(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec<Proce
                     if o.running == Some(true) && before_loss {
                         end = end.max(ms(result.time));
                     }
-                    markers.push((
-                        ms(result.time),
-                        Kind::Observation,
-                        observation_detail(o, result),
-                        false,
-                        Some(o.at),
-                    ));
+                    markers.push(ProcessMarker {
+                        time: ms(result.time),
+                        kind: Kind::Observation,
+                        detail: observation_detail(o, result),
+                        failed: false,
+                        target: Some(o.at),
+                    });
                 }
             }
         }
-        let status = match &life.end {
-            Some(ShellEnd::Exited {
-                time,
-                duration_ms,
-                exit_code,
-            }) => {
-                end = measured_end(start, *duration_ms);
-                let intentional = life.stop_requests.iter().any(|r| r.time <= *time);
-                let signal = if *exit_code < 0 {
-                    format!(" (signal {})", exit_code.unsigned_abs())
-                } else {
-                    String::new()
-                };
-                let status = format!(
-                    "{} · exit {exit_code}{signal} · measured {duration_ms}ms · detection {}",
-                    if intentional {
-                        "stop requested"
-                    } else {
-                        "exited"
-                    },
-                    time.format("%H:%M:%S%.3f %:z")
-                );
-                markers.push((
-                    end,
-                    Kind::ProcessExit,
-                    status.clone(),
-                    *exit_code != 0 && !intentional,
-                    origin,
-                ));
-                status
-            }
-            Some(ShellEnd::TrackingLost { time, reason }) => {
-                // loss is a marker, not evidence the process ran until restart.
-                markers.push((
-                    ms(*time),
-                    Kind::ProcessLost,
-                    format!("tracking lost: {reason} · exit unknown"),
-                    false,
-                    origin,
-                ));
-                format!(
-                    "tracking lost: {reason} · exit unknown; coverage stops at last running evidence"
-                )
-            }
-            None => {
-                "end unknown/offline · last running evidence only; current liveness unconfirmed"
-                    .into()
-            }
-        };
+        let status = measured_status(life, start, &mut end, origin, &mut markers);
         for stop in &life.stop_requests {
-            markers.push((
-                ms(stop.time),
-                Kind::ProcessStop,
-                format!("stop requested{}", if stop.force { " (force)" } else { "" }),
-                false,
-                origin,
-            ));
+            markers.push(ProcessMarker {
+                time: ms(stop.time),
+                kind: Kind::ProcessStop,
+                detail: format!("stop requested{}", if stop.force { " (force)" } else { "" }),
+                failed: false,
+                target: origin,
+            });
         }
         let label = format!("{} · {}", life.id, life.command);
         let detail = format!("{label} · {status} · pid {} · cwd {}", life.pid, life.cwd);
@@ -202,6 +167,9 @@ fn collect_in(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec<Proce
             markers,
         });
     }
+}
+
+fn collect_legacy(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec<Process>) {
     for process in t.shells.observed_backgrounds() {
         if t.state.shell_processes.contains_key(&process.id) {
             continue;
@@ -230,14 +198,12 @@ fn collect_in(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec<Proce
         );
         let markers = observations
             .iter()
-            .map(|(o, r)| {
-                (
-                    ms(r.time),
-                    Kind::Observation,
-                    observation_detail(o, r),
-                    o.exit_code.is_some_and(|c| c != 0),
-                    Some(o.at),
-                )
+            .map(|(o, r)| ProcessMarker {
+                time: ms(r.time),
+                kind: Kind::Observation,
+                detail: observation_detail(o, r),
+                failed: o.exit_code.is_some_and(|c| c != 0),
+                target: Some(o.at),
             })
             .collect();
         out.push(Process {
@@ -252,6 +218,63 @@ fn collect_in(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec<Proce
             detail,
             markers,
         });
+    }
+}
+
+fn measured_status(
+    life: &ShellLifetime,
+    start: i64,
+    end: &mut i64,
+    origin: Option<(usize, usize)>,
+    markers: &mut Vec<ProcessMarker>,
+) -> String {
+    match &life.end {
+        Some(ShellEnd::Exited {
+            time,
+            duration_ms,
+            exit_code,
+        }) => {
+            *end = measured_end(start, *duration_ms);
+            let intentional = life.stop_requests.iter().any(|r| r.time <= *time);
+            let signal = if *exit_code < 0 {
+                format!(" (signal {})", exit_code.unsigned_abs())
+            } else {
+                String::new()
+            };
+            let status = format!(
+                "{} · exit {exit_code}{signal} · measured {duration_ms}ms · detection {}",
+                if intentional {
+                    "stop requested"
+                } else {
+                    "exited"
+                },
+                time.format("%H:%M:%S%.3f %:z")
+            );
+            markers.push(ProcessMarker {
+                time: *end,
+                kind: Kind::ProcessExit,
+                detail: status.clone(),
+                failed: *exit_code != 0 && !intentional,
+                target: origin,
+            });
+            status
+        }
+        Some(ShellEnd::TrackingLost { time, reason }) => {
+            // loss is a marker, not evidence the process ran until restart.
+            markers.push(ProcessMarker {
+                time: ms(*time),
+                kind: Kind::ProcessLost,
+                detail: format!("tracking lost: {reason} · exit unknown"),
+                failed: false,
+                target: origin,
+            });
+            format!(
+                "tracking lost: {reason} · exit unknown; coverage stops at last running evidence"
+            )
+        }
+        None => {
+            "end unknown/offline · last running evidence only; current liveness unconfirmed".into()
+        }
     }
 }
 
@@ -322,7 +345,14 @@ pub(super) fn append(chart: &mut Chart, processes: Vec<Process>) {
             call: None,
         });
         let mut ordinals = HashMap::new();
-        for (time, kind, detail, failed, target) in p.markers {
+        for ProcessMarker {
+            time,
+            kind,
+            detail,
+            failed,
+            target,
+        } in p.markers
+        {
             let ordinal = ordinals.entry(kind).or_insert(0);
             let marker_id = Identity {
                 process: process_id,

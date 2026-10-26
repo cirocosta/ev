@@ -364,6 +364,13 @@ pub fn build_selected(
     build_presentation(t, children, now, memo, graph, budget, selected, true)
 }
 
+fn bounds(node: &Node, intervals: &mut Vec<Range>) {
+    intervals.push((ms(node.start), ms(node.end)));
+    for child in &node.children {
+        bounds(child, intervals);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_presentation(
     t: &Transcript,
@@ -433,12 +440,6 @@ pub fn build_presentation(
     };
     let processes = processes::collect(t, children);
     let mut intervals = Vec::new();
-    fn bounds(node: &Node, intervals: &mut Vec<Range>) {
-        intervals.push((ms(node.start), ms(node.end)));
-        for child in &node.children {
-            bounds(child, intervals);
-        }
-    }
     for laid in &turns {
         bounds(&laid.node, &mut intervals);
     }

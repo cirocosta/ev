@@ -636,33 +636,40 @@ fn details(
     .into_any_element()
 }
 
-fn header(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Div {
-    let option = |id: &'static str, label: &'static str, graph: bool| {
-        let active = panel.graph == graph;
-        let view = view.clone();
-        clickable(id)
-            .debug_selector(move || id.into())
-            .px_2()
-            .rounded_md()
-            .text_color(if active {
-                theme::text()
-            } else {
-                theme::muted()
-            })
-            .when(active, |d| d.bg(theme::raised()))
-            .on_click(move |_, _, cx| view.update(cx, |v, cx| v.panel_mode(graph, cx)))
-            .tooltip(move |_, cx| {
-                cx.new(|_| {
-                    crate::cards::Tip(if graph {
-                        "Aggregate call time; parallel work adds. Select a time slice in Chart."
-                    } else {
-                        "Drag to focus a time slice; double-click a span to zoom."
-                    })
+fn mode_option(
+    panel: &Panel,
+    view: &Entity<SessionView>,
+    id: &'static str,
+    label: &'static str,
+    graph: bool,
+) -> impl IntoElement {
+    let active = panel.graph == graph;
+    let view = view.clone();
+    clickable(id)
+        .debug_selector(move || id.into())
+        .px_2()
+        .rounded_md()
+        .text_color(if active {
+            theme::text()
+        } else {
+            theme::muted()
+        })
+        .when(active, |d| d.bg(theme::raised()))
+        .on_click(move |_, _, cx| view.update(cx, |v, cx| v.panel_mode(graph, cx)))
+        .tooltip(move |_, cx| {
+            cx.new(|_| {
+                crate::cards::Tip(if graph {
+                    "Aggregate call time; parallel work adds. Select a time slice in Chart."
+                } else {
+                    "Drag to focus a time slice; double-click a span to zoom."
                 })
-                .into()
             })
-            .child(label)
-    };
+            .into()
+        })
+        .child(label)
+}
+
+fn header(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Div {
     let back = view.clone();
     let all = view.clone();
     let details = view.clone();
@@ -736,7 +743,7 @@ fn header(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Div {
                         v.panel.subagent_details = !v.panel.subagent_details;
                         v.panel.hover = None;
                         cx.notify();
-                    })
+                    });
                 })
                 .child(if panel.subagent_details {
                     "Subagent details: on"
@@ -751,8 +758,8 @@ fn header(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Div {
                 .p(px(2.))
                 .rounded_md()
                 .bg(theme::hover())
-                .child(option("flame-chart", "Chart", false))
-                .child(option("flame-graph", "Graph", true)),
+                .child(mode_option(panel, view, "flame-chart", "Chart", false))
+                .child(mode_option(panel, view, "flame-graph", "Graph", true)),
         )
 }
 
@@ -952,6 +959,24 @@ fn paint_chart(
         }
         run.paint(b, row, window, cx);
     }
+    paint_markers(b, chart, (start, end), hover, window);
+}
+
+fn paint_markers(
+    b: Bounds<Pixels>,
+    chart: &Chart,
+    (start, end): (f64, f64),
+    hover: Option<Hover>,
+    window: &mut Window,
+) {
+    let scale = f64::from(b.size.width) / (end - start).max(1.);
+    #[allow(clippy::cast_possible_truncation)] // pixels on a canvas
+    let x = |v: f64| ((v - start) * scale) as f32;
+    let selected_id = match hover {
+        Some(Hover::Span(id) | Hover::Marker(id)) => Some(id),
+        _ => None,
+    };
+    let related_ids = selected_id.map_or(&[][..], |id| chart.related_to(id));
     for marker in &chart.markers {
         if marker.at < start || marker.at > end {
             continue;

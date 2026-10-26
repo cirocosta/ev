@@ -61,10 +61,10 @@ pub(crate) fn preview(call: &ToolCall, result: Option<&ToolResult>) -> Option<Pr
     let mut documents = serde_json::Deserializer::from_str(&result.text).into_iter::<Value>();
     let first_value = documents.next()?.ok()?;
     let first = issue(call, &first_value)?;
-    if let Some(second) = documents.next() {
-        if second.ok()? != first_value {
-            return None;
-        }
+    if let Some(second) = documents.next()
+        && second.ok()? != first_value
+    {
+        return None;
     }
     if documents.next().is_some() {
         return None;

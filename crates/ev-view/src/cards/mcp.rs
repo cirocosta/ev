@@ -29,7 +29,7 @@ pub(super) fn body(
                 div()
                     .id("mcp-selection-facts")
                     .child(crate::selection::plain(text.clone())),
-            )
+            );
         }
         tools::mcp::Preview::Issue {
             title,
