@@ -206,10 +206,21 @@ impl Manager {
         settings: Settings,
         parent: Option<Parent>,
     ) -> Result<Arc<Session>> {
-        self.create_raw(
+        let inherits_project = parent.is_some();
+        let session = self.create_raw(
             json!({"id":id,"cwd":cwd,"settings":serde_json::to_value(settings)?,"parent":serde_json::to_value(parent)?}),
             environment,
-        )
+        )?;
+        if !inherits_project
+            && lock(&session.inner).state.session["project_id"]
+                .as_str()
+                .is_some()
+        {
+            return Err(SessionError::invalid(
+                "session id belongs to a different project association",
+            ));
+        }
+        Ok(session)
     }
     /// Create a session, or return the one `id` already names. Discovery,
     /// `git config`, and the journal's creation and first record run

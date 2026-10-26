@@ -1499,6 +1499,13 @@ mod tests {
         assert!(
             fixture
                 .manager
+                .create(&id, cwd, Vec::new(), settings(), None)
+                .is_err(),
+            "retrying without the creation association must refuse"
+        );
+        assert!(
+            fixture
+                .manager
                 .create_in_project(&id, cwd, Vec::new(), settings(), &new_id())
                 .is_err()
         );
