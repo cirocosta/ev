@@ -22,6 +22,7 @@ const TITLE_CHARS: usize = 80;
 /// recent references without retaining or hashing assistant text.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
+    pub shell_processes: HashMap<String, crate::ShellLifetime>,
     pub session: Session,
     /// Effective grouping; the creation description is immutable.
     pub project_association: Option<crate::ProjectAssociation>,
@@ -152,6 +153,7 @@ impl State {
                 self.project_revision += 1;
             }),
             crate::TYPE_FILE_EDIT => self.apply_file_edit(e),
+            crate::TYPE_SHELL_LIFECYCLE => self.apply_shell_lifecycle(e),
             TYPE_INPUT => self.apply_input(
                 e.seq,
                 match moved.input {

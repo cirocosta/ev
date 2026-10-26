@@ -37,6 +37,7 @@ impl State {
             TYPE_SESSION => Self::check_session_event(e),
             "project.association" => self.check_project_association(e),
             crate::TYPE_FILE_EDIT => self.check_file_edit_event(e),
+            crate::TYPE_SHELL_LIFECYCLE => self.check_shell_lifecycle(e),
             TYPE_INPUT => self.check_input_event(e.input.as_ref()),
             TYPE_DISCARD => self.check_discard_event(e),
             TYPE_TURN_START => self.check_turn_start_event(e),

@@ -193,6 +193,8 @@ pub struct Event {
     #[serde(default)]
     pub file_edit: Option<Box<FileEdit>>,
     #[serde(default)]
+    pub shell_lifecycle: Option<Box<crate::ShellLifecycle>>,
+    #[serde(default)]
     pub workspace_base: Option<WorkspaceBase>,
     #[serde(default)]
     pub workspace_ready: Option<Box<WorkspaceReady>>,
