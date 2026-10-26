@@ -72,6 +72,7 @@ impl Root {
                 Action::Review { machine, id } => {
                     root.begin_archive_review(&(machine.clone(), id.clone()), cx);
                 }
+                Action::Delete(keys) => root.prepare_delete(keys.clone(), cx),
             }),
         ];
         self.show_page(Page::Archive(page), events, cx);

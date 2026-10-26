@@ -369,6 +369,7 @@ impl Root {
         } else {
             "finished"
         };
+        self.refresh_archive_page(cx);
         let notice = deletion_notice(plan, &removed, &failures);
         self.report(kind, "Session deletion", notice, cx);
         cx.notify();
@@ -619,6 +620,41 @@ mod tests {
                 assert!(notice.contains("Deleted 1 session; skipped 1"));
             }
         });
+    }
+
+    #[gpui::test]
+    fn archive_library_bulk_delete_confirms_and_refreshes(cx: &mut gpui::TestAppContext) {
+        let root = root(cx);
+        root.update(cx, |root, cx| {
+            let sessions =
+                ["one", "two", "kept"].map(|id| target("mac", id, None, "closed").session);
+            root.machines = Ok(super::super::fixture::listing(sessions.into_iter()));
+            root.show_archive(None, cx);
+        });
+        let page = root.read_with(cx, |root, _| root.archive_library.clone().unwrap());
+        page.update(cx, |_, cx| {
+            cx.emit(crate::archives::Action::Delete(vec![
+                ("mac".into(), "one".into()),
+                ("mac".into(), "two".into()),
+            ]));
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            let plan = root.deletion.clone().expect("checked records confirm");
+            let mut ids: Vec<_> = plan.targets.iter().map(|t| t.key.1.as_str()).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, ["one", "two"]);
+            let removed = plan.targets.iter().map(|t| t.key.clone()).collect();
+            root.deleted(
+                &plan,
+                Outcome {
+                    removed,
+                    failures: Vec::new(),
+                },
+                cx,
+            );
+        });
+        assert_eq!(page.read_with(cx, |page, _| page.listed()), 1);
     }
 
     #[gpui::test]
