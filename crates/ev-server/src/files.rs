@@ -414,14 +414,6 @@ pub(crate) fn git_with_timeout(
     })
 }
 
-pub(crate) fn repository(root: &str) -> String {
-    git(root, &["config", "--get", "remote.origin.url"])
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .map(|value| ev_store::project::normalize_repository(value.trim()))
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

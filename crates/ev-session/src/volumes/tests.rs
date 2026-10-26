@@ -126,7 +126,7 @@ fn uppercase_commit_pins_are_refused_before_acquisition() {
             "{error}"
         );
         assert!(!fixture.root.join("managed").exists());
-        assert!(fixture.manager.list().unwrap().is_empty());
+        assert_eq!(fixture.manager.list().unwrap(), Vec::<Value>::new());
     }
 }
 

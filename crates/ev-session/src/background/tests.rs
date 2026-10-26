@@ -1,6 +1,6 @@
 use super::*;
 use crate::journal::AppendClass;
-use crate::{Config, Input, RuntimeFactory};
+use crate::{Config, RuntimeFactory};
 use ev_provider::{Error, Progress};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};

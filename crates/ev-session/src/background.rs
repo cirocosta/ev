@@ -4,9 +4,9 @@ mod audits;
 mod consolidate;
 mod memory_sync;
 use crate::{
-    Arc, AtomicBool, AuthoritativeState, BTreeMap, Condvar, Duration, HashMap, Inner, Journal,
-    Manager, Mutex, MutexGuard, Ordering, Result, Session, SessionError, Settings, Value, fs,
-    journal, json, lock, new_id, text, validate_id,
+    Arc, AtomicBool, AuthoritativeState, Condvar, Duration, HashMap, Inner, Journal, Manager,
+    Mutex, MutexGuard, Ordering, Result, Session, SessionError, Settings, Value, fs, journal, json,
+    lock, new_id, text, validate_id,
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use ev_protocol::{Label, Time, model};
