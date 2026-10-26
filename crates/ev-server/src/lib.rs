@@ -343,7 +343,11 @@ fn make_app(
         != Some(false)
         && std::env::var("EV_MEMORY").as_deref() != Ok("off");
     session_config.memory = memory_enabled.then(|| memory.clone());
-    session_config.changed = Some(Arc::new(move |id, _kind| callback.changed(id)));
+    session_config.changed = Some(Arc::new(move |id, kind| {
+        if notifications::affects(kind) {
+            callback.changed(id);
+        }
+    }));
     session_config.annotations = setting(&config, "annotations")
         .and_then(|value| value.as_bool())
         .unwrap_or(false)

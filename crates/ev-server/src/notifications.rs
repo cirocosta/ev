@@ -42,6 +42,27 @@ impl Queue {
             .unwrap_or_default()
     }
 }
+/// Whether a session change of `kind`, a record kind or a change the
+/// session names, can change its notifications. They follow the session's
+/// summary: status, approval, question, goal, last turn ending, and title.
+/// The record kinds a turn appends most, its messages, prompts, and tool
+/// evidence, change none of these, so they wake no refresh.
+pub(crate) fn affects(kind: &str) -> bool {
+    !matches!(
+        kind,
+        "message"
+            | "prompt"
+            | "compact.attempt"
+            | "codemode.call"
+            | "codemode.result"
+            | "file.edit"
+            | "delegation"
+            | "diagram.repair"
+            | "memory"
+            | "mail"
+            | "mail.sent"
+    )
+}
 pub(crate) fn start(app: App) -> tokio::task::JoinHandle<()> {
     tokio::task::spawn_blocking(move || {
         let Some(receiver) = app
@@ -468,6 +489,33 @@ impl Presence {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_summary_changes_wake_a_notification_refresh() {
+        for kind in [
+            "session",
+            "input",
+            "discard",
+            "turn.start",
+            "turn.end",
+            "approval",
+            "decision",
+            "question",
+            "answer",
+            "goal",
+            "meta",
+            "observation",
+            "close",
+            "archive",
+            "workspace_ready",
+            "audit",
+            "a.future.kind",
+        ] {
+            assert!(affects(kind), "{kind}");
+        }
+        for kind in ["message", "prompt", "codemode.call", "delegation", "mail"] {
+            assert!(!affects(kind), "{kind}");
+        }
+    }
     #[test]
     fn completed_children_are_quiet_counted_once_and_wait_for_parent() {
         let parent = json!({"status":"running"});
