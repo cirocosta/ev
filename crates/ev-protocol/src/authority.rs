@@ -1497,21 +1497,37 @@ fn check_volume(s: &Value) -> Result<()> {
         let path = text(input, "path");
         let directory = text(input, "directory");
         if !directory.is_empty() {
-            if ["repository", "volume", "path", "commit", "branch"]
-                .iter()
-                .any(|key| !text(input, key).is_empty())
+            if [
+                "repository",
+                "volume",
+                "path",
+                "commit",
+                "branch",
+                "resource",
+                "endpoint",
+            ]
+            .iter()
+            .any(|key| !text(input, key).is_empty())
                 || !clean_absolute(directory)
             {
                 return Err("a directory input is one clean absolute path".into());
             }
             continue;
         }
-        let git = !text(input, "repository").is_empty()
+        // inputs recorded before Git inputs named their repository kept a
+        // catalog `resource` and the repository as its `endpoint`.
+        let repository = match (text(input, "repository"), text(input, "endpoint")) {
+            (repository, "") => repository,
+            ("", endpoint) => endpoint,
+            _ => return Err("an input names one repository".into()),
+        };
+        let git = !repository.is_empty()
             && !text(input, "branch").is_empty()
             && hex(text(input, "commit"), 40)
             && text(input, "volume").is_empty()
             && path.is_empty();
-        let volume = text(input, "repository").is_empty()
+        let volume = repository.is_empty()
+            && text(input, "resource").is_empty()
             && text(input, "branch").is_empty()
             && text(input, "commit").is_empty()
             && (hex(text(input, "volume"), 32) || hex(text(input, "volume"), 64))
@@ -2539,6 +2555,33 @@ mod tests {
                 .apply(&event(&fresh, "session", "session", header))
                 .is_err()
         );
+    }
+
+    /// Volume sessions recorded before Git inputs named their repository
+    /// kept a catalog `resource` and its `endpoint`; their journals still
+    /// fold, as the session is its log.
+    #[test]
+    fn volume_sessions_with_legacy_git_inputs_still_fold() {
+        let id = "a".repeat(32);
+        let volume = "b".repeat(32);
+        let cwd = format!("/state/volumes/live/{volume}/data");
+        let legacy = json!({"name":"api","resource":"app","endpoint":"https://example.com/app.git","branch":"main","commit":"d".repeat(40)});
+        let header = json!({"id":id,"cwd":cwd,"volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[legacy]}});
+        let mut s = AuthoritativeState::default();
+        apply(&mut s, "session", "session", header);
+        let input: crate::VolumeInput = serde_json::from_value(legacy).unwrap();
+        assert_eq!(input.repository, "https://example.com/app.git");
+        for bad in [
+            json!({"name":"x","resource":"app","branch":"main","commit":"d".repeat(40)}),
+            json!({"name":"x","endpoint":"e","repository":"r","branch":"main","commit":"d".repeat(40)}),
+        ] {
+            let header = json!({"id":id,"cwd":cwd,"volume":{"handle":volume,"request_hash":"c".repeat(64),"inputs":[bad]}});
+            let mut s = AuthoritativeState::default();
+            assert!(
+                s.apply(&event(&s, "session", "session", header)).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

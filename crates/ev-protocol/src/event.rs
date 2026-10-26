@@ -1792,8 +1792,13 @@ pub struct PodRequest {
 #[serde(default, deny_unknown_fields)]
 pub struct VolumeInput {
     pub name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    /// Recorded as `endpoint` before Git inputs named their repository.
+    #[serde(skip_serializing_if = "String::is_empty", alias = "endpoint")]
     pub repository: String,
+    /// The catalog name of a Git input recorded before the catalog was
+    /// removed; read so its session still loads, never written.
+    #[serde(skip_serializing)]
+    pub resource: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub commit: String,
     #[serde(skip_serializing_if = "String::is_empty")]
