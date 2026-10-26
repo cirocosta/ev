@@ -60,7 +60,10 @@ fn close_confirmation_cancel_keeps_file_and_discard_focuses_composer(
     let view = view(cx);
     let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
     cx.run_until_parked();
-    click(cx, "file-close");
+    view.update(cx, |v, cx| {
+        assert!(v.close_file_view(cx));
+    });
+    cx.run_until_parked();
     view.read_with(cx, |v, _| {
         assert!(matches!(v.files.discard, Some(Discard::Close)));
     });
@@ -81,7 +84,10 @@ fn close_confirmation_cancel_keeps_file_and_discard_focuses_composer(
                 .is_focused(window)
         );
     });
-    click(cx, "file-close");
+    view.update(cx, |v, cx| {
+        assert!(v.close_file_view(cx));
+    });
+    cx.run_until_parked();
     click(cx, "file-discard");
     assert_composer_focused(&view, cx);
 }
@@ -92,7 +98,10 @@ fn close_confirmation_save_focuses_composer(cx: &mut gpui::TestAppContext) {
     let worker = save_server(&view, cx);
     let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
     cx.run_until_parked();
-    click(cx, "file-close");
+    view.update(cx, |v, cx| {
+        assert!(v.close_file_view(cx));
+    });
+    cx.run_until_parked();
     click(cx, "file-save-close");
     worker.join().unwrap();
     assert_composer_focused(&view, cx);
@@ -200,28 +209,50 @@ fn force_quit_restores_confirmed_conversation_search_focus(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
-fn overflow_actions_return_the_keys_to_the_file(cx: &mut gpui::TestAppContext) {
+fn recovery_actions_replace_the_removed_overflow(cx: &mut gpui::TestAppContext) {
     let view = view(cx);
-    view.update(cx, |v, cx| v.surface_mode(true, true, cx));
+    view.update(cx, |v, cx| {
+        v.surface_mode(true, true, cx);
+        v.files.recovery = Some(Recovery::Load);
+        v.files.notice =
+            "Connection changed while loading. Kept the draft; reload to retry.".into();
+    });
     let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
-    cx.simulate_resize(gpui::size(gpui::px(360.), gpui::px(500.)));
     cx.run_until_parked();
-    for action in ["file-copy", "file-save", "file-claim", "file-reload"] {
-        click(cx, "file-more");
-        click(cx, action);
-        cx.update(|window, cx| {
-            let v = view.read(cx);
-            assert!(v.files.menu.is_none());
-            assert!(
-                v.files
-                    .editor
-                    .as_ref()
-                    .unwrap()
-                    .read(cx)
-                    .focus_handle(cx)
-                    .is_focused(window),
-                "{action}"
-            );
-        });
-    }
+    assert!(cx.debug_bounds("file-more").is_none());
+    assert!(cx.debug_bounds("file-claim").is_some());
+    click(cx, "file-reload");
+    view.read_with(cx, |v, _| {
+        assert!(matches!(v.files.discard, Some(Discard::Reload)));
+    });
+    assert!(cx.debug_bounds("file-keep").is_some());
+    assert!(cx.debug_bounds("file-discard").is_some());
+    click(cx, "file-keep");
+    view.update(cx, |v, cx| {
+        v.files.recovery = Some(Recovery::Load);
+        v.file_saved(
+            FileContent {
+                git_head: None,
+                path: "a.rs".into(),
+                content: "draft".into(),
+                version: "v2".into(),
+            },
+            false,
+            None,
+            cx,
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    view.read_with(cx, |v, _| {
+        assert!(
+            v.files.recovery.is_none(),
+            "successful save must retire recovery controls"
+        );
+        assert_eq!(v.files.notice, "File saved");
+    });
 }

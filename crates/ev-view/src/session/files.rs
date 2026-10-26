@@ -4,14 +4,13 @@ use crate::{
     cards,
     file_editor::{FileEditor, FileEditorEvent},
     file_preview::FilePreview,
-    icons::Icon,
     theme,
 };
 use ev_client::Client;
 use ev_protocol::FileContent;
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, Entity, IntoElement, ParentElement, Stateful,
-    Subscription, Window, div, prelude::*,
+    AnyElement, Context, Div, Entity, IntoElement, ParentElement, Stateful, Subscription, Window,
+    div, prelude::*,
 };
 
 #[derive(Clone)]
@@ -21,10 +20,20 @@ pub(super) struct Target {
     pub(super) client: Client,
     pub(super) skill: Option<String>,
     path: String,
+    cwd: String,
     line: usize,
 }
 
 impl Target {
+    fn absolute_path(&self) -> Option<String> {
+        if self.path.starts_with('/') {
+            return Some(self.path.clone());
+        }
+        let dir = self.skill_dir().unwrap_or(&self.cwd);
+        dir.starts_with('/')
+            .then(|| format!("{}/{}", dir.trim_end_matches('/'), self.path))
+    }
+
     /// Whether both name files of the same root: one session's workspace,
     /// or one of its skills.
     pub(super) fn same_root(&self, other: &Target) -> bool {
@@ -54,6 +63,7 @@ impl Target {
             session: "delegated".into(),
             client: view.client.clone(),
             skill: Some("/skills/test/SKILL.md".into()),
+            cwd: "/remote/workspace".into(),
             path: "SKILL.md".into(),
             line: 1,
         }
@@ -102,6 +112,13 @@ struct HeadRefresh {
     again: bool,
 }
 
+enum Recovery {
+    Load,
+    Save,
+    Claim,
+    Connection,
+}
+
 #[derive(Default)]
 pub(super) struct Files {
     target: Option<Target>,
@@ -119,17 +136,40 @@ pub(super) struct Files {
     focus: bool,
     focus_scope: Option<gpui::FocusHandle>,
     notice: String,
+    recovery: Option<Recovery>,
     discard: Option<Discard>,
     subscription: Option<Subscription>,
-    menu: Option<(gpui::Point<gpui::Pixels>, gpui::FocusHandle)>,
+    presentation_subscription: Option<Subscription>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FileTab {
+    pub machine: String,
+    pub session: String,
+    pub path: String,
+    pub dirty: bool,
+    pub absolute_path: Option<String>,
 }
 
 impl SessionView {
+    pub(crate) fn file_tab(&self, cx: &gpui::App) -> Option<FileTab> {
+        if !self.files.visible {
+            return None;
+        }
+        let target = self.files.pending.as_ref().or(self.files.target.as_ref())?;
+        Some(FileTab {
+            machine: target.machine.clone(),
+            session: target.session.clone(),
+            path: target.path.clone(),
+            absolute_path: target.absolute_path(),
+            dirty: self.dirty_file(cx),
+        })
+    }
+
     pub(crate) fn close_file_view(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.files.visible {
             return false;
         }
-        self.files.menu = None;
         self.finish_file(Discard::Close, false, cx);
         true
     }
@@ -154,6 +194,8 @@ impl SessionView {
         }
         // a response from the previous endpoint must not settle this draft.
         self.files.generation += 1;
+        self.files.recovery =
+            (self.files.operation != Operation::Idle).then_some(Recovery::Connection);
         self.files.notice = match self.files.operation {
             Operation::Save => "Connection changed during save; it may have completed. Kept the draft; verify the remote file before saving again.".into(),
             Operation::Load => "Connection changed while loading. Kept the draft; reload to retry.".into(),
@@ -330,6 +372,7 @@ impl SessionView {
                 client,
                 skill,
                 path,
+                cwd,
                 line,
             },
             from,
@@ -381,6 +424,7 @@ impl SessionView {
             }
             self.sync_skill_explorer(cx);
             self.files.notice.clear();
+            self.files.recovery = None;
             self.set_file_preview(preview, cx);
             return;
         }
@@ -463,6 +507,7 @@ impl SessionView {
                         } else {
                             view.files.pending = None;
                         }
+                        view.files.recovery = Some(Recovery::Load);
                         view.files.notice = format!(
                             "Could not open {path}: {error}. Reload to retry the displayed file."
                         );
@@ -559,13 +604,19 @@ impl SessionView {
             FileEditorEvent::SaveAndQuit => view.save_and_close_file(cx),
             FileEditorEvent::ForceQuit => view.finish_file(Discard::Close, true, cx),
             FileEditorEvent::Changed => {
-                view.files.discard = None;
+                if view.files.discard.take().is_some() {
+                    cx.notify();
+                }
                 view.files.rendered = None;
-                // the file's header is the session view's own: draw it
-                // again through the bar, and reuse the other panes.
-                let bar = view.panes.bar_id();
-                let app: &mut gpui::App = cx;
-                app.notify(bar);
+            }
+        }));
+        let mut dirty = editor.read(cx).dirty() || editor.read(cx).composing();
+        self.files.presentation_subscription = Some(cx.observe(&editor, move |_, editor, cx| {
+            let editor = editor.read(cx);
+            let next = editor.dirty() || editor.composing();
+            if next != dirty {
+                dirty = next;
+                cx.notify();
             }
         }));
         self.files.editor = Some(editor);
@@ -573,6 +624,7 @@ impl SessionView {
         self.prepare_preview(cx);
         self.files.version = file.version;
         self.files.notice.clear();
+        self.files.recovery = None;
         self.files.focus = true;
     }
 
@@ -624,14 +676,6 @@ impl SessionView {
         cx.notify();
     }
 
-    pub(super) fn show_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.files.visible = false;
-        self.files.menu = None;
-        self.changing.open = false;
-        self.focus_box(window, cx);
-        cx.notify();
-    }
-
     fn enter_file(&mut self) {
         self.files.visible = true;
         self.changing.open = false;
@@ -678,6 +722,7 @@ impl SessionView {
                     return;
                 }
                 view.files.operation = Operation::Idle;
+                view.files.recovery = result.as_ref().err().map(|_| Recovery::Claim);
                 view.files.notice = match result {
                     Ok(()) => "Control claimed. Save when the session is idle.".into(),
                     Err(error) => error.to_string(),
@@ -746,6 +791,7 @@ impl SessionView {
                         view.file_saved(file, close, closing_focus, cx);
                     }
                     Err(error) => {
+                        view.files.recovery = Some(Recovery::Save);
                         view.files.notice = format!(
                             "{}: {error}. Copy the draft before reloading to recover your text.",
                             error.code().unwrap_or("save failed")
@@ -767,6 +813,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         self.files.version = file.version;
+        self.files.recovery = None;
         self.files.notice = "File saved".into();
         self.fetch_nets(cx);
         self.refresh_visible_explorer(cx);
@@ -828,222 +875,6 @@ impl SessionView {
         cx.notify();
     }
 
-    fn file_title(&self, target: &Target, cx: &Context<Self>) -> Stateful<Div> {
-        let path = match target.skill_dir() {
-            Some(dir) => format!("{dir}/{}", target.path),
-            None => target.path.clone(),
-        };
-        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-        let location = format!("{path}\non {} / {}", target.machine, target.session);
-        div()
-            .id("file-location")
-            .flex_1()
-            .flex()
-            .items_center()
-            .min_w_0()
-            .gap_2()
-            .tooltip(move |_, cx| cx.new(|_| super::exploring::Hint(location.clone())).into())
-            .child(
-                div()
-                    .debug_selector(|| "file-name".into())
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme::text())
-                    .child(name),
-            )
-            .when(self.dirty_file(cx), |row| {
-                row.child(
-                    div()
-                        .debug_selector(|| "file-modified".into())
-                        .flex_none()
-                        .size(gpui::px(5.))
-                        .rounded_full()
-                        .bg(theme::accent()),
-                )
-            })
-    }
-
-    fn file_actions(&self, compact: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let idle = self.files.operation == Operation::Idle;
-        let markdown = self
-            .files
-            .target
-            .as_ref()
-            .is_some_and(|t| markdown_file(&t.path));
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .when(
-                !compact && markdown && self.files.editor.is_some(),
-                |actions| {
-                    actions.child(
-                        file_button(
-                            "file-mode",
-                            if self.files.preview {
-                                "Edit"
-                            } else {
-                                "Preview"
-                            },
-                            false,
-                        )
-                        .on_click(
-                            cx.listener(|v, _, _, cx| v.set_file_preview(!v.files.preview, cx)),
-                        ),
-                    )
-                },
-            )
-            .when(!compact && idle && self.files.editor.is_some(), |actions| {
-                actions.child(
-                    file_button("file-save", "Save", self.dirty_file(cx))
-                        .on_click(cx.listener(|v, _, _, cx| v.save_file(cx))),
-                )
-            })
-            .child(
-                file_button("file-more", "…", self.files.menu.is_some())
-                    .tooltip(|_, cx| cx.new(|_| cards::Tip("More file actions")).into())
-                    .on_click(cx.listener(|v, event: &gpui::ClickEvent, window, cx| {
-                        v.files.menu = if v.files.menu.is_some() {
-                            v.focus_open_file(window, cx);
-                            None
-                        } else {
-                            let focus = cx.focus_handle();
-                            focus.focus(window);
-                            Some((event.position(), focus))
-                        };
-                        cx.notify();
-                    })),
-            )
-    }
-
-    fn dismiss_file_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.files.menu = None;
-        self.focus_open_file(window, cx);
-        cx.notify();
-    }
-
-    fn file_secondary_actions(&self, cx: &mut Context<Self>) -> Div {
-        let idle = self.files.operation == Operation::Idle;
-        div()
-            .flex()
-            .flex_col()
-            .when(idle, |menu| {
-                menu.child(
-                    file_button("file-claim", "Take control to save", false).on_click(cx.listener(
-                        |v, _, window, cx| {
-                            v.dismiss_file_menu(window, cx);
-                            v.claim_file_control(cx);
-                        },
-                    )),
-                )
-                .child(
-                    file_button("file-reload", "Reload from disk", false).on_click(cx.listener(
-                        |v, _, window, cx| {
-                            v.dismiss_file_menu(window, cx);
-                            v.finish_file(Discard::Reload, false, cx);
-                        },
-                    )),
-                )
-            })
-            .when(self.files.editor.is_some(), |menu| {
-                menu.child(
-                    file_button("file-copy", "Copy draft", false).on_click(cx.listener(
-                        |v, _, window, cx| {
-                            v.dismiss_file_menu(window, cx);
-                            if let Some(editor) = &v.files.editor {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    editor.read(cx).text().to_owned(),
-                                ));
-                            }
-                            cx.notify();
-                        },
-                    )),
-                )
-            })
-    }
-
-    fn file_menu(&self, compact: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (at, focus) = self.files.menu.as_ref()?;
-        let idle = self.files.operation == Operation::Idle;
-        let menu = div()
-            .id("file-menu")
-            .track_focus(focus)
-            .on_key_down(cx.listener(|v, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    v.files.menu = None;
-                    v.focus_open_file(window, cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .debug_selector(|| "file-menu".into())
-            .occlude()
-            .min_w(gpui::px(180.))
-            .p_1()
-            .flex()
-            .flex_col()
-            .rounded_md()
-            .bg(theme::raised())
-            .border_1()
-            .border_color(theme::border())
-            .shadow_md()
-            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
-                v.files.menu = None;
-                cx.notify();
-            }))
-            .when(compact && self.files.editor.is_some(), |menu| {
-                menu.when(idle, |menu| {
-                    menu.child(
-                        file_button("file-save", "Save", self.dirty_file(cx)).on_click(
-                            cx.listener(|v, _, window, cx| {
-                                v.dismiss_file_menu(window, cx);
-                                v.save_file(cx);
-                            }),
-                        ),
-                    )
-                })
-                .when(
-                    self.files
-                        .target
-                        .as_ref()
-                        .is_some_and(|t| markdown_file(&t.path)),
-                    |menu| {
-                        menu.child(
-                            file_button(
-                                "file-mode",
-                                if self.files.preview {
-                                    "Edit"
-                                } else {
-                                    "Preview"
-                                },
-                                false,
-                            )
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.files.menu = None;
-                                v.set_file_preview(!v.files.preview, cx);
-                            })),
-                        )
-                    },
-                )
-            })
-            .child(self.file_secondary_actions(cx));
-        Some(
-            gpui::deferred(
-                gpui::anchored()
-                    .position(*at)
-                    .anchor(gpui::Corner::TopRight)
-                    .snap_to_window_with_margin(gpui::px(8.))
-                    .child(menu),
-            )
-            .with_priority(2)
-            .into_any_element(),
-        )
-    }
-
     fn file_feedback(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut feedback = div().flex().flex_col().gap_1().flex_none().px_4();
         if !self.files.notice.is_empty() {
@@ -1053,6 +884,26 @@ impl SessionView {
                     .text_xs()
                     .text_color(theme::muted())
                     .child(self.files.notice.clone()),
+            );
+        }
+        if self.files.recovery.is_some()
+            && self.files.discard.is_none()
+            && self.files.operation == Operation::Idle
+        {
+            feedback = feedback.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .pb_2()
+                    .child(
+                        file_button("file-reload", "Reload from disk", false).on_click(
+                            cx.listener(|v, _, _, cx| v.finish_file(Discard::Reload, false, cx)),
+                        ),
+                    )
+                    .child(
+                        file_button("file-claim", "Take control to save", false)
+                            .on_click(cx.listener(|v, _, _, cx| v.claim_file_control(cx))),
+                    ),
             );
         }
         if let Some(action) = self.files.discard {
@@ -1074,6 +925,7 @@ impl SessionView {
                             |v, _, _, cx| {
                                 v.files.discard = None;
                                 v.files.notice.clear();
+                                v.files.recovery = None;
                                 v.files.focus = true;
                                 cx.notify();
                             },
@@ -1090,55 +942,6 @@ impl SessionView {
             );
         }
         feedback
-    }
-
-    fn file_header(&self, target: &Target, compact: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id("file-header")
-            .debug_selector(|| "file-header".into())
-            .min_w_0()
-            .w_full()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(gpui::px(40.))
-            .gap_2()
-            .px_3()
-            .child(
-                file_button(
-                    "file-back",
-                    if compact { "Chat" } else { "Conversation" },
-                    false,
-                )
-                .flex_none()
-                .on_click(cx.listener(|v, _, window, cx| v.show_conversation(window, cx))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_initial()
-                    .max_w(gpui::px(420.))
-                    .debug_selector(|| "file-tab".into())
-                    .items_center()
-                    .min_w_0()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(theme::panel())
-                    .child(self.file_title(target, cx))
-                    .child(
-                        file_icon("file-close", Icon::X, "Close file").on_click(cx.listener(
-                            |v, _, window, cx| {
-                                v.close_file_view(cx);
-                                v.focus_after_file(window, cx);
-                            },
-                        )),
-                    ),
-            )
-            .child(div().flex_1().min_w_0())
-            .child(self.file_actions(compact, cx))
-            .children(self.file_menu(compact, cx))
     }
 
     pub(super) fn file_pane(
@@ -1161,22 +964,7 @@ impl SessionView {
             );
         }
         self.focus_file(window, cx);
-        let target = self.files.pending.as_ref().or(self.files.target.as_ref())?;
-        let width = f32::from(
-            self.surface_width
-                .get()
-                .unwrap_or(window.viewport_size().width),
-        );
-        let room = if self.presentation.external {
-            width
-        } else {
-            width
-                - crate::layout::Panes::sidebar_width(cx)
-                - crate::layout::Panes::inspector_width(cx)
-                - crate::layout::Panes::chrome_inset(cx)
-        };
-        let compact = room < 460.;
-        let header = self.file_header(target, compact, cx);
+        self.files.pending.as_ref().or(self.files.target.as_ref())?;
         let focus_scope = self
             .files
             .focus_scope
@@ -1217,7 +1005,6 @@ impl SessionView {
                 .min_h_0()
                 .min_w_0()
                 .bg(theme::ground())
-                .child(header)
                 .child(feedback)
                 .child(
                     div()
@@ -1225,8 +1012,6 @@ impl SessionView {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .border_t_1()
-                        .border_color(theme::border())
                         .pt_2()
                         .child(content),
                 )
@@ -1278,24 +1063,15 @@ fn file_button(id: &'static str, label: &'static str, active: bool) -> Stateful<
         .child(label)
 }
 
-fn file_icon(id: &'static str, icon: Icon, label: &'static str) -> Stateful<Div> {
-    cards::icon_button(id, icon, theme::muted())
-        .flex_none()
-        .focusable()
-        .tab_index(0)
-        .debug_selector(move || id.into())
-        .tooltip(move |_, cx| cx.new(|_| cards::Tip(label)).into())
-}
-
-#[cfg(feature = "perf")]
+#[cfg(any(test, feature = "perf"))]
 impl SessionView {
     /// Shows `content` as the file at `path`, as if the server sent it.
-    pub(super) fn show_file(&mut self, path: &str, content: String, cx: &mut Context<Self>) {
+    pub(crate) fn show_file(&mut self, path: &str, content: String, cx: &mut Context<Self>) {
         self.show_file_with_git_head(path, content, None, cx);
     }
 
     /// A deterministic screenshot fixture including the server's Git baseline.
-    pub(super) fn show_file_with_git_head(
+    pub(crate) fn show_file_with_git_head(
         &mut self,
         path: &str,
         content: String,
@@ -1308,6 +1084,7 @@ impl SessionView {
             client: self.client.clone(),
             skill: None,
             path: path.into(),
+            cwd: self.transcript.state.session.cwd.clone(),
             line: 1,
         });
         self.files.visible = true;
@@ -1321,10 +1098,11 @@ impl SessionView {
             1,
             cx,
         );
+        cx.notify();
     }
 
     /// The open file's editor.
-    pub(super) fn file_editor(&self) -> Option<Entity<FileEditor>> {
+    pub(crate) fn file_editor(&self) -> Option<Entity<FileEditor>> {
         self.files.editor.clone()
     }
 }
@@ -1334,6 +1112,36 @@ mod tests {
     use super::*;
 
     mod closing;
+
+    #[gpui::test]
+    fn file_tab_origin_paths_and_pending_identity(cx: &mut gpui::TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            let tab = view.file_tab(cx).unwrap();
+            assert_eq!(tab.absolute_path.as_deref(), Some("/workspace/a.rs"));
+            let mut target = view.files.target.clone().unwrap();
+            target.machine = "remote".into();
+            target.session = "child".into();
+            target.cwd = "/remote/repo".into();
+            target.path = "nested/test.rs".into();
+            view.files.pending = Some(target.clone());
+            assert_eq!(
+                view.file_tab(cx).unwrap().absolute_path.as_deref(),
+                Some("/remote/repo/nested/test.rs")
+            );
+            target.skill = Some("/remote/skills/example/SKILL.md".into());
+            target.path = "assets/test.rs".into();
+            view.files.pending = Some(target);
+            assert_eq!(
+                view.file_tab(cx).unwrap().absolute_path.as_deref(),
+                Some("/remote/skills/example/assets/test.rs")
+            );
+            view.files.pending = None;
+            assert_eq!(view.file_tab(cx).unwrap(), tab);
+            view.files.target.as_mut().unwrap().cwd.clear();
+            assert!(view.file_tab(cx).unwrap().absolute_path.is_none());
+        });
+    }
 
     fn view(cx: &mut gpui::TestAppContext) -> Entity<SessionView> {
         cx.new(|cx| {
@@ -1357,6 +1165,7 @@ mod tests {
                 client,
                 skill: None,
                 path: "a.rs".into(),
+                cwd: "/workspace".into(),
                 line: 1,
             });
             view.files.visible = true;
@@ -2000,6 +1809,10 @@ mod tests {
             let target = v.files.target.as_ref().unwrap();
             assert_eq!(target.machine, "remote-machine");
             assert_eq!(target.session, "child-session");
+            assert_eq!(
+                v.file_tab(cx).unwrap().absolute_path.as_deref(),
+                Some("/remote/a.rs")
+            );
             assert_eq!(v.files.version, "remote-v");
         });
     }
@@ -2456,8 +2269,9 @@ mod tests {
             v.send(false, false, cx);
             assert_eq!(v.sending, [] as [ev_protocol::Input; 0]);
         });
-        let back = cx.debug_bounds("file-back").unwrap().center();
-        cx.simulate_click(back, gpui::Modifiers::default());
+        view.update(cx, |v, cx| {
+            assert!(v.close_overlay(cx));
+        });
         cx.run_until_parked();
         assert!(cx.debug_bounds("session-composer").is_some());
         view.read_with(cx, |v, cx| {
@@ -2500,49 +2314,29 @@ mod tests {
             });
             assert_eq!(footer.size.width, pane.size.width);
             assert_eq!(footer.bottom(), pane.bottom());
-            let header = cx.debug_bounds("file-header").unwrap();
-            assert_eq!(header.size.height, gpui::px(40.));
-            assert_eq!(
-                header.size.width, pane.size.width,
-                "header={header:?}, pane={pane:?}"
-            );
-            let mut controls: Vec<gpui::Bounds<gpui::Pixels>> = Vec::new();
-            let mut names = vec![
+            for control in [
+                "file-header",
                 "file-back",
                 "file-more",
                 "file-close",
-                "file-name",
-                "file-modified",
-            ];
-            if pane.size.width >= gpui::px(460.) {
-                names.extend(["file-mode", "file-save"]);
-            }
-            for control in names {
-                let bounds = cx.debug_bounds(control).unwrap();
+                "file-mode",
+                "file-save",
+            ] {
                 assert!(
-                    bounds.left() >= pane.left() && bounds.right() <= pane.right(),
-                    "{control}: {bounds:?} outside {pane:?}"
+                    cx.debug_bounds(control).is_none(),
+                    "removed toolbar control {control}"
                 );
-                assert!(bounds.top() >= pane.top() && bounds.bottom() <= pane.bottom());
-                assert!(
-                    controls.iter().all(|other| !bounds.intersects(other)),
-                    "{control}: {bounds:?} overlaps {controls:?}"
-                );
-                controls.push(bounds);
             }
         }
         cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(500.)));
         cx.run_until_parked();
-        let preview = cx.debug_bounds("file-mode").unwrap().center();
-        cx.simulate_click(preview, gpui::Modifiers::default());
+        view.update(cx, SessionView::toggle_file_preview);
         cx.run_until_parked();
         let first = view.read_with(cx, |v, _| {
             assert!(v.files.preview);
             v.files.rendered.as_ref().unwrap().entity_id()
         });
-        assert!(cx.debug_bounds("file-modified").is_some());
-        let edit = cx.debug_bounds("file-mode").unwrap().center();
-        cx.simulate_click(edit, gpui::Modifiers::default());
+        view.update(cx, SessionView::toggle_file_preview);
         cx.run_until_parked();
         cx.simulate_keystrokes("i");
         cx.simulate_input("new ");
@@ -2554,7 +2348,7 @@ mod tests {
             );
             assert!(v.dirty_file(cx));
         });
-        cx.simulate_click(preview, gpui::Modifiers::default());
+        view.update(cx, SessionView::toggle_file_preview);
         cx.run_until_parked();
         view.read_with(cx, |v, cx| {
             assert!(v.files.preview);
@@ -2610,8 +2404,7 @@ mod tests {
         });
         let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
         cx.run_until_parked();
-        assert!(cx.debug_bounds("file-name").is_some());
-        assert!(cx.debug_bounds("file-modified").is_some());
+        view.read_with(cx, |v, cx| assert!(v.file_tab(cx).unwrap().dirty));
         view.read_with(cx, |v, _| assert!(v.files.preview));
     }
 
@@ -2624,13 +2417,13 @@ mod tests {
         });
         let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
         cx.run_until_parked();
-        assert!(cx.debug_bounds("file-modified").is_none());
+        view.read_with(cx, |v, cx| assert!(!v.file_tab(cx).unwrap().dirty));
         let focus = view.read_with(cx, |v, _| v.files.editor.clone().unwrap());
         cx.update(|window, cx| focus.read(cx).focus(window, cx));
         cx.simulate_keystrokes("i");
         cx.simulate_input("x");
         cx.run_until_parked();
-        assert!(cx.debug_bounds("file-modified").is_some());
+        view.read_with(cx, |v, cx| assert!(v.file_tab(cx).unwrap().dirty));
     }
 
     #[test]

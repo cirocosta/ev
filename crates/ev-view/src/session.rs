@@ -778,6 +778,7 @@ mod draft_tests;
 mod drawing;
 pub(crate) mod exploring;
 mod files;
+pub(crate) use files::FileTab;
 #[cfg(any(test, feature = "perf"))]
 mod fixture;
 mod following;
