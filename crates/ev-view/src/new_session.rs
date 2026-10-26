@@ -89,6 +89,31 @@ enum Focus {
     Git,
 }
 
+/// The Git copy form: an explicit endpoint, branch and optional commit.
+struct GitForm {
+    open: bool,
+    repository: Entity<Editor>,
+    branch: Entity<Editor>,
+    commit: Entity<Editor>,
+}
+
+impl GitForm {
+    fn new(cx: &mut App) -> Self {
+        Self {
+            open: false,
+            repository: cx.new(|cx| {
+                Editor::new("https://host/owner/repo.git or SSH endpoint", cx).single_line()
+            }),
+            branch: cx.new(|cx| Editor::new("Required branch", cx).single_line()),
+            commit: cx.new(|cx| Editor::new("Optional full lowercase commit", cx).single_line()),
+        }
+    }
+
+    fn editors(&self) -> [&Entity<Editor>; 3] {
+        [&self.repository, &self.branch, &self.commit]
+    }
+}
+
 pub struct NewSession {
     places: Vec<Place>,
     selected: usize,
@@ -96,10 +121,7 @@ pub struct NewSession {
     editor: Entity<Editor>,
     session: Entity<crate::session::SessionView>,
     send: FocusHandle,
-    git_open: bool,
-    git_repository: Entity<Editor>,
-    git_branch: Entity<Editor>,
-    git_commit: Entity<Editor>,
+    git: GitForm,
     catalog: Vec<Reference>,
     references: HashMap<String, Reference>,
     generation: u64,
@@ -132,7 +154,8 @@ impl NewSession {
         let session = cx.new(|cx| crate::session::SessionView::empty(machine, client, cx));
         let editor = session.read(cx).composer_editor();
         let send = session.read(cx).initial_send_focus();
-        let events = vec![
+        let git = GitForm::new(cx);
+        let mut events = vec![
             cx.observe(&editor, |this: &mut Self, _, cx| {
                 this.dismissed = false;
                 this.highlighted = 0;
@@ -176,6 +199,22 @@ impl NewSession {
                 },
             ),
         ];
+        for field in git.editors() {
+            events.push(
+                cx.subscribe(
+                    field,
+                    |this: &mut Self, _, event: &EditorEvent, cx| match event {
+                        EditorEvent::Send | EditorEvent::Queue => this.add_git(cx),
+                        EditorEvent::Interrupt => {
+                            this.git.open = false;
+                            this.focus = Focus::Prompt;
+                            cx.notify();
+                        }
+                        _ => {}
+                    },
+                ),
+            );
+        }
         let mut this = Self {
             places,
             selected,
@@ -183,13 +222,7 @@ impl NewSession {
             editor,
             session,
             send,
-            git_open: false,
-            git_repository: cx.new(|cx| {
-                Editor::new("https://host/owner/repo.git or SSH endpoint", cx).single_line()
-            }),
-            git_branch: cx.new(|cx| Editor::new("Required branch", cx).single_line()),
-            git_commit: cx
-                .new(|cx| Editor::new("Optional full lowercase commit", cx).single_line()),
+            git,
             catalog: Vec::new(),
             references: HashMap::new(),
             generation: 0,
@@ -202,20 +235,6 @@ impl NewSession {
             pending: false,
             _events: events,
         };
-        for editor in [&this.git_repository, &this.git_branch, &this.git_commit] {
-            this._events.push(cx.subscribe(
-                editor,
-                |this: &mut Self, _, event: &EditorEvent, cx| match event {
-                    EditorEvent::Send | EditorEvent::Queue => this.add_git(cx),
-                    EditorEvent::Interrupt => {
-                        this.git_open = false;
-                        this.focus = Focus::Prompt;
-                        cx.notify();
-                    }
-                    _ => {}
-                },
-            ));
-        }
         this.load(cx);
         this
     }
@@ -227,7 +246,7 @@ impl NewSession {
         if machine.is_empty() {
             return;
         }
-        let has_references = self.git_open || !self.editor.read(cx).mentions().is_empty();
+        let has_references = self.git.open || !self.editor.read(cx).mentions().is_empty();
         if let Some(index) = self.places.iter().position(|p| p.machine == machine) {
             if index == self.selected {
                 self.unavailable = None;
@@ -274,7 +293,7 @@ impl NewSession {
     }
 
     pub fn has_draft(&self, cx: &App) -> bool {
-        self.git_open || self.session.read(cx).initial_has_work(cx)
+        self.git.open || self.session.read(cx).initial_has_work(cx)
     }
     pub fn focus_prompt(&mut self, cx: &mut Context<Self>) {
         self.load(cx);
@@ -470,7 +489,7 @@ impl NewSession {
         if self.pending {
             return;
         }
-        if self.git_open || self.unavailable.is_some() {
+        if self.git.open || self.unavailable.is_some() {
             return;
         }
         let text = self.editor.read(cx).text().trim().to_owned();
@@ -617,7 +636,7 @@ impl NewSession {
         if self.pending {
             return;
         }
-        self.git_open = true;
+        self.git.open = true;
         self.dismissed = true;
         self.focus = Focus::Git;
         cx.notify();
@@ -627,9 +646,9 @@ impl NewSession {
         if self.pending {
             return;
         }
-        let repository = self.git_repository.read(cx).text().trim().to_owned();
-        let branch = self.git_branch.read(cx).text().trim().to_owned();
-        let commit = self.git_commit.read(cx).text().trim().to_owned();
+        let repository = self.git.repository.read(cx).text().trim().to_owned();
+        let branch = self.git.branch.read(cx).text().trim().to_owned();
+        let commit = self.git.commit.read(cx).text().trim().to_owned();
         if repository.is_empty()
             || branch.is_empty()
             || (!commit.is_empty()
@@ -656,8 +675,8 @@ impl NewSession {
             },
             cx,
         );
-        self.git_open = false;
-        for editor in [&self.git_repository, &self.git_branch, &self.git_commit] {
+        self.git.open = false;
+        for editor in self.git.editors() {
             editor.update(cx, |editor, cx| editor.set_text("", cx));
         }
         self.focus = Focus::Prompt;
@@ -676,9 +695,9 @@ impl NewSession {
                     .text_sm()
                     .child("Copy a Git repository when this session starts"),
             )
-            .child(field("Endpoint", input(&self.git_repository, 32.)))
-            .child(field("Branch", input(&self.git_branch, 32.)))
-            .child(field("Commit (optional)", input(&self.git_commit, 32.)))
+            .child(field("Endpoint", input(&self.git.repository, 32.)))
+            .child(field("Branch", input(&self.git.branch, 32.)))
+            .child(field("Commit (optional)", input(&self.git.commit, 32.)))
             .child(
                 div()
                     .flex()
@@ -689,7 +708,7 @@ impl NewSession {
                     )
                     .child(button("cancel-git-copy", "Cancel").on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.git_open = false;
+                            this.git.open = false;
                             this.focus = Focus::Prompt;
                             cx.notify();
                         },
@@ -825,7 +844,7 @@ impl Render for NewSession {
             Focus::Folder => self.folder(window, cx),
             Focus::Git => {
                 use gpui::Focusable as _;
-                self.git_repository.read(cx).focus_handle(cx).focus(window);
+                self.git.repository.read(cx).focus_handle(cx).focus(window);
             }
         }
         self.focus = Focus::None;
@@ -855,7 +874,7 @@ impl Render for NewSession {
                             .child("What would you like to do?"),
                     )
                     .child(prompt)
-                    .when(self.git_open, |d| d.child(self.git_form(cx)))
+                    .when(self.git.open, |d| d.child(self.git_form(cx)))
                     .children(self.error.as_ref().map(|error| {
                         div()
                             .px(px(theme::READING_INSET))
@@ -1163,22 +1182,25 @@ mod tests {
             draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
             draft.open_git(cx);
             draft
-                .git_repository
+                .git
+                .repository
                 .update(cx, |e, cx| e.set_text("git@host:owner/app.git", cx));
             draft.add_git(cx);
-            assert!(draft.git_open);
+            assert!(draft.git.open);
             assert!(draft.error.is_some());
-            draft.git_branch.update(cx, |e, cx| e.set_text("main", cx));
+            draft.git.branch.update(cx, |e, cx| e.set_text("main", cx));
             draft
-                .git_commit
+                .git
+                .commit
                 .update(cx, |e, cx| e.set_text(&"A".repeat(40), cx));
             draft.add_git(cx);
-            assert!(draft.git_open);
+            assert!(draft.git.open);
             draft
-                .git_commit
+                .git
+                .commit
                 .update(cx, |e, cx| e.set_text(&"a".repeat(40), cx));
             draft.add_git(cx);
-            assert!(!draft.git_open);
+            assert!(!draft.git.open);
             let live: Vec<_> = draft
                 .editor
                 .read(cx)
