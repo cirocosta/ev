@@ -551,9 +551,11 @@ impl Root {
                 } else {
                     title.to_string()
                 };
+                // keyed by the borrowed id: a formatted key per session
+                // allocated more than the label lookups it saves.
                 let project = project_labels
-                    .entry(super::listing::project_key(s))
-                    .or_insert_with_key(|key| self.project_label(key));
+                    .entry(s.project_id.as_deref().filter(|id| !id.is_empty()))
+                    .or_insert_with(|| self.project_label(&super::listing::project_key(s)));
                 let mut detail = String::with_capacity(project.len() + machine.len() + 4);
                 detail.push_str(project);
                 detail.push_str(" · ");
