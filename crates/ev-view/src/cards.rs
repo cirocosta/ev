@@ -924,16 +924,7 @@ pub fn tool(
     // flex column.
     let mut card = div().id(hashed("selection-item", key)).child(line);
     if expanded && !shown.inline {
-        card = card
-            .flex()
-            .flex_col()
-            .children(experiment_metadata(&tool.call).map(|text| {
-                div()
-                    .ml(px(DISCLOSURE_WIDTH + MARK_WIDTH))
-                    .text_xs()
-                    .text_color(theme::muted())
-                    .child(crate::selection::plain(text))
-            }));
+        card = card.flex().flex_col().children(experiment_body(&tool.call));
         let more = view.clone();
         let show_all = move |_: &mut gpui::Window, cx: &mut gpui::App| {
             more.update(cx, |v, cx| v.toggle_full(key, cx));
@@ -951,6 +942,16 @@ pub fn tool(
         }
     }
     card.into_any_element()
+}
+
+fn experiment_body(call: &ev_protocol::ToolCall) -> Option<Div> {
+    experiment_metadata(call).map(|text| {
+        div()
+            .ml(px(DISCLOSURE_WIDTH + MARK_WIDTH))
+            .text_xs()
+            .text_color(theme::muted())
+            .child(crate::selection::plain(text))
+    })
 }
 
 /// experiment evidence belongs with expanded output, not the command preview.

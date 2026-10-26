@@ -1215,6 +1215,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn program_source_open_starts_collapsed_result_thumbnails(cx: &mut gpui::TestAppContext) {
+        let (tx, rx) = async_channel::unbounded();
+        let view = cx.new(|cx| {
+            SessionView::with_feed(
+                "test".into(),
+                "program-image".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            )
+        });
+        let events = include_str!("../terminal_demo/programs.jsonl")
+            .lines()
+            .map(|line| {
+                let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
+                if value["seq"] == 6 {
+                    value["message"]["attachments"] = serde_json::json!([{
+                        "ref":"program-shot", "name":"Nested screenshot", "mime":"image/png",
+                        "width":80, "height":60
+                    }]);
+                }
+                super::super::Followed::Signal(ev_client::Signal::Event(Box::new(
+                    serde_json::from_value(value).unwrap(),
+                )))
+            })
+            .collect();
+        view.update(cx, |view, cx| {
+            view.apply(events, cx);
+            assert!(view.attaching.thumbs.is_empty());
+            assert!(!view.attaching.loading);
+            view.inspect_program(super::super::Key::top(0, 2), true, cx);
+            assert!(matches!(
+                view.attaching.thumbs.get("program-shot"),
+                Some(Loaded::Loading)
+            ));
+            assert!(
+                view.attaching.loading,
+                "source inspection must start image loading"
+            );
+        });
+        drop(tx);
+    }
+
+    #[gpui::test]
     fn tool_screenshot_expansion_and_lightbox(cx: &mut gpui::TestAppContext) {
         use super::super::{Followed, Key};
         use ev_client::Signal;
