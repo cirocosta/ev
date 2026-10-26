@@ -113,6 +113,9 @@ pub(crate) struct Journal {
     pending: Option<Vec<Bytes>>,
     #[cfg(test)]
     fail_sync: bool,
+    /// Write only this many bytes of the next write, then fail.
+    #[cfg(test)]
+    fail_write_after: Option<usize>,
     /// Successful syncs of written records.
     #[cfg(test)]
     pub(crate) syncs: usize,
@@ -155,6 +158,8 @@ impl Journal {
             pending: None,
             #[cfg(test)]
             fail_sync: false,
+            #[cfg(test)]
+            fail_write_after: None,
             #[cfg(test)]
             syncs: 0,
         })
@@ -281,6 +286,8 @@ impl Journal {
             #[cfg(test)]
             fail_sync: false,
             #[cfg(test)]
+            fail_write_after: None,
+            #[cfg(test)]
             syncs: 0,
         })
     }
@@ -358,12 +365,13 @@ impl Journal {
     /// `pending` only once durable.
     fn write_pending(&mut self) -> Result<Vec<Bytes>> {
         let records = self.pending.as_ref().expect("pending record");
-        if let [record] = records.as_slice() {
-            self.storage.write_all(record)?;
-        } else {
-            // one write for the group: its lines reach the file in order.
-            self.storage.write_all(&records.concat())?;
+        #[cfg(test)]
+        if let Some(length) = self.fail_write_after.take() {
+            let bytes = records.concat();
+            self.storage.write_all(&bytes[..length.min(bytes.len())])?;
+            return Err(std::io::Error::other("injected write failure").into());
         }
+        write_lines(self.storage.as_mut(), records)?;
         // every admitted command is durable before execution or publication.
         #[cfg(test)]
         if std::mem::take(&mut self.fail_sync) {
@@ -385,6 +393,11 @@ impl Journal {
     #[cfg(test)]
     pub fn fail_next_sync(&mut self) {
         self.fail_sync = true;
+    }
+    /// Write only the first `length` bytes of the next write, then fail.
+    #[cfg(test)]
+    pub fn fail_next_write_after(&mut self, length: usize) {
+        self.fail_write_after = Some(length);
     }
     pub fn pending(&self) -> bool {
         self.pending.is_some()
@@ -460,6 +473,26 @@ impl Journal {
     pub fn sync(&mut self) -> Result<()> {
         self.storage.sync().map_err(Into::into)
     }
+}
+
+/// Write `lines` in order with as few system calls as the storage takes:
+/// one for a group of lines, unless the storage writes part of it.
+fn write_lines(storage: &mut dyn Storage, lines: &[Bytes]) -> std::io::Result<()> {
+    let mut slices: Vec<_> = lines
+        .iter()
+        .map(|line| std::io::IoSlice::new(line))
+        .collect();
+    let mut slices = slices.as_mut_slice();
+    std::io::IoSlice::advance_slices(&mut slices, 0);
+    while !slices.is_empty() {
+        match storage.write_vectored(slices) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(written) => std::io::IoSlice::advance_slices(&mut slices, written),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// A journaled line's record: it decoded once before it was kept.
@@ -651,6 +684,15 @@ mod tests {
         calls: Arc<Mutex<Vec<&'static str>>>,
     }
     impl Write for FaultFile {
+        fn write_vectored(&mut self, slices: &[io::IoSlice<'_>]) -> io::Result<usize> {
+            // one call, as a file's writev is.
+            self.write(
+                &slices
+                    .iter()
+                    .flat_map(|slice| slice.iter().copied())
+                    .collect::<Vec<u8>>(),
+            )
+        }
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             self.calls.lock().unwrap().push("write");
             let length = match self.fail_write_after {
@@ -705,6 +747,7 @@ mod tests {
             ends: Vec::new(),
             pending: None,
             fail_sync: false,
+            fail_write_after: None,
             syncs: 0,
         }
     }
@@ -725,6 +768,7 @@ mod tests {
             ends: Vec::new(),
             pending: None,
             fail_sync: false,
+            fail_write_after: None,
             syncs: 0,
         };
         let encoded = journal.encode_checked(&event, AppendClass::Normal).unwrap();
@@ -1039,6 +1083,7 @@ mod tests {
             pending: None,
             #[cfg(test)]
             fail_sync: false,
+            fail_write_after: None,
             syncs: 0,
         };
         let event =
@@ -1241,6 +1286,7 @@ mod ownership_tests {
             pending: None,
             #[cfg(test)]
             fail_sync: false,
+            fail_write_after: None,
             syncs: 0,
         };
         assert!(Journal::open(&path).is_err());

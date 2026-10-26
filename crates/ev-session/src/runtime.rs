@@ -25,10 +25,6 @@ pub(crate) const DECLINED: &str = "the user declined this action; do not retry i
 const COMPACTION_DEADLINE: Duration = Duration::from_mins(30);
 
 impl Session {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "atomic turn admission and worker ownership stay adjacent"
-    )]
     pub(crate) fn start_turn(self: &Arc<Self>) {
         let mut owner = lock(&self.inner);
         if owner.cancel.is_some()
@@ -71,27 +67,27 @@ impl Session {
                     Some(&error.to_string()),
                     false,
                 );
-            } else {
+            } else if owner.broken.is_none() {
                 let _ = self.discard_pending(&mut owner, &format!("no turn could start: {error}"));
             }
             return;
         }
+        let _ = self.run_turn(&mut owner, id);
+    }
+    /// Start the worker of turn `id`, whose opening records are durable,
+    /// under the owner's lock; whether it started. The worker takes the
+    /// lock once the caller releases it.
+    pub(crate) fn run_turn(self: &Arc<Self>, owner: &mut Inner, id: String) -> bool {
         let settings: Settings =
             match serde_json::from_value(owner.state.session["settings"].clone()) {
                 Ok(settings) => settings,
                 Err(error) => {
-                    let _ = self.end_turn(
-                        &mut owner,
-                        Usage::default(),
-                        Some(&error.to_string()),
-                        false,
-                    );
-                    return;
+                    let _ = self.end_turn(owner, Usage::default(), Some(&error.to_string()), false);
+                    return false;
                 }
             };
         let cancel = Arc::new(AtomicBool::new(false));
         owner.cancel = Some(cancel.clone());
-        drop(owner);
         let session = self.clone();
         thread::spawn(move || {
             let _completion = WorkerCompletion {
@@ -150,6 +146,7 @@ impl Session {
             drop(owner);
             session.start_turn();
         });
+        true
     }
     fn deliver(&self, owner: &mut Inner, input: &Input) -> Result<()> {
         self.append(

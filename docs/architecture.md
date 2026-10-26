@@ -108,9 +108,11 @@ An I/O error can leave an uncertain write. The journal keeps the exact pending
 bytes, of one record or of a whole group. The owner fences further execution
 and publication, and its state again holds only the durable records. Repair
 truncates to the last acknowledged prefix and retries those bytes as one unit
-before advancing state. A successful acknowledgement and a lost connection
-therefore have different meanings. [The HTTP API](http-api.md) explains which
-client retries have safe identities.
+before advancing state. If those bytes opened a turn, its worker never ran, so
+the repaired turn runs unless the session is stopping. A successful
+acknowledgement and a lost connection therefore have different meanings.
+[The HTTP API](http-api.md) explains which client retries have safe
+identities.
 
 A synced record survives a crash of ev and of the operating system. On Linux,
 the journal syncs with `fsync`. On macOS, it uses a plain `fsync` instead of

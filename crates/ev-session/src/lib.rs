@@ -781,6 +781,8 @@ pub struct Session {
     summary: Mutex<Option<(u64, Value)>>,
     /// The manager's listing generation, bumped with `summary_version`.
     generation: Arc<AtomicU64>,
+    /// This session, for work a repair starts on a borrowed one.
+    me: std::sync::Weak<Session>,
 }
 /// A durable record or live frame as subscribers receive it.
 #[derive(Debug, Clone)]
@@ -859,7 +861,8 @@ impl Session {
             .into_iter()
             .filter_map(|s| s.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
             .collect();
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
             inner: Mutex::new(Inner {
                 state: AuthoritativeState::default(),
                 journal,
@@ -1523,10 +1526,11 @@ impl Session {
             admitted.push((kind, event));
         }
         if admitted.is_empty() {
+            let refused = refused.expect("a refused record");
             if damaged {
-                owner.state = durable_state(&owner.journal)?;
+                Self::restore_durable(owner, &refused);
             }
-            return Err(refused.expect("a refused record"));
+            return Err(refused);
         }
         let lines = match owner.journal.append_lines(encoded, class) {
             Ok(lines) => lines,
@@ -1534,13 +1538,10 @@ impl Session {
                 self.write_failed(owner, &error);
                 // the state again holds only durable records; repair applies
                 // the group once it is.
-                owner.state = durable_state(&owner.journal)?;
+                Self::restore_durable(owner, &error);
                 return Err(error);
             }
         };
-        if damaged {
-            owner.state = durable_state(&owner.journal)?;
-        }
         self.summary_changed();
         for ((_, event), line) in admitted.iter().zip(lines) {
             self.publish(owner, Arc::clone(event), line);
@@ -1549,7 +1550,23 @@ impl Session {
         for (kind, _) in &admitted {
             self.notify_changed(owner, kind);
         }
-        refused.map_or(Ok(()), Err)
+        let refused = refused.map_or(Ok(()), Err);
+        if damaged && let Err(error) = &refused {
+            Self::restore_durable(owner, error);
+        }
+        refused
+    }
+    /// Return the state to the journal's durable records. If they do not
+    /// fold, the state stays ahead of them, so the session stays fenced
+    /// with `cause`.
+    fn restore_durable(owner: &mut Inner, cause: &SessionError) {
+        match durable_state(&owner.journal) {
+            Ok(state) => owner.state = state,
+            Err(error) => {
+                eprintln!("ev: rebuilding a session's state after a failed write: {error}");
+                owner.broken.get_or_insert_with(|| cause.clone());
+            }
+        }
     }
     /// Fence the session after a write that may have reached the file.
     fn write_failed(&self, owner: &mut Inner, error: &SessionError) {
@@ -1615,7 +1632,9 @@ impl Session {
         let interrupted_turn = owner.state.turn.is_some();
         // a group repairs as a unit: all of its records, then each applied
         // and published in order.
-        for (event, line) in owner.journal.retry()? {
+        let retried = owner.journal.retry()?;
+        let mut kinds = Vec::with_capacity(retried.len());
+        for (event, line) in retried {
             owner
                 .state
                 .apply_line(&event, &line)
@@ -1623,9 +1642,29 @@ impl Session {
             if text(&event, "type") == "message" && text(&event["message"], "role") == "assistant" {
                 owner.partial.clear();
             }
+            kinds.push(text(&event, "type").to_owned());
             self.publish(owner, event, line);
         }
+        if !kinds.is_empty() {
+            self.summary_changed();
+            self.changed.notify_all();
+            for kind in &kinds {
+                self.notify_changed(owner, kind);
+            }
+        }
         owner.broken = None;
+        // a turn whose opening was the uncertain write never ran: run it.
+        if !interrupted_turn
+            && kinds.first().is_some_and(|kind| kind == "turn.start")
+            && let Some(id) = owner.state.turn.clone()
+            && !owner.stopping
+            && !owner.saving
+            && !owner.state.closed
+            && let Some(session) = self.me.upgrade()
+        {
+            session.run_turn(owner, id);
+            return Ok(());
+        }
         let usage = std::mem::take(&mut owner.recovery_usage);
         if owner.state.turn.is_some() {
             self.end_turn(

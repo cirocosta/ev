@@ -195,13 +195,18 @@ fn a_failed_group_sync_holds_the_group_until_repair_writes_it_as_a_unit() {
         session.repair_storage(&mut owner).unwrap();
         assert!(owner.broken.is_none() && !owner.journal.pending());
     }
-    let repaired = received(&subscription);
-    assert_eq!(seqs(&repaired), [before + 1, before + 2, before + 3]);
+    // the repair publishes the group, then the turn it opened runs.
+    let mut repaired = received(&subscription);
+    assert_eq!(seqs(&repaired), [before + 1, before + 2]);
     assert_eq!(
         repaired.iter().map(|p| text(p, "type")).collect::<Vec<_>>(),
-        ["turn.start", "message", "turn.end"]
+        ["turn.start", "message"]
     );
-    assert_eq!(repaired[2]["turn_end"]["status"], "error");
+    done(&session);
+    repaired.extend(received(&subscription));
+    let last = lock(&session.inner).state.last_seq;
+    assert_eq!(seqs(&repaired), (before + 1..=last).collect::<Vec<_>>());
+    assert_eq!(repaired.last().unwrap()["turn_end"]["status"], "done");
     assert_eq!(
         fs::read(&path).unwrap(),
         [durable, bytes(&repaired)].concat()
@@ -216,16 +221,15 @@ fn a_failed_group_sync_holds_the_group_until_repair_writes_it_as_a_unit() {
         panic!("the unloaded session attached live");
     };
     assert_eq!(dormant.replay, fs::read(&path).unwrap());
-    assert_eq!(dormant.next, before + 3);
+    assert_eq!(dormant.next, last);
     drop(dormant);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
 
-#[test]
-fn a_turn_whose_opening_sync_fails_starts_no_work_until_repair() {
-    let script = Script::new(vec![]);
-    let (root, manager, session) = fixture(&script);
+/// A session whose turn opening for input `first` failed to sync.
+fn failed_opening(script: &Script) -> (PathBuf, Manager, Arc<Session>, Input) {
+    let (root, manager, session) = fixture(script);
     let first = input("first");
     {
         let mut owner = lock(&session.inner);
@@ -248,15 +252,97 @@ fn a_turn_whose_opening_sync_fails_starts_no_work_until_repair() {
         assert_eq!(owner.state.queue().len(), 1);
     }
     assert!(lock(&script.requests).is_empty());
-    // the next submission repairs: the opening becomes durable as one
-    // unit, its turn ends with the storage failure, and the new input runs.
-    session.submit("client", input("second")).unwrap();
-    wait(|| kinds(&session.events(), "turn.end") == 2 && session.info()["status"] == "idle");
+    (root, manager, session, first)
+}
+
+/// The user texts of each provider request's last message.
+fn asked(script: &Script) -> Vec<String> {
+    lock(&script.requests)
+        .iter()
+        .map(|request| request.messages.last().unwrap().text.clone())
+        .collect()
+}
+
+#[test]
+fn a_repaired_turn_opening_runs_its_turn_whatever_repairs_it() {
+    for repair in ["submit", "decide", "memory"] {
+        let script = Script::new(vec![]);
+        let (root, manager, session, first) = failed_opening(&script);
+        // the opening becomes durable as one unit and its turn runs.
+        let turns = match repair {
+            "submit" => {
+                // queued, so it waits for the repaired turn to end.
+                let second = Input {
+                    mode: "queue".into(),
+                    ..input("second")
+                };
+                session.submit("client", second).unwrap();
+                2
+            }
+            "decide" => {
+                let decision = Decision {
+                    approval: "none".into(),
+                    approved: true,
+                    reason: String::new(),
+                };
+                assert!(session.decide("client", decision).is_err());
+                1
+            }
+            _ => {
+                session
+                    .memory_add(
+                        "client",
+                        json!({"level":"session","text":"A repaired fact."}),
+                    )
+                    .unwrap();
+                1
+            }
+        };
+        wait(|| {
+            kinds(&session.events(), "turn.end") == turns && session.info()["status"] == "idle"
+        });
+        let events = session.events();
+        contiguous(&events);
+        assert_eq!(kinds(&events, "turn.start"), turns, "{repair}");
+        assert!(
+            events
+                .iter()
+                .filter_map(|e| e.get("turn_end"))
+                .all(|ended| ended["status"] == "done"),
+            "{repair}"
+        );
+        let delivered = |id: &str| {
+            events
+                .iter()
+                .filter(|e| e["message"]["input"] == id)
+                .count()
+        };
+        assert_eq!(delivered(&first.id), 1, "{repair}");
+        assert!(
+            !events.iter().any(|e| e.get("discard").is_some()),
+            "{repair}"
+        );
+        // each input is answered in its own turn, once.
+        let expected: Vec<_> = ["first", "second"][..turns]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(asked(&script), expected, "{repair}");
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn closing_after_a_failed_opening_ends_its_turn_without_running_it() {
+    let script = Script::new(vec![]);
+    let (root, manager, session, first) = failed_opening(&script);
+    session.close("client").unwrap();
     let events = session.events();
     contiguous(&events);
     let ended: Vec<_> = events.iter().filter_map(|e| e.get("turn_end")).collect();
+    assert_eq!(ended.len(), 1);
     assert_eq!(ended[0]["status"], "error");
-    assert_eq!(ended[1]["status"], "done");
     assert_eq!(
         events
             .iter()
@@ -264,9 +350,346 @@ fn a_turn_whose_opening_sync_fails_starts_no_work_until_repair() {
             .count(),
         1
     );
-    assert!(!events.iter().any(|e| e["discard"]["input"] == first.id));
-    assert_eq!(lock(&script.requests).len(), 1);
+    assert!(lock(&script.requests).is_empty());
     manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_write_torn_inside_a_group_is_replaced_by_the_group_on_repair() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let path = manager.path(text(&session.info(), "id"));
+    let before = lock(&session.inner).state.last_seq;
+    let subscription = session.subscribe(before, "").unwrap();
+    let durable = fs::read(&path).unwrap();
+    {
+        let mut owner = lock(&session.inner);
+        // the write stops inside the group's second record.
+        let first = journal::encode(
+            &json!({"seq":before+1,"time":now(),"type":"turn.start","turn_start":{"id":"torn"}}),
+        )
+        .unwrap();
+        owner.journal.fail_next_write_after(first.len() + 10);
+        assert!(
+            session
+                .append_group(
+                    &mut owner,
+                    vec![start("torn"), user("cut"), end("torn")],
+                    AppendClass::Normal
+                )
+                .is_err()
+        );
+        assert!(owner.broken.is_some() && owner.journal.pending());
+        assert_eq!(
+            fs::read(&path).unwrap().len(),
+            durable.len() + first.len() + 10
+        );
+        assert!(received(&subscription).is_empty());
+        session.repair_storage(&mut owner).unwrap();
+    }
+    let repaired = received(&subscription);
+    assert_eq!(seqs(&repaired), [before + 1, before + 2, before + 3]);
+    assert_eq!(repaired[2]["turn_end"]["status"], "done");
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        [durable, bytes(&repaired)].concat()
+    );
+    assert!(received(&subscription).is_empty());
+    contiguous(&session.events());
+    drop(subscription);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn after_a_failed_group_the_state_is_what_a_load_of_the_journal_builds() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let path = manager.path(text(&session.info(), "id"));
+    session.submit("client", input("hello")).unwrap();
+    done(&session);
+    let summary = session.info();
+    let mut owner = lock(&session.inner);
+    let durable = fs::read(&path).unwrap();
+    owner.journal.fail_next_sync();
+    assert!(
+        session
+            .append_group(
+                &mut owner,
+                vec![start("lost"), user("lost"), end("lost")],
+                AppendClass::Normal
+            )
+            .is_err()
+    );
+    // the group's bytes reached the file; a load of the durable ones is the
+    // state the session holds.
+    let copy = root.join("durable.jsonl");
+    fs::write(&copy, &durable).unwrap();
+    let (_, loaded) = open_journal(&copy).unwrap();
+    assert!(owner.state == loaded, "the state differs from a load");
+    assert_eq!(owner.state.last_seq, loaded.last_seq);
+    assert_eq!(
+        owner.state.message_records.len(),
+        loaded.message_records.len()
+    );
+    drop(owner);
+    let mut after = session.info();
+    after["status"] = summary["status"].clone();
+    assert_eq!(after, summary);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_changed_callback_runs_once_per_record_after_the_group_is_published() {
+    let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(Script::new(vec![])));
+    let receiver = Arc::new(Mutex::new(None::<flume::Receiver<Published>>));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    config.changed = Some(Arc::new({
+        let (receiver, calls) = (receiver.clone(), calls.clone());
+        move |_: &str, kind: &str| {
+            let queued = lock(&receiver).as_ref().map_or(0, flume::Receiver::len);
+            lock(&calls).push((kind.to_owned(), queued));
+        }
+    }));
+    let manager = Manager::open(config).unwrap();
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "test".into(),
+                model: "test-model".into(),
+                permissions: "full-access".into(),
+                ..Settings::default()
+            },
+            None,
+        )
+        .unwrap();
+    let before = lock(&session.inner).state.last_seq;
+    let subscription = session.subscribe(before, "").unwrap();
+    *lock(&receiver) = Some(subscription.receiver.clone());
+    lock(&calls).clear();
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append_group(
+                &mut owner,
+                vec![start("cb"), user("cb"), end("cb")],
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    let calls = lock(&calls).clone();
+    let kinds: Vec<_> = calls.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(kinds, ["turn.start", "message", "turn.end"]);
+    // every record was published before the first callback.
+    assert!(calls.iter().all(|(_, queued)| *queued >= 3), "{calls:?}");
+    drop(subscription);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_refused_input_near_the_size_limit_ends_the_turn_and_stays_queued() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let mut big = input("big");
+    big.text = "x".repeat(4096);
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "input",
+                "input",
+                json!(big),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        // room for the turn's start, not for its input.
+        owner.journal.size = journal::MAX_LOG_BYTES - 1024;
+    }
+    session.start_turn();
+    thread::sleep(Duration::from_millis(50));
+    let events = session.events();
+    contiguous(&events);
+    assert_eq!(kinds(&events, "turn.start"), 1);
+    let ended: Vec<_> = events.iter().filter_map(|e| e.get("turn_end")).collect();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0]["status"], "error");
+    {
+        let owner = lock(&session.inner);
+        assert_eq!(owner.state.queue().len(), 1);
+        assert!(owner.broken.is_none() && owner.cancel.is_none());
+    }
+    // nothing starts the turn again on its own.
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(kinds(&session.events(), "turn.start"), 1);
+    assert!(lock(&script.requests).is_empty());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The journal of `id` cut to `bytes`, loaded by a new manager over a new
+/// directory, as after a crash.
+fn reload(id: &str, bytes: &[u8], script: &Script) -> (PathBuf, Manager, Arc<Session>) {
+    let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(script.clone()));
+    let manager = Manager::open(config).unwrap();
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(manager.path(id))
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    }
+    let session = manager.get(id).unwrap();
+    (root, manager, session)
+}
+
+/// Each journal line's end offset.
+fn line_ends(bytes: &[u8]) -> Vec<usize> {
+    memchr::memchr_iter(b'\n', bytes).map(|n| n + 1).collect()
+}
+
+#[test]
+fn a_crash_inside_a_turn_opening_recovers_each_prefix() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    let voice =
+        |action: &str, text: &str| json!({"action":action,"role":"user","text":text,"by":"v"});
+    {
+        let mut owner = lock(&session.inner);
+        for value in [
+            voice("start", ""),
+            voice("utterance", "said aloud"),
+            voice("end", ""),
+        ] {
+            session
+                .append(&mut owner, "voice", "voice", value, AppendClass::Normal)
+                .unwrap();
+        }
+        let child = ev_protocol::child_id(&id, "call_d");
+        session
+            .append(&mut owner, "delegation", "delegation", json!({"action":"start","child":child,"call":"call_d","task":"look","permissions":"full-access","status":"starting"}), AppendClass::Normal)
+            .unwrap();
+        session
+            .append(&mut owner, "delegation", "delegation", json!({"action":"update","child":child,"status":"done","text":"the child's answer"}), AppendClass::Normal)
+            .unwrap();
+    }
+    session.submit("client", input("first")).unwrap();
+    done(&session);
+    let journal = fs::read(manager.path(&id)).unwrap();
+    let events = session.events();
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+    // the opening: start, voice context, input, delegation result.
+    let opening = events
+        .iter()
+        .position(|e| text(e, "type") == "turn.start")
+        .unwrap();
+    assert_eq!(events[opening + 1]["message"]["voice"], true);
+    assert!(events[opening + 2]["message"]["input"].is_string());
+    assert!(events[opening + 3]["message"]["delegation"].is_string());
+    let ends = line_ends(&journal);
+    for kept in 1..=3 {
+        let cut = ends[opening + kept - 1];
+        // the next record of the group is torn.
+        let torn = &journal[..cut + 7];
+        let reloaded = Script::new(vec![]);
+        let (root, manager, session) = reload(&id, torn, &reloaded);
+        let events = session.events();
+        contiguous(&events);
+        let ended: Vec<_> = events.iter().filter_map(|e| e.get("turn_end")).collect();
+        assert_eq!(ended.len(), 1, "kept {kept}");
+        assert_eq!(ended[0]["status"], "interrupted", "kept {kept}");
+        let voiced = events
+            .iter()
+            .filter(|e| e["message"]["voice"] == true)
+            .count();
+        assert_eq!(voiced, usize::from(kept >= 2), "kept {kept}");
+        let delivered = events.iter().any(|e| e["message"]["text"] == "first");
+        let discarded = events.iter().any(|e| e.get("discard").is_some());
+        assert_eq!((delivered, discarded), (kept >= 3, kept < 3), "kept {kept}");
+        // the delegation result never reached the turn: it waits, paused,
+        // and the next input delivers it once.
+        assert!(
+            lock(&session.inner).state.view.delegations[0].paused,
+            "kept {kept}"
+        );
+        session.submit("client", input("second")).unwrap();
+        wait(|| kinds(&session.events(), "turn.end") == 2 && session.info()["status"] == "idle");
+        let events = session.events();
+        contiguous(&events);
+        let results = events
+            .iter()
+            .filter(|e| e["message"]["delegation"].is_string())
+            .count();
+        assert_eq!(results, 1, "kept {kept}");
+        assert_eq!(asked(&reloaded).len(), 1, "kept {kept}");
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn a_read_group_torn_after_some_results_pairs_every_call_once() {
+    let paths = ["a.txt", "b.txt", "c.txt"];
+    let script = Script::new(vec![reads(0, &paths), answer()]);
+    let (root, manager, session) = fixture(&script);
+    for name in paths {
+        fs::write(root.join(name), format!("{name}\n")).unwrap();
+    }
+    let id = text(&session.info(), "id").to_owned();
+    session.submit("client", input("read three files")).unwrap();
+    done(&session);
+    let journal = fs::read(manager.path(&id)).unwrap();
+    let events = session.events();
+    manager.shutdown().unwrap();
+    let first = events
+        .iter()
+        .position(|e| e["message"]["role"] == "tool")
+        .unwrap();
+    let ends = line_ends(&journal);
+    for kept in 1..=2 {
+        let torn = &journal[..ends[first + kept - 1] + 5];
+        let reloaded = Script::new(vec![]);
+        let (other, manager, session) = reload(&id, torn, &reloaded);
+        for name in paths {
+            fs::write(other.join(name), format!("{name}\n")).unwrap();
+        }
+        session.submit("client", input("go on")).unwrap();
+        wait(|| kinds(&session.events(), "turn.end") == 2 && session.info()["status"] == "idle");
+        contiguous(&session.events());
+        let requests = lock(&reloaded.requests).clone();
+        assert_eq!(requests.len(), 1, "kept {kept}");
+        let messages = &requests[0].messages;
+        let calls: Vec<_> = messages
+            .iter()
+            .flat_map(|m| m.tool_calls.iter().map(|c| c.id.clone()))
+            .collect();
+        assert_eq!(calls.len(), 3, "kept {kept}");
+        for call in calls {
+            let answered = messages
+                .iter()
+                .filter(|m| m.role == "tool" && m.tool_call_id == call)
+                .count();
+            assert_eq!(answered, 1, "kept {kept}: {call}");
+        }
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(other).unwrap();
+    }
     fs::remove_dir_all(root).unwrap();
 }
 
