@@ -422,6 +422,11 @@ impl Root {
     pub(super) fn close_tab(&mut self, key: &Key, cx: &mut Context<Self>) {
         self.workbench.clear_dock(key);
         self.bind_context_docks(cx);
+        self.remove_tab(key, cx);
+    }
+
+    /// Closes the tab `key` once its docks are cleared and bound.
+    pub(super) fn remove_tab(&mut self, key: &Key, cx: &mut Context<Self>) {
         let Some(index) = self.tabs.iter().position(|tab| tab == key) else {
             return;
         };

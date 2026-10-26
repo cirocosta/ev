@@ -1,14 +1,14 @@
 //! Deleting archived sessions for good: a plan captured from the listing,
 //! a confirmation, and requests sent off the UI thread, children first.
 use super::ancestry::{Forest, top_level};
-use super::listing::{Slot, configured_groups, is_child, project_slots};
+use super::listing::{Slot, configured_groups, project_slots};
 use super::sidebar::Archive;
 use super::{Key, Root, archived, entries};
 use crate::cards::clickable;
 use crate::theme;
 use ev_client::{Client, SessionInfo};
 use gpui::{AnyElement, Context, FontWeight, ParentElement, Styled, div, prelude::*, px};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 mod worker;
@@ -48,10 +48,57 @@ fn count(n: usize, one: &str, many: &str) -> String {
     }
 }
 
+/// The listed sessions, indexed once so a tree walk looks each up
+/// directly. Session ids are random, so a link names its parent by id
+/// alone, as `listing::is_child` matches it.
+struct Index<'a> {
+    all: &'a [Target],
+    by_key: HashMap<&'a Key, usize>,
+    by_id: HashMap<&'a str, Vec<usize>>,
+    children: HashMap<&'a str, Vec<usize>>,
+}
+
+impl<'a> Index<'a> {
+    fn new(all: &'a [Target]) -> Self {
+        let mut index = Self {
+            all,
+            by_key: HashMap::with_capacity(all.len()),
+            by_id: HashMap::with_capacity(all.len()),
+            children: HashMap::new(),
+        };
+        for (i, target) in all.iter().enumerate() {
+            index.by_key.entry(&target.key).or_insert(i);
+            index
+                .by_id
+                .entry(target.session.id.as_str())
+                .or_default()
+                .push(i);
+            if let Some(link) = &target.session.parent {
+                index
+                    .children
+                    .entry(link.session.as_str())
+                    .or_default()
+                    .push(i);
+            }
+        }
+        index
+    }
+
+    /// Whether a listed session that is not archived started `target`.
+    fn live_parent(&self, target: &Target) -> bool {
+        target
+            .session
+            .parent
+            .as_ref()
+            .and_then(|link| self.by_id.get(link.session.as_str()))
+            .is_some_and(|parents| parents.iter().any(|&p| !archived(&self.all[p].session)))
+    }
+}
+
 // reject cycles rather than treating an incomplete traversal as safe.
 fn visit(
     key: &Key,
-    all: &[Target],
+    index: &Index,
     active: &mut HashSet<Key>,
     done: &mut HashSet<Key>,
     out: &mut Vec<Target>,
@@ -62,20 +109,23 @@ fn visit(
     if !active.insert(key.clone()) {
         return Err("Subagent cycle; deletion refused".into());
     }
-    let target = all
-        .iter()
-        .find(|t| &t.key == key)
+    let target = index
+        .by_key
+        .get(key)
+        .map(|&i| &index.all[i])
         .ok_or("Session is no longer listed")?;
     if !archived(&target.session) {
         return Err(
             "Active subagent history cannot be deleted; archive it separately first".into(),
         );
     }
-    for child in all
-        .iter()
-        .filter(|t| is_child((&t.key.0, &t.session), (&target.key.0, &target.session)))
+    for &child in index
+        .children
+        .get(target.session.id.as_str())
+        .into_iter()
+        .flatten()
     {
-        visit(&child.key, all, active, done, out)?;
+        visit(&index.all[child].key, index, active, done, out)?;
     }
     active.remove(key);
     done.insert(key.clone());
@@ -190,39 +240,34 @@ impl Root {
         {
             return Err("Refresh all machines before deleting; a peer is offline".into());
         }
+        let clients: HashMap<&str, &Client> = machines
+            .iter()
+            .map(|m| (m.server.machine.as_str(), &m.server.client))
+            .collect();
         let all: Vec<_> = entries(machines)
             .into_iter()
             .map(|(m, s)| Target {
                 key: (m.into(), s.id.clone()),
                 session: s.clone(),
-                client: machines
-                    .iter()
-                    .find(|v| v.server.machine == m)
-                    .unwrap()
-                    .server
-                    .client
-                    .clone(),
+                client: clients[m].clone(),
             })
             .collect();
+        let index = Index::new(&all);
         let mut out = Vec::new();
+        let mut taken = HashSet::new();
         let mut skipped = Vec::new();
         for key in roots {
             // stage each tree separately so a refusal cannot leak partial targets.
             let mut tree = Vec::new();
             let result = visit(
                 &key,
-                &all,
+                &index,
                 &mut HashSet::new(),
                 &mut HashSet::new(),
                 &mut tree,
             );
             let result = result.and_then(|()| {
-                if tree.iter().any(|t| {
-                    all.iter().any(|p| {
-                        is_child((&t.key.0, &t.session), (&p.key.0, &p.session))
-                            && !archived(&p.session)
-                    })
-                }) {
+                if tree.iter().any(|t| index.live_parent(t)) {
                     Err("Archive the parent session before deleting its subagent".into())
                 } else {
                     Ok(())
@@ -231,7 +276,7 @@ impl Root {
             match result {
                 Ok(()) => {
                     for target in tree {
-                        if !out.iter().any(|t: &Target| t.key == target.key) {
+                        if taken.insert(target.key.clone()) {
                             out.push(target);
                         }
                     }
@@ -289,10 +334,9 @@ impl Root {
         if !skipped.is_empty() {
             return Err("Session tree changed; refresh and confirm again".into());
         }
+        let planned: HashSet<&Key> = plan.targets.iter().map(|t| &t.key).collect();
         if current.len() != plan.targets.len()
-            || current
-                .iter()
-                .any(|now| !plan.targets.iter().any(|t| t.key == now.key))
+            || current.iter().any(|now| !planned.contains(&now.key))
         {
             return Err("Session tree changed; refresh and confirm again".into());
         }
@@ -349,17 +393,26 @@ impl Root {
         for key in &removed {
             self.retained.remove(key);
             self.session_events.remove(key);
-            self.close_tab(key, cx);
+            self.workbench.clear_dock(key);
+            if self.tabs.contains(key) {
+                self.remove_tab(key, cx);
+            }
             if self.selected.as_ref() == Some(key) {
                 self.selected = None;
                 self.session = None;
             }
         }
+        // docks bind once for the whole batch, not once per session.
+        self.bind_context_docks(cx);
+        let gone: HashSet<(&str, &str)> = removed
+            .iter()
+            .map(|(machine, id)| (machine.as_str(), id.as_str()))
+            .collect();
         if let Ok(machines) = &mut self.machines {
             for m in machines {
                 if let Ok(sessions) = &mut m.sessions {
-                    sessions
-                        .retain(|s| !removed.contains(&(m.server.machine.clone(), s.id.clone())));
+                    let machine = m.server.machine.as_str();
+                    sessions.retain(|s| !gone.contains(&(machine, s.id.as_str())));
                 }
             }
         }
@@ -587,7 +640,7 @@ mod tests {
         let mut out = Vec::new();
         visit(
             &all[0].key,
-            all,
+            &Index::new(all),
             &mut HashSet::new(),
             &mut HashSet::new(),
             &mut out,
@@ -656,6 +709,45 @@ mod tests {
             );
         });
         assert_eq!(page.read_with(cx, |page, _| page.listed()), 1);
+    }
+
+    #[gpui::test]
+    fn deleted_sessions_close_their_tabs_and_docks_in_one_pass(cx: &mut gpui::TestAppContext) {
+        let root = root(cx);
+        root.update(cx, |root, cx| {
+            let sessions =
+                ["one", "two", "kept"].map(|id| target("mac", id, None, "closed").session);
+            root.machines = Ok(super::super::fixture::listing(sessions.into_iter()));
+            let key = |id: &str| -> Key { ("mac".into(), id.into()) };
+            for id in ["kept", "one", "two"] {
+                root.select_tab(&key(id), cx);
+            }
+            root.workbench.dock(&key("kept"), &key("one"));
+            root.prepare_delete(vec![key("one"), key("two")], cx);
+            let plan = root.deletion.clone().expect("archived roots confirm");
+            let removed = plan.targets.iter().map(|t| t.key.clone()).collect();
+            root.deleted(
+                &plan,
+                Outcome {
+                    removed,
+                    failures: Vec::new(),
+                },
+                cx,
+            );
+            assert_eq!(root.tabs, [key("kept")]);
+            assert_eq!(root.selected, Some(key("kept")));
+            assert!(root.workbench.groups.iter().all(|g| g.dock.is_none()));
+            assert!(!root.retained.contains_key(&key("one")));
+            assert!(!root.retained.contains_key(&key("two")));
+            let listed: Vec<_> = root.machines.as_ref().unwrap()[0]
+                .sessions
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect();
+            assert_eq!(listed, ["kept"]);
+        });
     }
 
     #[gpui::test]
