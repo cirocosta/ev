@@ -281,7 +281,16 @@ impl Root {
                         }
                     }
                 }
-                Err(reason) => skipped.push(format!("{} / {}: {reason}", key.0, key.1)),
+                Err(reason) => {
+                    // a reader knows sessions by title, not by id.
+                    let name = index
+                        .by_key
+                        .get(&key)
+                        .map(|&i| index.all[i].session.display_title().trim())
+                        .filter(|title| !title.is_empty())
+                        .map_or_else(|| crate::session::short(&key.1).to_string(), str::to_owned);
+                    skipped.push(format!("{name}: {reason}"));
+                }
             }
         }
         Ok((out, skipped))
@@ -597,8 +606,12 @@ fn describe(plan: &Confirmation) -> String {
     if !plan.skipped.is_empty() {
         let _ = write!(
             about,
-            " Skipping {} selected session trees that cannot be safely deleted. {}",
-            plan.skipped.len(),
+            " Skipping {} that cannot be safely deleted. {}",
+            count(
+                plan.skipped.len(),
+                "selected session tree",
+                "selected session trees"
+            ),
             plan.skipped[0]
         );
     }
