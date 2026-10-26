@@ -137,7 +137,7 @@ fn delete_targets(plan: &Confirmation, out: &mut Outcome) {
             kept.push(target);
             continue;
         }
-        match target.client.delete_session(&target.key.1, false, false) {
+        match target.client.delete_session(&target.key.1) {
             Ok(()) => out.removed.push(target.key.clone()),
             Err(e) => {
                 kept.push(target);
@@ -215,7 +215,7 @@ mod tests {
                 );
                 if expected.ends_with("/delete") {
                     let body: Value = serde_json::from_slice(&body).unwrap();
-                    assert_eq!(body, json!({"workspace": false, "force": false}));
+                    assert_eq!(body, json!({}));
                 }
                 let reply = reply.to_string();
                 write!(

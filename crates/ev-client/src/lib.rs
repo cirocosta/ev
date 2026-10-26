@@ -865,16 +865,11 @@ impl Client {
         )
     }
 
-    /// Permanently removes archived history. Legacy workspace flags are ignored.
-    pub fn delete_session(&self, session: &str, workspace: bool, force: bool) -> Result<(), Error> {
-        #[derive(Serialize)]
-        struct Body {
-            workspace: bool,
-            force: bool,
-        }
+    /// Permanently removes archived history.
+    pub fn delete_session(&self, session: &str) -> Result<(), Error> {
         self.post(
             &format!("/v1/sessions/{session}/delete"),
-            &Body { workspace, force },
+            &serde_json::json!({}),
         )
     }
 
@@ -1840,7 +1835,7 @@ mod tests {
             (head, body)
         });
         let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
-        client.delete_session("session-1", true, false).unwrap();
+        client.delete_session("session-1").unwrap();
         let (head, body) = server.join().unwrap();
         assert!(head.starts_with("POST /v1/sessions/session-1/delete HTTP/1.1\r\n"));
         assert!(
@@ -1849,7 +1844,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-            serde_json::json!({"workspace": true, "force": false})
+            serde_json::json!({})
         );
     }
 
