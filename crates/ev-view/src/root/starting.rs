@@ -645,6 +645,7 @@ impl Root {
         if !self.leave_archive_review(cx) {
             return;
         }
+        let replacing_creation = self.shows_setup(id);
         let Some(setup) = self.setup(id) else {
             return;
         };
@@ -654,6 +655,10 @@ impl Root {
             && setup.cancel.is_none()
             && setup.view.read(cx).draft.is_none()
         {
+            if !replacing_creation || self.settings.visible {
+                self.remember_navigation(cx);
+            }
+            self.hide_settings(cx);
             self.open_setup(id, cx);
             return;
         }

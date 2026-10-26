@@ -31,6 +31,20 @@ pub(super) struct History {
     pub(super) restoring: bool,
 }
 
+impl History {
+    pub(super) fn page_events(&self, id: gpui::EntityId) -> Option<Rc<Vec<Subscription>>> {
+        self.back.iter().chain(&self.forward).find_map(|visit| {
+            if let Destination::Page(page, events) = &visit.destination
+                && page.view().entity_id() == id
+            {
+                Some(events.clone())
+            } else {
+                None
+            }
+        })
+    }
+}
+
 impl Root {
     pub(super) fn navigation_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut controls = div().flex().items_center().gap_1().px_4().py_2();

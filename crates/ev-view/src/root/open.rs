@@ -569,9 +569,15 @@ impl Root {
                 view.workbench_mode(false, cx);
             });
         }
+        let retained_events = if same {
+            Some(self.page_events.clone())
+        } else {
+            self.history.page_events(page.view().entity_id())
+        };
         self.open = None;
         self.page = Some(page);
-        self.page_events = Rc::new(events);
+        // reused page entities keep one live set of action handlers.
+        self.page_events = retained_events.unwrap_or_else(|| Rc::new(events));
         self.selected = None;
         self.sync_focus(cx);
         self.session = None;
