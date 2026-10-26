@@ -296,6 +296,5 @@ current hint if a binding differs. Notification sound preferences belong to the
 viewer. Provider and service changes can affect work on the selected server;
 see [Configuration](configuration.md) and [Providers](providers.md).
 
-Use the visible save controls for settings changes. If a concurrent change causes
-a conflict, reload before editing again. For connection errors or missing
-capabilities, follow [Troubleshooting](troubleshooting.md).
+Save changes with the visible controls. On a conflict, reload before editing again.
+For connection errors or missing capabilities, see [Troubleshooting](troubleshooting.md).

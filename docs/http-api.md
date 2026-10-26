@@ -296,6 +296,5 @@ and its route modules. Public request types and client methods live in
 
 For feature behavior and prerequisites, read [tools](tools.md), [voice](voice.md),
 [projects](projects.md), [volumes](volumes.md), [automation](automation.md), and
-[remote machines](remote.md).
-For state ownership, read [architecture](architecture.md); for connection or
-execution failures, read [troubleshooting](troubleshooting.md).
+[remote machines](remote.md). For state ownership, read [architecture](architecture.md);
+for connection or execution failures, read [troubleshooting](troubleshooting.md).
