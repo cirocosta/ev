@@ -2,10 +2,11 @@ use super::*;
 use gpui::{Modifiers, TestAppContext, point};
 
 fn blocks(source: &str) -> Vec<Block> {
+    let mut highlights = syntax::Highlights::new();
     prepare(source)
         .unwrap()
         .into_iter()
-        .map(prepared::Prepared::restore)
+        .map(|block| block.restore(&mut highlights))
         .collect()
 }
 
@@ -147,12 +148,15 @@ fn svg_preparation_restores_shared_source_without_validation() {
     let source = source.clone();
     let hash = *hash;
     let prepared = prepared::Prepared::take(original);
-    let restored = std::thread::spawn(move || match prepared.restore() {
-        Block::Svg { source, hash, .. } => (source, hash),
-        _ => panic!("restored SVG"),
-    })
-    .join()
-    .unwrap();
+    let restored =
+        std::thread::spawn(
+            move || match prepared.restore(&mut syntax::Highlights::new()) {
+                Block::Svg { source, hash, .. } => (source, hash),
+                _ => panic!("restored SVG"),
+            },
+        )
+        .join()
+        .unwrap();
     assert!(std::sync::Arc::ptr_eq(&source, &restored.0));
     assert_eq!(hash, restored.1);
     assert_eq!(
@@ -189,13 +193,11 @@ fn transfers_nested_tables_and_safe_links_without_execution() {
 fn ready(source: &str, cx: &mut Context<FilePreview>) -> FilePreview {
     let mut preview = FilePreview::new(String::new(), cx);
     preview.parsing = None;
-    let mut prepared = prepare(source).unwrap();
-    for block in &mut prepared {
-        block.highlights(Rc::make_mut(&mut preview.highlights));
-    }
+    let prepared = prepare(source).unwrap();
+    let highlights = Rc::make_mut(&mut preview.highlights);
     preview.blocks = prepared
         .into_iter()
-        .map(prepared::Prepared::restore)
+        .map(|block| block.restore(highlights))
         .collect();
     preview.status = None;
     preview.list.reset(preview.blocks.len());
@@ -288,9 +290,9 @@ fn prepared_fences_reuse_editor_syntax_and_aliases() {
             "bash" | "sh" => "# comment\necho hello",
             _ => "const x = 42;",
         };
-        let mut blocks = prepare(&format!("```{language}\n{source}\n```")).unwrap();
+        let blocks = prepare(&format!("```{language}\n{source}\n```")).unwrap();
         let mut highlights = std::collections::HashMap::new();
-        blocks[0].highlights(&mut highlights);
+        blocks.into_iter().next().unwrap().restore(&mut highlights);
         assert!(
             !highlights[&crate::markdown::code_hash(Some(language), source)].is_empty(),
             "{language}"
@@ -330,7 +332,7 @@ fn unknown_fences_fall_back_and_prepared_spans_preserve_source_bytes() {
     }
     let prepared = prepare(&format!("```json\n{text}\n```")).unwrap();
     assert!(
-        matches!(prepared.into_iter().next().unwrap().restore(), Block::Code { text: source, .. } if source == text)
+        matches!(prepared.into_iter().next().unwrap().restore(&mut syntax::Highlights::new()), Block::Code { text: source, .. } if source == text)
     );
 }
 
@@ -368,11 +370,11 @@ fn image_count_limit_and_drop_cancellation_are_preview_owned(cx: &mut TestAppCon
 
 #[test]
 fn identical_fence_text_keeps_language_specific_highlights() {
-    let mut blocks =
+    let blocks =
         prepare("```javascript\nconst x = 42;\n```\n```unknown\nconst x = 42;\n```").unwrap();
     let mut highlights = std::collections::HashMap::new();
-    for block in &mut blocks {
-        block.highlights(&mut highlights);
+    for block in blocks {
+        block.restore(&mut highlights);
     }
     assert_eq!(highlights.len(), 2);
 }
@@ -520,9 +522,13 @@ const METADATA: &str = "---\nname: agi-technical-writing\ndescription: >-\n  Wri
 #[test]
 fn frontmatter_transport_and_highlights_preserve_the_document() {
     assert_eq!(blocks(METADATA), markdown::parse_document(METADATA));
-    let mut prepared = prepare(METADATA).unwrap();
+    let prepared = prepare(METADATA).unwrap();
     let mut highlights = std::collections::HashMap::new();
-    prepared[0].highlights(&mut highlights);
+    prepared
+        .into_iter()
+        .next()
+        .unwrap()
+        .restore(&mut highlights);
     let Block::Frontmatter(metadata) = &blocks(METADATA)[0] else {
         panic!("metadata");
     };
@@ -683,16 +689,54 @@ fn assert_metadata_copy(cx: &mut TestAppContext, source: &str, expected: &str) {
 }
 
 #[test]
+fn highlight_handoff_keeps_depth_first_overwrites_including_empty_spans() {
+    use crate::file_editor::syntax::{Kind, Span};
+    use prepared::Prepared;
+
+    let first = vec![Span {
+        range: 0..1,
+        kind: Kind::Keyword,
+    }];
+    let second = vec![Span {
+        range: 1..2,
+        kind: Kind::String,
+    }];
+    let code = |text: &str, spans| Prepared::Code("rust".into(), text.into(), spans);
+    for last in [first.clone(), second.clone(), Vec::new()] {
+        let prepared = vec![
+            Prepared::Quote(vec![
+                code("ab", first.clone()),
+                Prepared::List(
+                    None,
+                    vec![
+                        vec![code("xy", first.clone())],
+                        vec![Prepared::Quote(vec![code("xy", second.clone())])],
+                    ],
+                ),
+            ]),
+            code("ab", last.clone()),
+        ];
+        let mut highlights = syntax::Highlights::new();
+        let restored: Vec<_> = prepared
+            .into_iter()
+            .map(|block| block.restore(&mut highlights))
+            .collect();
+        assert_eq!(highlights[&markdown::code_hash(Some("rust"), "ab")], last);
+        assert_eq!(highlights[&markdown::code_hash(Some("rust"), "xy")], second);
+        assert_eq!(restored.len(), 2);
+        assert!(matches!(&restored[0], Block::Quote(_)));
+        assert!(matches!(&restored[1], Block::Code { text, .. } if text == "ab"));
+    }
+}
+
+#[test]
 fn highlight_handoff_preserves_nested_blocks_and_spans() {
     let source = "---\nkey: value\n---\n\n> ```rust\n> let answer = 42;\n> ```\n\n- ```json\n  {\"x\":42}\n  ```\n";
-    let mut prepared = prepare(source).unwrap();
+    let prepared = prepare(source).unwrap();
     let mut highlights = std::collections::HashMap::new();
-    for block in &mut prepared {
-        block.highlights(&mut highlights);
-    }
     let restored: Vec<_> = prepared
         .into_iter()
-        .map(prepared::Prepared::restore)
+        .map(|block| block.restore(&mut highlights))
         .collect();
     assert_eq!(restored, markdown::parse_document(source));
     assert_eq!(highlights.len(), 3);
