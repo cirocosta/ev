@@ -1158,7 +1158,9 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(80));
                 thread_cancel.store(true, Ordering::Release);
             });
-            tools.execute(&call("shell",json!({"action":"run","command":"printf retained; sleep 0.3; printf later","yield_ms":30000})),&cancel)
+            // a flag set without a wake is seen within the 250 ms recheck;
+            // the process outlives it.
+            tools.execute(&call("shell",json!({"action":"run","command":"printf retained; sleep 0.6; printf later","yield_ms":30000})),&cancel)
         });
         assert!(started.elapsed() < Duration::from_secs(2));
         let first = observation(&result);
