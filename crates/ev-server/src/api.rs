@@ -254,15 +254,15 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
             &bytes,
             &["id", "project_id", "inputs", "settings", "env", "pod"],
         )?;
-        // a network caller must not read server directories; the session
-        // admits its pool.
+        // a network caller must not read server directories, whether named
+        // as one or as a local Git repository; the session admits its pool.
         if !app.trusted
             && request["inputs"]
                 .as_array()
-                .is_some_and(|inputs| inputs.iter().any(|i| i.get("directory").is_some()))
+                .is_some_and(|inputs| inputs.iter().any(reads_server_files))
         {
             return Err(ServerError::forbidden(
-                "directory inputs are only for the server's own machine",
+                "directory and local repository inputs are only for the server's own machine",
             ));
         }
         let environment = request_environment(&app, &mut request)?;
@@ -274,6 +274,18 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
     .await
     .map_err(|e| ServerError::internal(e.to_string()))??;
     Ok(response)
+}
+
+/// Whether a volume input copies the server's own files: a directory, or
+/// a Git repository at a local path.
+fn reads_server_files(input: &Value) -> bool {
+    input.get("directory").is_some()
+        || input["repository"].as_str().is_some_and(|repository| {
+            std::path::Path::new(repository).is_absolute()
+                || repository
+                    .get(..7)
+                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"))
+        })
 }
 
 /// A trusted caller may supply the session environment; others get the
@@ -1471,6 +1483,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        remote.sessions.shutdown().unwrap();
+    }
+
+    /// A network caller copies no server files into a volume, neither
+    /// as a directory nor as a Git repository at a local path.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn network_callers_may_not_copy_server_repositories() {
+        let (_root, remote) = fixture(false);
+        for input in [
+            json!({"name":"x","directory":"/etc"}),
+            json!({"name":"x","repository":"/Users/someone/private","branch":"main"}),
+            json!({"name":"x","repository":"FILE:///Users/someone/private","branch":"main"}),
+        ] {
+            let body = json!({"id":"0123456789abcdef0123456789abcdef","inputs":[input],
+                "settings":{"provider":"codex","model":"m","permissions":"ask"}});
+            let request = Request::builder()
+                .method("POST")
+                .uri("/v1/volume-sessions")
+                .header("X-Ev-Client", "test")
+                .header("Authorization", "Bearer secret")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let response = crate::router(remote.clone())
+                .oneshot(request)
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{input}");
+        }
         remote.sessions.shutdown().unwrap();
     }
 
