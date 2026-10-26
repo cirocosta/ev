@@ -297,7 +297,10 @@ impl Terminal {
                 }
             })
             // GPUI synthesizes activation clicks on key-up.
-            .on_click(cx.listener(move |this, _, _, cx| this.act(action, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.act(action, cx);
+            }))
             .child(label)
     }
 
@@ -400,10 +403,16 @@ impl Render for Terminal {
             .flex_col()
             .child(
                 div()
+                    .id("terminal-header")
+                    .debug_selector(|| "terminal-header".into())
                     .w_full()
                     .h(px(24.))
                     .flex()
                     .items_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|header| header.bg(theme::hover()))
+                    .on_click(cx.listener(|this, _, _, cx| this.act(Action::Collapse, cx)))
                     .child(
                         div()
                             .flex()

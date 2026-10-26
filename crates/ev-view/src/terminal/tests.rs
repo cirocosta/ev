@@ -78,6 +78,24 @@ fn collapsed_terminal_uses_compact_activity_spacing(cx: &mut gpui::TestAppContex
 }
 
 #[gpui::test]
+fn terminal_header_and_chevron_each_toggle_once(cx: &mut gpui::TestAppContext) {
+    let (view, cx) =
+        cx.add_window_view(|_, _| Terminal::new("demo".into(), Rc::new(|_| {}), Rc::new(|_| {})));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let title = cx.debug_bounds("terminal-title").unwrap();
+    cx.simulate_click(title.center(), gpui::Modifiers::default());
+    view.read_with(cx, |view, _| assert!(!view.collapsed));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let chevron = cx.debug_bounds("collapse-terminal").unwrap();
+    cx.simulate_click(chevron.center(), gpui::Modifiers::default());
+    view.read_with(cx, |view, _| assert!(view.collapsed));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let status = cx.debug_bounds("terminal-status").unwrap();
+    cx.simulate_click(status.center(), gpui::Modifiers::default());
+    view.read_with(cx, |view, _| assert!(!view.collapsed));
+}
+
+#[gpui::test]
 fn terminal_starts_collapsed_and_preserves_choice_on_sync(cx: &mut gpui::TestAppContext) {
     let (view, cx) =
         cx.add_window_view(|_, _| Terminal::new("demo".into(), Rc::new(|_| {}), Rc::new(|_| {})));
