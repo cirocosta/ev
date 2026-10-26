@@ -97,12 +97,12 @@ The prepared transition and encoded record borrow the same immutable event.
 The journal retains its own raw record after persistence. This makes execution
 and subscriber updates depend on a successful durable append.
 
-Some records are admitted together in one step, with no effect between them,
-such as the results of one read group. They share one write and one sync.
-Each record is admitted against the state that the earlier records leave. The
-owner holds its mutex until the sync completes, and only then publishes each
-record in order. If a record is refused, the records before it are still
-written, and the step fails as it would at that record.
+Some records are admitted together in one step, with no effect between them:
+a turn's opening records, and the results of one read group. They share one
+write and one sync. Each record is admitted against the state that the earlier
+records leave. The owner holds its mutex until the sync completes, and only
+then publishes each record in order. If a record is refused, the records before
+it are still written, and the step fails as it would at that record.
 
 An I/O error can leave an uncertain write. The journal keeps the exact pending
 bytes, of one record or of a whole group. The owner fences further execution

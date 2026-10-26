@@ -223,6 +223,58 @@ fn a_failed_group_sync_holds_the_group_until_repair_writes_it_as_a_unit() {
 }
 
 #[test]
+fn a_turn_whose_opening_sync_fails_starts_no_work_until_repair() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let first = input("first");
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "input",
+                "input",
+                json!(first),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        owner.journal.fail_next_sync();
+    }
+    session.start_turn();
+    {
+        let owner = lock(&session.inner);
+        assert!(owner.broken.is_some());
+        assert!(owner.state.turn.is_none() && owner.cancel.is_none());
+        assert_eq!(owner.state.queue().len(), 1);
+    }
+    assert!(lock(&script.requests).is_empty());
+    // the next submission repairs: the opening becomes durable as one
+    // unit, its turn ends with the storage failure, and the new input runs.
+    session.submit("client", input("second")).unwrap();
+    wait(|| kinds(&session.events(), "turn.end") == 2 && session.info()["status"] == "idle");
+    let events = session.events();
+    contiguous(&events);
+    let ended: Vec<_> = events.iter().filter_map(|e| e.get("turn_end")).collect();
+    assert_eq!(ended[0]["status"], "error");
+    assert_eq!(ended[1]["status"], "done");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["message"]["input"] == first.id)
+            .count(),
+        1
+    );
+    assert!(!events.iter().any(|e| e["discard"]["input"] == first.id));
+    assert_eq!(lock(&script.requests).len(), 1);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn kinds(events: &[Value], kind: &str) -> usize {
+    events.iter().filter(|e| text(e, "type") == kind).count()
+}
+
+#[test]
 fn a_read_group_records_its_results_with_one_sync() {
     let script = Script::new(vec![reads(0, &["a.txt", "b.txt", "c.txt"]), answer()]);
     let (root, manager, session) = fixture(&script);
@@ -250,10 +302,11 @@ fn a_read_group_records_its_results_with_one_sync() {
             .collect::<Vec<_>>(),
         [first, first + 1, first + 2]
     );
-    // the three results share one write.
+    // the input alone; then the turn start and its input as one write; the
+    // prompt; the call; the three results as one write; the answer; the end.
     let appended = events.len() as u64 - before;
     assert_eq!(appended, 10);
-    assert_eq!(lock(&session.inner).journal.syncs - syncs, 8);
+    assert_eq!(lock(&session.inner).journal.syncs - syncs, 7);
     let published = received(&subscription);
     assert_eq!(
         seqs(&published),

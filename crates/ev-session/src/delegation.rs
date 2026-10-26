@@ -79,33 +79,34 @@ impl Session {
             .any(|d| d.terminal() && !d.delivered && !d.paused)
     }
     pub(crate) fn deliver_delegations(&self, owner: &mut Inner) -> Result<bool> {
-        let pending: Vec<_> = owner
+        let messages = Self::delegation_messages(owner);
+        let delivered = !messages.is_empty();
+        for message in messages {
+            self.append(owner, "message", "message", message, AppendClass::Normal)?;
+        }
+        Ok(delivered)
+    }
+    /// The messages that deliver finished delegations not yet delivered.
+    pub(crate) fn delegation_messages(owner: &Inner) -> Vec<Value> {
+        owner
             .state
             .view
             .delegations
             .iter()
             .filter(|d| d.terminal() && !d.delivered && !d.paused)
-            .cloned()
-            .collect();
-        for delegation in &pending {
-            let machine = if delegation.machine.is_empty() {
-                "this machine"
-            } else {
-                &delegation.machine
-            };
-            let body = format!(
-                "Subagent {} on {machine} ({}):\n{}",
-                delegation.child, delegation.status, delegation.text
-            );
-            self.append(
-                owner,
-                "message",
-                "message",
-                json!({"role":"user","delegation":delegation.child,"text":body}),
-                AppendClass::Normal,
-            )?;
-        }
-        Ok(!pending.is_empty())
+            .map(|delegation| {
+                let machine = if delegation.machine.is_empty() {
+                    "this machine"
+                } else {
+                    &delegation.machine
+                };
+                let body = format!(
+                    "Subagent {} on {machine} ({}):\n{}",
+                    delegation.child, delegation.status, delegation.text
+                );
+                json!({"role":"user","delegation":delegation.child,"text":body})
+            })
+            .collect()
     }
     #[expect(
         clippy::too_many_lines,

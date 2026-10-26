@@ -43,52 +43,37 @@ impl Session {
             return;
         }
         let id = new_id();
-        if let Err(error) = self.append(
-            &mut owner,
-            "turn.start",
-            "turn_start",
-            json!({"id":id}),
-            AppendClass::Normal,
-        ) {
-            let _ = self.discard_pending(&mut owner, &format!("no turn could start: {error}"));
-            return;
-        }
+        // the opening records share one write. A turn start changes none of
+        // what the others carry: the voice context, the next queued input,
+        // and finished delegations.
+        let mut opening = vec![("turn.start", "turn_start", json!({"id":id}))];
         let voice_context = owner.state.voice_context();
-        if !voice_context.is_empty()
-            && let Err(error) = self.append(
-                &mut owner,
+        if !voice_context.is_empty() {
+            opening.push((
                 "message",
                 "message",
                 json!({"role":"user","voice":true,"text":voice_context}),
-                AppendClass::Normal,
-            )
-        {
-            let _ = self.end_turn(
-                &mut owner,
-                Usage::default(),
-                Some(&error.to_string()),
-                false,
-            );
-            return;
+            ));
         }
-        if let Some(input) = owner.state.queue().first().cloned()
-            && let Err(error) = self.deliver(&mut owner, &input)
-        {
-            let _ = self.end_turn(
-                &mut owner,
-                Usage::default(),
-                Some(&error.to_string()),
-                false,
-            );
-            return;
+        if let Some(input) = owner.state.queue().first() {
+            opening.push(("message", "message", input_message(input)));
         }
-        if let Err(error) = self.deliver_delegations(&mut owner) {
-            let _ = self.end_turn(
-                &mut owner,
-                Usage::default(),
-                Some(&error.to_string()),
-                false,
-            );
+        opening.extend(
+            Self::delegation_messages(&owner)
+                .into_iter()
+                .map(|message| ("message", "message", message)),
+        );
+        if let Err(error) = self.append_group(&mut owner, opening, AppendClass::Normal) {
+            if owner.state.turn.as_deref() == Some(id.as_str()) {
+                let _ = self.end_turn(
+                    &mut owner,
+                    Usage::default(),
+                    Some(&error.to_string()),
+                    false,
+                );
+            } else {
+                let _ = self.discard_pending(&mut owner, &format!("no turn could start: {error}"));
+            }
             return;
         }
         let settings: Settings =
@@ -167,7 +152,13 @@ impl Session {
         });
     }
     fn deliver(&self, owner: &mut Inner, input: &Input) -> Result<()> {
-        self.append(owner,"message","message",json!({"role":"user","text":input.text,"input":input.id,"attachments":input.attachments}),AppendClass::Normal)
+        self.append(
+            owner,
+            "message",
+            "message",
+            input_message(input),
+            AppendClass::Normal,
+        )
     }
     fn steer(&self) -> Result<bool> {
         let mut owner = lock(&self.inner);
@@ -1177,6 +1168,11 @@ impl Session {
         )
     }
 }
+/// The message that delivers a queued input.
+fn input_message(input: &Input) -> Value {
+    json!({"role":"user","text":input.text,"input":input.id,"attachments":input.attachments})
+}
+
 /// The message that records a tool call's result.
 fn tool_message(call: &ToolCall, result: ev_tools::ToolResult) -> Value {
     let ev_tools::ToolResult {
