@@ -839,6 +839,20 @@ impl VisualTestContext {
         self.background_executor.run_until_parked();
     }
 
+    /// Simulates a vsync of a fixed-refresh display, which runs a frame
+    /// while the window's clock runs. Returns whether a frame ran.
+    pub fn simulate_vsync(&mut self) -> bool {
+        let ran = self.test_window(self.window).simulate_vsync();
+        self.background_executor.run_until_parked();
+        ran
+    }
+
+    /// How many times the window's frame clock started again after it
+    /// stopped for being idle; each start risks a missed refresh slot.
+    pub fn frame_clock_starts(&self) -> usize {
+        self.test_window(self.window).frame_clock_starts()
+    }
+
     /// Simulates the user blurring the window.
     pub fn deactivate_window(&mut self) {
         if Some(self.window) == self.test_platform.active_window() {
