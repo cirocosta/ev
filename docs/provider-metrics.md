@@ -33,8 +33,8 @@ nonempty completion-second buckets and 8192 successful durations per series acro
 two hours (the extra hour supports historical one-hour windows). Raw duration
 payload is at most 8 MiB overall; vector allocation overhead, bucket maps, counters,
 labels, and snapshot clones add memory. These are bounds, not measured budgets.
-At capacity new durations are omitted, not counters; latency recovers when missing
-samples age out of the queried interval. Excess new series increment
+At capacity the oldest retained duration makes room for each new one, never a
+counter, so recent intervals keep their percentiles and older intervals lose them. Excess new series increment
 `dropped_series_calls` until capacity expires. Labels allow 96 ASCII identifier
 characters; invalid labels become `other`. No requests, prompts, session IDs,
 error messages, credentials, or endpoint URLs are retained.

@@ -1,7 +1,9 @@
 //! Bounded, process-local native logical provider call telemetry.
 use serde::{Deserialize, Serialize};
 
+// fields default so a viewer still reads a server that predates them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProviderMetrics {
     pub started_at: String,
     pub window_seconds: u64,
@@ -13,6 +15,7 @@ pub struct ProviderMetrics {
     pub dropped_series_calls: u64,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProviderMetricRow {
     pub provider: String,
     pub model: String,
@@ -31,6 +34,7 @@ pub struct ProviderMetricRow {
     pub points: Vec<ProviderMetricPoint>,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProviderMetricPoint {
     /// Endpoint T of the same selected-window (T-window, T] rolling p99.
     pub at: String,

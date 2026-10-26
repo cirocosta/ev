@@ -33,12 +33,14 @@ impl Bucket {
     fn complete(&self) -> bool {
         self.successes == self.durations.len() as u64
     }
-    fn percentile(&self, percent: usize, floor: u64) -> Option<u64> {
+    fn percentile(&mut self, percent: usize, floor: u64) -> Option<u64> {
         if !self.complete() || self.successes < floor {
             return None;
         }
-        // nearest rank is always an observed integer-millisecond duration.
-        Some(self.durations[(self.durations.len() * percent).div_ceil(100) - 1])
+        // nearest rank is always an observed integer-millisecond duration;
+        // selecting it needs no sort of the whole window.
+        let rank = (self.durations.len() * percent).div_ceil(100) - 1;
+        Some(*self.durations.select_nth_unstable(rank).1)
     }
 }
 #[derive(Clone, Default)]
@@ -58,13 +60,20 @@ impl Series {
             self.stored -= expired.durations.len();
         }
     }
+    /// Makes room for a newer duration: the oldest retained one goes, so
+    /// only windows that reach back to it lose their percentiles.
+    fn evict_oldest(&mut self) {
+        if let Some(bucket) = self.buckets.values_mut().find(|b| !b.durations.is_empty()) {
+            bucket.durations.pop();
+            self.stored -= 1;
+        }
+    }
     fn interval(&self, at: i64, window: i64) -> Bucket {
         use std::ops::Bound::{Excluded, Included};
         let mut total = Bucket::default();
         for (_, bucket) in self.buckets.range((Excluded(at - window), Included(at))) {
             total.add(bucket);
         }
-        total.durations.sort_unstable();
         total
     }
 }
@@ -144,9 +153,11 @@ impl Collector {
             Ok(response) => {
                 bucket.retries += response.stats.retries as u64;
                 bucket.successes += 1;
-                if row.stored < self.duration_capacity {
-                    bucket.durations.push(ms);
-                    row.stored += 1;
+                bucket.durations.push(ms);
+                row.stored += 1;
+                // at capacity the newest windows keep their percentiles.
+                if row.stored > self.duration_capacity {
+                    row.evict_oldest();
                 }
             }
             Err(e) if matches!(e.cause(), Error::Cancelled) => bucket.cancelled += 1,
@@ -158,14 +169,14 @@ impl Collector {
         let exposure = |t: i64| u64::try_from(t - self.started.max(t - width)).unwrap_or(0);
         let mut rows = Vec::new();
         for ((provider, model, effort), series) in &self.rows {
-            let total = series.interval(at, width);
+            let mut total = series.interval(at, width);
             if total.calls == 0 && series.in_flight == 0 {
                 continue;
             }
             let points = (0..=window / 60)
                 .map(|i| {
                     let t = at - width + i64::try_from(i * 60).expect("bounded chart");
-                    let interval = series.interval(t, width);
+                    let mut interval = series.interval(t, width);
                     ProviderMetricPoint {
                         at: stamp(t),
                         observed_seconds: exposure(t),
@@ -344,8 +355,8 @@ mod tests {
     #[test]
     fn exact_second_boundaries_exposure_and_stale_window() {
         let mut c = Collector::new(62);
-        for at in [63, 64, 963, 964] {
-            success(&mut c, at, at as u64);
+        for at in [63_u64, 64, 963, 964] {
+            success(&mut c, at.cast_signed(), at);
         }
         let s = c.snapshot(963, 900);
         assert_eq!(s.observed_seconds, 900);
@@ -383,7 +394,8 @@ mod tests {
         assert_eq!((r.calls, r.successes), (2, 2));
         assert!(!r.latency_complete);
         assert_eq!((r.p50_ms, r.p95_ms, r.p99_ms), (None, None, None));
-        assert_eq!(c.snapshot(1, 900).rows[0].p50_ms, Some(10));
+        // the older duration made room for the newer one.
+        assert_eq!(c.snapshot(1, 900).rows[0].p50_ms, None);
         success(&mut c, 7203, 55);
         let s = c.snapshot(7203, 900);
         assert!(s.rows[0].latency_complete);
@@ -432,10 +444,12 @@ mod tests {
         success(&mut c, 61, 8000);
         let s = c.snapshot(901, 900);
         let r = &s.rows[0];
-        assert!(!r.latency_complete);
-        assert_eq!(r.p99_ms, None);
-        assert!(r.points[0].latency_complete);
-        assert_eq!(r.points[0].p99_ms, Some(39));
+        // the current window kept the newest duration...
+        assert!(r.latency_complete);
+        assert_eq!(r.p50_ms, Some(8000));
+        // ...which the oldest minute gave up a duration for.
+        assert!(!r.points[0].latency_complete);
+        assert_eq!(r.points[0].p99_ms, None);
         assert!(!r.points[1].latency_complete);
         assert_eq!(r.points[1].p99_ms, None);
         // missing duration expired from the queried window, even before retention.
@@ -445,6 +459,21 @@ mod tests {
         assert!(s.rows[0].latency_complete);
         assert_eq!(s.rows[0].successes, 0);
         assert_eq!(s.rows[0].calls, 1);
+    }
+    /// Sustained calls past the capacity give up the oldest durations,
+    /// so the current window keeps its percentiles while it fits.
+    #[test]
+    fn sustained_load_keeps_the_current_window() {
+        let mut c = Collector::new(0);
+        c.duration_capacity = 100;
+        for i in 1..=150 {
+            success(&mut c, i * 10, 39);
+        }
+        let r = &c.snapshot(1500, 900).rows[0];
+        assert_eq!(r.successes, 90);
+        assert!(r.latency_complete);
+        assert_eq!(r.p50_ms, Some(39));
+        assert!(!c.snapshot(500, 900).rows[0].latency_complete);
     }
     #[test]
     fn cardinality_and_labels_are_bounded() {
