@@ -2226,20 +2226,24 @@ mod tests {
                 assert_eq!(row.p50_ms.is_some(), cancelled == 0);
                 assert_eq!(row.p95_ms, None, "one sample cannot establish p95");
                 assert_eq!(row.p99_ms, None, "one sample cannot establish p99");
-                assert_eq!(
-                    row.buckets.iter().map(|bucket| bucket.calls).sum::<u64>(),
-                    1
-                );
-                assert_eq!(
-                    row.buckets.iter().map(|bucket| bucket.errors).sum::<u64>(),
-                    0
-                );
-                assert_eq!(
-                    row.buckets
+                assert_eq!(row.successes, 1 - cancelled);
+                assert!(row.latency_complete);
+                assert_eq!(metrics.point_seconds, 60);
+                assert_eq!(row.points.len(), usize::try_from(seconds / 60 + 1).unwrap());
+                let last = row.points.last().unwrap();
+                assert_eq!(last.p99_ms, row.p99_ms);
+                assert_eq!(last.successes, row.successes);
+                assert_eq!(last.latency_complete, row.latency_complete);
+                assert_eq!(last.observed_seconds, metrics.observed_seconds);
+                for pair in row.points.windows(2) {
+                    let earlier = chrono::DateTime::parse_from_rfc3339(&pair[0].at).unwrap();
+                    let later = chrono::DateTime::parse_from_rfc3339(&pair[1].at).unwrap();
+                    assert_eq!((later - earlier).num_seconds(), 60);
+                }
+                assert!(
+                    row.points
                         .iter()
-                        .map(|bucket| bucket.cancelled)
-                        .sum::<u64>(),
-                    cancelled
+                        .all(|point| point.observed_seconds <= seconds)
                 );
             }
         }
