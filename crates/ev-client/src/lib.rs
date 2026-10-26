@@ -250,9 +250,6 @@ pub struct ArchiveReview {
 
 impl ArchiveReview {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.summary.trim().is_empty() {
-            return Err("Enter a summary before archiving.");
-        }
         if self.summary.len() > 16384 || self.draft.len() > 16384 {
             return Err("Summary and draft must each fit within 16 KiB.");
         }
@@ -1824,6 +1821,22 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
             serde_json::json!({})
         );
+    }
+
+    #[test]
+    fn archive_review_allows_blank_summary_but_preserves_size_limit() {
+        for summary in ["", " \n\t"] {
+            let review = ArchiveReview {
+                summary: summary.into(),
+                ..Default::default()
+            };
+            assert_eq!(review.validate(), Ok(()));
+        }
+        let review = ArchiveReview {
+            summary: "x".repeat(16385),
+            ..Default::default()
+        };
+        assert!(review.validate().is_err());
     }
 
     #[test]

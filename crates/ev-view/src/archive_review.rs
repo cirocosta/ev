@@ -75,7 +75,7 @@ impl Review {
     ) -> Self {
         let text = approved.as_ref().map_or(suggestion, |r| &r.summary);
         let summary = cx.new(|cx| {
-            let mut e = Editor::new("Write the context worth keeping", cx);
+            let mut e = Editor::new("Optional: write the context worth keeping", cx);
             e.set_tab_stop(approved.is_none());
             e.set_enabled(approved.is_none(), cx);
             e.set_text(text, cx);
@@ -1839,9 +1839,9 @@ mod tests {
     }
 
     #[test]
-    fn review_validation_rejects_empty_duplicate_and_long_labels() {
+    fn review_validation_allows_empty_summary_but_rejects_duplicate_and_long_labels() {
         let mut r = ev_client::ArchiveReview::default();
-        assert!(r.validate().is_err());
+        assert!(r.validate().is_ok());
         r.summary = "Kept context".into();
         assert!(r.validate().is_ok());
         r.labels = vec!["same".into(), "same".into()];

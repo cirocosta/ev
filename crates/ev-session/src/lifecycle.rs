@@ -1323,9 +1323,9 @@ struct ArchiveContent {
 }
 fn normalize_review(review: Value) -> Result<Value> {
     let review: ArchiveContent = serde_json::from_value(review)?;
-    if review.summary.trim().is_empty() || review.summary.len() > 16 << 10 {
+    if review.summary.len() > 16 << 10 {
         return Err(SessionError::invalid(
-            "archive summary is required and must not exceed 16 KiB",
+            "archive summary must not exceed 16 KiB",
         ));
     }
     if review.draft.len() > 16 << 10 {
@@ -1726,6 +1726,28 @@ mod tests {
                 .is_err()
         );
         assert!(fs::read_dir(target).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn reviewed_archive_allows_blank_summary() {
+        let fixture = Fixture::new();
+        for summary in ["", " \n\t"] {
+            let session = fixture.session();
+            let id = text(&session.info(), "id").to_owned();
+            session.claim("owner").unwrap();
+            fixture
+                .manager
+                .archive_reviewed(&id, "owner", json!({"summary": summary}), false)
+                .unwrap();
+            assert_eq!(session.info()["archive"]["complete"], true);
+            assert_eq!(session.info()["review"]["summary"], summary);
+            let mut replay = ev_protocol::AuthoritativeState::default();
+            for event in session.events() {
+                replay.apply(&event).unwrap();
+            }
+            assert_eq!(replay.review.unwrap()["summary"], summary);
+        }
+        assert!(normalize_review(json!({"summary": "x".repeat(16385)})).is_err());
     }
 
     #[test]
