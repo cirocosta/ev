@@ -495,7 +495,6 @@ fn dispatch(
             let now = chrono::Utc::now().fixed_offset();
             let since = crate::activity::since(query.get("since").map_or("", String::as_str), now)?;
             let sessions = app.activity.sessions(
-                &app.sessions,
                 &app.config.state_dir.join("sessions"),
                 app.sessions.list()?,
                 since,

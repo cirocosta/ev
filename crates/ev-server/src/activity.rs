@@ -1,8 +1,11 @@
-use std::collections::HashMap;
+//! Activity spans derived from session journals. Each journal is tracked
+//! once and then only through its new records; the spans are a cache.
+use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::fs::File;
 #[cfg(test)]
 use std::io::{BufRead, BufReader};
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::Mutex;
@@ -12,11 +15,21 @@ use serde_json::{Value, json};
 
 use crate::api::ServerError;
 
+/// A larger journal is not tracked.
+const MAX_JOURNAL: u64 = 66 << 20;
+
 #[derive(Default)]
 pub(crate) struct Cache(Mutex<HashMap<String, Cached>>);
+/// One journal tracked through `offset`, the end of its last complete
+/// record.
 struct Cached {
-    identity: (u64, u64, u64, i64, i64),
-    spans: Vec<Span>,
+    file: (u64, u64),
+    offset: u64,
+    /// The listing's `last_seq` and `created` when it was last read.
+    listed: (u64, String),
+    tracker: Tracker,
+    /// When the last span ended; `None` while one is open.
+    quiet: Option<Time>,
 }
 #[derive(Clone)]
 struct Span {
@@ -40,7 +53,6 @@ impl Span {
 impl Cache {
     pub fn sessions(
         &self,
-        manager: &ev_session::Manager,
         directory: &Path,
         infos: Vec<Value>,
         since: Time,
@@ -50,6 +62,7 @@ impl Cache {
             .lock()
             .map_err(|_| ServerError::internal("activity cache owner failed"))?;
         let mut results = Vec::new();
+        let mut listed = HashSet::new();
         for mut info in infos {
             let Some(id) = info.get("id").and_then(Value::as_str) else {
                 continue;
@@ -57,42 +70,28 @@ impl Cache {
             if !ev_session::valid_id(id) {
                 continue;
             }
-            let path = directory.join(format!("{id}.jsonl"));
-            let Ok(file) = std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(
-                    (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
-                        .bits()
-                        .cast_signed(),
-                )
-                .open(path)
-            else {
+            listed.insert(id.to_owned());
+            let summary = (
+                info["last_seq"].as_u64().unwrap_or(0),
+                info["created"].as_str().unwrap_or_default().to_owned(),
+            );
+            // the listing names no record past those tracked.
+            if cache.get(id).is_none_or(|entry| entry.listed != summary)
+                && !refresh(&mut cache, directory, id, summary)?
+            {
+                cache.remove(id);
+                continue;
+            }
+            let Some(entry) = cache.get(id) else {
                 continue;
             };
-            let metadata = file.metadata()?;
-            if !metadata.is_file() || metadata.len() > 66 << 20 {
+            if entry.quiet.is_some_and(|quiet| quiet <= since) {
                 continue;
             }
-            let identity = (
-                metadata.dev(),
-                metadata.ino(),
-                metadata.len(),
-                metadata.mtime(),
-                metadata.mtime_nsec(),
-            );
-            if cache.get(id).is_none_or(|entry| entry.identity != identity) {
-                cache.insert(
-                    id.into(),
-                    Cached {
-                        identity,
-                        spans: track_events(manager.raw_events(id)?),
-                    },
-                );
-            }
-            let spans: Vec<_> = cache
-                .get(id)
-                .into_iter()
-                .flat_map(|entry| &entry.spans)
+            let spans: Vec<_> = entry
+                .tracker
+                .spans
+                .iter()
                 .filter(|span| span.end.is_none_or(|end| end > since))
                 .map(Span::value)
                 .collect();
@@ -101,7 +100,83 @@ impl Cache {
                 results.push(info);
             }
         }
+        cache.retain(|id, _| listed.contains(id));
         Ok(results)
+    }
+}
+/// Track the records `id`'s journal gained since its entry was read, or
+/// all of them for a new or replaced journal. Returns false for a
+/// journal that cannot be tracked.
+fn refresh(
+    cache: &mut HashMap<String, Cached>,
+    directory: &Path,
+    id: &str,
+    listed: (u64, String),
+) -> Result<bool, ServerError> {
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+                .bits()
+                .cast_signed(),
+        )
+        .open(directory.join(format!("{id}.jsonl")))
+    else {
+        return Ok(false);
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_JOURNAL {
+        return Ok(false);
+    }
+    let identity = (metadata.dev(), metadata.ino());
+    let entry = cache.entry(id.to_owned()).or_insert_with(|| Cached {
+        file: identity,
+        offset: 0,
+        listed: (0, String::new()),
+        tracker: Tracker::default(),
+        quiet: None,
+    });
+    // a journal only grows; another file, or a shorter one, starts over.
+    if entry.file != identity || metadata.len() < entry.offset {
+        *entry = Cached {
+            file: identity,
+            offset: 0,
+            listed: (0, String::new()),
+            tracker: Tracker::default(),
+            quiet: None,
+        };
+    }
+    let unread = metadata.len() - entry.offset;
+    let mut bytes = Vec::with_capacity(usize::try_from(unread).unwrap_or(0));
+    file.seek(SeekFrom::Start(entry.offset))?;
+    file.take(unread).read_to_end(&mut bytes)?;
+    // a record still being written ends after the last newline.
+    let complete = bytes
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |end| end + 1);
+    records(&bytes[..complete], |event| entry.tracker.feed(&event));
+    entry.offset += complete as u64;
+    entry.listed = listed;
+    entry.quiet = entry.tracker.quiet();
+    Ok(true)
+}
+/// Pass each record of whole `lines` to `each`, skipping a line that is
+/// not one. One decoder over valid text keeps its scratch space from
+/// record to record, as the journal's own scan does.
+fn records(lines: &[u8], mut each: impl FnMut(Value)) {
+    let mut start = 0;
+    if let Ok(text) = std::str::from_utf8(lines) {
+        let mut stream = serde_json::Deserializer::from_str(text).into_iter::<Value>();
+        while let Some(Ok(event)) = stream.next() {
+            each(event);
+        }
+        start = stream.byte_offset();
+    }
+    for line in lines[start..].split(|byte| *byte == b'\n') {
+        if let Ok(event) = serde_json::from_slice(line) {
+            each(event);
+        }
     }
 }
 #[cfg(test)]
@@ -115,31 +190,52 @@ fn track(file: File) -> Result<Vec<Span>, ServerError> {
         .collect();
     Ok(track_events(events?))
 }
-#[allow(clippy::too_many_lines)] // one ordered event state machine
+#[cfg(test)]
 fn track_events(events: impl IntoIterator<Item = impl std::borrow::Borrow<Value>>) -> Vec<Span> {
-    let mut spans = Vec::<Span>::new();
-    let mut turn = None;
-    let mut approval = None;
-    let mut calls = HashMap::<String, usize>::new();
-    let mut last = None;
-    let mut restarted = false;
+    let mut tracker = Tracker::default();
     for event in events {
-        let event = event.borrow();
+        tracker.feed(event.borrow());
+    }
+    tracker.spans
+}
+/// The spans of a journal's records so far, and what the next records
+/// need to close them.
+#[derive(Default)]
+struct Tracker {
+    spans: Vec<Span>,
+    turn: Option<usize>,
+    approval: Option<usize>,
+    calls: HashMap<String, usize>,
+    last: Option<Time>,
+    restarted: bool,
+}
+impl Tracker {
+    /// When the last span ended; `None` while one is open.
+    fn quiet(&self) -> Option<Time> {
+        let mut latest = Time::default();
+        for span in &self.spans {
+            latest = latest.max(span.end?);
+        }
+        Some(latest)
+    }
+    #[allow(clippy::too_many_lines)] // one ordered event state machine
+    fn feed(&mut self, event: &Value) {
         let Some(time) = event
             .get("time")
             .and_then(Value::as_str)
             .and_then(|time| time.parse::<Time>().ok())
         else {
-            continue;
+            return;
         };
         let kind = text(event, "type");
         let recovery = kind == "message"
             && event["message"]["failed"].as_bool().unwrap_or(false)
             && text(&event["message"], "text").starts_with("the server restarted");
+        let spans = &mut self.spans;
         match kind {
-            "observation" => continue,
+            "observation" => return,
             "turn.start" => {
-                turn = Some(spans.len());
+                self.turn = Some(spans.len());
                 spans.push(Span {
                     kind: "turn",
                     start: time,
@@ -150,8 +246,8 @@ fn track_events(events: impl IntoIterator<Item = impl std::borrow::Borrow<Value>
             "message" => {
                 let message = &event["message"];
                 if text(message, "role") == "tool" {
-                    restarted |= recovery;
-                    if let Some(index) = calls.remove(text(message, "tool_call_id")) {
+                    self.restarted |= recovery;
+                    if let Some(index) = self.calls.remove(text(message, "tool_call_id")) {
                         spans[index].end = Some(time);
                     }
                 } else {
@@ -161,7 +257,7 @@ fn track_events(events: impl IntoIterator<Item = impl std::borrow::Borrow<Value>
                         .into_iter()
                         .flatten()
                     {
-                        calls.insert(text(call, "id").into(), spans.len());
+                        self.calls.insert(text(call, "id").into(), spans.len());
                         spans.push(Span {
                             kind: "tool",
                             start: time,
@@ -172,7 +268,7 @@ fn track_events(events: impl IntoIterator<Item = impl std::borrow::Borrow<Value>
                 }
             }
             "approval" => {
-                approval = Some(spans.len());
+                self.approval = Some(spans.len());
                 spans.push(Span {
                     kind: "approval",
                     start: time,
@@ -181,26 +277,26 @@ fn track_events(events: impl IntoIterator<Item = impl std::borrow::Borrow<Value>
                 });
             }
             "decision" => {
-                if let Some(index) = approval.take() {
+                if let Some(index) = self.approval.take() {
                     spans[index].end = Some(time);
                 }
             }
             "turn.end" => {
-                let time = if restarted {
-                    last.unwrap_or(time)
+                let time = if self.restarted {
+                    self.last.unwrap_or(time)
                 } else {
                     time
                 };
-                if let Some(index) = turn.take() {
+                if let Some(index) = self.turn.take() {
                     for span in &mut spans[index..] {
                         if span.end.is_none_or(|end| end > time) {
                             span.end = Some(time);
                         }
                     }
                 }
-                approval = None;
-                calls.clear();
-                restarted = false;
+                self.approval = None;
+                self.calls.clear();
+                self.restarted = false;
             }
             _ => {}
         }
@@ -210,10 +306,9 @@ fn track_events(events: impl IntoIterator<Item = impl std::borrow::Borrow<Value>
             || (kind == "answer"
                 && text(&event["answer"], "reason") == "the turn ended before an answer");
         if !recovery_record {
-            last = Some(time);
+            self.last = Some(time);
         }
     }
-    spans
 }
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
@@ -277,5 +372,98 @@ mod tests {
         assert_eq!(spans.len(), 2);
         assert_eq!(spans[1].name, "shell");
         assert!(spans.iter().all(|span| span.end.is_some()));
+    }
+    #[test]
+    fn listed_sequences_decide_which_journals_are_read() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "0123456789abcdef0123456789abcdef";
+        let path = root.path().join(format!("{id}.jsonl"));
+        let since: Time = "2026-01-01T00:00:00Z".parse().unwrap();
+        let start = json!({"type":"turn.start","time":"2026-01-01T00:01:00Z"});
+        let end = json!({"type":"turn.end","time":"2026-01-01T00:02:00Z"});
+        std::fs::write(&path, format!("{start}\n")).unwrap();
+        let cache = Cache::default();
+        let info = |seq: u64| vec![json!({"id":id,"last_seq":seq,"created":"c"})];
+        let poll = |seq| cache.sessions(root.path(), info(seq), since).unwrap();
+        assert!(poll(1)[0]["spans"][0]["end"].is_null());
+        std::fs::write(&path, format!("{start}\n{end}\n")).unwrap();
+        // the listing names no new record, so the journal is not read.
+        assert!(poll(1)[0]["spans"][0]["end"].is_null());
+        assert_eq!(poll(2)[0]["spans"][0]["end"], "2026-01-01T00:02:00Z");
+        // a turn that ended before the window shows nothing.
+        let later = "2026-01-01T00:03:00Z".parse().unwrap();
+        let shown = cache.sessions(root.path(), info(2), later).unwrap();
+        assert_eq!(shown.len(), 0);
+        // an unlisted session's entry goes.
+        cache.sessions(root.path(), Vec::new(), since).unwrap();
+        assert!(cache.0.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn records_skip_a_line_that_is_not_one() {
+        for lines in [
+            &b"{\"a\":1}\nnot json\n{\"a\":2}\n"[..],
+            b"{\"a\":1}\n\xff\n{\"a\":2}\n",
+        ] {
+            let mut seen = Vec::new();
+            records(lines, |event| seen.push(event["a"].clone()));
+            assert_eq!(seen, [1, 2]);
+        }
+    }
+    fn values(spans: &[Span]) -> Vec<Value> {
+        spans.iter().map(Span::value).collect()
+    }
+    #[test]
+    fn a_growing_journal_tracks_as_a_whole_one() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "0123456789abcdef0123456789abcdef";
+        let path = root.path().join(format!("{id}.jsonl"));
+        let events = [
+            json!({"type":"turn.start","time":"2026-01-01T00:00:00Z"}),
+            json!({"type":"approval","time":"2026-01-01T00:00:10Z","approval":{"tool":"shell"}}),
+            json!({"type":"decision","time":"2026-01-01T00:00:20Z","decision":{}}),
+            json!({"type":"message","time":"2026-01-01T00:01:00Z","message":{"role":"assistant","tool_calls":[{"id":"a","name":"shell"},{"id":"b","name":"read"}]}}),
+            json!({"type":"observation","time":"2026-01-01T00:01:30Z"}),
+            json!({"type":"message","time":"2026-01-01T00:02:00Z","message":{"role":"tool","tool_call_id":"a"}}),
+            json!({"type":"message","time":"2026-01-01T00:02:30Z","message":{"role":"tool","tool_call_id":"b","failed":true,"text":"the server restarted"}}),
+            json!({"type":"turn.end","time":"2026-01-01T00:03:00Z"}),
+            json!({"type":"turn.start","time":"2026-01-01T00:04:00Z"}),
+            json!({"type":"message","time":"2026-01-01T00:05:00Z","message":{"role":"assistant","tool_calls":[{"id":"c","name":"edit"}]}}),
+        ];
+        let mut cache = HashMap::new();
+        let mut written = Vec::new();
+        for (n, event) in events.iter().enumerate() {
+            let line = format!("{event}\n");
+            // half a record first, as a writer leaves it between writes.
+            let (head, rest) = line.split_at(line.len() / 2);
+            for part in [head, rest] {
+                written.extend_from_slice(part.as_bytes());
+                std::fs::write(&path, &written).unwrap();
+                let listed = (written.len() as u64, String::new());
+                assert!(refresh(&mut cache, root.path(), id, listed).unwrap());
+                let complete = if part == rest { n + 1 } else { n };
+                assert_eq!(
+                    values(&cache[id].tracker.spans),
+                    values(&track_events(&events[..complete])),
+                    "after {complete} records"
+                );
+            }
+        }
+        assert!(cache[id].quiet.is_none(), "the edit call is still open");
+        // a shorter journal, or another file, is tracked from its start.
+        let first = format!("{}\n", events[0]);
+        std::fs::write(&path, &first).unwrap();
+        assert!(refresh(&mut cache, root.path(), id, (1, String::new())).unwrap());
+        assert_eq!(cache[id].tracker.spans.len(), 1);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, format!("{first}{}\n", events[7])).unwrap();
+        assert!(refresh(&mut cache, root.path(), id, (2, String::new())).unwrap());
+        assert_eq!(
+            values(&cache[id].tracker.spans),
+            values(&track_events(&[events[0].clone(), events[7].clone()]))
+        );
+        assert_eq!(
+            cache[id].quiet,
+            Some("2026-01-01T00:03:00Z".parse().unwrap())
+        );
     }
 }

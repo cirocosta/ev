@@ -303,3 +303,93 @@ fn bench_server_startup() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_activity() {
+    perf::header("GET /v1/activity?since=1h, as the machine page polls it");
+    let rt = runtime();
+    let _context = rt.enter();
+    let root = perf::scratch("activity");
+    let directory = root.join("state").join("sessions");
+    std::fs::create_dir_all(&directory).unwrap();
+    let cwd = root.to_str().unwrap();
+    // 10 turns per session: about 1.2 MB and 250 records each.
+    let mut records = perf::journal(&perf::id(0), cwd, 250, Mix::Real);
+    println!("-- each session: {}", perf::describe(&records));
+    let tail = perf::encode(&records[1..]);
+    let each = (perf::encode(&records[..1]).len() + tail.len()) as u64;
+    let get = |app: &App| {
+        rt.block_on(async {
+            let response = crate::router(app.clone())
+                .oneshot(request("/v1/activity?since=1h", false))
+                .await
+                .unwrap();
+            assert!(response.status().is_success());
+            response.into_body().collect().await.unwrap().to_bytes()
+        })
+    };
+    let mut written = 0;
+    for sessions in [100, 400] {
+        while written < sessions {
+            written += 1;
+            let id = perf::id(written);
+            records[0]["session"]["id"] = serde_json::json!(id);
+            let mut bytes = perf::encode(&records[..1]);
+            bytes.extend_from_slice(&tail);
+            perf::write(&directory, &id, &bytes);
+        }
+        let size = sessions * each;
+        let budget = Duration::from_secs(2);
+        let samples = perf::repeat(0, 1, budget, || {
+            let app = app(&root);
+            let timer = Timer::start();
+            black_box(get(&app));
+            timer.stop()
+        });
+        perf::report(
+            "activity.route",
+            &format!("{sessions} first"),
+            sessions,
+            size,
+            &samples,
+        );
+        let app = app(&root);
+        get(&app);
+        let samples = perf::repeat(2, 10, budget, || {
+            let timer = Timer::start();
+            black_box(get(&app));
+            timer.stop()
+        });
+        perf::report(
+            "activity.route",
+            &format!("{sessions} unchanged"),
+            sessions,
+            size,
+            &samples,
+        );
+        // one loaded session appends between polls.
+        let session = app.sessions.get(&perf::id(1)).unwrap();
+        get(&app);
+        let mut n = 0;
+        let samples = perf::repeat(2, 10, budget, || {
+            n += 1;
+            let change = ev_protocol::MetaChange {
+                title: Some(format!("title {n}")),
+                ..ev_protocol::MetaChange::default()
+            };
+            session.set_meta("perf", change).unwrap();
+            let timer = Timer::start();
+            black_box(get(&app));
+            timer.stop()
+        });
+        perf::report(
+            "activity.route",
+            &format!("{sessions} one appended"),
+            sessions,
+            size,
+            &samples,
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
