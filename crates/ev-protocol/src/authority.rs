@@ -9,7 +9,6 @@ mod wire;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
 
 use bytes::Bytes;
 use serde::Deserialize;
@@ -68,14 +67,12 @@ pub struct AuthoritativeState {
 }
 
 /// A retained message payload. A journal owner applies events it keeps with
-/// [`AuthoritativeState::apply_line`] or [`AuthoritativeState::apply_shared`],
-/// so the record is the `message` of that journal line or shared event rather
-/// than a copy; a change copies it first.
+/// [`AuthoritativeState::apply_line`], so the record is the `message` of that
+/// journal line rather than a decoded copy; a change copies it first.
 #[derive(Debug, Clone)]
 pub struct MessageRecord(Retained);
 #[derive(Debug, Clone)]
 enum Retained {
-    Event(Arc<Value>),
     Message(Value),
     /// The event's journal line, decoded when read: bytes take a fraction
     /// of the memory of a decoded value.
@@ -90,7 +87,6 @@ impl MessageRecord {
     /// The record's JSON.
     pub fn value(&self) -> Cow<'_, Value> {
         match &self.0 {
-            Retained::Event(event) => Cow::Borrowed(&event["message"]),
             Retained::Message(message) => Cow::Borrowed(message),
             Retained::Line(line) => Cow::Owned(
                 serde_json::from_slice::<LineMessage<Value>>(line).map_or_else(
@@ -117,7 +113,7 @@ impl MessageRecord {
         }
         match &mut self.0 {
             Retained::Message(message) => message,
-            Retained::Event(_) | Retained::Line(_) => unreachable!("copied above"),
+            Retained::Line(_) => unreachable!("copied above"),
         }
     }
 }
@@ -182,8 +178,6 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Debug)]
 pub struct PreparedEvent<'a> {
     raw: &'a Value,
-    /// The journal's shared copy of `raw`, which retained records reference.
-    shared: Option<&'a Arc<Value>>,
     /// The journal line `raw` was decoded from, which retained records keep.
     line: Option<&'a Bytes>,
     event: Event,
@@ -196,12 +190,6 @@ impl AuthoritativeState {
     /// future event kinds advance the sequence without losing their journal JSON.
     pub fn apply(&mut self, raw: &Value) -> std::result::Result<(), AuthorityError> {
         let prepared = self.prepare(raw)?;
-        self.apply_prepared(prepared)
-    }
-
-    /// [`Self::apply`] for an event the caller keeps: retained records share it.
-    pub fn apply_shared(&mut self, raw: &Arc<Value>) -> std::result::Result<(), AuthorityError> {
-        let prepared = self.prepare_shared(raw)?;
         self.apply_prepared(prepared)
     }
 
@@ -224,7 +212,6 @@ impl AuthoritativeState {
     ) -> std::result::Result<(), AuthorityError> {
         let PreparedEvent {
             raw,
-            shared,
             line,
             event,
             message,
@@ -243,7 +230,7 @@ impl AuthoritativeState {
         if matches!(event.kind.as_str(), "mail" | "mail.sent") {
             self.retain_mail(raw, &event.kind);
         } else {
-            self.retain(raw, shared, line, &event, message);
+            self.retain(raw, line, &event, message);
         }
         self.last_seq = seq;
         self.turn.clone_from(&self.view.turn);
@@ -290,22 +277,11 @@ impl AuthoritativeState {
             .map_err(|error| fail(error.message))?;
         Ok(PreparedEvent {
             raw,
-            shared: None,
             line: None,
             event,
             message,
             parent_seq: self.last_seq,
         })
-    }
-
-    /// [`Self::prepare`] for an event the caller keeps once it is durable.
-    pub fn prepare_shared<'a>(
-        &self,
-        raw: &'a Arc<Value>,
-    ) -> std::result::Result<PreparedEvent<'a>, AuthorityError> {
-        let mut prepared = self.prepare(raw)?;
-        prepared.shared = Some(raw);
-        Ok(prepared)
     }
 
     /// [`Self::prepare`] for an event decoded from the journal line `line`,
@@ -831,7 +807,6 @@ impl AuthoritativeState {
     fn retain(
         &mut self,
         raw: &Value,
-        shared: Option<&Arc<Value>>,
         line: Option<&Bytes>,
         e: &Event,
         message: Option<model::Message>,
@@ -896,11 +871,10 @@ impl AuthoritativeState {
                     self.voice_pending.clear();
                 }
                 self.remember_message(record);
-                self.message_records.push(match (line, shared) {
-                    (Some(line), _) => MessageRecord(Retained::Line(line.clone())),
-                    (None, Some(event)) => MessageRecord(Retained::Event(Arc::clone(event))),
-                    (None, None) => MessageRecord::from(record.clone()),
-                });
+                self.message_records.push(line.map_or_else(
+                    || MessageRecord::from(record.clone()),
+                    |line| MessageRecord(Retained::Line(line.clone())),
+                ));
             }
             "file.edit" => {
                 let edit = &raw["file_edit"]["edit"];

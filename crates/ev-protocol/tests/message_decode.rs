@@ -34,25 +34,6 @@ fn message_replay_retains_owned_model_and_original_evidence() {
 }
 
 #[test]
-fn shared_events_are_retained_without_a_copy() {
-    let mut state = AuthoritativeState::default();
-    apply(&mut state, "session", json!({"id":"s","cwd":"/tmp"}));
-    apply(&mut state, "turn.start", json!({"id":"t"}));
-    let event = std::sync::Arc::new(json!({"seq":3,"time":"2026-10-23T12:00:00Z",
-        "type":"message","message":{"role":"user","text":"journaled"}}));
-    state.apply_shared(&event).unwrap();
-    let record = state.message_records.last_mut().unwrap();
-    assert!(std::ptr::eq(
-        &raw const *record.value(),
-        &raw const event["message"]
-    ));
-    // a change to the retained record leaves the journaled event as written.
-    record.make_mut()["text"] = json!("repaired");
-    assert_eq!(state.message_records[0].value()["text"], "repaired");
-    assert_eq!(event["message"]["text"], "journaled");
-}
-
-#[test]
 fn line_records_decode_as_the_values_they_were_admitted_from() {
     let mut lines = AuthoritativeState::default();
     let mut values = AuthoritativeState::default();
