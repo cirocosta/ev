@@ -15,6 +15,15 @@ impl Render for Root {
         crate::perf::frame_start();
         let _trace = crate::perf::span(c"root");
         theme::set_appearance(window.appearance());
+        if self.settings.visible
+            || self.page.is_some()
+            || self.connection.is_some()
+            || self.deletion.is_some()
+            || self.archive_review_visible()
+            || !matches!(self.palette, super::palette::State::Closed)
+        {
+            self.dismiss_file_path_menu(window, cx);
+        }
         self.prepare_overlays(window, cx);
         let main = self.conversation_pane(window, cx);
         let recovery = self.recovery_panel(cx);
@@ -25,6 +34,7 @@ impl Render for Root {
         style.flex_shrink = Some(0.);
         let sidebar = AnyView::from(self.sidebar_view.clone()).cached(style);
         let menu = self.menu(cx);
+        let file_path_menu = self.file_path_menu(window, cx);
         let placing = self.placing_menu(cx);
         let deletion = self.delete_dialog(cx);
         let context = self.question_context(cx).map(crate::question::ContextPanel);
@@ -84,6 +94,7 @@ impl Render for Root {
             .child(overlay(self.center.clone().into(), true))
             .children(context)
             .children(menu)
+            .children(file_path_menu)
             .children(placing)
             .children(deletion)
             .children(recovery)
