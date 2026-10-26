@@ -1534,8 +1534,7 @@ mod tests {
         let mut s = session(2);
         s.plan = Some(
             serde_json::from_value(serde_json::json!({
-                "title": "Ship", "done": 99, "total": 99, "current": "Stale summary",
-                "steps": steps,
+                "title": "Ship", "steps": steps,
             }))
             .unwrap(),
         );

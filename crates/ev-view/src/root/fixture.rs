@@ -38,7 +38,7 @@ pub fn session(i: usize) -> SessionInfo {
         "controller": if i.is_multiple_of(7) { "ev-term-1" } else { "" },
         "model": "gpt-6", "effort": "high",
         "ended": {"time": at(ended), "status": if i.is_multiple_of(11) { "error" } else { "done" }},
-        "plan": {"title": "Ship", "done": 2, "total": 5, "current": "test", "steps": [
+        "plan": {"title": "Ship", "steps": [
             {"text": "Inspect existing layout", "status": "done"},
             {"text": "Build split-screen shell", "status": "done"},
             {"text": "test", "status": "in_progress"},

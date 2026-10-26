@@ -402,15 +402,11 @@ pub struct PendingApproval {
     pub required: bool,
 }
 
-/// Ordered plan steps, with summary fields retained for older servers.
-/// Detailed steps are authoritative when present.
+/// A session's latest plan: its title and ordered steps.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct PlanProgress {
     pub title: String,
-    pub done: u32,
-    pub total: u32,
-    pub current: String,
     pub steps: Vec<ev_protocol::Step>,
 }
 
@@ -2213,7 +2209,7 @@ mod tests {
     fn decodes_plan_steps_in_listings() {
         let info: SessionInfo = serde_json::from_value(serde_json::json!({
             "id": "a", "cwd": "/w", "status": "idle", "updated": "2026-10-18T10:00:00Z",
-            "plan": {"title": "Ship", "done": 1, "total": 3, "current": "test",
+            "plan": {"title": "Ship",
                 "steps": [
                     {"text": "build", "status": "done"},
                     {"text": "test", "status": "in_progress"},
@@ -2222,15 +2218,7 @@ mod tests {
         }))
         .unwrap();
         let plan = info.plan.unwrap();
-        assert_eq!(
-            (
-                plan.title.as_str(),
-                plan.done,
-                plan.total,
-                plan.current.as_str()
-            ),
-            ("Ship", 1, 3, "test")
-        );
+        assert_eq!(plan.title, "Ship");
         assert_eq!(
             plan.steps,
             vec![
@@ -2251,23 +2239,7 @@ mod tests {
     }
 
     #[test]
-    fn decodes_legacy_plan_summary_in_listings() {
-        let info: SessionInfo = serde_json::from_value(serde_json::json!({
-            "id": "a", "cwd": "/w", "status": "idle", "updated": "2026-10-18T10:00:00Z",
-            "plan": {"title": "Ship", "done": 1, "total": 3, "current": "test"}
-        }))
-        .unwrap();
-        let plan = info.plan.unwrap();
-        assert_eq!(plan.steps, []);
-        assert_eq!(
-            (
-                plan.title.as_str(),
-                plan.done,
-                plan.total,
-                plan.current.as_str()
-            ),
-            ("Ship", 1, 3, "test")
-        );
+    fn decodes_listings_without_a_plan() {
         let empty: SessionInfo = serde_json::from_value(serde_json::json!({
             "id": "a", "cwd": "/w", "status": "idle", "updated": "2026-10-18T10:00:00Z"
         }))
