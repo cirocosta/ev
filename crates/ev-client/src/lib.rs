@@ -277,6 +277,8 @@ pub struct SessionInfo {
     /// Explicit association, or the stable effective mapping for legacy sessions.
     #[serde(default)]
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_revision: u64,
     /// A chat with a server-allocated working directory.
     #[serde(default)]
     pub general: bool,
@@ -758,6 +760,17 @@ impl Client {
     /// Switches the model or the effort from the next turn on.
     pub fn configure(&self, session: &str, change: &Change) -> Result<(), Error> {
         self.post(&format!("/v1/sessions/{session}/settings"), change)
+    }
+
+    /// Changes organizational grouping with session-controller admission.
+    /// Retain this exact request on an uncertain response; do not generate another id.
+    pub fn associate_project(
+        &self,
+        session: &str,
+        request: &ev_protocol::ProjectAssociation,
+    ) -> Result<ev_protocol::ProjectAssociationAck, Error> {
+        let path = format!("/v1/sessions/{}/project-association", escape(session));
+        decode(&path, &self.post_bytes(&path, &encode(request)?)?)
     }
 
     /// Sets a session's title or description, which needs no control:

@@ -1391,6 +1391,7 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(i, name)| ev_client::WorkProject {
+                archived: false,
                 id: format!("{i:032x}"),
                 name: name.into(),
                 description: None,

@@ -2,6 +2,22 @@ use super::{Page, Root, starting::Plan};
 use gpui::{AppContext as _, Context};
 
 impl Root {
+    pub(super) fn project_receives(&self, key: &str, machine: Option<&str>) -> bool {
+        let Some(id) = key.strip_prefix(super::listing::PROJECT_PREFIX) else {
+            return true;
+        };
+        self.machines.as_ref().is_ok_and(|machines| {
+            machines
+                .iter()
+                .filter(|m| machine.is_none_or(|name| name == m.server.machine))
+                .any(|m| {
+                    m.work_projects
+                        .as_ref()
+                        .is_ok_and(|projects| projects.iter().any(|p| p.id == id && !p.archived))
+                })
+        })
+    }
+
     pub(super) fn project_label(&self, key: &str) -> String {
         if let Some(id) = key.strip_prefix(super::listing::PROJECT_PREFIX) {
             return self
@@ -71,7 +87,7 @@ impl Root {
                                 .as_ref()
                                 .ok()?
                                 .iter()
-                                .find(|p| p.id == id)?
+                                .find(|p| p.id == id && !p.archived)?
                                 .clone(),
                         ))
                     })

@@ -98,6 +98,47 @@ impl Manager {
         self.error = None;
         cx.notify();
     }
+    fn restore(&mut self, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        let Some(previous) = self.original.clone().filter(|p| p.archived) else {
+            return;
+        };
+        let Some(place) = self.places.get(self.selected).cloned() else {
+            return;
+        };
+        self.pending = true;
+        let desired = WorkProject {
+            archived: false,
+            ..previous.clone()
+        };
+        cx.spawn(async move |this, cx| {
+            let machine = place.machine;
+            let result = cx.background_executor().spawn(async move {
+                match place.client.put_work_project(&desired, Some(&previous)) {
+                    Ok(_) => {},
+                    Err(error) => {
+                        let records = place.client.work_projects().map_err(|e| e.to_string())?;
+                        if !records.iter().any(|p| p == &desired) { return Err(format!("{error}. Reload and confirm the changed record; no concurrent edit was overwritten.")); }
+                    }
+                }
+                place.client.work_projects().map_err(|e| e.to_string())
+            }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.pending = false;
+                match result {
+                    Ok(projects) => {
+                        this.projects.clone_from(&projects); this.original = None; this.draft_id = None;
+                        cx.emit(Changed { machine, projects });
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
     fn save(&mut self, remove: bool, cx: &mut Context<Self>) {
         if self.pending {
             return;
@@ -116,6 +157,7 @@ impl Manager {
         }
         let description = self.description.read(cx).text().trim().to_owned();
         let definition = WorkProject {
+            archived: self.original.as_ref().is_some_and(|p| p.archived),
             id,
             name,
             description: (!description.is_empty()).then_some(description),
@@ -177,13 +219,19 @@ impl Render for Manager {
         for (index, project) in self.projects.iter().enumerate() {
             let project = project.clone();
             body = body.child(
-                button(("work-project", index), project.name.clone()).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if !this.pending && this.draft_id.is_none() {
-                            this.edit(Some(project.clone()), cx);
-                        }
+                button(
+                    ("work-project", index),
+                    if project.archived {
+                        format!("{} (archived)", project.name)
+                    } else {
+                        project.name.clone()
                     },
-                )),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.pending && this.draft_id.is_none() {
+                        this.edit(Some(project.clone()), cx);
+                    }
+                })),
             );
         }
         if self.draft_id.is_some() {
@@ -214,6 +262,12 @@ impl Render for Manager {
                                 }
                             },
                         )))
+                        .when(self.original.as_ref().is_some_and(|p| p.archived), |d| {
+                            d.child(
+                                button("project-restore", "Restore project")
+                                    .on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
+                            )
+                        })
                         .when(self.original.is_some(), |d| {
                             d.child(
                                 button(

@@ -259,6 +259,7 @@ impl NewSession {
                     let sessions = place.client.list().map_err(|e| e.to_string())?;
                     let mut catalog: Vec<_> = projects
                         .into_iter()
+                        .filter(|p| !p.archived)
                         .map(Reference::Project)
                         .chain(repositories.into_iter().map(Reference::Repository))
                         .collect();
@@ -770,6 +771,7 @@ mod tests {
     use super::*;
     fn project(name: &str) -> Reference {
         Reference::Project(WorkProject {
+            archived: false,
             id: ev_client::new_input_id(),
             name: name.into(),
             description: None,
@@ -958,6 +960,7 @@ mod tests {
     #[test]
     fn freezing_project_and_multiple_copies_uses_unique_safe_names() {
         let project = Reference::Project(WorkProject {
+            archived: false,
             id: "project".into(),
             name: "Organization".into(),
             description: None,

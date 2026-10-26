@@ -41,8 +41,16 @@ enum Mode {
     ConfirmDiscard,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ConfirmationPhase {
+    Capturing,
+    Ready,
+}
+
 pub(crate) struct Review {
     pub summary: Entity<Editor>,
+    pub confirmation: Option<String>,
+    pub confirmation_phase: ConfirmationPhase,
     labels: Entity<Editor>,
     label_chips: Vec<String>,
     pub approved: Option<ArchiveReview>,
@@ -89,6 +97,8 @@ impl Review {
         });
         Self {
             summary,
+            confirmation: None,
+            confirmation_phase: ConfirmationPhase::Ready,
             labels,
             label_chips: approved
                 .as_ref()
@@ -118,6 +128,10 @@ impl Review {
             scroll: gpui::ScrollHandle::new(),
         }
     }
+    pub(crate) fn mark_working(&mut self) {
+        self.activity = Activity::Archiving;
+    }
+
     pub(crate) fn working(&self) -> bool {
         self.activity == Activity::Archiving
     }
@@ -199,7 +213,10 @@ impl Review {
         }
     }
     pub(crate) fn submit(&mut self, cx: &mut Context<Self>) {
-        if self.working() {
+        if self.working()
+            || self.confirmation.is_some()
+                && self.confirmation_phase == ConfirmationPhase::Capturing
+        {
             return;
         }
         if self.dirty {
@@ -213,7 +230,11 @@ impl Review {
 
     fn submit_request(&mut self, force: bool, cx: &mut Context<Self>) {
         let review = self.value(cx);
-        if let Err(e) = review.validate() {
+        if let Err(e) = self
+            .confirmation
+            .as_ref()
+            .map_or_else(|| review.validate(), |_| Ok(()))
+        {
             self.error = Some(e.into());
             cx.notify();
             return;
@@ -349,6 +370,11 @@ impl Review {
     }
 
     fn enabled(&self, index: usize) -> bool {
+        if self.confirmation.is_some() {
+            return !self.working()
+                && (index == CANCEL
+                    || index == SUBMIT && self.confirmation_phase == ConfirmationPhase::Ready);
+        }
         !self.working()
             && match index {
                 REFRESH => {
@@ -366,6 +392,9 @@ impl Review {
     fn focus_order(&self, cx: &App) -> Vec<FocusHandle> {
         if self.working() {
             return Vec::new();
+        }
+        if self.confirmation.is_some() {
+            return vec![self.controls[CANCEL].clone(), self.controls[SUBMIT].clone()];
         }
         if self.mode == Mode::ConfirmDiscard {
             return vec![
@@ -419,6 +448,12 @@ impl Review {
         if self.mode == Mode::ConfirmDiscard {
             // confirmation actions finish the document, even when the target list is tall.
             self.scroll.scroll_to_bottom();
+            return;
+        }
+        if self.confirmation.is_some() {
+            if self.controls[SUBMIT].is_focused(window) {
+                self.scroll.scroll_to_bottom();
+            }
             return;
         }
         // fixed groups: header, navigation, summary, notice, completion, refresh, metadata, back.
@@ -826,7 +861,7 @@ impl Review {
         let row = div().flex_none().flex().flex_col().gap_2();
         if self.mode == Mode::ConfirmDiscard {
             return row.children(self.dirty_keys.iter().map(|(machine, id)| div().flex_none().text_xs().text_color(theme::muted()).child(format!("{machine} / {id}"))))
-                .child(div().debug_selector(|| "archive-loss-warning".into()).flex_none().text_sm().child("Discard uncommitted files and unpushed commits permanently? This cannot be undone. The approved record is retained."))
+                .child(div().debug_selector(|| "archive-loss-warning".into()).flex_none().text_sm().child(format!("Discard uncommitted files and unpushed commits permanently for {} / {}? This cannot be undone. Other workspaces require separate confirmation. The approved record is retained.", self.dirty_keys.first().map_or("unknown", |k| k.0.as_str()), self.dirty_keys.first().map_or("unknown", |k| k.1.as_str()))))
                 .child(div().flex_none().flex().gap_2()
                     .child(self.action("archive-return", RETURN, "Keep changes", window).on_click(cx.listener(|s, _, _, cx| s.activate(RETURN, cx))))
                     .child(self.action("archive-confirm", CONFIRM, "Discard permanently", window).ml_auto().on_click(cx.listener(|s, event: &gpui::ClickEvent, window, cx| { if !event.modifiers().modified() && matches!(event, gpui::ClickEvent::Mouse(_)) { window.focus(&s.controls[CONFIRM]); s.activate(CONFIRM, cx); } }))));
@@ -866,10 +901,53 @@ impl Review {
                 }),
         )
     }
+    fn scope_confirmation(
+        &self,
+        scope: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        div()
+            .id("project-archive-confirmation")
+            .size_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .bg(theme::ground())
+            .text_color(theme::text())
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::key))
+            .child(div().text_xl().child(self.title.clone()))
+            .child(div().flex_none().text_sm().child(scope))
+            .children(
+                self.error
+                    .clone()
+                    .map(|e| div().text_color(theme::danger()).child(e)),
+            )
+            .child(
+                self.action(
+                    "project-archive-confirm",
+                    SUBMIT,
+                    "Confirm frozen scope",
+                    window,
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.submit(cx))),
+            )
+            .child(
+                self.action("project-archive-cancel", CANCEL, "Cancel", window)
+                    .on_click(cx.listener(|s, _, _, cx| s.activate(CANCEL, cx))),
+            )
+            .into_any_element()
+    }
+
     fn prepare_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_chips(cx);
         if self.needs_focus {
-            let handle = if self.editable() && !self.working() {
+            let handle = if self.confirmation.is_none() && self.editable() && !self.working() {
                 self.summary.focus_handle(cx)
             } else {
                 self.controls[CANCEL].clone()
@@ -905,6 +983,9 @@ impl Review {
 impl Render for Review {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_focus(window, cx);
+        if let Some(scope) = self.confirmation.clone() {
+            return self.scope_confirmation(scope, window, cx);
+        }
         div()
             .id("archive-review")
             .debug_selector(|| "archive-review".into())
@@ -999,6 +1080,7 @@ impl Render for Review {
                         ),
                     )
             })
+            .into_any_element()
     }
 }
 

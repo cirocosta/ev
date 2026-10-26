@@ -753,6 +753,13 @@ fn session_route(
             session.configure(client, change)?;
             Ok(done())
         }
+        ("POST", ["project-association"]) => {
+            let request: ev_protocol::ProjectAssociation =
+                decode(body, &["request_id", "expected_revision", "project_id"])?;
+            Ok(json_response(json!(
+                app.sessions.associate_project(id, client, request)?
+            )))
+        }
         ("POST", ["meta"]) => {
             let request: MetaRequest =
                 decode(body, &["title", "description", "client", "if_title"])?;
@@ -1095,6 +1102,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn project_association_http_cas_and_controller_admission() {
+        let (_root, app) = fixture(true);
+        let project = ev_protocol::WorkProject {
+            archived: false,
+            id: "a".repeat(32),
+            name: "Work".into(),
+            description: None,
+        };
+        app.sessions
+            .work_projects()
+            .unwrap()
+            .put(project.clone(), None)
+            .unwrap();
+        let id = "b".repeat(32);
+        let create = json!({"id":id,"general":true}).to_string();
+        assert_eq!(
+            request(app.clone(), "POST", "/v1/sessions", &create)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let path = format!("/v1/sessions/{id}/project-association");
+        let change =
+            json!({"request_id":"c".repeat(32),"expected_revision":0,"project_id":project.id});
+        let first = request(app.clone(), "POST", &path, &change.to_string()).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(value(first).await["current_revision"], 1);
+        assert_eq!(
+            value(request(app.clone(), "POST", &path, &change.to_string()).await).await["revision"],
+            1
+        );
+        let mut stale = change.clone();
+        stale["request_id"] = json!("d".repeat(32));
+        assert_eq!(
+            request(app.clone(), "POST", &path, &stale.to_string())
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        let mut unknown = change.clone();
+        unknown["force"] = json!(true);
+        assert_eq!(
+            request(app.clone(), "POST", &path, &unknown.to_string())
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        app.sessions.get(&id).unwrap().claim("other").unwrap();
+        assert_eq!(
+            request(app.clone(), "POST", &path, &change.to_string())
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test]
     async fn organizational_project_catalog_cas_and_general_association() {
         let (_root, app) = fixture(true);
         let id = "a".repeat(32);
@@ -1132,6 +1197,7 @@ mod tests {
     async fn organizational_project_volume_http_preserves_inputs_and_retry() {
         let (root, app) = fixture(true);
         let project = ev_protocol::WorkProject {
+            archived: false,
             id: "a".repeat(32),
             name: "Research".into(),
             description: None,

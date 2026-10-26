@@ -217,6 +217,7 @@ pub(super) fn configured_groups<'a>(
             m.work_projects
                 .iter()
                 .flatten()
+                .filter(|p| !p.archived)
                 .map(|p| format!("{PROJECT_PREFIX}{}", p.id))
                 .chain(
                     m.projects
@@ -426,6 +427,7 @@ mod tests {
 
     fn session(id: &str, cwd: &str, repo: &str, parent: Option<(&str, &str)>) -> SessionInfo {
         SessionInfo {
+            project_revision: 0,
             project_id: None,
             general: false,
             fork: None,
@@ -492,6 +494,7 @@ mod tests {
     fn empty_organizational_projects_have_stable_sidebar_slots() {
         let mut machines = crate::root::fixture::listing(std::iter::empty());
         machines[0].work_projects = Ok(vec![ev_client::WorkProject {
+            archived: false,
             id: "stable".into(),
             name: "Research".into(),
             description: None,

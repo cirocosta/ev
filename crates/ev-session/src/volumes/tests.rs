@@ -98,6 +98,36 @@ fn header(session: &Session) -> SessionVolume {
 }
 
 #[test]
+fn invalid_project_destination_never_resolves_or_materializes_inputs() {
+    let fixture = Fixture::new();
+    let project = ev_protocol::WorkProject {
+        archived: true,
+        id: new_id(),
+        name: "Archived".into(),
+        description: None,
+    };
+    fixture
+        .manager
+        .work_projects()
+        .unwrap()
+        .put(project.clone(), None)
+        .unwrap();
+    assert!(!fixture.root.join("managed").exists());
+    for destination in [new_id(), project.id] {
+        let result = fixture.manager.create_volumes(
+            json!({"id":new_id(),"project_id":destination,"inputs":[{"name":"app","resource":"app"}],"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
+            Vec::new(), false, &CancellationToken::new(), &|_| panic!("invalid placement must never provision"),
+        );
+        assert!(result.is_err());
+        assert!(
+            !fixture.root.join("managed").exists(),
+            "invalid destination must refuse before invoking the input provisioner"
+        );
+        assert_eq!(fixture.manager.list().unwrap(), [] as [Value; 0]);
+    }
+}
+
+#[test]
 fn resource_preconditions_reject_retargeting_but_allow_recorded_retries() {
     let fixture = Fixture::new();
     let inputs = json!([{"name":"api","resource":"app","endpoint":fixture.source,"branch":"main"}]);
@@ -451,6 +481,7 @@ fn organizational_project_is_part_of_the_volume_request_identity() {
     let fixture = Fixture::new();
     let catalog = fixture.manager.work_projects().unwrap();
     let project = ev_protocol::WorkProject {
+        archived: false,
         id: new_id(),
         name: "work".into(),
         description: None,
