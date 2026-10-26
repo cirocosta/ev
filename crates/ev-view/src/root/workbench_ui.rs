@@ -21,7 +21,8 @@ impl Root {
                 && let Some(view) = self.retained.get(key).cloned()
             {
                 self.column_reveal.borrow_mut().take();
-                let strip = (column.tabs.len() > 1).then(|| self.tab_strip_view(window, cx));
+                let strip = (column.tabs.len() > 1 || view.read(cx).file_tab(cx).is_some())
+                    .then(|| self.tab_strip_view(window, cx));
                 view.update(cx, |view, cx| {
                     view.surface_mode(false, self.selected.as_ref() == Some(key), cx);
                     view.set_tab_strip(strip, cx);
@@ -400,6 +401,207 @@ mod tests {
     use gpui::TestAppContext;
     fn key(id: usize) -> Key {
         ("mac".into(), format!("{id:032x}"))
+    }
+
+    #[gpui::test]
+    fn inactive_file_close_reveals_guard_and_settings_dismisses_path_menu(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root.select_tab(&key(5), cx);
+            root.retained[&key(5)].update(cx, |view, cx| {
+                view.show_file("/remote/a.rs", "draft".into(), cx);
+                view.file_editor()
+                    .unwrap()
+                    .update(cx, |editor, cx| editor.saved("baseline".into(), cx));
+            });
+            root.select_tab(&key(6), cx);
+            root
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        let close = cx
+            .debug_bounds("close-conversation-tab-0")
+            .unwrap()
+            .center();
+        cx.simulate_mouse_move(close, None, gpui::Modifiers::default());
+        cx.simulate_click(close, gpui::Modifiers::default());
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.selected.as_ref(), Some(&key(5)));
+        });
+        assert!(cx.debug_bounds("file-discard").is_some());
+        assert!(cx.debug_bounds("file-keep").is_some());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        let tab = cx.debug_bounds("conversation-tab-0").unwrap().center();
+        let focus = cx.update(|window, cx| window.focused(cx));
+        cx.simulate_mouse_down(tab, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(tab, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("file-path-menu").is_some());
+        root.update(cx, Root::request_settings);
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| assert!(root.file_path_menu.is_none()));
+        root.update(cx, |root, cx| {
+            root.dismiss_settings(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            if let Some(focus) = focus {
+                assert!(focus.is_focused(window));
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn file_tabs_single_peer_and_dirty_cache(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root.select_tab(&key(5), cx);
+            root
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("conversation-tabs").is_none());
+        let view = root.read_with(cx, |root, _| root.retained[&key(5)].clone());
+        view.update(cx, |view, cx| {
+            view.show_file("src/main.rs", "text".into(), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert!(cx.debug_bounds("conversation-tabs").is_some());
+        assert!(cx.debug_bounds("file-name").is_some());
+        assert!(cx.debug_bounds("file-header").is_none());
+        let editor = view.read_with(cx, |view, _| view.file_editor().unwrap());
+        editor.update(cx, |editor, cx| editor.saved("baseline".into(), cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("file-modified").is_some());
+        let before = root.read_with(cx, |root, cx| {
+            root.tab_view.as_ref().unwrap().read(cx).renders
+        });
+        editor.update(cx, |editor, cx| {
+            editor.saved("different baseline".into(), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.tab_view.as_ref().unwrap().read(cx).renders, before);
+        });
+        editor.update(cx, |editor, cx| editor.saved("text".into(), cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert!(cx.debug_bounds("file-modified").is_none());
+        root.update(cx, |root, cx| {
+            root.select_tab(&key(6), cx);
+            root.workbench.beside(&key(6));
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert!(cx.debug_bounds("peer-tabs-1").is_some());
+        assert!(cx.debug_bounds("file-name").is_some());
+        let close = cx
+            .debug_bounds("peer-close-00000000000000000000000000000005")
+            .unwrap()
+            .center();
+        cx.simulate_mouse_move(close, None, gpui::Modifiers::default());
+        cx.simulate_click(close, gpui::Modifiers::default());
+        cx.run_until_parked();
+        root.read_with(cx, |root, cx| {
+            assert!(root.tabs.contains(&key(5)));
+            assert!(root.retained[&key(5)].read(cx).file_tab(cx).is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn file_tab_menu_copies_inactive_origin_and_dismisses_stale(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root.select_tab(&key(5), cx);
+            root.retained[&key(5)].update(cx, |view, cx| {
+                view.show_file("/remote/project/a.rs", "text".into(), cx);
+            });
+            root.select_tab(&key(6), cx);
+            root
+        });
+        cx.run_until_parked();
+        for action in ["enter", "escape", "outside", "stale", "click"] {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            let tab = cx.debug_bounds("conversation-tab-0").unwrap().center();
+            let focus = cx.update(|window, cx| window.focused(cx));
+            cx.simulate_mouse_down(tab, gpui::MouseButton::Right, gpui::Modifiers::default());
+            cx.simulate_mouse_up(tab, gpui::MouseButton::Right, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("copy-file-path").is_some());
+            assert!(cx.debug_bounds("tab-menu-beside").is_none());
+            match action {
+                "enter" | "escape" => cx.simulate_keystrokes(action),
+                "outside" => cx.simulate_mouse_down(
+                    gpui::point(px(900.), px(500.)),
+                    gpui::MouseButton::Left,
+                    gpui::Modifiers::default(),
+                ),
+                "stale" => root.update(cx, |root, cx| {
+                    root.retained[&key(5)].update(cx, |view, cx| {
+                        view.show_file("/remote/project/b.rs", "text".into(), cx);
+                    });
+                }),
+                _ => {
+                    let at = cx.debug_bounds("copy-file-path").unwrap().center();
+                    cx.simulate_click(at, gpui::Modifiers::default());
+                }
+            }
+            cx.run_until_parked();
+            root.read_with(cx, |root, _| {
+                assert!(root.file_path_menu.is_none(), "{action} must dismiss menu");
+                assert_eq!(root.selected.as_ref(), Some(&key(6)));
+            });
+            if action == "enter" || action == "click" {
+                let expected = if action == "click" {
+                    "/remote/project/b.rs"
+                } else {
+                    "/remote/project/a.rs"
+                };
+                cx.update(|_, cx| {
+                    assert_eq!(
+                        cx.read_from_clipboard().unwrap().text().as_deref(),
+                        Some(expected)
+                    );
+                });
+            }
+            if action != "outside" {
+                cx.update(|window, _| {
+                    if let Some(focus) = focus {
+                        assert!(focus.is_focused(window));
+                    }
+                });
+            }
+        }
     }
 
     #[gpui::test]

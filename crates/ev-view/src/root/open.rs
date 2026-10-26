@@ -244,6 +244,14 @@ impl Root {
                 root.begin_archive_review(&key, cx);
             },
         ));
+        let mut file_tab = session.read(cx).file_tab(cx);
+        events.push(cx.observe(&session, move |_, view, cx| {
+            let next = view.read(cx).file_tab(cx);
+            if next != file_tab {
+                file_tab = next;
+                cx.notify();
+            }
+        }));
         self.session_events.insert(key, events);
         session
     }

@@ -212,6 +212,7 @@ pub struct Root {
     card_context_subscription: Option<gpui::Subscription>,
     /// The context menu's session, and where the pointer opened it.
     menu: Option<(Key, Point<Pixels>)>,
+    file_path_menu: Option<tabs::FilePathMenu>,
     /// Where each project's new sessions may run, from the last listing.
     placements: Placements,
     /// The machine the reader last chose for each project.
@@ -486,6 +487,7 @@ impl Root {
             card_context: None,
             card_context_subscription: None,
             menu: None,
+            file_path_menu: None,
             placements: Placements::default(),
             prefs: Preferences::default(),
             placing: None,

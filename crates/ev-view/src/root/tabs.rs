@@ -58,7 +58,7 @@ impl Render for Strip {
 
 impl Root {
     pub(super) fn tab_strip_view(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyView {
-        let shown = self.tabs_shown(window);
+        let shown = self.tabs_shown(window, cx);
         let view = self
             .tab_view
             .get_or_insert_with(|| {
@@ -95,6 +95,7 @@ impl Root {
             key.hash(&mut hash);
             self.tab_title(key).hash(&mut hash);
             self.tab_mark(key).hash(&mut hash);
+            self.tab_file(key, cx).hash(&mut hash);
         }
         let shown = hash.finish();
         let view = self
@@ -122,7 +123,7 @@ impl Root {
 
     /// A digest of everything the strip draws, so that other root frames
     /// leave it cached without keeping a copy.
-    fn tabs_shown(&self, window: &Window) -> u64 {
+    fn tabs_shown(&self, window: &Window, cx: &gpui::App) -> u64 {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (window.appearance() as u8).hash(&mut hash);
         self.selected.hash(&mut hash);
@@ -130,6 +131,7 @@ impl Root {
             key.hash(&mut hash);
             self.tab_title(key).hash(&mut hash);
             self.tab_mark(key).hash(&mut hash);
+            self.tab_file(key, cx).hash(&mut hash);
         }
         hash.finish()
     }
@@ -197,13 +199,28 @@ impl Root {
         peer: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let (select, close) = (key.clone(), key.clone());
+        let select = key.clone();
         let title = self.tab_title(key).to_owned();
-        let hint = format!("{} ({})", title, key.0);
+        let file = self.tab_file(key, cx);
+        let hint = file.as_ref().map_or_else(
+            || format!("{} ({})", title, key.0),
+            |file| {
+                format!(
+                    "{}\non {} / {}",
+                    file.absolute_path.as_deref().unwrap_or(&file.path),
+                    file.machine,
+                    file.session
+                )
+            },
+        );
+        let close_hint = if file.is_some() {
+            "Close file"
+        } else {
+            "Close tab (keeps the conversation)"
+        };
         let mark = self.tab_mark(key);
         let menu = key.clone();
         let debug_key = key.1.clone();
-        let close_debug = key.1.clone();
         div()
             .id(crate::cards::hashed("conversation-tab", key))
             .debug_selector(move || {
@@ -253,50 +270,71 @@ impl Root {
             )
             .on_mouse_down(
                 gpui::MouseButton::Right,
-                cx.listener(move |root, e: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(move |root, e: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    root.open_menu(menu.clone(), e.position, cx);
+                    if let Some(file) = root.tab_file(&menu, cx) {
+                        root.open_file_path_menu(menu.clone(), file, e.position, window, cx);
+                    } else {
+                        root.open_menu(menu.clone(), e.position, cx);
+                    }
                 }),
             )
             .tooltip(move |_, cx| cx.new(|_| TabHint(hint.clone())).into())
             .when(mark != crate::attention::Mark::Quiet, |tab| {
                 tab.child(crate::attention::dot(mark, None))
             })
-            .child(div().flex_1().min_w_0().truncate().child(title))
-            .child(
-                div()
-                    .id(crate::cards::hashed("close-conversation-tab", key))
-                    .debug_selector(move || {
-                        if peer {
-                            format!("peer-close-{close_debug}")
-                        } else {
-                            format!("close-conversation-tab-{index}")
-                        }
-                    })
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .ml_1()
-                    .size(px(20.))
-                    .rounded_sm()
-                    .opacity(0.)
-                    .group_hover("conversation-tab", |button| button.opacity(1.))
-                    .hover(|button| button.opacity(1.).bg(theme::hover()))
-                    .tooltip(|_, cx| {
-                        cx.new(|_| crate::cards::Tip("Close tab (keeps the conversation)"))
-                            .into()
-                    })
-                    .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(cx.listener(move |root, _, _, cx| {
-                        cx.stop_propagation();
-                        root.close_tab_by_reader(&close, cx);
-                    }))
-                    .child(icons::icon(Icon::X, 12., theme::muted())),
-            )
+            .child(tab_label(title, file))
+            .child(Self::tab_close(index, key, peer, close_hint, cx))
+            .into_any_element()
+    }
+
+    fn tab_close(
+        index: usize,
+        key: &Key,
+        peer: bool,
+        close_hint: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let close = key.clone();
+        let close_debug = key.1.clone();
+        div()
+            .id(crate::cards::hashed("close-conversation-tab", key))
+            .debug_selector(move || {
+                if peer {
+                    format!("peer-close-{close_debug}")
+                } else {
+                    format!("close-conversation-tab-{index}")
+                }
+            })
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .ml_1()
+            .size(px(20.))
+            .rounded_sm()
+            .opacity(0.)
+            .group_hover("conversation-tab", |button| button.opacity(1.))
+            .hover(|button| button.opacity(1.).bg(theme::hover()))
+            .tooltip(move |_, cx| cx.new(|_| crate::cards::Tip(close_hint)).into())
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |root, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(view) = root.retained.get(&close).cloned()
+                    && view.update(cx, crate::session::SessionView::close_file_view)
+                {
+                    if view.read(cx).file_tab(cx).is_some() {
+                        root.select_tab(&close, cx);
+                        root.focus_composer(cx);
+                    }
+                    return;
+                }
+                root.close_tab_by_reader(&close, cx);
+            }))
+            .child(icons::icon(Icon::X, 12., theme::muted()))
             .into_any_element()
     }
 
@@ -702,6 +740,237 @@ impl Render for TabHint {
             .text_xs()
             .text_color(theme::text())
             .child(self.0.clone())
+    }
+}
+
+fn tab_label(title: String, file: Option<crate::session::FileTab>) -> gpui::Div {
+    if let Some(file) = file {
+        let ground: gpui::Hsla = theme::ground().into();
+        let fade = gpui::linear_gradient(
+            90.,
+            gpui::linear_color_stop(ground.opacity(0.), 0.),
+            gpui::linear_color_stop(ground, 1.),
+        );
+        let hovered: gpui::Hsla = theme::hover().into();
+        let hover_fade = gpui::linear_gradient(
+            90.,
+            gpui::linear_color_stop(hovered.opacity(0.), 0.),
+            gpui::linear_color_stop(hovered, 1.),
+        );
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .relative()
+                    .w(px(38.))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .text_color(theme::faint())
+                    .child(title)
+                    .child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .h_full()
+                            .w(px(18.))
+                            .bg(fade)
+                            .group_hover("conversation-tab", move |fade| fade.bg(hover_fade)),
+                    ),
+            )
+            .child(icons::icon(Icon::FileText, 12., theme::muted()))
+            .child(
+                div()
+                    .debug_selector(|| "file-name".into())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme::text())
+                    .child(
+                        file.path
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(&file.path)
+                            .to_owned(),
+                    ),
+            )
+            .when(file.dirty, |row| {
+                row.child(
+                    div()
+                        .debug_selector(|| "file-modified".into())
+                        .flex_none()
+                        .size(px(5.))
+                        .rounded_full()
+                        .bg(theme::accent()),
+                )
+            })
+    } else {
+        div().flex_1().min_w_0().truncate().child(title)
+    }
+}
+
+/// Retains the clicked file, not whichever session later receives selection.
+pub(super) struct FilePathMenu {
+    key: Key,
+    file: crate::session::FileTab,
+    at: gpui::Point<gpui::Pixels>,
+    focus: gpui::FocusHandle,
+    return_focus: Option<gpui::FocusHandle>,
+}
+
+impl Root {
+    fn tab_file(&self, key: &Key, cx: &gpui::App) -> Option<crate::session::FileTab> {
+        self.retained.get(key)?.read(cx).file_tab(cx)
+    }
+
+    fn open_file_path_menu(
+        &mut self,
+        key: Key,
+        file: crate::session::FileTab,
+        at: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_file_path_menu(window, cx);
+        self.menu = None;
+        self.placing = None;
+        self.hide_card(cx);
+        let focus = cx.focus_handle();
+        let return_focus = window.focused(cx);
+        focus.focus(window);
+        self.file_path_menu = Some(FilePathMenu {
+            key,
+            file,
+            at,
+            focus,
+            return_focus,
+        });
+        cx.notify();
+    }
+
+    fn valid_file_path_menu(&self, cx: &gpui::App) -> bool {
+        self.file_path_menu.as_ref().is_some_and(|menu| {
+            self.tabs.contains(&menu.key)
+                && self.tab_file(&menu.key, cx).is_some_and(|file| {
+                    file.machine == menu.file.machine
+                        && file.session == menu.file.session
+                        && file.path == menu.file.path
+                        && file.absolute_path == menu.file.absolute_path
+                })
+        })
+    }
+
+    pub(super) fn dismiss_file_path_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.file_path_menu.take() {
+            if menu.focus.is_focused(window)
+                && let Some(focus) = menu.return_focus
+            {
+                focus.focus(window);
+            }
+            cx.notify();
+        }
+    }
+
+    fn copy_file_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.valid_file_path_menu(cx)
+            && let Some(path) = self
+                .file_path_menu
+                .as_ref()
+                .unwrap()
+                .file
+                .absolute_path
+                .clone()
+        {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(path));
+        }
+        self.dismiss_file_path_menu(window, cx);
+    }
+
+    pub(super) fn file_path_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if self.file_path_menu.is_some()
+            && (!self.valid_file_path_menu(cx) || self.menu.is_some() || self.placing.is_some())
+        {
+            self.dismiss_file_path_menu(window, cx);
+        }
+        let menu = self.file_path_menu.as_ref()?;
+        let at = menu.at;
+        let available = menu.file.absolute_path.is_some();
+        let panel = div()
+            .id("file-path-menu")
+            .debug_selector(|| "file-path-menu".into())
+            .track_focus(&menu.focus)
+            .occlude()
+            .p_1()
+            .rounded(px(8.))
+            .bg(theme::panel())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_md()
+            .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "enter" => root.copy_file_path(window, cx),
+                    "escape" => root.dismiss_file_path_menu(window, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .on_mouse_down_out(
+                cx.listener(|root, _, window, cx| root.dismiss_file_path_menu(window, cx)),
+            )
+            .child(
+                div()
+                    .id("copy-file-path")
+                    .debug_selector(|| "copy-file-path".into())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .when(!available, |row| {
+                        row.opacity(0.5).tooltip(|_, cx| {
+                            cx.new(|_| crate::cards::Tip("Origin directory unavailable"))
+                                .into()
+                        })
+                    })
+                    .text_size(px(12.))
+                    .text_color(theme::text())
+                    .hover(|row| row.bg(theme::hover()))
+                    .on_click(cx.listener(|root, _, window, cx| root.copy_file_path(window, cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(22.))
+                            .rounded(px(4.))
+                            .bg(theme::fade(theme::link(), 0.1))
+                            .child(icons::icon(Icon::Copy, 13., theme::link())),
+                    )
+                    .child("Copy absolute path")
+                    .when(available, |row| {
+                        row.child(div().ml_2().text_color(theme::faint()).child("Enter"))
+                    }),
+            );
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .position(at)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(panel),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
     }
 }
 
