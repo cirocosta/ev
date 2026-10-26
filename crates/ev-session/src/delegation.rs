@@ -29,10 +29,10 @@ pub(crate) struct ManagerLink {
     compute: Weak<crate::pods::Listing>,
     environments: Weak<Mutex<HashMap<String, BTreeMap<String, String>>>>,
     generation: Weak<std::sync::atomic::AtomicU64>,
-    watches: Weak<Mutex<HashMap<String, Vec<flume::Sender<()>>>>>,
+    dormancy: Weak<crate::attach::Dormancy>,
 }
 impl ManagerLink {
-    fn upgrade(&self) -> Option<Manager> {
+    pub(crate) fn upgrade(&self) -> Option<Manager> {
         Some(Manager {
             config: self.config.upgrade()?,
             sessions: self.sessions.upgrade()?,
@@ -43,7 +43,7 @@ impl ManagerLink {
             compute: self.compute.upgrade()?,
             environments: self.environments.upgrade()?,
             generation: self.generation.upgrade()?,
-            watches: self.watches.upgrade()?,
+            dormancy: self.dormancy.upgrade()?,
         })
     }
 }
@@ -59,7 +59,7 @@ impl Manager {
             compute: Arc::downgrade(&self.compute),
             environments: Arc::downgrade(&self.environments),
             generation: Arc::downgrade(&self.generation),
-            watches: Arc::downgrade(&self.watches),
+            dormancy: Arc::downgrade(&self.dormancy),
         }
     }
 }

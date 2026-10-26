@@ -209,6 +209,8 @@ impl Manager {
         journal.close()?;
         drop(journal);
         drop(operation);
+        // viewers of the unloaded session attach again and read it.
+        self.signal_changed(id);
         if let Some(callback) = &self.config.changed {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(id, "mail")));
         }

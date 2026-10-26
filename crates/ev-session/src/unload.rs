@@ -81,7 +81,7 @@ impl Manager {
             .get(id)
             .filter(|session| Arc::strong_count(session) == 1)
             .cloned()?;
-        let summary = {
+        {
             // a busy session is not idle; never wait for it while running.
             let (mut owner, poisoned) = try_lock(&session)?;
             // a weak reference upgraded since the map check counts too.
@@ -94,29 +94,33 @@ impl Manager {
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
             owner.unloaded = true;
             owner.stopping = true;
+            let metadata = std::fs::symlink_metadata(self.path(id)).ok();
+            // listings and returning viewers describe it without folding
+            // the journal again; a poisoned lock may hold a half-applied
+            // change, so a listing folds the journal instead.
+            if let Some(metadata) = metadata.as_ref().filter(|_| !poisoned) {
+                let summary = crate::summarize(&owner.state, "", 0, "", false);
+                let mut peeks = lock(&self.peeks);
+                peeks
+                    .map
+                    .insert(id.to_owned(), (crate::stamp(metadata), summary));
+                peeks.changed = true;
+            }
+            if let Some(metadata) = &metadata {
+                use std::os::unix::fs::MetadataExt as _;
+                self.dormancy.park(
+                    id,
+                    &owner.controller,
+                    &owner.journal,
+                    (metadata.dev(), metadata.ino()),
+                );
+            }
             // passive subscribers drain their queues, then attach again.
             owner.subscribers.clear();
             session.observer_cancel.set();
             owner.journal.detach();
             lock(&self.environments).insert(id.to_owned(), owner.environment.clone());
             session.changed.notify_all();
-            // a poisoned lock may hold a half-applied change: let a listing
-            // fold the journal instead.
-            (!poisoned)
-                .then(|| std::fs::symlink_metadata(self.path(id)).ok())
-                .flatten()
-                .map(|metadata| {
-                    (
-                        crate::stamp(&metadata),
-                        crate::summarize(&owner.state, "", 0, "", false),
-                    )
-                })
-        };
-        if let Some(summary) = summary {
-            // listings describe it without folding the journal again.
-            let mut peeks = lock(&self.peeks);
-            peeks.map.insert(id.to_owned(), summary);
-            peeks.changed = true;
         }
         Some(session)
     }
@@ -161,7 +165,8 @@ fn try_lock(session: &Session) -> Option<(MutexGuard<'_, Inner>, bool)> {
 impl Session {
     /// Whether nothing uses this session and nothing would change when
     /// it loads again: no turn, side question, audit, or forwarded
-    /// decision; no subscriber; no queued input or unstarted workflow; no
+    /// decision; no subscriber but passive ones, such as viewers, whom
+    /// the unload ends; no queued input or unstarted workflow; no
     /// running child; no live voice, working goal, or pending bug report;
     /// no shell running or with output not yet read; no open browser or
     /// desktop; no pod; and no activity for `idle`.

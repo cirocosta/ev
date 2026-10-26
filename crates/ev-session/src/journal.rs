@@ -162,18 +162,33 @@ impl Journal {
         Ok(records)
     }
     /// The complete records of the journal at `path` after the first
-    /// `after`, as their lines, and the cursor after them. It reads a
-    /// journal no session holds, so it stops at a line that is not the
-    /// next record, as one still being written.
+    /// `after`, as their lines, and the cursor after them.
+    #[cfg(test)]
     pub(crate) fn read_after(path: &Path, after: u64) -> Result<(Vec<u8>, u64)> {
+        let (lines, next, _) = Self::read_records(&open_bounded(path)?, 0, 0, after)?;
+        Ok((lines, next))
+    }
+    /// The records of a journal no session holds after the first `after`,
+    /// read from byte `offset` of `file`, where record `base` ends, as
+    /// their lines; the cursor after them; and the byte where they end.
+    /// It stops at a line that is not the next record, as one still being
+    /// written.
+    pub(crate) fn read_records(
+        file: &File,
+        offset: u64,
+        base: u64,
+        after: u64,
+    ) -> Result<(Vec<u8>, u64, u64)> {
         #[derive(serde::Deserialize)]
         struct Seq {
             seq: u64,
         }
         let mut bytes = Vec::new();
-        open_bounded(path)?.read_to_end(&mut bytes)?;
+        let mut reader = file;
+        reader.seek(std::io::SeekFrom::Start(offset))?;
+        reader.read_to_end(&mut bytes)?;
         let mut start = 0;
-        let mut count = 0;
+        let mut count = base;
         while count < after {
             let Some(newline) = memchr::memchr(b'\n', &bytes[start..]) else {
                 return Err(SessionError::new(
@@ -199,7 +214,11 @@ impl Journal {
         }
         bytes.truncate(end);
         bytes.drain(..start);
-        Ok((bytes, count))
+        Ok((bytes, count, offset + end as u64))
+    }
+    /// The journal at `path` opened to read, as no writer would.
+    pub(crate) fn open_reader(path: &Path) -> Result<File> {
+        open_bounded(path)
     }
     /// Pass each record of a journal and its line to `each` without
     /// retaining them.
@@ -346,6 +365,10 @@ impl Journal {
     }
     pub fn len(&self) -> usize {
         self.lines.len()
+    }
+    /// The file offset where each record ends.
+    pub(crate) fn ends(&self) -> &[u64] {
+        &self.ends
     }
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()

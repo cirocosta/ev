@@ -243,7 +243,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
                             let Ok(bytes)=line(&ping) else {return};
                             if !send(&sender,bytes).await {return;}
                         },
-                        _=dormant.loaded.recv_async()=>break,
+                        _=dormant.changed.recv_async()=>break,
                     }
                 },
             }

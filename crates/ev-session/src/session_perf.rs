@@ -437,3 +437,38 @@ fn bench_server_request_build() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_dormant_attach() {
+    perf::header("a viewer attaching again at the end of an unloaded journal");
+    let root = perf::scratch("dormant");
+    let directory = root.join("sessions");
+    fs::create_dir_all(&directory).unwrap();
+    let id = perf::id(1);
+    let records = perf::journal(&id, root.to_str().unwrap(), 110_000, Mix::Small);
+    let bytes = perf::encode(&records);
+    perf::write(&directory, &id, &bytes);
+    let (count, size) = (records.len() as u64, bytes.len() as u64);
+    drop(records);
+    let manager = Manager::open(config(&root)).unwrap();
+    // a load and an unload, as a session that idled leaves it.
+    drop(manager.get(&id).unwrap());
+    while manager.unload_idle(Duration::ZERO).is_empty() {}
+    let samples = perf::repeat(2, 10, Duration::from_secs(2), || {
+        let timer = Timer::start();
+        let attached = manager.attach(&id, count).unwrap();
+        let sample = timer.stop();
+        assert!(matches!(attached, Attached::Dormant(_)));
+        sample
+    });
+    perf::report(
+        "attach.dormant",
+        &format!("Small {count} at the end"),
+        count,
+        size,
+        &samples,
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

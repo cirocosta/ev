@@ -154,8 +154,8 @@ pub struct Manager {
     /// Bumped after anything a listing shows may have changed: a loaded
     /// session's summary or shells, or which sessions are loaded.
     generation: Arc<AtomicU64>,
-    /// Viewers waiting, by session id, for an unloaded session to load.
-    watches: Arc<Mutex<HashMap<String, Vec<SyncSender<()>>>>>,
+    /// What unloaded sessions' viewers and next loads need.
+    dormancy: Arc<attach::Dormancy>,
 }
 impl Manager {
     pub fn open(mut config: Config) -> Result<Self> {
@@ -179,7 +179,7 @@ impl Manager {
             compute: Arc::default(),
             environments: Arc::default(),
             generation: Arc::default(),
-            watches: Arc::default(),
+            dormancy: Arc::default(),
         };
         manager.recover_lifecycle()?;
         // finish volume creations and removals a crash interrupted; later
@@ -486,6 +486,8 @@ impl Manager {
         {
             let mut owner = lock(&session.inner);
             owner.state = state;
+            // a session unloaded while idle keeps its controller.
+            owner.controller = self.dormancy.controller(id);
             if text(&owner.state.session, "id") != id {
                 return Err(SessionError::invalid(
                     "journal session id does not match its filename",
@@ -515,7 +517,7 @@ impl Manager {
     fn insert_loaded(&self, id: &str, session: &Arc<Session>) {
         lock(&self.sessions).insert(id.to_owned(), session.clone());
         self.generation.fetch_add(1, Ordering::Release);
-        self.signal_loaded(id);
+        self.release_parked(id);
     }
     /// A number that changes after anything `list` shows of a loaded
     /// session, or which sessions are loaded, may have changed. Changes
@@ -541,12 +543,15 @@ impl Manager {
             ));
         }
         let stamp = stamp(&metadata);
-        if let Some((_, summary)) = lock(&self.peeks)
+        let peeked = lock(&self.peeks)
             .map
             .get(id)
             .filter(|(previous, _)| previous == &stamp)
-        {
-            return Ok(summary.clone());
+            .map(|(_, summary)| summary.clone());
+        if let Some(mut summary) = peeked {
+            // the viewers following it without keeping it loaded.
+            summary["watchers"] = json!(self.dormancy.watchers(id));
+            return Ok(summary);
         }
         let mut state = AuthoritativeState::default();
         Journal::fold(&self.path(id), |event, _| {
@@ -560,10 +565,12 @@ impl Manager {
         {
             return Err(SessionError::not_found());
         }
-        let summary = summarize(&state, "", 0, "", false);
+        let mut summary = summarize(&state, "", 0, "", false);
         let mut peeks = lock(&self.peeks);
         peeks.map.insert(id.to_owned(), (stamp, summary.clone()));
         peeks.changed = true;
+        drop(peeks);
+        summary["watchers"] = json!(self.dormancy.watchers(id));
         Ok(summary)
     }
     /// A session's durable records.
@@ -1001,7 +1008,9 @@ impl Session {
         passive: bool,
     ) -> Result<Subscription> {
         let mut owner = lock(&self.inner);
-        if owner.unloaded {
+        // a passive subscriber of a stopping session attaches again once
+        // it unloads; a closed session still replays.
+        if owner.unloaded || (passive && owner.stopping && !owner.state.closed) {
             return Err(SessionError::closed());
         }
         if !passive {

@@ -1,13 +1,23 @@
 //! Attaching a viewer without loading the session. A viewer follows a
 //! loaded session through a passive subscription, which an unload ends;
 //! it reads a settled, unloaded session's records from its journal and
-//! waits for the session to load, then attaches again from the cursor
-//! after the records it has. Each attach starts from that cursor, so a
-//! viewer never misses or repeats a record across the handoffs.
+//! waits for a change, then attaches again from the cursor after the
+//! records it has. Each attach starts from that cursor, so a viewer never
+//! misses or repeats a record across the handoffs.
+//!
+//! A dormant read holds a reservation of the id and runs, as a load does,
+//! so no load, unload, or fence (mail, lifecycle work) writes the journal
+//! meanwhile, and the watch it registers there sees every later change.
+//! Records a writer completed but never synced become durable before a
+//! viewer sees them, as a load makes them durable before it acts.
 use crate::journal::Journal;
 use crate::{
     ErrorCode, Manager, Result, SessionError, Subscription, frame, json, lock, validate_id,
 };
+use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 /// How a viewer follows a session from its cursor.
 pub enum Attached {
@@ -23,15 +33,141 @@ pub struct Dormant {
     pub replay: Vec<u8>,
     /// The cursor after `replay`.
     pub next: u64,
-    /// The live frame a loaded idle session would send.
+    /// The live frame the session would send once loaded and idle.
     pub live: serde_json::Value,
-    /// Receives a message once the session loads.
-    pub loaded: flume::Receiver<()>,
+    /// Receives a message once the session loads, takes mail, or goes.
+    pub changed: flume::Receiver<()>,
+    _watch: Watch,
 }
 
 /// Attempts before an attach gives up on a session that keeps unloading
 /// between its lookup and its subscription.
 const ATTEMPTS: usize = 8;
+
+/// A test's call at a dormant attach's step, with the id and the step.
+#[cfg(test)]
+pub(crate) type Hook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+/// What the manager keeps of unloaded sessions for their viewers.
+#[derive(Default)]
+pub(crate) struct Dormancy {
+    parked: Mutex<HashMap<String, Parked>>,
+    next_watch: AtomicU64,
+    /// Calls between a dormant attach's steps, to test the windows.
+    #[cfg(test)]
+    pub(crate) hook: Mutex<Option<Hook>>,
+    /// The journal syncs and bytes dormant reads made.
+    #[cfg(test)]
+    pub(crate) syncs: AtomicU64,
+    #[cfg(test)]
+    pub(crate) read: AtomicU64,
+}
+#[derive(Default)]
+struct Parked {
+    /// Viewers waiting for a change, by watch.
+    watches: HashMap<u64, flume::Sender<()>>,
+    /// The controller when the session unloaded; a load restores it.
+    controller: String,
+    synced: Option<Synced>,
+}
+/// Where the last records of a journal end, for viewers near its end.
+const MARKS: usize = 64;
+/// A journal's file, the length known durable, and where some of its
+/// last records end, as a dormant read or an unload left them.
+#[derive(Clone)]
+struct Synced {
+    file: (u64, u64),
+    durable: u64,
+    /// (records, the byte where the last of them ends), ascending.
+    marks: Vec<(u64, u64)>,
+}
+impl Synced {
+    /// The last mark at or before cursor `after`, else the start.
+    fn base(&self, after: u64) -> (u64, u64) {
+        self.marks
+            .iter()
+            .rev()
+            .find(|(records, _)| *records <= after)
+            .copied()
+            .unwrap_or((0, 0))
+    }
+    fn mark(&mut self, records: u64, end: u64) {
+        if self.marks.last().is_none_or(|(last, _)| *last < records) {
+            self.marks.push((records, end));
+        }
+        let extra = self.marks.len().saturating_sub(MARKS);
+        self.marks.drain(..extra);
+    }
+}
+/// A viewer's watch, removed when the viewer leaves.
+struct Watch {
+    dormancy: Weak<Dormancy>,
+    generation: Weak<AtomicU64>,
+    id: String,
+    key: u64,
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let Some(dormancy) = self.dormancy.upgrade() else {
+            return;
+        };
+        let removed = lock(&dormancy.parked)
+            .get_mut(&self.id)
+            .and_then(|parked| parked.watches.remove(&self.key));
+        // listings count the viewers of an unloaded session.
+        if removed.is_some()
+            && let Some(generation) = self.generation.upgrade()
+        {
+            generation.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
+impl Dormancy {
+    #[cfg(test)]
+    fn step(&self, id: &str, step: &str) {
+        let hook = lock(&self.hook).clone();
+        if let Some(hook) = hook {
+            hook(id, step);
+        }
+    }
+    #[cfg(not(test))]
+    #[expect(clippy::unused_self, reason = "a hook in tests")]
+    fn step(&self, _id: &str, _step: &str) {}
+    /// Viewers waiting for `id`'s changes, connected or not yet dropped.
+    pub(crate) fn watchers(&self, id: &str) -> usize {
+        lock(&self.parked).get(id).map_or(0, |parked| {
+            parked
+                .watches
+                .values()
+                .filter(|sender| !sender.is_disconnected())
+                .count()
+        })
+    }
+    /// The controller session `id` had when it unloaded.
+    pub(crate) fn controller(&self, id: &str) -> String {
+        lock(&self.parked)
+            .get(id)
+            .map(|parked| parked.controller.clone())
+            .unwrap_or_default()
+    }
+    /// Keep what an unloaded session's viewers and next load need: call
+    /// it under the session's lock, with its journal fully synced.
+    pub(crate) fn park(&self, id: &str, controller: &str, journal: &Journal, file: (u64, u64)) {
+        let mut parked = lock(&self.parked);
+        let parked = parked.entry(id.to_owned()).or_default();
+        controller.clone_into(&mut parked.controller);
+        let ends = journal.ends();
+        let first = ends.len().saturating_sub(MARKS);
+        parked.synced = Some(Synced {
+            file,
+            durable: journal.size,
+            marks: (first..ends.len())
+                .map(|index| (index as u64 + 1, ends[index]))
+                .collect(),
+        });
+    }
+}
 
 impl Manager {
     /// Follow session `id` after cursor `after` without loading it when it
@@ -40,33 +176,21 @@ impl Manager {
     pub fn attach(&self, id: &str, after: u64) -> Result<Attached> {
         validate_id(id)?;
         for _ in 0..ATTEMPTS {
+            if self.stopped.load(Ordering::Acquire) {
+                return Err(SessionError::closed());
+            }
             let loaded = lock(&self.sessions).get(id).cloned();
             let session = match loaded {
                 Some(session) => session,
-                None if self.describe(id)?["settled"] != true => self.get(id)?,
-                None => {
-                    // watch before looking again: a load after the look
-                    // signals the watch.
-                    let watch = self.watch_load(id);
-                    if lock(&self.sessions).contains_key(id) {
-                        continue;
-                    }
-                    let (replay, next) = Journal::read_after(&self.path(id), after)?;
-                    return Ok(Attached::Dormant(Dormant {
-                        replay,
-                        next,
-                        live: frame(
-                            "live",
-                            "live",
-                            json!({"controller":"","status":{"activity":""},"text":""}),
-                        ),
-                        loaded: watch,
-                    }));
-                }
+                None => match self.attach_unloaded(id, after)? {
+                    Ok(dormant) => return Ok(Attached::Dormant(dormant)),
+                    Err(Reload::Retry) => continue,
+                    Err(Reload::Load) => self.get(id)?,
+                },
             };
             match session.subscribe_passive(after) {
                 Ok(subscription) => return Ok(Attached::Live(subscription)),
-                // unloaded since the lookup.
+                // unloading or stopping since the lookup.
                 Err(error) if error.code == ErrorCode::Closed => {}
                 Err(error) => return Err(error),
             }
@@ -75,23 +199,140 @@ impl Manager {
             "the session kept unloading as it was attached; attach again",
         ))
     }
-    /// A receiver that gets a message once session `id` loads.
-    fn watch_load(&self, id: &str) -> flume::Receiver<()> {
-        let (sender, receiver) = flume::bounded(1);
-        let mut watches = lock(&self.watches);
-        let waiting = watches.entry(id.to_owned()).or_default();
-        // a viewer that left drops its receiver.
-        waiting.retain(|sender| !sender.is_disconnected());
-        waiting.push(sender);
-        receiver
-    }
-    /// Signal the viewers waiting for `id` to load; call it once the
-    /// session is in the map, or once its journal is deleted.
-    pub(crate) fn signal_loaded(&self, id: &str) {
-        if let Some(waiting) = lock(&self.watches).remove(id) {
-            for sender in waiting {
-                let _ = sender.try_send(());
+    /// Read unloaded session `id` from its journal under a reservation of
+    /// the id, and watch it; or say to load it or look again.
+    fn attach_unloaded(
+        &self,
+        id: &str,
+        after: u64,
+    ) -> Result<std::result::Result<Dormant, Reload>> {
+        let operation = self.admit(id);
+        if lock(&self.sessions).contains_key(id) {
+            return Ok(Err(Reload::Retry));
+        }
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(SessionError::closed());
+        }
+        let reservation = self.operations.reserve(operation, id);
+        let running = reservation.run();
+        // a fence may have loaded it while this waited for a slot.
+        if lock(&self.sessions).contains_key(id) {
+            return Ok(Err(Reload::Retry));
+        }
+        // under the reservation, so viewers of one id fold it once.
+        let summary = match self.describe(id) {
+            Ok(summary) => summary,
+            // a deleted session's journal answers as its load does.
+            Err(error) if error.code == ErrorCode::NotFound && self.path(id).is_file() => {
+                return Ok(Err(Reload::Load));
             }
+            Err(error) => return Err(error),
+        };
+        if summary["settled"] != true {
+            return Ok(Err(Reload::Load));
+        }
+        self.dormancy.step(id, "described");
+        let (changed, watch) = self.watch(id);
+        let (replay, next) = self.read_dormant(id, after)?;
+        self.dormancy.step(id, "read");
+        drop(running);
+        drop(reservation);
+        Ok(Ok(Dormant {
+            replay,
+            next,
+            live: frame(
+                "live",
+                "live",
+                json!({"controller":self.dormancy.controller(id),"status":{"activity":""},"text":""}),
+            ),
+            changed,
+            _watch: watch,
+        }))
+    }
+    /// The records of unloaded session `id` after `after`; call it under
+    /// a reservation of the id.
+    fn read_dormant(&self, id: &str, after: u64) -> Result<(Vec<u8>, u64)> {
+        let file = Journal::open_reader(&self.path(id))?;
+        let metadata = file.metadata()?;
+        let identity = (metadata.dev(), metadata.ino());
+        let hint = lock(&self.dormancy.parked)
+            .get(id)
+            .and_then(|parked| parked.synced.clone())
+            .filter(|synced| synced.file == identity && synced.durable <= metadata.len());
+        // a writer that stopped, or a mail write whose sync failed, can
+        // leave bytes no sync made durable.
+        if hint
+            .as_ref()
+            .is_none_or(|synced| metadata.len() > synced.durable)
+        {
+            file.sync_all()?;
+            #[cfg(test)]
+            self.dormancy.syncs.fetch_add(1, Ordering::Relaxed);
+        }
+        // a viewer near the end reads from the last record it has.
+        let (base, offset) = hint.as_ref().map_or((0, 0), |synced| synced.base(after));
+        let (replay, next, end) = Journal::read_records(&file, offset, base, after)?;
+        #[cfg(test)]
+        self.dormancy
+            .read
+            .fetch_add(metadata.len() - offset, Ordering::Relaxed);
+        let mut synced = hint.unwrap_or(Synced {
+            file: identity,
+            durable: 0,
+            marks: Vec::new(),
+        });
+        synced.durable = metadata.len();
+        synced.mark(next, end);
+        lock(&self.dormancy.parked)
+            .entry(id.to_owned())
+            .or_default()
+            .synced = Some(synced);
+        Ok((replay, next))
+    }
+    /// A receiver that gets a message once session `id` changes.
+    fn watch(&self, id: &str) -> (flume::Receiver<()>, Watch) {
+        let (sender, receiver) = flume::bounded(1);
+        let key = self.dormancy.next_watch.fetch_add(1, Ordering::Relaxed);
+        lock(&self.dormancy.parked)
+            .entry(id.to_owned())
+            .or_default()
+            .watches
+            .insert(key, sender);
+        self.generation.fetch_add(1, Ordering::Release);
+        let watch = Watch {
+            dormancy: Arc::downgrade(&self.dormancy),
+            generation: Arc::downgrade(&self.generation),
+            id: id.to_owned(),
+            key,
+        };
+        (receiver, watch)
+    }
+    /// Signal the viewers waiting for `id`: it loaded, took mail, or went.
+    /// Each attaches again from its cursor.
+    pub(crate) fn signal_changed(&self, id: &str) {
+        let waiting = lock(&self.dormancy.parked)
+            .get_mut(id)
+            .map(|parked| std::mem::take(&mut parked.watches))
+            .unwrap_or_default();
+        if !waiting.is_empty() {
+            self.generation.fetch_add(1, Ordering::Release);
+        }
+        for sender in waiting.into_values() {
+            let _ = sender.try_send(());
         }
     }
+    /// Session `id` loaded or went: its viewers attach again, and what
+    /// was parked for it goes.
+    pub(crate) fn release_parked(&self, id: &str) {
+        self.signal_changed(id);
+        lock(&self.dormancy.parked).remove(id);
+    }
+}
+
+/// Why an attach does not read an unloaded session.
+enum Reload {
+    /// It loaded meanwhile; look again.
+    Retry,
+    /// Loading it may record something, or its load answers best.
+    Load,
 }

@@ -1,6 +1,7 @@
 //! Viewers attach without loading settled sessions, and follow them
 //! across loads and unloads without missing or repeating a record.
 use super::*;
+use std::io::Write as _;
 
 fn title(n: usize) -> MetaChange {
     MetaChange {
@@ -104,7 +105,7 @@ fn follow(
                     return followed;
                 }
                 while !stop.load(Ordering::Acquire) {
-                    match dormant.loaded.recv_timeout(Duration::from_millis(5)) {
+                    match dormant.changed.recv_timeout(Duration::from_millis(5)) {
                         Err(flume::RecvTimeoutError::Timeout) => {}
                         _ => break,
                     }
@@ -133,7 +134,10 @@ fn a_viewer_reads_a_settled_session_without_loading_it() {
     assert_eq!(error.code, ErrorCode::Cursor);
     // a load signals the viewer, which then subscribes from its cursor.
     let session = manager.get(&id).unwrap();
-    dormant.loaded.recv_timeout(Duration::from_secs(5)).unwrap();
+    dormant
+        .changed
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
     session.set_meta("client", title(1)).unwrap();
     let Attached::Live(live) = manager.attach(&id, dormant.next).unwrap() else {
         panic!("a loaded session attached dormant");
@@ -256,9 +260,249 @@ fn deleting_a_session_wakes_its_waiting_viewers() {
         panic!("a settled session loaded");
     };
     manager.delete(&id).unwrap();
-    dormant.loaded.recv_timeout(Duration::from_secs(5)).unwrap();
+    dormant
+        .changed
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
     let error = manager.attach(&id, dormant.next).err().unwrap();
     assert_eq!(error.code, ErrorCode::NotFound);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn dormant(manager: &Manager, id: &str, after: u64) -> Dormant {
+    match manager.attach(id, after).unwrap() {
+        Attached::Dormant(dormant) => dormant,
+        Attached::Live(_) => panic!("a settled unloaded session attached live"),
+    }
+}
+
+/// Load `id`, append a title change, and drop the session.
+fn touch(manager: &Manager, id: &str, n: usize) {
+    manager
+        .get(id)
+        .unwrap()
+        .set_meta("client", title(n))
+        .unwrap();
+}
+
+#[test]
+fn reads_stop_at_the_first_line_that_is_not_the_next_record() {
+    let root = std::env::temp_dir().join(format!("ev-read-after-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let path = root.join("log");
+    let record = |seq: u64| format!("{}\n", json!({"seq":seq,"type":"meta"}));
+    let cases: [(String, u64, std::result::Result<u64, ErrorCode>); 8] = [
+        (String::new(), 0, Ok(0)),
+        (String::new(), 1, Err(ErrorCode::Cursor)),
+        // a torn tail, and a damaged last line that has its newline.
+        (format!("{}{}{{\"seq\":3", record(1), record(2)), 0, Ok(2)),
+        (
+            format!("{}{}{{\"seq\":3,]\n", record(1), record(2)),
+            1,
+            Ok(2),
+        ),
+        // a gap in the middle: the records after it wait.
+        (format!("{}{}{}", record(1), record(3), record(4)), 0, Ok(1)),
+        (format!("{}{}", record(1), record(1)), 0, Ok(1)),
+        (format!("{}{}", record(1), record(2)), 2, Ok(2)),
+        (
+            format!("{}{}", record(1), record(2)),
+            3,
+            Err(ErrorCode::Cursor),
+        ),
+    ];
+    for (n, (journal, after, expected)) in cases.into_iter().enumerate() {
+        fs::write(&path, &journal).unwrap();
+        match (Journal::read_after(&path, after), expected) {
+            (Ok((lines, next)), Ok(want)) => {
+                assert_eq!(next, want, "case {n}");
+                let skipped: usize = lines_before(&journal, after);
+                let kept: usize = journal
+                    .split_inclusive('\n')
+                    .skip(usize::try_from(after).unwrap())
+                    .take(usize::try_from(want - after).unwrap())
+                    .map(str::len)
+                    .sum();
+                assert_eq!(
+                    lines,
+                    journal.as_bytes()[skipped..skipped + kept],
+                    "case {n}"
+                );
+            }
+            (Err(error), Err(code)) => assert_eq!(error.code, code, "case {n}"),
+            (got, want) => panic!("case {n}: {:?} for {want:?}", got.map(|(_, n)| n)),
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+fn lines_before(journal: &str, after: u64) -> usize {
+    journal
+        .split_inclusive('\n')
+        .take(usize::try_from(after).unwrap())
+        .map(str::len)
+        .sum()
+}
+
+#[test]
+fn a_load_in_either_attach_window_reaches_the_viewer_once() {
+    for step in ["described", "read"] {
+        let (root, manager, id) = unloaded();
+        let fired = Arc::new(AtomicBool::new(false));
+        let writer = Arc::new(Mutex::new(None));
+        {
+            // a weak link: the hook lives in the manager it loads from.
+            let link = manager.downgrade();
+            let (id, fired, writer) = (id.clone(), fired.clone(), writer.clone());
+            *lock(&manager.dormancy.hook) = Some(Arc::new(move |_, at| {
+                if at == step && !fired.swap(true, Ordering::AcqRel) {
+                    // the load waits for the attach's reservation.
+                    let (manager, id) = (link.upgrade().unwrap(), id.clone());
+                    *lock(&writer) = Some(thread::spawn(move || touch(&manager, &id, 1)));
+                }
+            }));
+        }
+        let before = lines(&fs::read(manager.path(&id)).unwrap()).len() as u64;
+        let first = dormant(&manager, &id, 0);
+        // the attach read the journal before the load could append.
+        assert_eq!(first.next, before, "{step}");
+        first.changed.recv_timeout(Duration::from_secs(5)).unwrap();
+        lock(&writer).take().unwrap().join().unwrap();
+        *lock(&manager.dormancy.hook) = None;
+        let Attached::Live(live) = manager.attach(&id, first.next).unwrap() else {
+            panic!("the loaded session attached dormant");
+        };
+        let mut followed = Followed::default();
+        followed.replay(&first.replay, first.next);
+        followed.replay(&live.replay, live.next);
+        assert_eq!(
+            followed.records,
+            lines(&fs::read(manager.path(&id)).unwrap()),
+            "{step}"
+        );
+        drop(live);
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn a_dormant_read_syncs_what_no_sync_made_durable_first() {
+    let (root, manager, id) = unloaded();
+    // the unload left the journal synced: nothing to sync.
+    let first = dormant(&manager, &id, 0);
+    assert_eq!(manager.dormancy.syncs.load(Ordering::Relaxed), 0);
+    drop(first);
+    // a record a writer completed without syncing, as a crash leaves it.
+    let journal = lines(&fs::read(manager.path(&id)).unwrap());
+    let next = journal.len() as u64 + 1;
+    let tail = format!(
+        "{}\n",
+        json!({"seq":next,"time":now(),"type":"meta","meta":{"title":"unsynced"}})
+    );
+    fs::OpenOptions::new()
+        .append(true)
+        .open(manager.path(&id))
+        .unwrap()
+        .write_all(tail.as_bytes())
+        .unwrap();
+    let second = dormant(&manager, &id, journal.len() as u64);
+    assert_eq!(manager.dormancy.syncs.load(Ordering::Relaxed), 1);
+    assert_eq!(second.replay, tail.as_bytes());
+    // synced once, it reads without syncing again.
+    drop(second);
+    dormant(&manager, &id, next);
+    assert_eq!(manager.dormancy.syncs.load(Ordering::Relaxed), 1);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn mail_to_an_unloaded_session_reaches_its_viewers() {
+    let (root, manager, id) = unloaded();
+    let first = dormant(&manager, &id, 0);
+    let from = new_id();
+    let mail = ev_protocol::peer::Mail {
+        id: ev_protocol::peer::mail_id(&from, "k", &id),
+        key: "k".into(),
+        from: ev_protocol::peer::PeerAddress {
+            machine: String::new(),
+            session: from,
+        },
+        to: ev_protocol::peer::PeerAddress {
+            machine: String::new(),
+            session: id.clone(),
+        },
+        text: "while you were away".into(),
+        evidence: Vec::new(),
+    };
+    manager.receive_mail(&mail).unwrap();
+    first.changed.recv_timeout(Duration::from_secs(5)).unwrap();
+    let second = dormant(&manager, &id, first.next);
+    let records = lines(&second.replay);
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&records[0]).unwrap()["type"],
+        "mail"
+    );
+    assert!(!lock(&manager.sessions).contains_key(&id));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn many_viewers_attach_again_from_the_end_without_reading_the_journal() {
+    let (root, manager, id) = unloaded();
+    let viewers: Vec<_> = (0..8).map(|_| dormant(&manager, &id, 0)).collect();
+    assert_eq!(manager.describe(&id).unwrap()["watchers"], 8);
+    let read = manager.dormancy.read.load(Ordering::Relaxed);
+    touch(&manager, &id, 1);
+    wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
+    let size = fs::metadata(manager.path(&id)).unwrap().len();
+    let again: Vec<_> = viewers
+        .iter()
+        .map(|viewer| {
+            viewer.changed.recv_timeout(Duration::from_secs(5)).unwrap();
+            dormant(&manager, &id, viewer.next)
+        })
+        .collect();
+    // the unload's summary serves each, and each reads only the new record.
+    for viewer in &again {
+        assert_eq!(lines(&viewer.replay).len(), 1);
+    }
+    let reread = manager.dormancy.read.load(Ordering::Relaxed) - read;
+    assert!(reread < size, "8 viewers read {reread} bytes of {size}");
+    drop(viewers);
+    assert_eq!(manager.describe(&id).unwrap()["watchers"], 8);
+    let generation = manager.listing_generation();
+    drop(again);
+    assert_eq!(manager.describe(&id).unwrap()["watchers"], 0);
+    assert_ne!(manager.listing_generation(), generation);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_controller_survives_an_unload_with_a_viewer_attached() {
+    let (root, manager, id) = unloaded();
+    let session = manager.get(&id).unwrap();
+    session.claim("controller").unwrap();
+    let Attached::Live(live) = manager.attach(&id, 0).unwrap() else {
+        panic!("a loaded session attached dormant");
+    };
+    drop(session);
+    wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
+    assert!(live.receiver.recv().is_err());
+    let viewer = dormant(&manager, &id, live.next);
+    assert_eq!(viewer.live["live"]["controller"], "controller");
+    let session = manager.get(&id).unwrap();
+    assert_eq!(session.info()["controller"], "controller");
+    // a passive subscriber's coming and going is not activity.
+    let before = lock(&session.inner).active;
+    let passive = session.subscribe_passive(0).unwrap();
+    drop(passive);
+    assert_eq!(lock(&session.inner).active, before);
+    drop(session);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
