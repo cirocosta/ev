@@ -148,7 +148,7 @@ impl State {
                         process.stop_requests.push(ShellStopRequest {
                             time: life.time,
                             force: *force,
-                        })
+                        });
                     }
                     ShellPhase::Exited {
                         duration_ms,
@@ -158,13 +158,13 @@ impl State {
                             time: life.time,
                             duration_ms: *duration_ms,
                             exit_code: *exit_code,
-                        })
+                        });
                     }
                     ShellPhase::TrackingLost { reason } => {
                         process.end = Some(ShellEnd::TrackingLost {
                             time: life.time,
                             reason: reason.clone(),
-                        })
+                        });
                     }
                     ShellPhase::Started { .. } => unreachable!(),
                 }

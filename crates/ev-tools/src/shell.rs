@@ -344,14 +344,14 @@ impl Manager {
             for process in processes {
                 let sink = self.sink.clone();
                 scope.spawn(move || {
-                    if process.running() {
-                        if let Some(sink) = sink {
-                            let _ = sink(ShellLifecycle {
-                                id: process.id.clone(),
-                                time: chrono::Utc::now().into(),
-                                phase: ShellPhase::StopRequested { force: false },
-                            });
-                        }
+                    if process.running()
+                        && let Some(sink) = sink
+                    {
+                        let _ = sink(ShellLifecycle {
+                            id: process.id.clone(),
+                            time: chrono::Utc::now().into(),
+                            phase: ShellPhase::StopRequested { force: false },
+                        });
                     }
                     // mandatory cleanup must proceed even when durable recording failed.
                     process.stop(false);
@@ -520,27 +520,27 @@ impl Process {
             let exit = wait_exit(pid);
             let ended = Instant::now();
             let time = chrono::Utc::now().into();
-            if gate.wait() {
-                if let Some(sink) = sink {
-                    let phase = match &exit {
-                        Ok(code) => ShellPhase::Exited {
-                            duration_ms: u64::try_from(
-                                ended.saturating_duration_since(started).as_millis(),
-                            )
-                            .unwrap_or(u64::MAX),
-                            exit_code: *code,
-                        },
-                        Err(reason) => ShellPhase::TrackingLost {
-                            reason: reason.clone(),
-                        },
-                    };
-                    // failure fences the session through its normal append path.
-                    let _ = sink(ShellLifecycle {
-                        id: exit_id,
-                        time,
-                        phase,
-                    });
-                }
+            if gate.wait()
+                && let Some(sink) = sink
+            {
+                let phase = match &exit {
+                    Ok(code) => ShellPhase::Exited {
+                        duration_ms: u64::try_from(
+                            ended.saturating_duration_since(started).as_millis(),
+                        )
+                        .unwrap_or(u64::MAX),
+                        exit_code: *code,
+                    },
+                    Err(reason) => ShellPhase::TrackingLost {
+                        reason: reason.clone(),
+                    },
+                };
+                // failure fences the session through its normal append path.
+                let _ = sink(ShellLifecycle {
+                    id: exit_id,
+                    time,
+                    phase,
+                });
             }
             let mut state = exit_state
                 .0
@@ -822,13 +822,13 @@ mod construction_tests {
         }
         let records = events.lock().unwrap().clone();
         assert_eq!(records.len(), 40);
-        for pair in records.chunks_exact(2) {
-            assert_eq!(pair[0].id, pair[1].id);
+        for [start, exit] in records.as_chunks::<2>().0 {
+            assert_eq!(start.id, exit.id);
             assert!(
-                matches!(&pair[0].phase, ShellPhase::Started { call_id, .. } if call_id == "origin")
+                matches!(&start.phase, ShellPhase::Started { call_id, .. } if call_id == "origin")
             );
             assert!(matches!(
-                pair[1].phase,
+                exit.phase,
                 ShellPhase::Exited { exit_code: 7, .. }
             ));
         }
@@ -840,7 +840,7 @@ mod construction_tests {
         let ShellPhase::Exited { duration_ms, .. } = records[1].phase else {
             panic!()
         };
-        assert_eq!(duration_ms, first.elapsed.as_millis() as u64);
+        assert_eq!(u128::from(duration_ms), first.elapsed.as_millis());
     }
     #[test]
     fn lifecycle_failed_explicit_stop_rejects_signal_but_cleanup_still_runs() {
