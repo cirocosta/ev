@@ -38,7 +38,7 @@ native microphone audio.
 
 ## Dictate a draft
 
-In the macOS viewer, click the microphone beside Send to start dictation. Click
+In the macOS viewer, click the composer's microphone to start dictation. Click
 it again to finish. You can also hold **left Option + Space** while speaking,
 then release Space or left Option to finish. Releasing those keys does not stop
 a recording started by clicking. Clicking again before the microphone is ready
