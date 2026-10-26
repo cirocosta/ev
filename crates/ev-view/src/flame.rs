@@ -367,6 +367,21 @@ pub fn build_selected(
     build_presentation(t, children, now, memo, graph, budget, selected, true)
 }
 
+/// The axis of every turn's spans and every process. Merging a turn's
+/// spans first, once per turn, leaves it as merging them all.
+fn presentation_axis(turns: &[Rc<Laid>], processes: &[processes::Process]) -> Axis {
+    let mut intervals = Vec::new();
+    for laid in turns {
+        intervals.extend_from_slice(laid.spans.get_or_init(|| {
+            let mut spans = Vec::new();
+            bounds(&laid.node, &mut spans);
+            merge_busy(spans)
+        }));
+    }
+    intervals.extend(processes::intervals(processes));
+    Axis::new(intervals)
+}
+
 fn bounds(node: &Node, intervals: &mut Vec<Range>) {
     intervals.push((ms(node.start), ms(node.end)));
     for child in &node.children {
@@ -442,17 +457,7 @@ pub fn build_presentation(
         Frame::new("session", Kind::Session)
     };
     let processes = processes::collect(t, children);
-    // merging a turn's spans first leaves the axis as merging them all.
-    let mut intervals = Vec::new();
-    for laid in &turns {
-        intervals.extend_from_slice(laid.spans.get_or_init(|| {
-            let mut spans = Vec::new();
-            bounds(&laid.node, &mut spans);
-            merge_busy(spans)
-        }));
-    }
-    intervals.extend(processes::intervals(&processes));
-    let axis = Axis::new(intervals);
+    let axis = presentation_axis(&turns, &processes);
     let (mut chart, kept) = reuse(memo, &turns, &axis);
     chart.length = axis.length;
     chart.breaks = axis.breaks();

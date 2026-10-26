@@ -63,14 +63,17 @@ fn collect_in(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec<Proce
     collect_legacy(t, owner, out);
 }
 
-fn collect_measured(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec<Process>) {
-    // the timeline rebuilds on every event: a session without measured
-    // lifetimes, as every one recorded before them, scans no calls.
-    if t.state.shell_processes.is_empty() {
-        return;
-    }
-    // resolve lifecycle origins once, including calls whose result has not
-    // arrived, indexing only the calls and handles lifetimes name.
+/// The locations of the calls lifetimes name, and the origins of the
+/// process handles they name.
+struct Origins<'a> {
+    calls: HashMap<&'a str, Vec<(usize, usize)>>,
+    handles: HashMap<&'a str, (usize, usize)>,
+}
+
+/// Where lifetimes may have started: the locations of the calls they name,
+/// including calls whose result has not arrived, and the origins of the
+/// process handles they name. Only those are indexed.
+fn lifecycle_origins(t: &Transcript) -> Origins<'_> {
     let wanted: HashSet<&str> = t
         .state
         .shell_processes
@@ -80,24 +83,32 @@ fn collect_measured(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec
     let mut calls: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
     let mut handles = HashMap::new();
     for (entry, e) in t.entries.iter().enumerate() {
-        if let Entry::Turn(turn) = e {
-            for (item, value) in turn.items.iter().enumerate() {
-                if let Item::Tool(tool) = value {
-                    if wanted.contains(tool.call.id.as_str()) {
-                        calls
-                            .entry(tool.call.id.as_str())
-                            .or_default()
-                            .push((entry, item));
-                    }
-                    if let Some(process) = t.shells.process((entry, item))
-                        && t.state.shell_processes.contains_key(&process.id)
-                    {
-                        handles.insert(process.id.as_str(), process.origin);
-                    }
-                }
+        let Entry::Turn(turn) = e else { continue };
+        for (item, value) in turn.items.iter().enumerate() {
+            let Item::Tool(tool) = value else { continue };
+            if wanted.contains(tool.call.id.as_str()) {
+                calls
+                    .entry(tool.call.id.as_str())
+                    .or_default()
+                    .push((entry, item));
+            }
+            if let Some(process) = t.shells.process((entry, item))
+                && t.state.shell_processes.contains_key(&process.id)
+            {
+                handles.insert(process.id.as_str(), process.origin);
             }
         }
     }
+    Origins { calls, handles }
+}
+
+fn collect_measured(t: &Transcript, owner: Option<(usize, usize)>, out: &mut Vec<Process>) {
+    // the timeline rebuilds on every event: a session without measured
+    // lifetimes, as every one recorded before them, scans no calls.
+    if t.state.shell_processes.is_empty() {
+        return;
+    }
+    let Origins { calls, handles } = lifecycle_origins(t);
     let backgrounds: HashSet<_> = t
         .shells
         .observed_backgrounds()
