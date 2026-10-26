@@ -92,8 +92,9 @@ impl Session {
                     .message_records
                     .iter()
                     .rev()
+                    .map(ev_protocol::authority::MessageRecord::value)
                     .find(|message| !text(message, "input").is_empty())
-                    .map(|message| text(message, "text").to_owned())
+                    .map(|message| text(&message, "text").to_owned())
                     .unwrap_or_default()
             };
             if let Err(error) = self.recall(&query, false) {

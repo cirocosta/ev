@@ -254,6 +254,7 @@ impl Session {
             let start = usize::try_from(owner.state.compact["start"].as_u64().unwrap_or(0))
                 .unwrap_or(usize::MAX);
             for message in owner.state.message_records.iter().skip(start) {
+                let message = message.value();
                 if let Some(facts) = message["memory"]["facts"]
                     .as_array()
                     .or_else(|| message["facts"]["memory"]["facts"].as_array())

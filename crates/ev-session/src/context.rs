@@ -5,6 +5,7 @@ use crate::{
     text,
 };
 use ev_protocol::Skill;
+use ev_protocol::authority::MessageRecord;
 use std::collections::BTreeSet;
 
 const NORMAL_PLANNING: &str = "Planning mode is off. Earlier planning-mode guidance is historical, including inherited guidance from another session. Follow the user's current request normally within the existing permissions; do not treat a historical plan as authorization to implement it.";
@@ -85,7 +86,7 @@ impl Session {
             skill_bodies(
                 owner.state.message_records[start.min(owner.state.message_records.len())..]
                     .iter()
-                    .map(|record| &**record),
+                    .map(|record| record.value()),
             )
         };
         for (path, body) in bodies {
@@ -107,7 +108,7 @@ impl Session {
                 .state
                 .message_records
                 .iter()
-                .any(|message| message["planning"] == true)
+                .any(|message| message.value()["planning"] == true)
         {
             return Ok(());
         }
@@ -118,9 +119,9 @@ impl Session {
         let latest = owner.state.message_records[start.min(owner.state.message_records.len())..]
             .iter()
             .rev()
-            .find(|message| message["planning"] == true)
-            .map(|message| text(message, "text"));
-        if latest != Some(body.as_str()) {
+            .map(MessageRecord::value)
+            .find(|message| message["planning"] == true);
+        if latest.as_deref().map(|message| text(message, "text")) != Some(body.as_str()) {
             check_cancel(cancel)?;
             self.append(
                 &mut owner,
@@ -193,10 +194,13 @@ fn check_cancel(cancel: &AtomicBool) -> Result<()> {
         Ok(())
     }
 }
-fn skill_bodies<'a>(messages: impl IntoIterator<Item = &'a Value>) -> BTreeMap<String, String> {
+fn skill_bodies(
+    messages: impl IntoIterator<Item = impl std::borrow::Borrow<Value>>,
+) -> BTreeMap<String, String> {
     messages
         .into_iter()
         .filter_map(|message| {
+            let message = message.borrow();
             let path = text(message, "skill");
             (!path.is_empty()).then(|| (path.into(), text(message, "text").into()))
         })
@@ -355,7 +359,8 @@ mod tests {
             .message_records
             .last()
             .unwrap()
-            .clone();
+            .value()
+            .into_owned();
         assert_eq!(
             text(&captured, "skill"),
             fixture.root.join("SKILL.md").to_str().unwrap()
@@ -376,8 +381,14 @@ mod tests {
         );
         fixture.session.prepare_context(&cancel).unwrap();
         assert_eq!(
-            lock(&fixture.session.inner).state.message_records.last(),
-            Some(&captured)
+            lock(&fixture.session.inner)
+                .state
+                .message_records
+                .last()
+                .unwrap()
+                .value()
+                .into_owned(),
+            captured
         );
     }
     #[test]
@@ -395,7 +406,8 @@ mod tests {
             .state
             .message_records
             .last()
-            .unwrap()["text"]
+            .unwrap()
+            .value()["text"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -419,7 +431,7 @@ mod tests {
                 .state
                 .message_records
                 .iter()
-                .any(|m| !text(m, "skill").is_empty())
+                .any(|m| !text(&m.value(), "skill").is_empty())
         );
         let turn = lock(&fixture.session.inner).state.turn.clone();
         fixture.record("turn.end", "turn_end", json!({"id":turn,"status":"done"}));
@@ -432,11 +444,12 @@ mod tests {
         fixture.session.prepare_context(&cancel).unwrap();
         assert_eq!(
             text(
-                lock(&fixture.session.inner)
+                &lock(&fixture.session.inner)
                     .state
                     .message_records
                     .last()
-                    .unwrap(),
+                    .unwrap()
+                    .value(),
                 "text"
             ),
             NORMAL_PLANNING
@@ -526,7 +539,7 @@ mod tests {
         fork.prepare_context(&AtomicBool::new(false)).unwrap();
         let owner = lock(&fork.inner);
         assert_eq!(
-            text(owner.state.message_records.last().unwrap(), "text"),
+            text(&owner.state.message_records.last().unwrap().value(), "text"),
             NORMAL_PLANNING
         );
     }

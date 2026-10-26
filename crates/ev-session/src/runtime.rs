@@ -6,8 +6,10 @@ use crate::{
     Arc, AtomicBool, Duration, Inner, Input, Ordering, PathBuf, Result, Session, SessionError,
     Settings, Value, frame, json, lock, new_id, text,
 };
+use ev_protocol::authority::MessageRecord;
 use ev_protocol::model::{Message, ToolCall, ToolSpec, Usage};
 use ev_provider::{Progress, Provider, Request};
+use std::borrow::Cow;
 use std::{
     collections::BTreeSet,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -471,8 +473,9 @@ impl Session {
                     .message_records
                     .iter()
                     .rev()
+                    .map(MessageRecord::value)
                     .find(|message| !text(message, "input").is_empty())
-                    .map(|message| text(message, "text").to_owned())
+                    .map(|message| text(&message, "text").to_owned())
                     .unwrap_or_default()
             };
             if let Err(error) = self.recall(&query, false) {
@@ -640,13 +643,14 @@ impl Session {
             .message_records
             .iter()
             .skip(start)
+            .map(MessageRecord::value)
             .filter(|message| {
                 message["facts"]["shell"].is_object()
                     || message["tool_calls"]
                         .as_array()
                         .is_some_and(|calls| calls.iter().any(|call| text(call, "name") == "shell"))
             })
-            .map(|message| Value::clone(message))
+            .map(Cow::into_owned)
             .collect()
     }
     fn compact(

@@ -746,7 +746,7 @@ impl Session {
                                 "summary"
                             }
                         } else {
-                            super::origin(&records[index - prefix])
+                            super::origin(&records[index - prefix].value())
                         };
                         let calls: Vec<_> = message
                             .tool_calls

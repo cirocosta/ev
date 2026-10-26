@@ -80,6 +80,8 @@ impl AuthoritativeState {
         let mut parts = Vec::new();
         let mut remaining = HISTORY_BYTES;
         for message in self.message_records.iter().skip(start).rev() {
+            let message = message.value();
+            let message = &*message;
             let role = text(message, "role");
             let value = text(message, "text").trim();
             if !matches!(role, "user" | "assistant")

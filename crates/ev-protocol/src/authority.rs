@@ -6,9 +6,9 @@
 mod voice_handoff;
 mod wire;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -76,17 +76,20 @@ enum Retained {
     Event(Arc<Value>),
     Message(Value),
 }
-impl Deref for MessageRecord {
-    type Target = Value;
-    fn deref(&self) -> &Value {
+impl MessageRecord {
+    /// The record's JSON.
+    pub fn value(&self) -> Cow<'_, Value> {
         match &self.0 {
-            Retained::Event(event) => &event["message"],
-            Retained::Message(message) => message,
+            Retained::Event(event) => Cow::Borrowed(&event["message"]),
+            Retained::Message(message) => Cow::Borrowed(message),
         }
     }
-}
-impl DerefMut for MessageRecord {
-    fn deref_mut(&mut self) -> &mut Value {
+    /// The model message the record holds.
+    pub fn message(&self) -> model::Message {
+        model::Message::deserialize(&*self.value()).expect("admitted message record")
+    }
+    /// The record to change; a shared record is copied first.
+    pub fn make_mut(&mut self) -> &mut Value {
         if let Retained::Event(event) = &self.0 {
             self.0 = Retained::Message(event["message"].clone());
         }
@@ -103,12 +106,12 @@ impl From<Value> for MessageRecord {
 }
 impl PartialEq for MessageRecord {
     fn eq(&self, other: &Self) -> bool {
-        **self == **other
+        self.value() == other.value()
     }
 }
 impl PartialEq<Value> for MessageRecord {
     fn eq(&self, other: &Value) -> bool {
-        **self == *other
+        *self.value() == *other
     }
 }
 
@@ -904,7 +907,7 @@ impl AuthoritativeState {
     pub fn turn_mail_deliveries(&self) -> usize {
         self.message_records[self.turn_messages.min(self.message_records.len())..]
             .iter()
-            .filter(|record| present(record, "mail"))
+            .filter(|record| present(&record.value(), "mail"))
             .count()
     }
 
@@ -1589,7 +1592,7 @@ impl AuthoritativeState {
             "[harness diagram repair history] Attempt {} of 2 ended: {status}. This is a historical outcome, not a repair request.",
             number(&p, "attempt")
         );
-        self.message_records[self.diagram_index]["text"] = json!(text);
+        self.message_records[self.diagram_index].make_mut()["text"] = json!(text);
     }
     fn check_bug(&self, c: &Value) -> Result<()> {
         if !hex(text(c, "id"), 32) {
@@ -1899,7 +1902,7 @@ mod tests {
             json!({"role":"tool","tool_call_id":"call","text":"result","failed":true}),
         );
         assert_eq!(s.open_calls(), [] as [model::ToolCall; 0]);
-        assert_eq!(s.message_records[1]["failed"], true);
+        assert_eq!(s.message_records[1].value()["failed"], true);
     }
 
     #[test]
@@ -2634,7 +2637,7 @@ mod go_reference {
 
 /// The model message of an admitted record, which decoded when admitted.
 fn decode(record: &MessageRecord) -> model::Message {
-    model::Message::deserialize(&**record).expect("admitted message record")
+    record.message()
 }
 
 fn check_message(message: &Value) -> Result<model::Message> {

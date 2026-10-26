@@ -84,7 +84,7 @@ fn program_reduces_tool_data_without_sending_it_to_the_model() {
             .state
             .message_records
             .iter()
-            .all(|m| !m.to_string().contains("SECRET-MARKER"))
+            .all(|m| !m.value().to_string().contains("SECRET-MARKER"))
     );
     drop(owner);
     drop(requests);
