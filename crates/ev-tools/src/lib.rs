@@ -460,14 +460,14 @@ impl ToolSet {
                 codemode::Data::FromText,
             ),
         };
-        // a capped observation is no longer JSON; the program reads it whole.
+        // the program reads a capped observation whole.
         if matches!(data, codemode::Data::FromText)
             && !result.failed
             && result.text.len() > MAX_OUTPUT
             && matches!(call.name.as_str(), "shell" | "experiment")
         {
             let full = std::mem::take(&mut result.text);
-            result.text = cap_at(&full, MAX_OUTPUT);
+            result.text = cap_observation(&full).unwrap_or_else(|| cap_at(&full, MAX_OUTPUT));
             if let Some(s) = result.facts.as_mut().and_then(|f| f.shell.as_mut()) {
                 s.truncated = true;
             }
@@ -477,9 +477,33 @@ impl ToolSet {
     }
 }
 
+/// A shell observation within [`MAX_OUTPUT`], its output cut rather than
+/// its JSON, so that viewers still read it as an observation; `None` when
+/// `text` is not one.
+fn cap_observation(text: &str) -> Option<String> {
+    let mut observation: serde_json::Map<String, Value> = serde_json::from_str(text).ok()?;
+    let output = observation.get("output")?.as_str()?.to_owned();
+    observation.insert("truncated".into(), Value::Bool(true));
+    // escaping lengthens the output by an amount known only once written.
+    let mut budget = MAX_OUTPUT;
+    for _ in 0..8 {
+        observation.insert("output".into(), Value::String(cap_at(&output, budget)));
+        let capped = serde_json::to_string(&observation).ok()?;
+        if capped.len() <= MAX_OUTPUT {
+            return Some(capped);
+        }
+        budget = budget.checked_sub(capped.len() - MAX_OUTPUT + 64)?;
+    }
+    None
+}
+
 fn cap(mut result: ToolResult) -> ToolResult {
     if result.text.len() > MAX_OUTPUT {
-        result.text = cap_at(&result.text, MAX_OUTPUT);
+        let shell = result.facts.as_ref().is_some_and(|f| f.shell.is_some());
+        result.text = shell
+            .then(|| cap_observation(&result.text))
+            .flatten()
+            .unwrap_or_else(|| cap_at(&result.text, MAX_OUTPUT));
         if let Some(f) = &mut result.facts
             && let Some(s) = &mut f.shell
         {
@@ -1119,6 +1143,24 @@ mod tests {
         assert!(output.len() <= MAX_OUTPUT);
         assert!(output.starts_with("é"));
         assert!(output.ends_with("END"));
+    }
+    /// Viewers show a shell's result as an observation: one over the
+    /// limit keeps its JSON and cuts its output instead.
+    #[test]
+    fn a_long_shell_result_stays_an_observation() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let command = json!({"action":"run","command":"seq 1 30000","yield_ms":10000});
+        let result = run(&tools, "shell", command);
+        assert!(result.text.len() <= MAX_OUTPUT, "{}", result.text.len());
+        let observation = observation(&result);
+        assert_eq!(observation["exit_code"], 0);
+        assert_eq!(observation["truncated"], true);
+        let output = observation["output"].as_str().unwrap();
+        assert!(output.starts_with("1\n2\n3\n"), "{}", &output[..20]);
+        assert!(output.ends_with("29999\n30000\n"));
+        assert!(output.contains("bytes omitted"));
+        assert!(result.facts.unwrap().shell.unwrap().truncated);
     }
     #[test]
     fn shell_runs_a_command_without_an_action() {
