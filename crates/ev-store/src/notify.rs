@@ -208,12 +208,13 @@ impl Center {
     }
     pub fn set(&self, slot: &str, next: Option<Notification>) -> Result<()> {
         let mut inner = self.lock()?;
+        // most refreshes change nothing; copy the file only for a change.
+        let Some(change) = resolve(&inner.file, slot, next, Utc::now().fixed_offset()) else {
+            return Ok(());
+        };
         let mut saved = inner.file.clone();
-        let frame = set(&mut saved, slot, next, Utc::now().fixed_offset());
-        if let Some(frame) = frame {
-            self.commit(&mut inner, saved, vec![frame])?;
-        }
-        Ok(())
+        let frame = apply(&mut saved, slot, change);
+        self.commit(&mut inner, saved, vec![frame])
     }
     pub fn mark_read(&self, ids: &[String], all: bool) -> Result<()> {
         let mut inner = self.lock()?;
@@ -391,7 +392,13 @@ fn upsert(notification: Notification, version: u64) -> Frame {
         id: String::new(),
     }
 }
-fn set(saved: &mut Saved, slot: &str, mut next: Option<Notification>, now: Time) -> Option<Frame> {
+fn set(saved: &mut Saved, slot: &str, next: Option<Notification>, now: Time) -> Option<Frame> {
+    let change = resolve(saved, slot, next, now)?;
+    Some(apply(saved, slot, change))
+}
+/// What setting `slot` to `next` changes in `saved`, if anything; reading
+/// it first spares a copy of the file when nothing changes.
+fn resolve(saved: &Saved, slot: &str, mut next: Option<Notification>, now: Time) -> Option<Change> {
     if next
         .as_ref()
         .is_some_and(|notification| saved.dismissed.get(slot) == Some(&notification.state))
@@ -401,36 +408,27 @@ fn set(saved: &mut Saved, slot: &str, mut next: Option<Notification>, now: Time)
     let previous = saved
         .notifications
         .iter()
-        .find(|notification| notification.id == slot)
-        .cloned();
+        .find(|notification| notification.id == slot);
     let Some(mut next) = next else {
-        previous.as_ref()?;
-        saved
-            .notifications
-            .retain(|notification| notification.id != slot);
-        saved.version += 1;
-        return Some(Frame {
-            kind: "remove".into(),
-            version: saved.version,
-            id: slot.into(),
-            notification: None,
-            notifications: Vec::new(),
+        previous?;
+        return Some(Change {
+            next: None,
+            undismiss: false,
         });
     };
-    saved.projection_history.remove(slot);
+    // a new notification, or a new state of one, is no longer dismissed.
+    let undismiss = previous.is_none_or(|previous| next.state != previous.state);
     next.id = slot.into();
     match previous {
         None => {
             next.created = Some(now);
             next.updated = Some(now);
-            saved.dismissed.remove(slot);
         }
         Some(previous) if next.state != previous.state => {
             next.created = previous.created;
             next.updated = Some(now);
             next.read = false;
             next.done.clear();
-            saved.dismissed.remove(slot);
         }
         Some(previous) => {
             next.created = previous.created;
@@ -440,18 +438,42 @@ fn set(saved: &mut Saved, slot: &str, mut next: Option<Notification>, now: Time)
                 next.done.clone_from(&previous.done);
             }
             next.version = previous.version;
-            if next == previous {
+            if next == *previous {
                 return None;
             }
         }
     }
-    saved.version += 1;
-    next.version = saved.version;
+    Some(Change {
+        next: Some(next),
+        undismiss,
+    })
+}
+/// A change [`resolve`] found: a removal, or the next notification.
+struct Change {
+    next: Option<Notification>,
+    undismiss: bool,
+}
+fn apply(saved: &mut Saved, slot: &str, change: Change) -> Frame {
     saved
         .notifications
         .retain(|notification| notification.id != slot);
+    saved.version += 1;
+    let Some(mut next) = change.next else {
+        return Frame {
+            kind: "remove".into(),
+            version: saved.version,
+            id: slot.into(),
+            notification: None,
+            notifications: Vec::new(),
+        };
+    };
+    saved.projection_history.remove(slot);
+    if change.undismiss {
+        saved.dismissed.remove(slot);
+    }
+    next.version = saved.version;
     saved.notifications.push(next.clone());
-    Some(upsert(next, saved.version))
+    upsert(next, saved.version)
 }
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
