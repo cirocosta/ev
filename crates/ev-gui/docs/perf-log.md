@@ -111,6 +111,15 @@ quads and 0.035 ms on 1477 glyphs; solid quads without borders or
 rounding now skip reading the quad: GPU -17% to -23%. Frames shown
 again after input are now presented only on variable-rate displays.
 
+## 10. Folding a replay while it is read
+
+A follow's reader now decodes on a thread of its own while the calling
+thread delivers what was decoded before, and a session view's follow
+folds its first replay on that thread as each event arrives, leaving the
+fold for the view before it hands the replay over. Reading and folding
+the long session's 18 MB replay: 26.2 ms to 19.7 ms (p50), against 16.1
+ms for the fold alone, so the fold is now the open's critical path.
+
 ## Tried and dropped
 
 - A stable counting sort for scene primitives, applied in place by

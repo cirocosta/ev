@@ -455,8 +455,34 @@ impl Followed {
     }
 }
 
+/// Work a follow does on its first replay, on its own thread, as each
+/// message of the replay arrives.
+pub trait ReplayFold: Send + 'static {
+    /// The replay's next message.
+    fn push(&mut self, message: &Followed);
+    /// The replay ended, at its live frame or the stream's loss; called
+    /// before the replay is handed over. A replay cut short by the
+    /// follow's end has no end.
+    fn end(&mut self);
+}
+
+impl ReplayFold for () {
+    fn push(&mut self, _: &Followed) {}
+    fn end(&mut self) {}
+}
+
 /// Follows a session from the start of its log.
 pub fn follow(client: Client, session: String) -> Receiver<Followed> {
+    follow_folding(client, session, ())
+}
+
+/// Follows a session as [`follow`] does, showing `fold` its first replay
+/// as it arrives, so that folding it overlaps reading it.
+pub fn follow_folding(
+    client: Client,
+    session: String,
+    mut fold: impl ReplayFold,
+) -> Receiver<Followed> {
     let (tx, rx) = async_channel::unbounded();
     thread::spawn(move || {
         // a subagent's call shows before its server creates the child
@@ -476,8 +502,10 @@ pub fn follow(client: Client, session: String) -> Receiver<Followed> {
                     match &mut replay {
                         Some(held) => {
                             let ends = message.ends_replay();
+                            fold.push(&message);
                             held.push(message);
                             if ends {
+                                fold.end();
                                 send(&tx, Followed::Replay(replay.take().unwrap_or_default()))
                             } else {
                                 ControlFlow::Continue(())
@@ -968,12 +996,28 @@ mod tests {
 
 #[cfg(test)]
 mod replay_tests {
-    use super::{Followed, follow};
+    use super::{Followed, ReplayFold, follow_folding};
     use ev_client::{Client, Endpoint, Signal};
     use std::io::{BufRead as _, BufReader, Write as _};
 
+    /// What a fold saw: the kinds of events pushed, and whether it ended.
+    #[derive(Clone, Default)]
+    struct Seen(std::sync::Arc<std::sync::Mutex<(Vec<String>, bool)>>);
+
+    impl ReplayFold for Seen {
+        fn push(&mut self, message: &Followed) {
+            let Followed::Signal(Signal::Event(e)) = message else {
+                return;
+            };
+            self.0.lock().unwrap().0.push(e.kind.clone());
+        }
+        fn end(&mut self) {
+            self.0.lock().unwrap().1 = true;
+        }
+    }
+
     /// The first replay goes over in one piece, through its live frame,
-    /// and what follows it one by one.
+    /// folded as it arrives, and what follows it one by one.
     #[test]
     fn the_first_replay_is_handed_over_whole() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1001,8 +1045,23 @@ mod replay_tests {
             )
             .unwrap();
         });
-        let rx = follow(Client::new(Endpoint::Tcp(address), "viewer"), "s".into());
+        let seen = Seen::default();
+        let rx = follow_folding(
+            Client::new(Endpoint::Tcp(address), "viewer"),
+            "s".into(),
+            seen.clone(),
+        );
         let mut got = Vec::new();
+        let first = rx.recv_blocking().unwrap();
+        assert_eq!(
+            *seen.0.lock().unwrap(),
+            (
+                vec!["session".into(), "message".into(), "live".into()],
+                true
+            ),
+            "the fold ends before the replay is handed over"
+        );
+        got.push(first);
         while let Ok(message) = rx.recv_blocking() {
             let ended = matches!(message, Followed::Ended(_));
             got.push(message);

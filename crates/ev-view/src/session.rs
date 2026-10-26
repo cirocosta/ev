@@ -17,7 +17,7 @@ const TRANSCRIPT_BOTTOM_PADDING: f32 = 24.;
 use crate::composer::Picker;
 use crate::crumbs::{Reveal, Trail};
 use crate::editor::Editor;
-use crate::feed::{self, Followed};
+use crate::feed::Followed;
 use crate::inspector;
 use crate::markdown::{self, Block, Growing};
 use crate::memory;
@@ -379,8 +379,13 @@ impl SessionView {
         clients: Clients,
         cx: &mut Context<Self>,
     ) -> Self {
-        let rx = feed::follow(client.clone(), id.clone());
-        Self::with_feed(machine, id, client, clients, rx, cx)
+        let follow = Self::follow_session(client.clone(), id.clone(), cx);
+        // the follow above folds the first replay as it reads it; the
+        // feed given here is closed.
+        let (_, closed) = async_channel::unbounded();
+        let mut view = Self::with_feed(machine, id, client, clients, closed, cx);
+        view.follow_task = follow;
+        view
     }
 
     /// A view of a session whose events come from `rx`.

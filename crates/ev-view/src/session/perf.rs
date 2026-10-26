@@ -36,6 +36,8 @@ pub const CASES: &[Case] = &[
     // a reader arrives to, and the window's first frame after it.
     Case::new("session.replayed", 150_000, session_replayed),
     Case::new("session.prefold", 150_000, session_prefold),
+    Case::new("session.read_fold", 150_000, session_read_fold),
+    Case::new("session.read_then_fold", 150_000, session_read_then_fold),
     Case::new("subagent.fold", 150_000, subagent_fold),
     Case::new("subagent.live", 4_000, subagent_live),
     Case::new("session.first_frame", 50_000, session_first_frame),
@@ -237,6 +239,48 @@ fn session_decode(_: &mut App) -> Vec<Sample> {
             .unwrap();
             let took = start.stop();
             black_box(events);
+            took
+        })
+        .collect()
+}
+
+/// Reads the long session's log as a follow does and folds its replay
+/// as each event arrives, as a view's follow does on open.
+fn session_read_fold(_: &mut App) -> Vec<Sample> {
+    read_and_fold(true)
+}
+
+/// As `session.read_fold`, but folds the replay once it is all read.
+fn session_read_then_fold(_: &mut App) -> Vec<Sample> {
+    read_and_fold(false)
+}
+
+fn read_and_fold(overlap: bool) -> Vec<Sample> {
+    let log: std::sync::Arc<[u8]> = LONG_LOG.with(Rc::clone).as_bytes().into();
+    (0..5)
+        .map(|_| {
+            let body =
+                std::io::BufReader::with_capacity(64 << 10, std::io::Cursor::new(log.clone()));
+            let start = Timer::start();
+            let mut folder = super::following::Prefolder::default();
+            let mut batch = Vec::new();
+            ev_client::read_events_pipelined(Box::new(body), &mut 0, |e| {
+                let message = Followed::Signal(e);
+                if overlap {
+                    folder.push(&message);
+                }
+                batch.push(message);
+                std::ops::ControlFlow::Continue(())
+            })
+            .unwrap();
+            if !overlap {
+                for message in &batch {
+                    folder.push(message);
+                }
+            }
+            let done = folder.finish();
+            let took = start.stop();
+            black_box((done, batch));
             took
         })
         .collect()

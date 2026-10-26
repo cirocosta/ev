@@ -1,7 +1,7 @@
 //! A first replay folded away from the drawing thread leaves the view as
 //! folding it there does.
 
-use super::following::{Fold, prefold};
+use super::following::{Fold, Prefolder, prefold};
 use super::*;
 use ev_client::{Endpoint, Signal};
 
@@ -181,6 +181,49 @@ fn a_long_first_replay_folds_away_and_later_batches_follow_in_order() {
     );
     assert_eq!(here_transcript.state.last_seq, long.len() as u64);
     assert_same(&here, &away, "long");
+}
+
+#[test]
+fn replays_folded_as_they_arrive_leave_the_view_as_folding_here_does() {
+    let mut cx = gpui::TestAppContext::single();
+    for (name, events) in fixtures() {
+        let (replayed, after) = events.split_at(events.len() - events.len().min(2));
+        // the follow's thread folds the replay, then hands it over whole
+        // with what came after it.
+        let batch = || {
+            let mut batch = vec![Followed::Replay(replay(replayed))];
+            batch.extend((replayed.len() as u64 + 1..).zip(after).map(|(seq, e)| {
+                let mut e = e.clone();
+                e.seq = seq;
+                Followed::Signal(Signal::Event(Box::new(e)))
+            }));
+            batch
+        };
+        let here = cx.new(|cx| {
+            let mut view = view(cx);
+            view.apply_with(Followed::flatten(batch()), Fold::Here, cx);
+            view
+        });
+        let away = cx.new(|cx| {
+            let mut view = view(cx);
+            let mut folder = Prefolder::default();
+            for message in &replay(replayed) {
+                folder.push(message);
+            }
+            view.apply_replay(batch(), folder.finish(), cx);
+            view
+        });
+        cx.run_until_parked();
+        let (here_transcript, here) =
+            here.read_with(&cx, |view, _| (view.transcript.clone(), state(view)));
+        let (away_transcript, away) =
+            away.read_with(&cx, |view, _| (view.transcript.clone(), state(view)));
+        assert!(
+            here_transcript == away_transcript,
+            "{name}: transcripts differ"
+        );
+        assert_same(&here, &away, &name);
+    }
 }
 
 /// Fails at the first difference, with a little of each side around it.

@@ -82,10 +82,7 @@ impl SessionView {
         self.apply(vec![Followed::Signal(Signal::Reset)], cx);
         self.refresh_services(cx);
         self.connection = Connection::Connecting;
-        self.follow_task = Self::follow(
-            crate::feed::follow(self.client.clone(), self.id.clone()),
-            cx,
-        );
+        self.follow_task = Self::follow_session(self.client.clone(), self.id.clone(), cx);
         cx.notify();
     }
 
@@ -113,17 +110,77 @@ impl SessionView {
         rx: async_channel::Receiver<Followed>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
+        Self::follow_folded(rx, None, cx)
+    }
+
+    /// Follows session `id`, its first replay folded on the follow's
+    /// thread as it is read.
+    pub(super) fn follow_session(
+        client: ev_client::Client,
+        id: String,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let folded = FoldedReplay::default();
+        let replay = ReplayFolder {
+            folder: Some(Prefolder::default()),
+            folded: folded.clone(),
+        };
+        Self::follow_folded(
+            crate::feed::follow_folding(client, id, replay),
+            Some(folded),
+            cx,
+        )
+    }
+
+    /// As [`SessionView::follow`], taking the first replay's fold from
+    /// `folded` once the replay arrives.
+    fn follow_folded(
+        rx: async_channel::Receiver<Followed>,
+        mut folded: Option<FoldedReplay>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         cx.spawn(async move |this, cx| {
             while let Ok(first) = rx.recv().await {
                 let mut batch = vec![first];
                 while let Ok(next) = rx.try_recv() {
                     batch.push(next);
                 }
-                if this.update(cx, |view, cx| view.apply(batch, cx)).is_err() {
+                // the follow leaves the fold before it sends the replay.
+                let prefolded = folded
+                    .take()
+                    .and_then(|folded| folded.lock().ok()?.take())
+                    .filter(|_| matches!(batch.first(), Some(Followed::Replay(_))));
+                let applied = this.update(cx, |view, cx| match prefolded {
+                    Some(prefolded) => view.apply_replay(batch, prefolded, cx),
+                    None => view.apply(batch, cx),
+                });
+                if applied.is_err() {
                     return;
                 }
             }
         })
+    }
+
+    /// Applies a batch that starts with a first replay folded already
+    /// as `prefolded`, or as [`SessionView::apply`] would once anything
+    /// reached the transcript.
+    pub(super) fn apply_replay(
+        &mut self,
+        batch: Vec<Followed>,
+        mut prefolded: Prefolded,
+        cx: &mut Context<Self>,
+    ) {
+        let batch = Followed::flatten(batch);
+        if self.prefolding.is_some() || !self.unfolded() {
+            self.apply(batch, cx);
+            return;
+        }
+        let (replay, rest) = replay_prefix(batch);
+        prefolded.batch = replay;
+        self.apply_prefolded(prefolded, cx);
+        if !rest.is_empty() {
+            self.apply(rest, cx);
+        }
     }
 
     /// Applies a batch of the feed. A long first replay folds away from
@@ -1247,41 +1304,86 @@ fn replay_prefix(mut batch: Vec<Followed>) -> (Vec<Followed>, Vec<Followed>) {
 /// noting what each folded event changed.
 pub(super) fn prefold(batch: Vec<Followed>) -> Prefolded {
     let _trace = crate::perf::span(c"prefold");
-    let mut transcript = Transcript::default();
-    let mut folded = Vec::new();
+    let mut folder = Prefolder::default();
     for message in &batch {
+        folder.push(message);
+    }
+    let mut prefolded = folder.finish();
+    prefolded.batch = batch;
+    prefolded
+}
+
+/// A first replay's fold as its messages arrive, for [`prefold`] or a
+/// follow's own thread.
+#[derive(Default)]
+pub(super) struct Prefolder {
+    transcript: Transcript,
+    folded: Vec<Folded>,
+}
+
+impl Prefolder {
+    pub(super) fn push(&mut self, message: &Followed) {
         match message {
             Followed::Signal(Signal::Event(e)) => {
                 if matches!(
                     e.kind.as_str(),
                     TYPE_TEXT | TYPE_STATUS | TYPE_LIVE | TYPE_CONTROL
                 ) {
-                    continue;
+                    return;
                 }
-                let revision = transcript.shells.revision();
-                transcript.push(e);
-                folded.push(Folded::after(
-                    &transcript,
+                let revision = self.transcript.shells.revision();
+                self.transcript.push(e);
+                self.folded.push(Folded::after(
+                    &self.transcript,
                     revision,
                     e.kind == ev_protocol::TYPE_OBSERVATION,
                 ));
             }
             Followed::Signal(Signal::Unreadable(seq, why)) => {
-                transcript.unreadable(*seq, why.clone());
+                self.transcript.unreadable(*seq, why.clone());
             }
             _ => {}
         }
     }
-    let mut summary_memo = summary::Memo::default();
-    summary::summarize_with(
-        &transcript,
-        chrono::Utc::now().fixed_offset(),
-        &mut summary_memo,
-    );
-    Prefolded {
-        batch,
-        transcript,
-        folded,
-        summary_memo,
+
+    /// The fold, with an empty batch for its replay's messages.
+    pub(super) fn finish(self) -> Prefolded {
+        let mut summary_memo = summary::Memo::default();
+        summary::summarize_with(
+            &self.transcript,
+            chrono::Utc::now().fixed_offset(),
+            &mut summary_memo,
+        );
+        Prefolded {
+            batch: Vec::new(),
+            transcript: self.transcript,
+            folded: self.folded,
+            summary_memo,
+        }
+    }
+}
+
+/// Where a follow's thread leaves the fold of its first replay, before
+/// it hands the replay over.
+pub(super) type FoldedReplay = std::sync::Arc<std::sync::Mutex<Option<Prefolded>>>;
+
+/// Folds a session's first replay on its follow's thread.
+struct ReplayFolder {
+    folder: Option<Prefolder>,
+    folded: FoldedReplay,
+}
+
+impl crate::feed::ReplayFold for ReplayFolder {
+    fn push(&mut self, message: &Followed) {
+        if let Some(folder) = &mut self.folder {
+            folder.push(message);
+        }
+    }
+
+    fn end(&mut self) {
+        let _trace = crate::perf::span(c"prefold");
+        if let (Some(folder), Ok(mut folded)) = (self.folder.take(), self.folded.lock()) {
+            *folded = Some(folder.finish());
+        }
     }
 }
