@@ -427,3 +427,24 @@ fn expanded_terminal_actions_support_keyboard_traversal(cx: &mut gpui::TestAppCo
     });
     assert_eq!(copied.get(), 2);
 }
+
+#[gpui::test]
+fn experiment_details_only_show_in_the_expanded_surface(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut terminal = Terminal::new("printf exact".into(), Rc::new(|_| {}), Rc::new(|_| {}));
+        terminal.set_metadata(Some("Hypothesis: exact bytes\nExpected: exact".into()));
+        terminal
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert!(cx.debug_bounds("terminal-experiment-details").is_none());
+    view.update(cx, |view, cx| view.act(Action::Collapse, cx));
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert!(cx.debug_bounds("terminal-experiment-details").is_some());
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.command, "printf exact");
+        assert_eq!(
+            view.metadata.as_deref(),
+            Some("Hypothesis: exact bytes\nExpected: exact")
+        );
+    });
+}

@@ -291,7 +291,7 @@ fn draft_search_keys_do_not_reach_the_session_composer(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn composer_escape_enters_feed_and_i_returns_without_typing(cx: &mut TestAppContext) {
+fn composer_escape_keeps_focus_and_i_is_literal_text(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "keep this draft");
     cx.update(|_, cx| {
         cx.bind_keys([KeyBinding::new(
@@ -300,24 +300,80 @@ fn composer_escape_enters_feed_and_i_returns_without_typing(cx: &mut TestAppCont
             Some("Editor && Composer"),
         )]);
     });
-    view.update(cx, |view, _| {
-        view.transcript.state.turn = Some("running".into());
-    });
     cx.simulate_keystrokes("escape");
-    draw(cx);
-    cx.update(|window, cx| {
-        view.read_with(cx, |view, _| {
-            assert!(view.feed_focus.is_focused(window));
-            assert_eq!(view.transcript.state.turn.as_deref(), Some("running"));
-            assert_eq!(view.editor.read(cx).text(), "keep this draft");
-            assert!(view.steering.stopping.is_none());
-        });
-    });
-    cx.simulate_keystrokes("i");
     draw(cx);
     cx.update(|window, cx| {
         view.read_with(cx, |view, cx| {
             assert!(view.box_focused(window, cx));
+            assert_eq!(view.editor.read(cx).text(), "keep this draft");
+            assert!(view.steering.stopping.is_none());
+            assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
+        });
+    });
+    cx.simulate_input("i");
+    draw(cx);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.editor.read(cx).text(), "keep this drafti");
+    });
+}
+
+#[gpui::test]
+fn composer_escape_requests_stop_without_sending_its_draft(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "keep this draft");
+    view.update(cx, |view, cx| {
+        view.transcript.state.turn = Some("running".into());
+        view.escape(cx);
+        assert_eq!(view.steering.stopping.as_deref(), Some("running"));
+        assert_eq!(view.editor.read(cx).text(), "keep this draft");
+        assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
+    });
+    cx.update(|window, cx| {
+        view.read_with(cx, |view, cx| assert!(view.box_focused(window, cx)));
+    });
+}
+
+#[gpui::test]
+fn composer_input_handler_survives_cached_frames_and_escape(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "");
+    cx.update(|_, cx| {
+        cx.bind_keys([KeyBinding::new(
+            "escape",
+            crate::editor::Interrupt,
+            Some("Editor && Composer"),
+        )]);
+    });
+    let mut expected = String::new();
+    for (index, letter) in "native draft i".chars().enumerate() {
+        if index == 7 {
+            cx.simulate_keystrokes("escape");
+            cx.simulate_resize(gpui::size(px(680.), px(800.)));
+        }
+        for _ in 0..4 {
+            view.update(cx, |view, cx| view.panes.redraw_transcript(cx));
+            cx.update(|window, _| window.refresh());
+            draw(cx);
+        }
+        cx.simulate_input(&letter.to_string());
+        expected.push(letter);
+        draw(cx);
+        cx.update(|window, cx| {
+            view.read_with(cx, |view, cx| {
+                assert!(view.box_focused(window, cx));
+                assert_eq!(view.editor.read(cx).text(), expected);
+            });
+        });
+    }
+}
+
+#[gpui::test]
+fn transcript_i_does_not_switch_into_a_composer_mode(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "keep this draft");
+    cx.update(|window, cx| view.read_with(cx, |view, _| window.focus(&view.feed_focus)));
+    cx.simulate_keystrokes("i");
+    draw(cx);
+    cx.update(|window, cx| {
+        view.read_with(cx, |view, cx| {
+            assert!(view.feed_focus.is_focused(window));
             assert_eq!(view.editor.read(cx).text(), "keep this draft");
         });
     });

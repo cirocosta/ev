@@ -159,6 +159,13 @@ impl SessionView {
                             originals.update(cx, |view, cx| view.show_shell_observations(key, cx));
                     }),
                 );
+                if let Some(Entry::Turn(turn)) = self
+                    .shell_transcript(key)
+                    .and_then(|t| t.entries.get(key.entry))
+                    && let Some(Item::Tool(tool)) = turn.items.get(key.item)
+                {
+                    terminal.set_metadata(crate::cards::experiment_metadata(&tool.call));
+                }
                 terminal.on_resize(Rc::new(move |cx| {
                     let _ = resize.update(cx, |view, cx| {
                         *view

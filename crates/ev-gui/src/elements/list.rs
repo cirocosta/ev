@@ -824,7 +824,9 @@ impl StateInner {
                                 item_ix: item.index,
                                 offset_in_item: autoscroll_bounds.top() - item_origin.y,
                             });
-                        } else if autoscroll_bounds.bottom() > bounds.bottom() {
+                        } else if autoscroll_bounds.bottom() > bounds.bottom() - padding.bottom {
+                            // match the padded viewport used by bottom alignment below.
+                            // otherwise small requests inside bottom padding never scroll.
                             let mut cursor = self.items.cursor::<Count>(());
                             cursor.seek(&Count(item.index), Bias::Right);
                             let mut height = bounds.size.height - padding.top - padding.bottom;

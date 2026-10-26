@@ -129,15 +129,11 @@ impl SessionView {
                 let width = self.list_width.get().filter(|_| !commented);
                 let stamp = heights_key(blocks, &diagrams);
                 let heights = width.map(|width| (stamp, column_width(width)));
-                let hovered = match self.reviewing.hovered.get() {
-                    Some(Spot {
-                        entry,
-                        item,
-                        part: Part::Block(b, _),
-                    }) if (entry, item) == (key.entry, key.item) => Some(b),
-                    _ => None,
-                };
-                let keep = self.active_search_block(key).or(hovered);
+                let reading = self.answer_reading_anchor(key, blocks.len(), commented);
+                let keep = self
+                    .active_search_block(key)
+                    .or(self.hovered_answer_block(key))
+                    .or(reading.map(|anchor| anchor.block));
                 let lean = if self.at_tail.get() {
                     Lean::Tail
                 } else {
@@ -158,7 +154,7 @@ impl SessionView {
                 .guessed(
                     move |b, width| markdown::estimate(&estimates[b], width),
                     lean,
-                    Some(shift),
+                    reading.is_none().then_some(shift),
                 );
                 if commented {
                     self.commented_blocks(ix, key, blocks, &diagrams, &selection, view, &mut out);
@@ -191,7 +187,9 @@ impl SessionView {
                     // a join left waiting crosses blocks: those build now.
                     let joined = selection.joining();
                     match known.as_ref().and_then(|k| k.blocks[b].clone()) {
-                        Some(range) if !joined => {
+                        Some(range)
+                            if !joined && reading.is_none_or(|anchor| anchor.block != b) =>
+                        {
                             let known = known.as_ref().expect("known texts");
                             selection.reserve_all(&known.texts[range]);
                             let build = shared.get_or_insert_with(|| {
@@ -202,6 +200,11 @@ impl SessionView {
                         }
                         _ => {
                             let child = plain.block(b, first);
+                            let child = if reading.is_some_and(|anchor| anchor.block == b) {
+                                super::reading::preserve(child, self.stream_anchor.clone())
+                            } else {
+                                child
+                            };
                             let to = selection.len();
                             if let Some(learned) = &mut learned {
                                 learned.push((!joined && !selection.joining()).then_some(from..to));
@@ -216,10 +219,19 @@ impl SessionView {
                 out.into_any_element()
             },
         )
-        .clip_height(
-            (!self.folds.full.contains(&key)).then(|| gpui::px(crate::cards::disclosure::CAP)),
-        )
+        .clip_height((!self.folds.text_full(key)).then(|| gpui::px(crate::cards::disclosure::CAP)))
         .into_any_element()
+    }
+
+    fn hovered_answer_block(&self, key: Key) -> Option<usize> {
+        match self.reviewing.hovered.get() {
+            Some(Spot {
+                entry,
+                item,
+                part: Part::Block(b, _),
+            }) if (entry, item) == (key.entry, key.item) => Some(b),
+            _ => None,
+        }
     }
 
     /// Whether comments, or the composer, sit at blocks of the answer at

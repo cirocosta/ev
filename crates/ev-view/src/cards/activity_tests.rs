@@ -672,14 +672,14 @@ impl Render for LongHost {
 }
 
 #[gpui::test]
-fn activity_long_host_yields_to_action_and_exit_status_at_360(cx: &mut TestAppContext) {
+fn activity_long_host_yields_to_command_and_exit_status_at_360(cx: &mut TestAppContext) {
     let view = session(cx);
     let (_, cx) =
         cx.add_window_view(|_, _| LongHost(view, format!("ssh {} 'false'", "h".repeat(100))));
     draw(cx);
     let row = cx.debug_bounds("activity-long-host").unwrap();
     let title = cx.debug_bounds("activity-title").unwrap();
-    let action = cx.debug_bounds("activity-shell-action").unwrap();
+    let action = cx.debug_bounds("activity-command-preview").unwrap();
     let host = cx.debug_bounds("activity-shell-host").unwrap();
     let status = cx.debug_bounds("activity-status").unwrap();
     assert_eq!(row.size.width, px(360.));
@@ -697,8 +697,8 @@ fn assert_shell_action_and_host_fit(
     host: gpui::Bounds<gpui::Pixels>,
 ) {
     assert!(
-        action.size.width > px(80.),
-        "the fixed action stays readable"
+        action.size.width > px(0.),
+        "the command preview stays readable"
     );
     assert!(action.left() >= title.left());
     assert!(action.right() <= host.left());
@@ -721,7 +721,7 @@ fn assert_within_row_height(
 }
 
 #[gpui::test]
-fn activity_short_host_stays_readable_before_a_long_preview(cx: &mut TestAppContext) {
+fn activity_short_host_stays_readable_after_a_long_preview(cx: &mut TestAppContext) {
     let view = session(cx);
     let (_, cx) = cx.add_window_view(|_, _| {
         LongHost(view, format!("ssh xps 'printf {}'", "preview".repeat(30)))

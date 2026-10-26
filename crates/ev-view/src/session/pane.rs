@@ -149,6 +149,7 @@ fn draw_transcript(
         .relative()
         .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
             pause.update(cx, |view, cx| {
+                view.stream_anchor.set(None);
                 if view.at_tail.replace(false) {
                     view.panes.redraw_transcript(cx);
                 }

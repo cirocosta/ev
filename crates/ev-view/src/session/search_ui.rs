@@ -59,6 +59,16 @@ pub(super) struct State {
     _results: Task<()>,
 }
 
+impl State {
+    pub(super) fn auto_expand_answer(&mut self, key: super::Key) {
+        self.original.folds.auto_full.insert(key);
+        self.edit_origin.folds.auto_full.insert(key);
+        if let Some(checkpoint) = &mut self.committed {
+            checkpoint.reading.folds.auto_full.insert(key);
+        }
+    }
+}
+
 impl SessionView {
     fn search_reading(&self) -> Reading {
         let top = self.list.logical_scroll_top();
@@ -167,13 +177,6 @@ impl SessionView {
             return;
         }
         let key = event.keystroke.key.as_str();
-        if key == "i" && !event.keystroke.modifiers.shift && self.feed_search.is_none() {
-            if !self.composer_hidden() {
-                self.focus_box(window, cx);
-                cx.stop_propagation();
-            }
-            return;
-        }
         if key == "/" {
             self.start_feed_search(window, cx);
             cx.stop_propagation();
