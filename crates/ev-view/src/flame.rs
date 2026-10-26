@@ -314,6 +314,9 @@ struct Laid {
     node: Node,
     /// The turn in the flame graph, made when the graph first shows.
     frame: std::cell::OnceCell<Frame>,
+    /// The turn's spans merged as the axis merges them, made once: every
+    /// event builds the axis again, and a finished turn's spans hold.
+    spans: std::cell::OnceCell<Vec<Range>>,
     /// Turns never overlap, so the session's busy time is the sum of its
     /// turns'.
     busy: Busy,
@@ -439,9 +442,14 @@ pub fn build_presentation(
         Frame::new("session", Kind::Session)
     };
     let processes = processes::collect(t, children);
+    // merging a turn's spans first leaves the axis as merging them all.
     let mut intervals = Vec::new();
     for laid in &turns {
-        bounds(&laid.node, &mut intervals);
+        intervals.extend_from_slice(laid.spans.get_or_init(|| {
+            let mut spans = Vec::new();
+            bounds(&laid.node, &mut spans);
+            merge_busy(spans)
+        }));
     }
     intervals.extend(processes::intervals(&processes));
     let axis = Axis::new(intervals);
@@ -549,6 +557,7 @@ fn lay(
         finished: false,
         node: turn_node(t, turn, (entry, number), &steps, Some(children), None, now),
         frame: std::cell::OnceCell::new(),
+        spans: std::cell::OnceCell::new(),
         busy,
         work,
     }
@@ -1022,18 +1031,24 @@ struct Axis {
     length: f64,
 }
 
+/// `intervals` sorted and joined where less than [`IDLE_MS`] apart, as
+/// the axis shows them.
+fn merge_busy(mut intervals: Vec<Range>) -> Vec<Range> {
+    intervals.sort_unstable();
+    let mut busy: Vec<Range> = Vec::new();
+    for (from, to) in intervals {
+        let to = to.max(from.saturating_add(1));
+        match busy.last_mut() {
+            Some(last) if from <= last.1 + IDLE_MS => last.1 = last.1.max(to),
+            _ => busy.push((from, to)),
+        }
+    }
+    busy
+}
+
 impl Axis {
     fn new(intervals: impl IntoIterator<Item = Range>) -> Self {
-        let mut intervals: Vec<_> = intervals.into_iter().collect();
-        intervals.sort_unstable();
-        let mut busy: Vec<(i64, i64)> = Vec::new();
-        for (from, to) in intervals {
-            let to = to.max(from.saturating_add(1));
-            match busy.last_mut() {
-                Some(last) if from <= last.1 + IDLE_MS => last.1 = last.1.max(to),
-                _ => busy.push((from, to)),
-            }
-        }
+        let busy = merge_busy(intervals.into_iter().collect());
         #[allow(clippy::cast_precision_loss)] // an axis needs no precision
         let total: f64 = busy.iter().map(|(a, b)| (b - a) as f64).sum();
         let gaps = busy.len().saturating_sub(1);
