@@ -718,6 +718,13 @@ fn observation_eligible(owner: &Inner) -> Result<()> {
     if let Some(error) = &owner.broken {
         return Err(error.clone());
     }
+    // a companion labels its root; labelling one would start a companion
+    // of a companion.
+    if s.session["companion"].is_object() {
+        return Err(SessionError::conflict(
+            "AI title and summary refresh is not supported for companion sessions",
+        ));
+    }
     Ok(())
 }
 fn companion_batch(owner: &Inner) -> Result<Batch> {

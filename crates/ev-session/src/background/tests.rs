@@ -146,6 +146,20 @@ fn refresh_labels_general_and_child_sessions() {
     cleanup(root, manager, background);
 }
 #[test]
+fn refresh_refuses_companions_without_calling_a_provider() {
+    let script = Script::new();
+    let (root, manager, background) = fixture(script.clone(), 10);
+    let session = source_session(&manager, &root);
+    let id = text(&session.info(), "id").to_owned();
+    lock(&session.inner).state.session["companion"] = json!({"root":"root"});
+    let error = background
+        .refresh_label(&id, &AtomicBool::new(false))
+        .unwrap_err();
+    assert_eq!(error.code, crate::ErrorCode::Conflict, "{error}");
+    assert!(lock(&script.requests).is_empty());
+    cleanup(root, manager, background);
+}
+#[test]
 fn tick_labels_general_sessions_but_leaves_children_to_explicit_refresh() {
     let script = Script::new();
     script.reply(&label_reply());
