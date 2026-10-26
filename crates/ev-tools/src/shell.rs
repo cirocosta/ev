@@ -86,6 +86,9 @@ struct Process {
     // the observation gate prevents concurrent observations of one consumable buffer.
     observation: Mutex<()>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    /// The exited leader stays unreaped until `stop` sends its final group
+    /// signal; the waiter only observes its exit.
+    child: Arc<Mutex<Option<Child>>>,
     stopped: Mutex<bool>,
 }
 struct Registry {
@@ -379,7 +382,8 @@ impl Process {
         let exit_state = state.clone();
         let waiter = start_waiter(Box::new(move || {
             // observe exit without reaping: the leader anchors ownership of the
-            // process-group id until cleanup sends its final group signal.
+            // process-group id until `stop` sends its final group signal, and
+            // a finished shell then keeps no thread.
             let exit = wait_exit(pid);
             let mut state = exit_state
                 .0
@@ -389,20 +393,6 @@ impl Process {
             state.ended = Some(Instant::now());
             changes.fetch_add(1, Ordering::Release);
             exit_state.1.notify_all();
-            while state.stop_reader.is_none() {
-                state = exit_state
-                    .1
-                    .wait(state)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-            drop(state);
-            if let Some(mut child) = child
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-            {
-                let _ = child.wait();
-            }
         }))?;
         let output_reader = provisional.reader.take().expect("spawned output reader");
         provisional.armed = false;
@@ -416,6 +406,7 @@ impl Process {
             state,
             observation: Mutex::new(()),
             threads: Mutex::new(vec![output_reader, waiter]),
+            child,
             stopped: Mutex::new(false),
         })
     }
@@ -522,6 +513,14 @@ impl Process {
         {
             let _ = thread.join();
         }
+        if let Some(mut child) = self
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            let _ = child.wait();
+        }
         *stopped = true;
     }
 }
@@ -624,6 +623,100 @@ pub fn program(name: &str, directory: &Path, environment: &BTreeMap<String, Stri
 #[cfg(test)]
 mod construction_tests {
     use super::*;
+
+    fn completed_process(command: &str) -> Process {
+        let environment = BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]);
+        let process = Process::spawn(
+            "fixture".into(),
+            command,
+            Path::new("/"),
+            &environment,
+            Arc::default(),
+        )
+        .unwrap();
+        let observed = process.observe(Duration::from_secs(2), &AtomicBool::new(false));
+        assert_eq!(observed.exit_code, Some(7));
+        assert!(observed.output.contains("done"));
+        process
+    }
+
+    fn await_waiter(process: &Process) {
+        let until = Instant::now() + Duration::from_secs(2);
+        while !process.threads.lock().unwrap()[1].is_finished() {
+            assert!(
+                Instant::now() < until,
+                "completed shell retained its waiter thread"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn completed_waiter_exits_before_cleanup_and_leader_is_reaped_after_stop() {
+        use rustix::process::{WaitId, WaitIdOptions, waitid};
+        let process = completed_process("printf done; exit 7");
+        await_waiter(&process);
+        let pid = rustix::process::Pid::from_raw(process.pid.as_raw()).unwrap();
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+        assert!(waitid(WaitId::Pid(pid), options).unwrap().is_some());
+        process.stop(false);
+        process.stop(true);
+        assert!(matches!(
+            waitid(WaitId::Pid(pid), options),
+            Err(rustix::io::Errno::CHILD)
+        ));
+    }
+
+    #[test]
+    fn completed_waiter_exits_even_when_descendant_holds_output() {
+        let process = completed_process("sleep 30 & printf done; exit 7");
+        await_waiter(&process);
+        assert!(!process.threads.lock().unwrap()[0].is_finished());
+        let start = Instant::now();
+        process.stop(true);
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(process.threads.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    #[ignore = "manual completed-shell resource comparison"]
+    fn bench_retained_completed_shell_threads() {
+        for count in [1, 8, 32] {
+            let mut times = Vec::new();
+            let processes: Vec<_> = (0..count)
+                .map(|_| {
+                    let start = Instant::now();
+                    let process = completed_process("printf done; exit 7");
+                    times.push(start.elapsed());
+                    process
+                })
+                .collect();
+            // observe has seen EOF; allow the reader to return before counting.
+            let until = Instant::now() + Duration::from_secs(2);
+            while processes
+                .iter()
+                .any(|p| !p.threads.lock().unwrap()[0].is_finished())
+            {
+                assert!(Instant::now() < until);
+                thread::sleep(Duration::from_millis(1));
+            }
+            thread::sleep(Duration::from_millis(20));
+            let waiters = processes
+                .iter()
+                .filter(|p| !p.threads.lock().unwrap()[1].is_finished())
+                .count();
+            times.sort();
+            let cleanup = Instant::now();
+            drop(processes);
+            println!(
+                "retained_shells={count} live_waiters={waiters} run_p50_us={} run_p95_us={} cleanup_us={}",
+                times[times.len() / 2].as_micros(),
+                times[times.len() * 95 / 100].as_micros(),
+                cleanup.elapsed().as_micros()
+            );
+        }
+    }
+
     #[test]
     fn a_wake_ends_an_observation_cancelled_while_it_waits() {
         let environment: BTreeMap<String, String> =

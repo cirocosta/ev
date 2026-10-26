@@ -167,6 +167,27 @@ fn unfold(root: &mut Root) {
     root.unfolded = unfolded;
 }
 
+/// A deterministic native feed for continuous-input cadence measurements.
+/// Unlike a live session, this has no provider, network, or changing history.
+pub fn scroll_preview(cx: &mut App, short: bool) {
+    let events = crate::session::perf::long_session(if short { 10 } else { 100 });
+    let session = crate::session::perf::cadence_view(cx, &events);
+    let root = root_with(cx, Vec::new(), false);
+    root.update(cx, |root, _| root.session = Some(session));
+    let bounds = gpui::Bounds::centered(None, gpui::size(px(1440.), px(900.)), cx);
+    cx.open_window(
+        gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+            show: true,
+            focus: true,
+            ..Default::default()
+        },
+        |_, _| root,
+    )
+    .expect("open offline scroll cadence preview");
+    cx.activate(true);
+}
+
 fn open(cx: &mut App, unfolded: bool) -> WindowHandle<Root> {
     let root = root(cx, unfolded);
     bench::window(cx, |_, _| root)

@@ -1,0 +1,139 @@
+
+pair=1 variant=before
+
+running 1 test
+test tests::listing::bench_describe_temperature ... listing sessions=10 temperature=warm workers=8 p50_us=83 p95_us=97
+listing sessions=10 temperature=mixed workers=8 p50_us=95 p95_us=101
+listing sessions=10 temperature=cold workers=8 p50_us=134 p95_us=150
+listing sessions=1000 temperature=warm workers=8 p50_us=2279 p95_us=2547
+listing sessions=1000 temperature=mixed workers=8 p50_us=2168 p95_us=2420
+listing sessions=1000 temperature=cold workers=8 p50_us=6948 p95_us=7203
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 368 filtered out; finished in 0.47s
+
+
+pair=1 variant=after-prefix
+
+running 1 test
+test tests::listing::bench_describe_temperature ... listing sessions=10 temperature=warm workers=0 p50_us=37 p95_us=38
+listing sessions=10 temperature=mixed workers=8 p50_us=147 p95_us=243
+listing sessions=10 temperature=cold workers=8 p50_us=199 p95_us=215
+listing sessions=1000 temperature=warm workers=0 p50_us=1977 p95_us=2578
+listing sessions=1000 temperature=mixed workers=8 p50_us=2167 p95_us=2390
+listing sessions=1000 temperature=cold workers=8 p50_us=6912 p95_us=7296
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 369 filtered out; finished in 0.47s
+
+
+pair=2 variant=after-prefix
+
+running 1 test
+test tests::listing::bench_describe_temperature ... listing sessions=10 temperature=warm workers=0 p50_us=18 p95_us=20
+listing sessions=10 temperature=mixed workers=8 p50_us=84 p95_us=107
+listing sessions=10 temperature=cold workers=8 p50_us=125 p95_us=144
+listing sessions=1000 temperature=warm workers=0 p50_us=1996 p95_us=2260
+listing sessions=1000 temperature=mixed workers=8 p50_us=2204 p95_us=2900
+listing sessions=1000 temperature=cold workers=8 p50_us=6964 p95_us=7125
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 369 filtered out; finished in 0.44s
+
+
+pair=2 variant=before
+
+running 1 test
+test tests::listing::bench_describe_temperature ... listing sessions=10 temperature=warm workers=8 p50_us=94 p95_us=108
+listing sessions=10 temperature=mixed workers=8 p50_us=81 p95_us=100
+listing sessions=10 temperature=cold workers=8 p50_us=134 p95_us=189
+listing sessions=1000 temperature=warm workers=8 p50_us=2185 p95_us=2393
+listing sessions=1000 temperature=mixed workers=8 p50_us=2179 p95_us=2383
+listing sessions=1000 temperature=cold workers=8 p50_us=6882 p95_us=7107
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 368 filtered out; finished in 0.44s
+
+
+pair=3 variant=before
+
+running 1 test
+test tests::listing::bench_describe_temperature ... listing sessions=10 temperature=warm workers=8 p50_us=72 p95_us=96
+listing sessions=10 temperature=mixed workers=8 p50_us=77 p95_us=95
+listing sessions=10 temperature=cold workers=8 p50_us=124 p95_us=181
+listing sessions=1000 temperature=warm workers=8 p50_us=2243 p95_us=2565
+listing sessions=1000 temperature=mixed workers=8 p50_us=2310 p95_us=2505
+listing sessions=1000 temperature=cold workers=8 p50_us=6920 p95_us=7182
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 368 filtered out; finished in 0.46s
+
+
+pair=3 variant=after-prefix
+
+running 1 test
+test tests::listing::bench_describe_temperature ... listing sessions=10 temperature=warm workers=0 p50_us=19 p95_us=22
+listing sessions=10 temperature=mixed workers=8 p50_us=103 p95_us=130
+listing sessions=10 temperature=cold workers=8 p50_us=125 p95_us=147
+listing sessions=1000 temperature=warm workers=0 p50_us=1955 p95_us=2222
+listing sessions=1000 temperature=mixed workers=8 p50_us=2305 p95_us=3479
+listing sessions=1000 temperature=cold workers=8 p50_us=6886 p95_us=7175
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 369 filtered out; finished in 0.47s
+
+
+pair=4 variant=after-prefix
+
+running 1 test
+test tests::listing::bench_describe_temperature ... listing sessions=10 temperature=warm workers=0 p50_us=20 p95_us=22
+listing sessions=10 temperature=mixed workers=8 p50_us=83 p95_us=96
+listing sessions=10 temperature=cold workers=8 p50_us=126 p95_us=140
+listing sessions=1000 temperature=warm workers=0 p50_us=1986 p95_us=2182
+listing sessions=1000 temperature=mixed workers=8 p50_us=2203 p95_us=3020
+listing sessions=1000 temperature=cold workers=8 p50_us=6979 p95_us=7214
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 369 filtered out; finished in 0.46s
+
+
+pair=4 variant=before
+
+running 1 test
+test tests::listing::bench_describe_temperature ... listing sessions=10 temperature=warm workers=8 p50_us=78 p95_us=116
+listing sessions=10 temperature=mixed workers=8 p50_us=77 p95_us=86
+listing sessions=10 temperature=cold workers=8 p50_us=136 p95_us=156
+listing sessions=1000 temperature=warm workers=8 p50_us=2079 p95_us=2571
+listing sessions=1000 temperature=mixed workers=8 p50_us=2190 p95_us=2508
+listing sessions=1000 temperature=cold workers=8 p50_us=6982 p95_us=7150
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 368 filtered out; finished in 0.46s
+
+
+pair=5 variant=before
+
+running 1 test
+test tests::listing::bench_describe_temperature ... listing sessions=10 temperature=warm workers=8 p50_us=90 p95_us=112
+listing sessions=10 temperature=mixed workers=8 p50_us=70 p95_us=77
+listing sessions=10 temperature=cold workers=8 p50_us=109 p95_us=119
+listing sessions=1000 temperature=warm workers=8 p50_us=3292 p95_us=3976
+listing sessions=1000 temperature=mixed workers=8 p50_us=2184 p95_us=2393
+listing sessions=1000 temperature=cold workers=8 p50_us=6961 p95_us=7224
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 368 filtered out; finished in 0.48s
+
+
+pair=5 variant=after-prefix
+
+running 1 test
+test tests::listing::bench_describe_temperature ... listing sessions=10 temperature=warm workers=0 p50_us=20 p95_us=23
+listing sessions=10 temperature=mixed workers=8 p50_us=80 p95_us=96
+listing sessions=10 temperature=cold workers=8 p50_us=125 p95_us=135
+listing sessions=1000 temperature=warm workers=0 p50_us=2029 p95_us=2303
+listing sessions=1000 temperature=mixed workers=8 p50_us=2252 p95_us=2843
+listing sessions=1000 temperature=cold workers=8 p50_us=6936 p95_us=7432
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 369 filtered out; finished in 0.49s

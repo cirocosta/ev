@@ -133,6 +133,16 @@ fn main() {
                 });
         }
         #[cfg(feature = "perf")]
+        ["scroll-preview", size @ ("short" | "long")] => {
+            let short = *size == "short";
+            Application::new()
+                .with_assets(icons::Assets)
+                .run(move |cx: &mut App| {
+                    setup(cx);
+                    root::perf::scroll_preview(cx, short);
+                });
+        }
+        #[cfg(feature = "perf")]
         ["feed-preview"] => {
             Application::new()
                 .with_assets(icons::Assets)
