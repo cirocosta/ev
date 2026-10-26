@@ -8,6 +8,7 @@ use collections::HashMap;
 use parking_lot::Mutex;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::{
+    cell::Cell,
     rc::{Rc, Weak},
     sync::{self, Arc},
 };
@@ -29,6 +30,16 @@ pub(crate) struct TestWindowState {
     moved_callback: Option<Box<dyn FnMut()>>,
     input_handler: Option<PlatformInputHandler>,
     is_fullscreen: bool,
+    request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions) -> bool>>,
+    frame_clock: Rc<FrameClock>,
+}
+
+/// The display link a test drives: it runs while the window wants frames,
+/// stops when the frame callback wants none, and starts again when the
+/// window asks, as the macOS one does.
+struct FrameClock {
+    running: Cell<bool>,
+    starts: Cell<usize>,
 }
 
 #[derive(Clone)]
@@ -74,6 +85,12 @@ impl TestWindow {
             moved_callback: None,
             input_handler: None,
             is_fullscreen: false,
+            request_frame_callback: None,
+            // a shown window's clock runs until its first idle frame.
+            frame_clock: Rc::new(FrameClock {
+                running: Cell::new(true),
+                starts: Cell::new(0),
+            }),
         })))
     }
 
@@ -97,6 +114,35 @@ impl TestWindow {
         drop(lock);
         callback(active);
         self.0.lock().active_status_change_callback = Some(callback);
+    }
+
+    /// A vsync of a fixed-refresh display: runs the frame callback if the
+    /// clock runs, and stops the clock when the window wants no more.
+    /// Returns whether a frame ran.
+    pub fn simulate_vsync(&self) -> bool {
+        let mut lock = self.0.lock();
+        let clock = lock.frame_clock.clone();
+        if !clock.running.get() {
+            return false;
+        }
+        let Some(mut callback) = lock.request_frame_callback.take() else {
+            return false;
+        };
+        drop(lock);
+        let more = callback(RequestFrameOptions {
+            steady_refresh: true,
+            ..Default::default()
+        });
+        self.0.lock().request_frame_callback = Some(callback);
+        if !more {
+            clock.running.set(false);
+        }
+        true
+    }
+
+    /// How many times the clock started again after stopping idle.
+    pub fn frame_clock_starts(&self) -> usize {
+        self.0.lock().frame_clock.starts.get()
     }
 
     pub fn simulate_input(&mut self, event: PlatformInput) -> bool {
@@ -232,7 +278,18 @@ impl PlatformWindow for TestWindow {
         self.0.lock().is_fullscreen
     }
 
-    fn on_request_frame(&self, _callback: Box<dyn FnMut(RequestFrameOptions) -> bool>) {}
+    fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions) -> bool>) {
+        self.0.lock().request_frame_callback = Some(callback);
+    }
+
+    fn frame_requester(&self) -> Option<Rc<dyn Fn()>> {
+        let clock = self.0.lock().frame_clock.clone();
+        Some(Rc::new(move || {
+            if !clock.running.replace(true) {
+                clock.starts.set(clock.starts.get() + 1);
+            }
+        }))
+    }
 
     fn on_input(&self, callback: Box<dyn FnMut(crate::PlatformInput) -> DispatchEventResult>) {
         self.0.lock().input_callback = Some(callback)
