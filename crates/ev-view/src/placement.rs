@@ -29,7 +29,10 @@ use ev_client::{Checkout, Host};
 use serde::{Deserialize, Serialize};
 
 use crate::feed::MachineSessions;
-use crate::root::{Entry, Keys, archived, entries};
+use crate::root::{Entry, archived, entries};
+
+mod keys;
+use keys::Keys;
 
 /// The free memory under which a machine is a last resort.
 const MIN_FREE: u64 = 1 << 30;

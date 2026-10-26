@@ -3,7 +3,7 @@
 //! each sits.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use ev_client::{SESSION_CLOSED, SESSION_RUNNING, SessionInfo};
 
@@ -103,7 +103,7 @@ pub(super) fn shells_noun(n: usize) -> &'static str {
     if n == 1 { "shell" } else { "shells" }
 }
 
-/// One page by project, using the full listing to resolve repository names.
+/// One page grouped by explicit project association.
 pub fn machine_projects<'a>(
     machine: &'a str,
     sessions: &'a [SessionInfo],
@@ -219,13 +219,6 @@ pub(super) fn configured_groups<'a>(
                 .flatten()
                 .filter(|p| !p.archived)
                 .map(|p| format!("{PROJECT_PREFIX}{}", p.id))
-                .chain(
-                    m.projects
-                        .iter()
-                        .flatten()
-                        .filter(|_| m.work_projects.is_err())
-                        .map(|p| p.repository_key.clone()),
-                )
         })
         .collect();
     let missing: Vec<_> = configured
@@ -238,62 +231,22 @@ pub(super) fn configured_groups<'a>(
     (groups, configured)
 }
 
-/// The project a session belongs to: its repository's origin remote, or,
-/// from servers that do not report one, the repository another session
-/// in the same directory reports, or that directory.
-pub(crate) struct Keys(HashMap<String, String>);
+/// Only an explicit project association organizes a session as a project.
+pub(crate) struct Keys;
 
 impl Keys {
-    pub(crate) fn new(entries: &[Entry]) -> Self {
-        // only the directories of sessions without a repository are
-        // looked up, and most sessions report one.
-        let wanted: HashSet<String> = entries
-            .iter()
-            .filter(|(_, s)| !s.general && Self::own(s).is_none())
-            .map(|(_, s)| path_key(&s.cwd))
-            .collect();
-        if wanted.is_empty() {
-            return Self(HashMap::new());
-        }
-        Self(
-            entries
-                .iter()
-                .filter(|(_, s)| !s.general && !s.repo.is_empty())
-                .map(|(_, s)| (path_key(&s.cwd), s))
-                .filter(|(path, _)| wanted.contains(path))
-                .map(|(path, s)| (path, s.repo.clone()))
-                .collect(),
-        )
-    }
-
-    /// The repository a session reports itself, if any.
-    fn own(s: &SessionInfo) -> Option<&String> {
-        s.workspace
-            .as_ref()
-            .map(|w| &w.repository)
-            .filter(|r| !r.is_empty())
-            .or(Some(&s.repo).filter(|r| !r.is_empty()))
+    pub(crate) fn new(_: &[Entry]) -> Self {
+        Self
     }
 
     pub(crate) fn of(&self, s: &SessionInfo) -> String {
         self.key(s).into_owned()
     }
 
-    /// The project of `s`, borrowed when the session names it.
-    pub(super) fn key<'a>(&'a self, s: &'a SessionInfo) -> Cow<'a, str> {
-        if let Some(id) = &s.project_id {
-            return Cow::Owned(format!("{PROJECT_PREFIX}{id}"));
-        }
-        if s.general {
-            return Cow::Borrowed(GENERAL_KEY);
-        }
-        if let Some(repo) = Self::own(s) {
-            return Cow::Borrowed(repo);
-        }
-        let path = path_key(&s.cwd);
-        match self.0.get(&path) {
-            Some(repo) => Cow::Borrowed(repo),
-            None => Cow::Owned(path),
+    pub(super) fn key<'a>(&self, s: &'a SessionInfo) -> Cow<'a, str> {
+        match s.project_id.as_deref().filter(|id| !id.is_empty()) {
+            Some(id) => Cow::Owned(format!("{PROJECT_PREFIX}{id}")),
+            None => Cow::Borrowed(GENERAL_KEY),
         }
     }
 }
@@ -363,55 +316,13 @@ fn crumb_label(s: &SessionInfo) -> String {
     }
 }
 
-/// A directory as the sidebar groups it, the same on every machine: the
-/// home directory is `~` on macOS and Linux, and on macOS `/tmp` and
-/// `/var` are links into `/private`, so both spellings name one project.
-pub(super) fn path_key(cwd: &str) -> String {
-    let cwd = match cwd.trim_end_matches('/') {
-        "" => cwd,
-        trimmed => trimmed,
-    };
-    let cwd = match cwd.strip_prefix("/private") {
-        Some(rest)
-            if ["/tmp", "/var"].iter().any(|d| {
-                rest.strip_prefix(d)
-                    .is_some_and(|r| r.is_empty() || r.starts_with('/'))
-            }) =>
-        {
-            rest
-        }
-        _ => cwd,
-    };
-    if let Some(rest) = cwd.strip_prefix("/root")
-        && (rest.is_empty() || rest.starts_with('/'))
-    {
-        return format!("~{rest}");
-    }
-    for home in ["/Users/", "/home/"] {
-        if let Some(rest) = cwd.strip_prefix(home) {
-            let (user, rest) = rest.split_once('/').unwrap_or((rest, ""));
-            if !user.is_empty() {
-                let rest = rest.trim_end_matches('/');
-                let mut key = String::with_capacity(rest.len() + 2);
-                key.push('~');
-                if !rest.is_empty() {
-                    key.push('/');
-                    key.push_str(rest);
-                }
-                return key;
-            }
-        }
-    }
-    cwd.to_string()
-}
-
 /// A project by the last two parts of its key, such as `cirocosta/ev`.
 pub fn project_name(key: &str) -> String {
     if key.starts_with(PROJECT_PREFIX) {
         return "Project unavailable".into();
     }
     if key == GENERAL_KEY {
-        return "General".into();
+        return "Unassigned".into();
     }
     let mut parts = key.trim_end_matches('/').rsplit('/');
     match (parts.next(), parts.next()) {
@@ -469,16 +380,16 @@ mod tests {
     }
 
     #[test]
-    fn general_marker_wins_without_leaking_repository_inference() {
+    fn unassigned_sessions_ignore_general_repository_and_directory() {
         let mut general = session("g", "/work/General", "host/accidental", None);
         general.general = true;
         let ordinary = session("p", "/work/General", "", None);
         let all = [("mac", &general), ("mac", &ordinary)];
         let keys = Keys::new(&all);
         assert_eq!(keys.of(&general), "\0general");
-        assert_eq!(keys.of(&ordinary), "/work/General");
-        assert_eq!(project_name("\0general"), "General");
-        assert_eq!(by_project(&all, &keys).len(), 2);
+        assert_eq!(keys.of(&ordinary), GENERAL_KEY);
+        assert_eq!(project_name("\0general"), "Unassigned");
+        assert_eq!(by_project(&all, &keys).len(), 1);
     }
 
     #[test]
@@ -579,46 +490,25 @@ mod tests {
     }
 
     #[test]
-    fn configured_empty_and_closed_groups_are_not_archived() {
+    fn repository_catalog_does_not_create_project_groups() {
         let mut machines = crate::root::fixture::listing(std::iter::empty());
-        let target = |alias: &str, repo: &str| ev_client::ConfiguredProject {
-            alias: alias.into(),
-            repository: format!("https://{repo}"),
+        machines[0].projects = Ok(vec![ev_client::ConfiguredProject {
+            alias: "repo".into(),
+            repository: "https://host/repo".into(),
             base_branch: "main".into(),
-            repository_key: repo.into(),
+            repository_key: "host/repo".into(),
             endpoint_hash: "hash".into(),
-        };
-        machines[0].projects = Ok(vec![target("one", "host/repo"), target("two", "host/repo")]);
-        let mut other = machines[0].clone();
-        other.server.machine = "other".into();
-        other.projects = Ok(vec![
-            target("remote", "host/repo"),
-            target("one", "host/different"),
-        ]);
-        machines.push(other);
-        let all = entries(&machines);
-        let (groups, configured) = configured_groups(&all, &Keys::new(&all), &machines, None);
-        assert_eq!(groups.len(), 2, "aliases never define repository identity");
-        let slots = project_slots(groups, false, &configured);
-        assert_eq!(slots.len(), 2);
-        assert!(
-            slots
-                .iter()
-                .all(|s| matches!(s, Slot::Project(_, members) if members.is_empty()))
-        );
-        let mut closed = session("closed", "/w", "host/repo", None);
-        closed.status = "closed".into();
-        let groups = vec![("host/repo".into(), vec![("mac", &closed)])];
-        assert!(matches!(
-            &project_slots(groups, false, &configured)[0],
-            Slot::Project(_, _)
-        ));
+        }]);
+        machines[0].work_projects = Err("unavailable".into());
+        let (groups, configured) = configured_groups(&[], &Keys::new(&[]), &machines, None);
+        assert!(groups.is_empty());
+        assert!(configured.is_empty());
     }
 
     #[test]
     fn project_names_preserve_path_edges() {
         for (key, expected) in [
-            (GENERAL_KEY, "General"),
+            (GENERAL_KEY, "Unassigned"),
             ("host/repo", "host/repo"),
             ("host/team/repo", "team/repo"),
             ("/repo", "repo"),
@@ -676,26 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn path_keys_match_across_machines() {
-        assert_eq!(path_key("/Users/x/workspace/ev"), "~/workspace/ev");
-        assert_eq!(path_key("/home/x/workspace/ev"), "~/workspace/ev");
-        assert_eq!(path_key("/root/workspace/ev/"), "~/workspace/ev");
-        assert_eq!(path_key("/home/x"), "~");
-        assert_eq!(path_key("/root"), "~");
-        assert_eq!(path_key("/rootfs/ev"), "/rootfs/ev");
-        assert_eq!(path_key("/Users/"), "/Users");
-        assert_eq!(path_key("/private/tmp/ev-live"), "/tmp/ev-live");
-        assert_eq!(path_key("/private/var"), "/var");
-        assert_eq!(path_key("/private/tmpfoo"), "/private/tmpfoo");
-        assert_eq!(
-            project_name(&path_key("/home/x/workspace/ev")),
-            "workspace/ev"
-        );
-        assert_eq!(project_name("github.com/cirocosta/ev"), "cirocosta/ev");
-    }
-
-    #[test]
-    fn repos_name_projects() {
+    fn repositories_and_directories_do_not_create_projects() {
         let mac = session("a", "/Users/x/w/ev", "github.com/c/ev", None);
         let workspace = session("b", "/Users/x/.agi/ws/one", "github.com/c/ev", None);
         let old = session("c", "/home/x/w/ev", "", None);
@@ -709,7 +580,7 @@ mod tests {
         let keys = Keys::new(&all);
         let groups = by_project(&all, &keys);
         let names: Vec<(&str, usize)> = groups.iter().map(|(k, m)| (k.as_str(), m.len())).collect();
-        assert_eq!(names, [("github.com/c/ev", 3), ("~/w/dev", 1)]);
+        assert_eq!(names, [(GENERAL_KEY, 4)]);
     }
 
     #[test]
@@ -734,6 +605,7 @@ mod tests {
     fn trails_climb_parents_across_machines() {
         let mut root = session("r", "/Users/x/ev", "github.com/c/ev", None);
         root.title = "Implement planned feature\nmore".into();
+        root.project_id = Some("explicit".into());
         let mut mid = session("m", "/home/x/ev", "", Some(("mac", "r")));
         mid.label = Some(ev_client::Label {
             title: "Review design".into(),
@@ -745,7 +617,7 @@ mod tests {
         let t = trail(&all, &keys, ("xps", "l"), Some("mac"));
         assert_eq!(
             t.project,
-            Some(("github.com/c/ev".into(), "c/ev".into())),
+            Some(("\0project:explicit".into(), "Project unavailable".into())),
             "the outermost parent names the project"
         );
         let labels: Vec<(&str, &str)> = t
@@ -783,7 +655,7 @@ mod tests {
                 label: "fedcba987654".into(),
             }]
         );
-        assert_eq!(t.project.map(|p| p.1).as_deref(), Some("w/ev"));
+        assert_eq!(t.project.map(|p| p.1).as_deref(), Some("Unassigned"));
         assert!(t.machine.is_none(), "no local machine, no tag");
 
         // a session no machine lists has no path yet.
