@@ -53,6 +53,7 @@ use util::post_inc;
 use util::{ResultExt, measure};
 use uuid::Uuid;
 
+mod input_frames;
 mod prompts;
 
 use crate::util::atomic_incr_if_not_zero;
@@ -1068,17 +1069,19 @@ impl Window {
                         .log_err();
                 }
 
-                // Keep presenting the current scene for 1 extra second since the
-                // last input to prevent the display from underclocking the refresh rate;
-                // a display of one fixed rate cannot, and would only show the frame again.
-                let after_input = active.get()
-                    && !request_frame_options.steady_refresh
-                    && last_input_timestamp.get().elapsed() < Duration::from_secs(1);
+                // keep the clock running briefly between inputs so scrolling
+                // stays on cadence. only variable-rate displays need unchanged
+                // scenes presented too, to prevent refresh-rate underclocking.
+                let input = input_frames::InputFrames::new(
+                    active.get(),
+                    request_frame_options.steady_refresh,
+                    last_input_timestamp.get().elapsed(),
+                );
                 // a frame shown again advances the fades its glyphs draw on the GPU.
                 let fading = crate::animation_clock() < fade_until.get();
                 let present = request_frame_options.require_presentation
                     || needs_present.get()
-                    || after_input
+                    || input.present
                     || fading;
 
                 if invalidator.is_dirty() || request_frame_options.force_render {
@@ -1104,12 +1107,11 @@ impl Window {
                     })
                     .log_err();
 
-                // a frame is wanted while something is due: a change, a
-                // callback for the next frame, or the presents after input.
+                // keep the clock while changes, callbacks or recent input need it.
                 invalidator.is_dirty()
                     || !next_frame_callbacks.borrow().is_empty()
                     || needs_present.get()
-                    || after_input
+                    || input.keep_clock_running
                     || crate::animation_clock() < fade_until.get()
             }
         }));
