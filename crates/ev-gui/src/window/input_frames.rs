@@ -9,12 +9,12 @@ pub(super) struct InputFrames {
 
 impl InputFrames {
     pub fn new(active: bool, steady_refresh: bool, age: Duration) -> Self {
-        let recent = active && age < Duration::from_secs(1);
-        let present = recent && !steady_refresh;
+        let recent = age < Duration::from_secs(1);
         Self {
-            // restarting the display link between wheel events loses frame cadence.
+            // restarting the display link between wheel events loses frame
+            // cadence, and macOS scrolls windows without focus too.
             keep_clock_running: recent,
-            present,
+            present: active && recent && !steady_refresh,
         }
     }
 }
@@ -38,16 +38,82 @@ mod tests {
     }
 
     #[test]
-    fn input_grace_expires_and_inactive_windows_do_not_keep_a_clock() {
+    fn input_grace_expires_and_inactive_windows_keep_only_the_clock() {
         for steady in [false, true] {
-            for age in [Duration::from_secs(1), Duration::from_secs(2)] {
-                let demand = InputFrames::new(true, steady, age);
-                assert!(!demand.keep_clock_running);
-                assert!(!demand.present);
+            for active in [false, true] {
+                for age in [Duration::from_secs(1), Duration::from_secs(2)] {
+                    let demand = InputFrames::new(active, steady, age);
+                    assert!(!demand.keep_clock_running);
+                    assert!(!demand.present);
+                }
             }
             let demand = InputFrames::new(false, steady, Duration::ZERO);
-            assert!(!demand.keep_clock_running);
+            assert!(demand.keep_clock_running);
             assert!(!demand.present);
         }
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use crate::{
+        self as gpui, Context, IntoElement, Render, ScrollWheelEvent, Styled as _, TestAppContext,
+        VisualTestContext, Window, div, point, px,
+    };
+    use std::time::{Duration, Instant};
+
+    struct Feed;
+
+    impl Render for Feed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    /// Wheel events at 120 Hz over a 60 Hz display, as a trackpad sends.
+    fn scroll(cx: &mut VisualTestContext) {
+        for event in 0..120 {
+            cx.simulate_event(ScrollWheelEvent {
+                position: point(px(10.), px(10.)),
+                ..Default::default()
+            });
+            if event % 2 == 1 {
+                cx.simulate_vsync();
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_scroll_keeps_one_clock_in_an_active_window(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Feed);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.is_window_active()));
+        scroll(cx);
+        assert_eq!(cx.frame_clock_starts(), 0);
+    }
+
+    /// macOS scrolls the window under the pointer whether or not it has
+    /// focus, so a reader scrolls ev beside the window they type in.
+    #[gpui::test]
+    fn a_scroll_keeps_one_clock_in_an_inactive_window(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Feed);
+        assert!(!cx.update(|window, _| window.is_window_active()));
+        scroll(cx);
+        assert_eq!(cx.frame_clock_starts(), 0);
+    }
+
+    #[gpui::test]
+    fn the_clock_stops_once_input_is_old(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Feed);
+        scroll(cx);
+        cx.update(|window, _| {
+            let old = Instant::now() - Duration::from_secs(1);
+            window.last_input_timestamp.set(old);
+        });
+        assert!(cx.simulate_vsync(), "the clock ran until now");
+        assert!(!cx.simulate_vsync(), "an idle window stopped its clock");
+        cx.simulate_event(ScrollWheelEvent::default());
+        assert_eq!(cx.frame_clock_starts(), 1, "input started it again");
     }
 }
