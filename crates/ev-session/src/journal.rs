@@ -176,19 +176,21 @@ impl Journal {
     /// `after`, as their lines, and the cursor after them.
     #[cfg(test)]
     pub(crate) fn read_after(path: &Path, after: u64) -> Result<(Vec<u8>, u64)> {
-        let (lines, next, _) = Self::read_records(&open_bounded(path)?, 0, 0, after)?;
+        let (lines, next, _) = Self::read_records(&open_bounded(path)?, 0, 0, after, |_, _| {})?;
         Ok((lines, next))
     }
     /// The records of a journal no session holds after the first `after`,
     /// read from byte `offset` of `file`, where record `base` ends, as
     /// their lines; the cursor after them; and the byte where they end.
     /// It stops at a line that is not the next record, as one still being
-    /// written.
+    /// written. `ended` hears of each record it passes: how many records
+    /// end there, and the byte where it ends.
     pub(crate) fn read_records(
         file: &File,
         offset: u64,
         base: u64,
         after: u64,
+        mut ended: impl FnMut(u64, u64),
     ) -> Result<(Vec<u8>, u64, u64)> {
         #[derive(serde::Deserialize)]
         struct Seq {
@@ -209,6 +211,7 @@ impl Journal {
             };
             start += newline + 1;
             count += 1;
+            ended(count, offset + start as u64);
         }
         let mut end = start;
         while let Some(newline) = memchr::memchr(b'\n', &bytes[end..]) {
@@ -222,6 +225,7 @@ impl Journal {
             }
             end += newline + 1;
             count += 1;
+            ended(count, offset + end as u64);
         }
         bytes.truncate(end);
         bytes.drain(..start);

@@ -72,24 +72,47 @@ struct Parked {
 }
 /// Where the last records of a journal end, for viewers near its end.
 const MARKS: usize = 64;
+/// Where every this many records end too, for viewers far behind it.
+const SPARSE: usize = if cfg!(test) { 16 } else { 1024 };
 /// A journal's file, the length known durable, and where some of its
-/// last records end, as a dormant read or an unload left them.
-#[derive(Clone)]
+/// records end, as a dormant read or an unload left them. The journal
+/// only grows while its session is unloaded, so a mark holds while the
+/// file is the same one and as long.
 struct Synced {
     file: (u64, u64),
     durable: u64,
     /// (records, the byte where the last of them ends), ascending.
     marks: Vec<(u64, u64)>,
+    /// The same, for each multiple of `SPARSE` records.
+    sparse: Vec<(u64, u64)>,
 }
 impl Synced {
     /// The last mark at or before cursor `after`, else the start.
     fn base(&self, after: u64) -> (u64, u64) {
-        self.marks
-            .iter()
-            .rev()
-            .find(|(records, _)| *records <= after)
-            .copied()
+        let last = |marks: &[(u64, u64)]| {
+            marks
+                .iter()
+                .rev()
+                .find(|(records, _)| *records <= after)
+                .copied()
+        };
+        last(&self.marks)
+            .into_iter()
+            .chain(last(&self.sparse))
+            .max()
             .unwrap_or((0, 0))
+    }
+    /// Keep where `records` records end if they are a multiple of `SPARSE`.
+    fn sparse(&mut self, records: u64, end: u64) {
+        if !records.is_multiple_of(SPARSE as u64) {
+            return;
+        }
+        if let Err(index) = self
+            .sparse
+            .binary_search_by_key(&records, |(records, _)| *records)
+        {
+            self.sparse.insert(index, (records, end));
+        }
     }
     fn mark(&mut self, records: u64, end: u64) {
         if self.marks.last().is_none_or(|(last, _)| *last < records) {
@@ -164,6 +187,13 @@ impl Dormancy {
             durable: journal.size,
             marks: (first..ends.len())
                 .map(|index| (index as u64 + 1, ends[index]))
+                .collect(),
+            sparse: ends
+                .iter()
+                .enumerate()
+                .skip(SPARSE - 1)
+                .step_by(SPARSE)
+                .map(|(index, end)| (index as u64 + 1, *end))
                 .collect(),
         });
     }
@@ -255,39 +285,45 @@ impl Manager {
         let file = Journal::open_reader(&self.path(id))?;
         let metadata = file.metadata()?;
         let identity = (metadata.dev(), metadata.ino());
-        let hint = lock(&self.dormancy.parked)
-            .get(id)
-            .and_then(|parked| parked.synced.clone())
-            .filter(|synced| synced.file == identity && synced.durable <= metadata.len());
-        // a writer that stopped, or a mail write whose sync failed, can
-        // leave bytes no sync made durable.
-        if hint
-            .as_ref()
-            .is_none_or(|synced| metadata.len() > synced.durable)
-        {
-            crate::journal::sync(&file)?;
+        // taken, not copied: the reservation keeps other reads and parks
+        // of the id out until it is back.
+        let mut synced = lock(&self.dormancy.parked)
+            .get_mut(id)
+            .and_then(|parked| parked.synced.take())
+            .filter(|synced| synced.file == identity && synced.durable <= metadata.len())
+            .unwrap_or(Synced {
+                file: identity,
+                durable: 0,
+                marks: Vec::new(),
+                sparse: Vec::new(),
+            });
+        let read = (|| {
+            // a writer that stopped, or a mail write whose sync failed, can
+            // leave bytes no sync made durable.
+            if metadata.len() > synced.durable {
+                crate::journal::sync(&file)?;
+                #[cfg(test)]
+                self.dormancy.syncs.fetch_add(1, Ordering::Relaxed);
+                synced.durable = metadata.len();
+            }
+            // a viewer reads from the last mark it has passed.
+            let (base, offset) = synced.base(after);
+            let (replay, next, end) =
+                Journal::read_records(&file, offset, base, after, |records, end| {
+                    synced.sparse(records, end);
+                })?;
             #[cfg(test)]
-            self.dormancy.syncs.fetch_add(1, Ordering::Relaxed);
-        }
-        // a viewer near the end reads from the last record it has.
-        let (base, offset) = hint.as_ref().map_or((0, 0), |synced| synced.base(after));
-        let (replay, next, end) = Journal::read_records(&file, offset, base, after)?;
-        #[cfg(test)]
-        self.dormancy
-            .read
-            .fetch_add(metadata.len() - offset, Ordering::Relaxed);
-        let mut synced = hint.unwrap_or(Synced {
-            file: identity,
-            durable: 0,
-            marks: Vec::new(),
-        });
-        synced.durable = metadata.len();
-        synced.mark(next, end);
+            self.dormancy
+                .read
+                .fetch_add(metadata.len() - offset, Ordering::Relaxed);
+            synced.mark(next, end);
+            Ok((replay, next))
+        })();
         lock(&self.dormancy.parked)
             .entry(id.to_owned())
             .or_default()
             .synced = Some(synced);
-        Ok((replay, next))
+        read
     }
     /// A receiver that gets a message once session `id` changes.
     fn watch(&self, id: &str) -> (flume::Receiver<()>, Watch) {

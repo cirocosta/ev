@@ -447,7 +447,7 @@ fn bench_server_request_build() {
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_server_dormant_attach() {
-    perf::header("a viewer attaching again at the end of an unloaded journal");
+    perf::header("a viewer attaching again to an unloaded journal, at its end or behind");
     let root = perf::scratch("dormant");
     let directory = root.join("sessions");
     fs::create_dir_all(&directory).unwrap();
@@ -475,6 +475,27 @@ fn bench_server_dormant_attach() {
         size,
         &samples,
     );
+    // a viewer that comes back far behind, as one that slept.
+    for percent in [0, 50, 99] {
+        let after = count * percent / 100;
+        let samples = perf::repeat(2, 10, Duration::from_secs(2), || {
+            let timer = Timer::start();
+            let attached = manager.attach(&id, after).unwrap();
+            let sample = timer.stop();
+            let Attached::Dormant(dormant) = attached else {
+                panic!("a settled unloaded session attached live");
+            };
+            assert_eq!(dormant.next, count);
+            sample
+        });
+        perf::report(
+            "attach.dormant",
+            &format!("Small {count} from {percent}%"),
+            count,
+            size,
+            &samples,
+        );
+    }
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

@@ -594,3 +594,51 @@ fn the_controller_survives_an_unload_with_a_viewer_attached() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn viewers_far_behind_read_from_a_sparse_mark_what_a_full_read_returns() {
+    let (root, manager, id) = unloaded();
+    {
+        let session = manager.get(&id).unwrap();
+        for n in 0..120 {
+            session.set_meta("client", title(n)).unwrap();
+        }
+    }
+    wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
+    let path = manager.path(&id);
+    let size = fs::metadata(&path).unwrap().len();
+    let (_, count) = Journal::read_after(&path, 0).unwrap();
+    // marks from the unload, then those a first read after a restart
+    // finds as it reads from the start.
+    let restarted = Manager::open(private_config(root.join("sessions"))).unwrap();
+    for (manager, first) in [(&manager, count / 2), (&restarted, 0)] {
+        drop(dormant(manager, &id, first));
+        for after in [
+            0,
+            1,
+            15,
+            16,
+            17,
+            40,
+            count - 65,
+            count - 64,
+            count - 1,
+            count,
+        ] {
+            let read = manager.dormancy.read.load(Ordering::Relaxed);
+            let viewer = dormant(manager, &id, after);
+            let (replay, next) = Journal::read_after(&path, after).unwrap();
+            assert_eq!(viewer.next, next, "after {after}");
+            assert_eq!(viewer.replay, replay, "after {after}");
+            // from the mark at 32 records, not the start.
+            if after == 40 {
+                let behind = lines_before(&fs::read_to_string(&path).unwrap(), 32) as u64;
+                let read = manager.dormancy.read.load(Ordering::Relaxed) - read;
+                assert_eq!(read, size - behind, "after {after}");
+            }
+        }
+    }
+    restarted.shutdown().unwrap();
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
