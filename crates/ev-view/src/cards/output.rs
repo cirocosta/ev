@@ -211,26 +211,40 @@ fn measure_sections(
     let mut rows = 0;
     let mut visible = Vec::new();
     for section in sections {
+        let remaining = budget.saturating_sub(rows);
+        // one extra logical line proves overflow; shaping the hidden tail
+        // on every scroll frame defeats the compact preview's row limit.
+        let end = if budget == usize::MAX {
+            section.text.len()
+        } else {
+            section
+                .text
+                .match_indices('\n')
+                .nth(remaining)
+                .map_or(section.text.len(), |(at, _)| at)
+        };
+        let text = section.prefix(end).text;
         let run = TextRun {
-            len: section.text.len(),
+            len: text.len(),
             font: style.font(),
             color: section.color.into(),
             background_color: None,
             underline: None,
             strikethrough: None,
         };
-        let Ok(lines) =
-            window
-                .text_system()
-                .shape_text(section.text.clone(), font_size, &[run], width, None)
+        let Ok(lines) = window
+            .text_system()
+            .shape_text(text, font_size, &[run], width, None)
         else {
             continue;
         };
-        let remaining = budget.saturating_sub(rows);
         let (count, end) = visible_prefix(&lines, remaining);
         rows += count;
         if remaining > 0 {
             visible.push(section.prefix(end));
+        }
+        if rows > budget {
+            break;
         }
     }
     (rows, visible)
@@ -395,6 +409,102 @@ mod tests {
     }
 
     #[gpui::test]
+    fn compact_measurement_preserves_wrapping_and_blank_lines(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Fixture {
+            text: String::new(),
+            full: false,
+            width: px(180.),
+        });
+        cx.update(|window, _| {
+            let style = window.text_style();
+            for text in [
+                String::new(),
+                "\n".into(),
+                "a\n".into(),
+                "a\n\nb\n".into(),
+                "\n".repeat(14),
+                "\n".repeat(15),
+                "é界 wrapped output \n\n".repeat(40),
+                "é界 wrapped output ".repeat(100),
+            ] {
+                let section = Section {
+                    id: "output",
+                    text: text.into(),
+                    color: crate::theme::text(),
+                };
+                let run = TextRun {
+                    len: section.text.len(),
+                    font: style.font(),
+                    color: section.color.into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                for width in [None, Some(px(36.)), Some(px(180.))] {
+                    let all = window
+                        .text_system()
+                        .shape_text(
+                            section.text.clone(),
+                            px(12.),
+                            std::slice::from_ref(&run),
+                            width,
+                            None,
+                        )
+                        .unwrap();
+                    for budget in [0, 1, 15, 16, usize::MAX] {
+                        let (expected_rows, expected_end) = visible_prefix(&all, budget);
+                        let (rows, visible) = measure_sections(
+                            std::slice::from_ref(&section),
+                            &style,
+                            px(12.),
+                            width,
+                            budget,
+                            window,
+                        );
+                        assert_eq!(rows > budget, expected_rows > budget);
+                        assert_eq!(visible.len(), usize::from(budget > 0));
+                        if budget > 0 {
+                            assert_eq!(visible[0].text.as_ref(), &section.text[..expected_end]);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn compact_measurement_stops_after_detecting_overflow(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Fixture {
+            text: String::new(),
+            full: false,
+            width: px(180.),
+        });
+        cx.update(|window, _| {
+            let sections = ["output", "hidden-output"].map(|id| Section {
+                id,
+                text: vec!["row"; 10_000].join("\n").into(),
+                color: crate::theme::text(),
+            });
+            let style = window.text_style();
+            let (rows, visible) =
+                measure_sections(&sections, &style, px(12.), Some(px(180.)), 15, window);
+            assert_eq!(rows, 16, "only one extra row is needed to detect overflow");
+            assert_eq!(visible.len(), 1, "hidden sections must not be measured");
+            assert_eq!(visible[0].text.lines().count(), 15);
+            let (rows, visible) = measure_sections(
+                &sections,
+                &style,
+                px(12.),
+                Some(px(180.)),
+                usize::MAX,
+                window,
+            );
+            assert_eq!(rows, 20_000, "full output still measures every row");
+            assert_eq!(visible.len(), 2);
+        });
+    }
+
+    #[gpui::test]
     fn sections_share_one_fifteen_row_budget(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Fixture {
             text: String::new(),
@@ -410,10 +520,39 @@ mod tests {
             let style = window.text_style();
             let (rows, visible) =
                 measure_sections(&sections, &style, px(12.), Some(px(180.)), 15, window);
-            assert_eq!(rows, 24);
+            assert_eq!(rows, 16);
             assert_eq!(visible.len(), 2);
             assert_eq!(visible[0].text.lines().count(), 12);
             assert_eq!(visible[1].text.lines().count(), 3);
+        });
+    }
+
+    #[gpui::test]
+    fn a_section_after_an_exact_fit_still_detects_overflow(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Fixture {
+            text: String::new(),
+            full: false,
+            width: px(180.),
+        });
+        cx.update(|window, _| {
+            let style = window.text_style();
+            for head in [
+                vec!["row"; 15].join("\n"),
+                format!("{}\n", vec!["row"; 14].join("\n")),
+            ] {
+                for tail in ["", "\n", "é界"] {
+                    let sections = [head.as_str(), tail].map(|text| Section {
+                        id: "output",
+                        text: text.to_owned().into(),
+                        color: crate::theme::text(),
+                    });
+                    let (rows, visible) =
+                        measure_sections(&sections, &style, px(12.), Some(px(180.)), 15, window);
+                    assert_eq!(rows, 16);
+                    assert_eq!(visible.len(), 1);
+                    assert_eq!(visible[0].text.as_ref(), head.as_str());
+                }
+            }
         });
     }
 
