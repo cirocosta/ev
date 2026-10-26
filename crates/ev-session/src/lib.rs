@@ -633,11 +633,12 @@ impl Manager {
         Ok(ids)
     }
     /// Describe sessions in `ids` order on a few threads: a summary that is
-    /// not cached decodes and folds the whole journal.
+    /// not cached decodes and folds the whole journal, which is CPU bound
+    /// (1000 cold journals: 242 ms on one thread, 84 on 4, 61 on 8).
     fn describe_all(&self, ids: &[String]) -> Vec<Result<Value>> {
         let workers = std::thread::available_parallelism()
             .map_or(1, std::num::NonZero::get)
-            .min(4)
+            .min(8)
             .min(ids.len());
         if workers <= 1 {
             return ids.iter().map(|id| self.describe(id)).collect();
