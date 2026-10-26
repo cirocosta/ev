@@ -46,6 +46,76 @@ fn refuses_expensive_rows_but_allows_many_virtualized_blocks() {
 }
 
 #[test]
+fn complexity_keeps_nested_totals_and_checks_children_before_parent_size() {
+    let code = |bytes| Block::Code {
+        language: String::new(),
+        text: "x".repeat(bytes),
+    };
+    let nested = Block::List {
+        start: None,
+        items: vec![
+            vec![Block::Quote(vec![Block::Rule, code(3)])],
+            vec![Block::Rule],
+        ],
+    };
+    assert_eq!(complexity(&nested, 0), Ok(7));
+    for bytes in [16 * 1024 - 1, 16 * 1024] {
+        let list = Block::List {
+            start: None,
+            items: vec![vec![code(bytes)]],
+        };
+        assert_eq!(
+            complexity(&list, 0),
+            if bytes == 16 * 1024 - 1 {
+                Ok(16 * 1024)
+            } else {
+                Err("a Markdown block exceeds preview complexity limits")
+            }
+        );
+    }
+    assert_eq!(
+        complexity(&Block::Quote(vec![code(8192), code(8192)]), 0),
+        Ok(16 * 1024)
+    );
+    assert_eq!(
+        complexity(&Block::Quote(vec![code(8192), code(8192), Block::Rule]), 0),
+        Err("a Markdown block exceeds preview complexity limits")
+    );
+
+    let too_many_items = Block::List {
+        start: None,
+        items: vec![Vec::new(); 129],
+    };
+    let children = vec![code(9000), code(9000), too_many_items];
+    for parent in [
+        Block::Quote(children.clone()),
+        Block::List {
+            start: None,
+            items: vec![children],
+        },
+    ] {
+        assert_eq!(complexity(&parent, 0), Err("list exceeds 128 items"));
+    }
+    let errors = vec![
+        Block::Table {
+            aligns: Vec::new(),
+            head: Vec::new(),
+            rows: vec![Vec::new(); 129],
+            widths: markdown::Widths::default(),
+        },
+        code(16 * 1024 + 1),
+    ];
+    assert_eq!(
+        complexity(&Block::Quote(errors.clone()), 0),
+        Err("table exceeds 128 rows or 16 columns")
+    );
+    assert_eq!(
+        complexity(&Block::Quote(errors.into_iter().rev().collect()), 0),
+        Err("a Markdown block exceeds preview complexity limits")
+    );
+}
+
+#[test]
 fn bounds_mermaid_before_shared_parser() {
     let diagram = "```mermaid\nflowchart LR\nA --> B\n```\n\n";
     assert!(prepare(&diagram.repeat(8)).is_ok());
