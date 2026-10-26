@@ -25,12 +25,14 @@ mod questions;
 mod runtime;
 mod side;
 mod summaries;
+mod unload;
 mod voice;
 mod volumes;
 pub use background::{
     AuditBudget, Background, BackgroundConfig, MemoryPeer, MemoryPeers, WorkflowSources,
 };
 pub use goals::GoalAuditor;
+pub use unload::UNLOAD_AFTER;
 
 use delegation::ManagerLink;
 pub use error::{ErrorCode, Result, SessionError};
@@ -90,6 +92,9 @@ pub struct Config {
     pub machine: Option<Arc<dyn Fn() -> String + Send + Sync>>,
     /// Where pod sessions' pods run.
     pub pods: Arc<dyn Pods>,
+    /// How long a loaded session stays idle before the background sweep
+    /// unloads it.
+    pub unload_after: Duration,
 }
 impl Config {
     pub fn new(directory: PathBuf) -> Self {
@@ -115,6 +120,7 @@ impl Config {
             remote_children: None,
             machine: None,
             pods: Arc::new(Compute::installed()),
+            unload_after: UNLOAD_AFTER,
             config_directory,
             user_home,
             build: env!("CARGO_PKG_VERSION").into(),
@@ -696,6 +702,12 @@ struct Inner {
     answer: Option<Value>,
     environment: BTreeMap<String, String>,
     requests: context::TurnRequests,
+    /// When a record was last appended or a client last claimed,
+    /// subscribed, or left: an idle session unloads after a while.
+    active: std::time::Instant,
+    /// The manager dropped this session, so a load may own its journal
+    /// again; it appends, publishes, and subscribes nothing.
+    unloaded: bool,
 }
 pub struct Session {
     inner: Mutex<Inner>,
@@ -761,7 +773,9 @@ impl Subscription {
 impl Drop for Subscription {
     fn drop(&mut self) {
         if let Some(session) = self.session.upgrade() {
-            lock(&session.inner).subscribers.remove(&self.id);
+            let mut owner = lock(&session.inner);
+            owner.subscribers.remove(&self.id);
+            owner.active = std::time::Instant::now();
         }
     }
 }
@@ -795,6 +809,8 @@ impl Session {
                 answer: None,
                 environment,
                 requests: context::TurnRequests::default(),
+                active: std::time::Instant::now(),
+                unloaded: false,
             }),
             changed: Condvar::new(),
             config,
@@ -863,10 +879,11 @@ impl Session {
                 .archive
                 .as_ref()
                 .is_none_or(|archive| archive["complete"].as_bool() != Some(true));
-        if !unfinished && (owner.stopping || owner.state.closed) {
+        if (!unfinished && (owner.stopping || owner.state.closed)) || owner.unloaded {
             return Err(SessionError::closed());
         }
         client.clone_into(&mut owner.controller);
+        owner.active = std::time::Instant::now();
         self.broadcast(
             &mut owner,
             frame("control", "control", json!({"client":client})),
@@ -875,6 +892,10 @@ impl Session {
     }
     pub fn subscribe(self: &Arc<Self>, after: u64, claim: &str) -> Result<Subscription> {
         let mut owner = lock(&self.inner);
+        if owner.unloaded {
+            return Err(SessionError::closed());
+        }
+        owner.active = std::time::Instant::now();
         if after > owner.journal.len() as u64 {
             return Err(SessionError::new(
                 ErrorCode::Cursor,
@@ -1273,6 +1294,10 @@ impl Session {
         if let Some(error) = &owner.broken {
             return Err(error.clone());
         }
+        if owner.unloaded {
+            return Err(SessionError::closed());
+        }
+        owner.active = std::time::Instant::now();
         let mut event = json!({"seq":owner.state.last_seq+1,"time":now(),"type":kind});
         if !payload.is_empty() {
             event[payload] = value;

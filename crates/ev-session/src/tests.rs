@@ -1,4 +1,5 @@
 mod codemode;
+mod unload;
 
 use super::*;
 use crate::journal::AppendClass;

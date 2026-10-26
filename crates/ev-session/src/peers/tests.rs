@@ -831,6 +831,58 @@ fn unloaded_mail_write_and_a_concurrent_load_both_complete_once() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn unloads_racing_mail_keep_every_receipt() {
+    let root = std::env::temp_dir().join(format!("ev-peers-unload-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let manager = Manager::open(config(&root, Arc::new(Router::default()))).unwrap();
+    let id = new_id();
+    drop(
+        manager
+            .create(
+                &id,
+                root.to_str().unwrap(),
+                vec![],
+                Settings {
+                    provider: "test".into(),
+                    model: "race".into(),
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap(),
+    );
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let unloaded = thread::scope(|scope| {
+        let unloads = scope.spawn(|| {
+            let mut unloaded = 0;
+            while !stop.load(Ordering::Acquire) {
+                unloaded += manager.unload_idle(Duration::ZERO);
+                thread::yield_now();
+            }
+            unloaded
+        });
+        for n in 0..100 {
+            // loaded or not, the recipient's journal is never busy.
+            manager
+                .receive_mail(&mail(&new_id(), &format!("k{n}"), &id, "racing"))
+                .unwrap();
+            if n % 5 == 0 {
+                drop(manager.get(&id).unwrap());
+            }
+        }
+        stop.store(true, Ordering::Release);
+        unloads.join().unwrap()
+    });
+    assert!(unloaded > 0, "the race never unloaded");
+    let session = manager.get(&id).unwrap();
+    assert_eq!(kinds(&session, "mail").len(), 100);
+    assert_eq!(lock(&session.inner).state.inbox.len(), 100);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Routes peer operations to other managers by machine name, as discovery
 /// would route them to other servers.
 #[derive(Default)]

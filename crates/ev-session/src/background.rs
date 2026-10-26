@@ -343,6 +343,7 @@ impl Background {
     }
     fn tick_scheduled(&self, cancel: &AtomicBool) -> Result<()> {
         self.check_cancel(cancel)?;
+        self.manager.unload_idle(self.manager.config.unload_after);
         self.manager.resume_bug_reports()?;
         let _slot = self.acquire(&self.slot, cancel)?;
         self.recover_workflows(cancel)?;

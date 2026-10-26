@@ -74,6 +74,31 @@ impl Storage for File {
     }
 }
 
+/// The storage of a detached journal: every operation fails.
+struct Detached;
+impl Write for Detached {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(detached())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(detached())
+    }
+}
+impl Storage for Detached {
+    fn truncate(&mut self, _: u64) -> std::io::Result<()> {
+        Err(detached())
+    }
+    fn sync(&mut self) -> std::io::Result<()> {
+        Err(detached())
+    }
+    fn read_range(&self, _: u64, _: u64) -> std::io::Result<Vec<u8>> {
+        Err(detached())
+    }
+}
+fn detached() -> std::io::Error {
+    std::io::Error::other("the session journal was closed when the session unloaded")
+}
+
 pub(crate) struct Journal {
     storage: Box<dyn Storage>,
     pub size: u64,
@@ -318,6 +343,12 @@ impl Journal {
     pub fn replay_bytes(&self, after: usize) -> Result<Vec<u8>> {
         let start = after.checked_sub(1).map_or(0, |index| self.ends[index]);
         Ok(self.storage.read_range(start, self.size)?)
+    }
+    /// Release the writer lock and close the file, so another owner may
+    /// open the journal; later writes and reads fail.
+    pub fn detach(&mut self) {
+        let _ = self.storage.unlock();
+        self.storage = Box::new(Detached);
     }
     pub fn close(&mut self) -> Result<()> {
         let synced = self.storage.sync();
