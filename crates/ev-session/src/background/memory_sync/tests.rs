@@ -43,16 +43,25 @@ impl Peer {
                     .unwrap();
                 let mut bytes = Vec::new();
                 let mut buffer = [0; 1024];
-                loop {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                let complete = loop {
+                    if Instant::now() >= deadline || bytes.len() > 16 << 10 {
+                        break false;
+                    }
                     match socket.read(&mut buffer) {
-                        Ok(0) | Err(_) => break,
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                        Ok(0) | Err(_) => break false,
                         Ok(n) => {
                             bytes.extend_from_slice(&buffer[..n]);
                             if bytes.windows(4).any(|s| s == b"\r\n\r\n") {
-                                break;
+                                break true;
                             }
                         }
                     }
+                };
+                // canceled/preheader connections are not HTTP requests.
+                if !complete {
+                    continue;
                 }
                 let request = String::from_utf8(bytes).unwrap();
                 let first = request.lines().next().unwrap_or_default().to_owned();
@@ -81,6 +90,23 @@ impl Drop for Peer {
         self.worker.take().unwrap().join().unwrap();
     }
 }
+#[test]
+fn peer_fixture_does_not_dispatch_preheader_disconnect() {
+    let peer = Peer::start(Arc::new(|_| (200, "{}".into())));
+    let address = peer.url.strip_prefix("http://").unwrap();
+    drop(std::net::TcpStream::connect(address).unwrap());
+    let mut valid = std::net::TcpStream::connect(address).unwrap();
+    valid
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    valid
+        .write_all(b"GET /test HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let mut response = Vec::new();
+    valid.read_to_end(&mut response).unwrap();
+    assert_eq!(*peer.requests.lock().unwrap(), vec!["GET /test HTTP/1.1"]);
+}
+
 fn fixture(urls: Vec<String>) -> (PathBuf, Arc<Manager>, Arc<Background>, Arc<Store>) {
     let root = std::env::temp_dir().join(format!("ev-sync-test-{}", new_id()));
     std::fs::create_dir(&root).unwrap();

@@ -399,12 +399,14 @@ mod tests {
                 .unwrap();
             let _ = ready.send(());
             let mut byte = [0];
-            assert_eq!(
-                tokio::time::timeout(Duration::from_secs(1), stream.read(&mut byte))
-                    .await
-                    .unwrap()
-                    .unwrap(),
-                0
+            let closed = tokio::time::timeout(Duration::from_secs(1), stream.read(&mut byte))
+                .await
+                .unwrap();
+            // canceling before all response bytes are consumed may reset TCP on macOS.
+            assert!(
+                matches!(closed, Ok(0))
+                    || closed
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionReset)
             );
         });
         let cancel = CancellationToken::new();
