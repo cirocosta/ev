@@ -425,10 +425,13 @@ impl App {
         }
         let (client, session, machine) = self.locate(&args, &args.words[0])?;
         client.claim(&session.id)?;
-        client.archive(
+        client.close(
             &session.id,
-            args.flag("keep-workspace"),
-            args.flag("discard-workspace"),
+            &ev_client::Close {
+                keep_workspace: args.flag("keep-workspace"),
+                force: args.flag("discard-workspace"),
+                review: None,
+            },
         )?;
         if let Some(volume) = &session.volume
             && !machine.is_empty()

@@ -1313,8 +1313,14 @@ fn request_to(client: &Client, session: &str, act: &Act) -> Result<(), ev_client
             },
         ),
         Act::Stop(turn) => client.interrupt(session, turn),
-        Act::Archive => client.close(session),
-        Act::DiscardWorkspace => client.archive(session, false, true),
+        Act::Archive => client.close(session, &ev_client::Close::default()),
+        Act::DiscardWorkspace => client.close(
+            session,
+            &ev_client::Close {
+                force: true,
+                ..ev_client::Close::default()
+            },
+        ),
         Act::Open | Act::Rename | Act::Read | Act::Unread => Ok(()),
     }
 }

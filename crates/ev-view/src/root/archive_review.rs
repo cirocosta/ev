@@ -65,11 +65,15 @@ impl Target {
         if self.claim {
             self.client.claim(&self.key.1)?;
         }
-        if Some(&self.key) == owner {
-            self.client.archive_review(&self.key.1, review, force)
-        } else {
-            self.client.archive(&self.key.1, false, force)
-        }
+        let review = (Some(&self.key) == owner).then(|| review.clone());
+        self.client.close(
+            &self.key.1,
+            &ev_client::Close {
+                keep_workspace: false,
+                force,
+                review,
+            },
+        )
     }
 }
 

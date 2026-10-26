@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use ev_client::{Client, Endpoint};
+use ev_client::{Client, Close, Endpoint};
 use serde_json::{Value, json};
 
 fn command(root: &Path) -> Command {
@@ -339,7 +339,7 @@ fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
             "{key}"
         );
     }
-    client.close(&target).unwrap();
+    client.close(&target, &Close::default()).unwrap();
     assert_eq!(
         client
             .list()
@@ -443,7 +443,7 @@ fn desktop_sdk_roundtrips_files_memory_catalog_routines_and_session_metadata() {
     desktop_work_projects(&client);
     desktop_memory_catalog_routines(&client, &session.id, &cwd);
     desktop_watch_and_provider_settings(&client);
-    client.archive(&session.id, false, false).unwrap();
+    client.close(&session.id, &Close::default()).unwrap();
     assert_eq!(
         client
             .list()
@@ -485,7 +485,7 @@ fn desktop_work_projects(client: &Client) {
     assert_eq!(client.work_projects().unwrap(), []);
     assert_eq!(client.create(&create).unwrap().id, session.id);
     client.claim(&session.id).unwrap();
-    client.archive(&session.id, false, false).unwrap();
+    client.close(&session.id, &Close::default()).unwrap();
 }
 
 fn desktop_memory_catalog_routines(client: &Client, session: &str, cwd: &Path) {

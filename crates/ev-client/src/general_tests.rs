@@ -113,10 +113,14 @@ fn general_creation_rejects_explicit_paths_without_network_work() {
 }
 
 #[test]
-fn plain_close_posts_without_a_body() {
+fn plain_close_posts_the_default_disposition() {
     let (client, task) = server(vec!["{}".into()]);
-    client.close("owner").unwrap();
+    client.close("owner", &crate::Close::default()).unwrap();
     let requests = task.join().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].0.starts_with("POST /v1/sessions/owner/close "));
+    assert_eq!(
+        requests[0].1,
+        serde_json::json!({"keep_workspace": false, "force": false})
+    );
 }

@@ -219,6 +219,19 @@ pub struct Archive {
     pub complete: bool,
 }
 
+/// `POST /v1/sessions/ID/close`: the default removes an ev-managed owner
+/// workspace without a review.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Close {
+    /// Retain the managed workspace.
+    pub keep_workspace: bool,
+    /// One-request consent to discard; callers must never persist it.
+    pub force: bool,
+    /// Context approved before the managed workspace is removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<ArchiveReview>,
+}
+
 /// The immutable, approved context retained after workspace cleanup.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ArchiveReview {
@@ -873,53 +886,16 @@ impl Client {
         )
     }
 
-    /// Ends a session: its turn stops and it takes no more input.
-    pub fn close(&self, session: &str) -> Result<(), Error> {
-        self.post_bytes_waiting(&format!("/v1/sessions/{session}/close"), b"", CLOSE)
-            .map(drop)
-    }
-
-    /// Approves retained context before removing a managed workspace.
-    /// Force is one-request consent and must never be persisted by callers.
-    pub fn archive_review(
-        &self,
-        session: &str,
-        review: &ArchiveReview,
-        force: bool,
-    ) -> Result<(), Error> {
-        #[derive(Serialize)]
-        struct Body<'a> {
-            review: &'a ArchiveReview,
-            keep_workspace: bool,
-            force: bool,
-        }
-        review.validate().map_err(|e| Error::Invalid(e.into()))?;
-        self.post(
-            &format!("/v1/sessions/{session}/close"),
-            &Body {
-                review,
-                keep_workspace: false,
-                force,
-            },
-        )
-    }
-
-    /// Archives history and handles only ev-managed owner workspaces.
-    pub fn archive(&self, session: &str, keep_workspace: bool, force: bool) -> Result<(), Error> {
-        #[derive(Serialize)]
-        struct Body {
-            keep_workspace: bool,
-            force: bool,
-        }
-        if !keep_workspace && !force {
-            return self.close(session);
+    /// Ends and archives a session: its turn stops, it takes no more
+    /// input, and `close` says what happens to an ev-managed owner
+    /// workspace.
+    pub fn close(&self, session: &str, close: &Close) -> Result<(), Error> {
+        if let Some(review) = &close.review {
+            review.validate().map_err(|e| Error::Invalid(e.into()))?;
         }
         self.post_bytes_waiting(
             &format!("/v1/sessions/{session}/close"),
-            &encode(&Body {
-                keep_workspace,
-                force,
-            })?,
+            &encode(close)?,
             CLOSE,
         )
         .map(drop)
@@ -1880,7 +1856,15 @@ mod tests {
             (head, body)
         });
         let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
-        client.archive("session-1", true, false).unwrap();
+        client
+            .close(
+                "session-1",
+                &Close {
+                    keep_workspace: true,
+                    ..Close::default()
+                },
+            )
+            .unwrap();
         let (head, body) = server.join().unwrap();
         assert!(head.starts_with("POST /v1/sessions/session-1/close HTTP/1.1\r\n"));
         assert!(
@@ -1926,13 +1910,15 @@ mod tests {
         });
         let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
         client
-            .archive_review(
+            .close(
                 "session-1",
-                &ArchiveReview {
-                    summary: "Retained context".into(),
-                    ..Default::default()
+                &Close {
+                    review: Some(ArchiveReview {
+                        summary: "Retained context".into(),
+                        ..Default::default()
+                    }),
+                    ..Close::default()
                 },
-                false,
             )
             .unwrap();
         let (head, body) = server.join().unwrap();
@@ -1979,7 +1965,15 @@ mod tests {
             (head, body)
         });
         let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
-        client.archive("session-1", false, true).unwrap();
+        client
+            .close(
+                "session-1",
+                &Close {
+                    force: true,
+                    ..Close::default()
+                },
+            )
+            .unwrap();
         let (head, body) = server.join().unwrap();
         assert!(head.starts_with("POST /v1/sessions/session-1/close HTTP/1.1\r\n"));
         assert!(

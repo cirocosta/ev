@@ -1421,7 +1421,7 @@ impl<'a> Ui<'a> {
                 let sender = self.sender.clone();
                 let generation = self.generation;
                 self.navigate(move |client, id| {
-                    client.close(&id)?;
+                    client.close(&id, &ev_client::Close::default())?;
                     let _ = sender.send(Envelope {
                         generation,
                         update: Update::Closed,
