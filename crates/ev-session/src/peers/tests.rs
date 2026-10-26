@@ -1550,3 +1550,38 @@ fn passive_folds_keep_a_bounded_number_of_bytes() {
     passive.insert("huge", "1".into(), folded(PASSIVE_BYTES + 1));
     assert!(passive.get("huge", "1").is_none());
 }
+
+#[test]
+fn machine_pages_list_each_session_once_in_id_order() {
+    let fixture = Fixture::new();
+    let mut ids: Vec<_> = (0..7)
+        .map(|_| id_of(&fixture.session("listed", &new_id(), None)))
+        .collect();
+    ids.sort();
+    // a journal another session wrote lists as nothing, here at the end.
+    fs::copy(
+        fixture
+            .root
+            .join("sessions")
+            .join(format!("{}.jsonl", ids[0])),
+        fixture
+            .root
+            .join("sessions")
+            .join(format!("{}.jsonl", "f".repeat(32))),
+    )
+    .unwrap();
+    let mut seen = Vec::new();
+    let mut after = 0;
+    let mut pages = 0;
+    loop {
+        let page = fixture.manager.peer_list(after, 3).unwrap();
+        pages += 1;
+        seen.extend(page.sessions.iter().map(|s| s.session.clone()));
+        after = page.next_after;
+        if !page.has_more {
+            break;
+        }
+    }
+    assert_eq!(seen, ids);
+    assert_eq!(pages, 3);
+}

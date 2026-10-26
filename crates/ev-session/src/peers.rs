@@ -194,35 +194,44 @@ impl Manager {
         })
     }
 
-    /// Summaries in stable ID order from listing offset `after`.
+    /// Summaries in stable ID order from listing offset `after`, an index
+    /// into the ids of the directory's journals. A page describes only the
+    /// sessions it returns, and the next one it finds, so paging through
+    /// the listing is not quadratic in the sessions it holds.
     pub fn peer_list(&self, after: u64, limit: usize) -> Result<PeerList> {
         if !(1..=MAX_PAGE).contains(&limit) {
             return Err(SessionError::invalid(format!(
                 "limit must be 1 to {MAX_PAGE}"
             )));
         }
-        let mut infos = self.list()?;
-        infos.sort_by(|a, b| text(a, "id").cmp(text(b, "id")));
-        let start = usize::try_from(after)
-            .unwrap_or(usize::MAX)
-            .min(infos.len());
+        let ids = self.journal_ids()?;
+        let start = usize::try_from(after).unwrap_or(usize::MAX).min(ids.len());
         let mut sessions = Vec::new();
         let mut bytes = 0;
-        for info in &infos[start..] {
-            let peer = info_summary(info);
+        let mut next = start;
+        let mut has_more = false;
+        for (index, id) in ids.iter().enumerate().skip(start) {
+            let info = match self.describe(id) {
+                Ok(info) => info,
+                // companions, deletions, and sessions gone since the read.
+                Err(e) if e.code == ErrorCode::NotFound || e.code == ErrorCode::Closed => continue,
+                Err(e) => return Err(e),
+            };
+            let peer = info_summary(&info);
             let size = serde_json::to_vec(&peer)?.len();
             if sessions.len() == limit || (!sessions.is_empty() && bytes + size > MAX_PAGE_BYTES) {
+                has_more = true;
                 break;
             }
             bytes += size;
             sessions.push(peer);
+            next = index + 1;
         }
-        let next = start + sessions.len();
         Ok(PeerList {
             machine: machine_name(&self.config),
             sessions,
             next_after: next as u64,
-            has_more: next < infos.len(),
+            has_more,
         })
     }
 

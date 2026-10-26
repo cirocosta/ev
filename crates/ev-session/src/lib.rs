@@ -602,6 +602,15 @@ impl Manager {
     /// Describe every journal in the directory, by id, and keep the
     /// summaries for the next start.
     fn describe_journals(&self) -> Result<(Vec<String>, Vec<Result<Value>>)> {
+        let ids = self.journal_ids()?;
+        let listing = lock(&self.listing);
+        let described = self.describe_all(&ids);
+        summaries::save(&self.config.directory, &mut lock(&self.peeks), &ids);
+        drop(listing);
+        Ok((ids, described))
+    }
+    /// The ids of the directory's journals, in order.
+    pub(crate) fn journal_ids(&self) -> Result<Vec<String>> {
         let mut ids: Vec<_> = fs::read_dir(&self.config.directory)?
             .filter_map(std::result::Result::ok)
             .filter_map(|entry| {
@@ -614,11 +623,7 @@ impl Manager {
             })
             .collect();
         ids.sort();
-        let listing = lock(&self.listing);
-        let described = self.describe_all(&ids);
-        summaries::save(&self.config.directory, &mut lock(&self.peeks), &ids);
-        drop(listing);
-        Ok((ids, described))
+        Ok(ids)
     }
     /// Describe sessions in `ids` order on a few threads: a summary that is
     /// not cached decodes and folds the whole journal.
