@@ -106,6 +106,13 @@ impl MessageRecord {
         }
         model::Message::deserialize(&*self.value()).expect("admitted message record")
     }
+    /// The journal line the record decodes from; `None` once changed.
+    pub fn line(&self) -> Option<&Bytes> {
+        match &self.0 {
+            Retained::Line(line) => Some(line),
+            Retained::Message(_) => None,
+        }
+    }
     /// The record to change; a shared record is copied first.
     pub fn make_mut(&mut self) -> &mut Value {
         if !matches!(self.0, Retained::Message(_)) {
@@ -150,6 +157,47 @@ impl Conversation {
         messages.extend(self.records.iter().map(MessageRecord::message));
         messages
     }
+    /// [`Self::decode`], reusing the messages `decoded` holds for the
+    /// leading records that are still the same journal lines, and keeping
+    /// there those decoded now.
+    pub fn decode_reusing(self, decoded: &mut DecodedMessages) -> Vec<model::Message> {
+        // the cache holds each line, so its buffer outlives the address.
+        let same = |record: &MessageRecord, line: &Bytes| {
+            record
+                .line()
+                .is_some_and(|own| own.as_ptr() == line.as_ptr() && own.len() == line.len())
+        };
+        let kept = self
+            .records
+            .iter()
+            .zip(&decoded.lines)
+            .take_while(|(record, line)| same(record, line))
+            .count();
+        decoded.lines.truncate(kept);
+        decoded.messages.truncate(kept);
+        // a changed record has no line to know it by; it and the records
+        // after it decode every time.
+        let mut next = kept;
+        while let Some(record) = self.records.get(next)
+            && let Some(line) = record.line()
+        {
+            decoded.lines.push(line.clone());
+            decoded.messages.push(record.message());
+            next += 1;
+        }
+        let mut messages = self.prefix;
+        messages.reserve(self.records.len());
+        messages.extend(decoded.messages.iter().cloned());
+        messages.extend(self.records[next..].iter().map(MessageRecord::message));
+        messages
+    }
+}
+/// Model messages decoded from conversation records, by the journal line
+/// each decoded from; derived data that a caller keeps across requests.
+#[derive(Debug, Default)]
+pub struct DecodedMessages {
+    lines: Vec<Bytes>,
+    messages: Vec<model::Message>,
 }
 
 /// One received peer mail and whether a message delivered it to the model.
@@ -2037,6 +2085,63 @@ mod tests {
         );
         assert_eq!(s.session_facts(), [] as [Value; 0]);
         assert_eq!(s.memory["f"]["forgotten"], true);
+    }
+
+    #[test]
+    fn reused_decodes_match_fresh_ones() {
+        fn kept(s: &mut AuthoritativeState, kind: &str, key: &str, p: Value) {
+            let raw = event(s, kind, key, p);
+            let mut line = serde_json::to_vec(&raw).unwrap();
+            line.push(b'\n');
+            s.apply_line(&raw, &Bytes::from(line)).unwrap();
+        }
+        fn check(s: &AuthoritativeState, decoded: &mut DecodedMessages) {
+            let fresh = s.conversation_records("codex", "m").decode();
+            let reused = s.conversation_records("codex", "m").decode_reusing(decoded);
+            assert_eq!(json!(fresh), json!(reused));
+        }
+        let mut s = state();
+        start(&mut s);
+        let mut decoded = DecodedMessages::default();
+        for n in 0..4 {
+            let message = json!({"role":"assistant","text":format!("message {n}"),
+                "tool_calls":[{"id":format!("call {n}"),"name":"read","arguments":{"path":"/work"}}]});
+            kept(&mut s, "message", "message", message);
+            kept(
+                &mut s,
+                "message",
+                "message",
+                json!({"role":"tool","tool_call_id":format!("call {n}"),"text":"result"}),
+            );
+            check(&s, &mut decoded);
+        }
+        assert_eq!(decoded.messages.len(), 8);
+        // a changed record, and those after it, decode again.
+        s.message_records[3].make_mut()["text"] = json!("changed");
+        check(&s, &mut decoded);
+        assert_eq!(decoded.messages.len(), 3);
+        check(&s, &mut decoded);
+        // a compaction moves the first record sent.
+        kept(
+            &mut s,
+            "compact",
+            "compact",
+            json!({"start":4,"summary":"earlier"}),
+        );
+        check(&s, &mut decoded);
+        // records applied again from other lines decode again.
+        let mut reloaded = state();
+        start(&mut reloaded);
+        for record in &s.message_records[..2] {
+            kept(
+                &mut reloaded,
+                "message",
+                "message",
+                record.value().into_owned(),
+            );
+        }
+        check(&reloaded, &mut decoded);
+        assert_eq!(decoded.messages.len(), 2);
     }
 
     #[test]
