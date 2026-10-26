@@ -520,7 +520,7 @@ mod navigation_regression {
         let _subscription = cx.update(|cx| {
             let events = events.clone();
             cx.subscribe(&inbox, move |_, event: &super::super::InboxEvent, _| {
-                events.borrow_mut().push(event.clone())
+                events.borrow_mut().push(event.clone());
             })
         });
         let (_, cx) = cx.add_window_view(|_, cx| Center::new(inbox.clone(), cx));

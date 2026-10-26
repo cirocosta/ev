@@ -71,7 +71,7 @@ fn question_text_opens_session_and_keeps_draft_without_preview(cx: &mut TestAppC
         let _subscription = cx.update(|_, cx| {
             let events = events.clone();
             cx.subscribe(&inbox, move |_, event: &InboxEvent, _| {
-                events.borrow_mut().push(event.clone())
+                events.borrow_mut().push(event.clone());
             })
         });
         let key = ("mac".into(), "question".into());

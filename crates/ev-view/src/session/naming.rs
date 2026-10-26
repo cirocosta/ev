@@ -530,7 +530,7 @@ mod tests {
         });
         let bounds = cx.debug_bounds("session-id").unwrap();
         cx.update(|_, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()))
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
         });
         cx.simulate_click(
             gpui::point(bounds.left() + px(2.), bounds.top() + px(5.)),
