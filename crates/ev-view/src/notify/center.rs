@@ -537,29 +537,6 @@ fn nothing() -> Div {
         )
 }
 
-/// A small switch, on in attention blue.
-pub fn switch(on: bool) -> Div {
-    let knob = div()
-        .size(px(12.))
-        .rounded_full()
-        .bg(theme::on_attention())
-        .shadow_sm();
-    div()
-        .w(px(26.))
-        .h(px(16.))
-        .p(px(2.))
-        .flex()
-        .items_center()
-        .when(on, Styled::justify_end)
-        .rounded_full()
-        .bg(if on {
-            theme::attention()
-        } else {
-            theme::selected()
-        })
-        .child(knob)
-}
-
 #[cfg(test)]
 mod tests;
 

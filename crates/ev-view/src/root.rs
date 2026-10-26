@@ -404,10 +404,6 @@ impl Root {
     }
 
     /// A window fed listings by `rx`, with `seen` as what it showed.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "assemble the root's independently owned UI state in one constructor"
-    )]
     fn with_feed(
         open: Option<String>,
         rx: async_channel::Receiver<Result<Vec<MachineSessions>, String>>,

@@ -18,6 +18,7 @@ pub fn project_id(p: usize) -> String {
 }
 
 /// The organizational catalog naming every fixture project.
+#[cfg(test)]
 pub fn work_projects() -> Vec<ev_client::WorkProject> {
     (0..PROJECTS)
         .map(|p| ev_client::WorkProject {

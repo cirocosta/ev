@@ -532,12 +532,11 @@ impl SessionView {
             &diagrams,
             search,
         );
-        let card = if part > 0 {
+        if part > 0 {
             markdown
         } else {
             cards::assistant(ix, &self.streamed.text, markdown, false, None)
-        };
-        card
+        }
     }
 
     fn tool_card(

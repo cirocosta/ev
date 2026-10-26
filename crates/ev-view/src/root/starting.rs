@@ -948,7 +948,7 @@ impl Root {
         }
         if self.shows_setup(id) {
             self.page = None;
-            self.page_events = Default::default();
+            self.page_events = std::rc::Rc::default();
         }
         self.setups.remove(at);
         cx.notify();

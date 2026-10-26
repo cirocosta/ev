@@ -142,11 +142,6 @@ pub fn tool_label(name: &str) -> String {
     }
 }
 
-/// A remote call's server and tool, from its callable `mcp__SERVER__TOOL`.
-pub fn identity(item: &ToolCallItem) -> Option<(&str, &str)> {
-    item.call.name.strip_prefix("mcp__")?.split_once("__")
-}
-
 /// A call's tool for people, as [`tool_label`] names it.
 pub fn display_name(item: &ToolCallItem) -> String {
     tool_label(&item.call.name)
@@ -393,10 +388,10 @@ pub(crate) fn coordination_summary(call: &ToolCall, result: Option<&ToolResult>)
         Some(result) if result.failed || result.interrupted || result.skipped => {
             "Request did not complete successfully. Inspect the original result for details.".into()
         }
-        Some(result) => facts(result)
-            .and_then(|f| f.subagent.as_ref())
-            .map(|agent| format!("Agent status: {}", display_atom(&agent.status)))
-            .unwrap_or_else(|| "Request returned. Inspect the original result for details.".into()),
+        Some(result) => facts(result).and_then(|f| f.subagent.as_ref()).map_or_else(
+            || "Request returned. Inspect the original result for details.".into(),
+            |agent| format!("Agent status: {}", display_atom(&agent.status)),
+        ),
     };
     let task = argument(call, "task");
     Some(if task.is_empty() {

@@ -252,7 +252,7 @@ impl Root {
 mod tests {
     use super::*;
     use crate::{attention::Seen, root::fixture};
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::TestAppContext;
 
     #[test]
     fn history_traverses_visits_without_replacing_tabs() {

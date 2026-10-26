@@ -33,7 +33,7 @@ impl Root {
             .child(counts(sessions, self.needing(&mine)))
             .children(Self::project_names(m))
             .child(about(m))
-            .child(self.machine_footer(name, cx));
+            .child(Self::machine_footer(name, cx));
         beside_row(card)
     }
 
@@ -52,7 +52,7 @@ impl Root {
         Some(meta(format!("Projects: {}", names.join(", "))))
     }
 
-    fn machine_footer(&self, machine: &str, cx: &mut Context<Self>) -> Div {
+    fn machine_footer(machine: &str, cx: &mut Context<Self>) -> Div {
         let label: SharedString = "New session".into();
         let (page, here) = (machine.to_string(), machine.to_string());
         div()

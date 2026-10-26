@@ -561,7 +561,7 @@ impl Root {
             self.dismiss_settings(cx);
         } else if self.page.is_some() {
             self.page = None;
-            self.page_events = Default::default();
+            self.page_events = std::rc::Rc::default();
             // a page replaced the conversation used last: it comes back.
             if let Some(key) = self.tab_used.last().cloned() {
                 let restoring = self.history.restoring;
