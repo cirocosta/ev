@@ -60,7 +60,7 @@ impl Storage for File {
     fn sync(&mut self) -> std::io::Result<()> {
         #[cfg(feature = "perf")]
         crate::perf::counters::record_sync();
-        self.sync_all()
+        sync(self)
     }
     fn read_range(&self, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
         use std::os::unix::fs::FileExt as _;
@@ -135,7 +135,7 @@ impl Journal {
             };
             #[cfg(feature = "perf")]
             crate::perf::counters::other_sync();
-            File::open(parent)?.sync_all()?;
+            sync(&File::open(parent)?)?;
         }
         file.try_lock().map_err(|e| {
             SessionError::new(
@@ -265,7 +265,7 @@ impl Journal {
         // before this owner acts on them.
         #[cfg(feature = "perf")]
         crate::perf::counters::other_sync();
-        file.sync_all()?;
+        sync(&file)?;
         Ok(Self {
             storage: Box::new(file),
             size,
@@ -426,6 +426,23 @@ pub(crate) fn encode(event: &Value) -> Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec(event)?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+/// Make a journal's written bytes, or a directory's new entry, durable
+/// across a crash of ev or of the operating system. On macOS this is a
+/// plain fsync(2), as SQLite does by default: Rust's `sync_all` there asks
+/// for `F_FULLFSYNC`, which also survives power loss but costs milliseconds per
+/// record. Without it the drive may lose its last acknowledged writes when
+/// power fails.
+pub(crate) fn sync(file: &File) -> std::io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    {
+        rustix::fs::fsync(file).map_err(Into::into)
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        file.sync_all()
+    }
 }
 
 fn open_bounded(path: &Path) -> Result<File> {

@@ -265,7 +265,7 @@ impl Manager {
             .as_ref()
             .is_none_or(|synced| metadata.len() > synced.durable)
         {
-            file.sync_all()?;
+            crate::journal::sync(&file)?;
             #[cfg(test)]
             self.dormancy.syncs.fetch_add(1, Ordering::Relaxed);
         }

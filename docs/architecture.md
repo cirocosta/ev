@@ -104,6 +104,13 @@ A successful acknowledgement and a lost connection therefore have different
 meanings. [The HTTP API](http-api.md) explains which client retries have safe
 identities.
 
+A synced record survives a crash of ev and of the operating system. On Linux,
+the journal syncs with `fsync`. On macOS, it uses a plain `fsync` instead of
+`F_FULLFSYNC`, as SQLite does by default: an append takes tens of microseconds
+instead of milliseconds. If the Mac loses power, the drive can lose the
+writes it acknowledged last. Recovery then treats the journal as ending at an
+earlier record.
+
 On restart, replay reconstructs state and recovery accounts for unfinished work.
 A torn terminal record can be removed; interior journal corruption is an error.
 Interrupted turns and undelivered work receive explicit recovery transitions.

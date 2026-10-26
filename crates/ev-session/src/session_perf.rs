@@ -172,7 +172,7 @@ fn bench_server_session_append() {
     let manager = Manager::open(config(&root)).unwrap();
     let records = perf::journal(&perf::id(1), root.to_str().unwrap(), 420, Mix::Real);
     perf::header(&format!(
-        "Session::append (admission, encode, write, sync_all, apply, publish to 0 subscribers): {}",
+        "Session::append (admission, encode, write, sync, apply, publish to 0 subscribers): {}",
         perf::describe(&records)
     ));
     let session = create(&manager, &root, 2);
@@ -191,7 +191,7 @@ fn bench_server_session_append() {
     let mean = size / (records.len() as u64 - 1);
     perf::report(
         "session.append",
-        "real mix, file + sync_all",
+        "real mix, file + journal sync",
         1,
         mean,
         &samples[16..],
