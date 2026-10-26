@@ -284,7 +284,7 @@ fn fanout(session: &Arc<Session>, name: &str, event: &Arc<Value>) {
         let broadcast = |(frames, lines): &mut (Vec<Value>, Vec<Vec<u8>>)| {
             let mut owner = lock(&session.inner);
             if durable {
-                session.publish(&mut owner, Arc::clone(event), lines.pop().unwrap());
+                session.publish(&mut owner, Arc::clone(event), lines.pop().unwrap().into());
             } else {
                 session.broadcast(&mut owner, frames.pop().unwrap());
             }

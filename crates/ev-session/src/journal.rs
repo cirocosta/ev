@@ -1,6 +1,7 @@
 //! Locked append-only JSON journals and crash-tail recovery.
 use crate::ErrorCode;
 use crate::{Result, SessionError};
+use bytes::Bytes;
 use serde_json::Value;
 use std::{
     fs::{File, OpenOptions},
@@ -30,8 +31,14 @@ impl AppendClass {
 #[must_use]
 pub(crate) struct EncodedRecord<'event> {
     event: &'event Arc<Value>,
-    bytes: Vec<u8>,
+    bytes: Bytes,
     class: AppendClass,
+}
+impl EncodedRecord<'_> {
+    /// The line this record appends, newline included.
+    pub fn line(&self) -> &Bytes {
+        &self.bytes
+    }
 }
 
 trait Storage: Write + Send {
@@ -68,12 +75,15 @@ impl Storage for File {
 pub(crate) struct Journal {
     storage: Box<dyn Storage>,
     pub size: u64,
-    /// Shared with the authority's retained messages and with subscribers.
     pub records: Vec<Arc<Value>>,
+    /// Each record's journaled line, newline included, shared with the
+    /// authority's retained messages and with subscribers. The lines of
+    /// one load share its buffer.
+    lines: Vec<Bytes>,
     /// The file offset where each record ends, so replay can copy the
     /// journaled bytes instead of cloning and encoding records again.
     ends: Vec<u64>,
-    pending: Option<Vec<u8>>,
+    pending: Option<Bytes>,
     #[cfg(test)]
     fail_sync: bool,
 }
@@ -111,6 +121,7 @@ impl Journal {
             storage: Box::new(file),
             size: 0,
             records: Vec::new(),
+            lines: Vec::new(),
             ends: Vec::new(),
             pending: None,
             #[cfg(test)]
@@ -119,15 +130,15 @@ impl Journal {
     }
     pub fn snapshot(path: &Path) -> Result<Vec<Value>> {
         let mut records = Vec::new();
-        scan(&open_bounded(path)?, |event| {
+        scan(&open_bounded(path)?, |event, _| {
             records.push(event);
             Ok(())
         })?;
         Ok(records)
     }
     /// Pass each record of a journal to `each` without retaining them.
-    pub fn fold(path: &Path, each: impl FnMut(Value) -> Result<()>) -> Result<()> {
-        scan(&open_bounded(path)?, each).map(|_| ())
+    pub fn fold(path: &Path, mut each: impl FnMut(Value) -> Result<()>) -> Result<()> {
+        scan(&open_bounded(path)?, |event, _| each(event)).map(|_| ())
     }
     /// Whether the journal's bytes contain `needle`, without decoding records.
     /// A cheap superset test before a full snapshot: ev writes strings with
@@ -154,7 +165,13 @@ impl Journal {
                 "session journal must be a bounded regular file",
             ));
         }
-        let (records, ends, size) = read_records(&file)?;
+        let mut records = Vec::new();
+        let mut lines = Vec::new();
+        let (ends, size) = scan(&file, |event, line| {
+            records.push(Arc::new(event));
+            lines.push(line);
+            Ok(())
+        })?;
         // truncating to the same length still updates mtime, which costs the
         // sync a metadata commit and changes the listing cache stamp.
         if size < metadata.len() {
@@ -169,6 +186,7 @@ impl Journal {
             storage: Box::new(file),
             size,
             records,
+            lines,
             ends,
             pending: None,
             #[cfg(test)]
@@ -180,7 +198,7 @@ impl Journal {
         event: &'event Arc<Value>,
         class: AppendClass,
     ) -> Result<EncodedRecord<'event>> {
-        let bytes = encode(event)?;
+        let bytes = Bytes::from(encode(event)?);
         self.check_capacity(bytes.len(), class)?;
         Ok(EncodedRecord {
             event,
@@ -206,27 +224,28 @@ impl Journal {
     }
     /// Write and sync `record`, then hand back the bytes written: one JSON
     /// line that subscribers can forward without encoding it again.
-    pub fn append_encoded(&mut self, record: EncodedRecord<'_>) -> Result<Vec<u8>> {
+    pub fn append_encoded(&mut self, record: EncodedRecord<'_>) -> Result<Bytes> {
         self.check_pending()?;
         self.check_capacity(record.bytes.len(), record.class)?;
         self.commit(Arc::clone(record.event), record.bytes)
     }
     pub fn append(&mut self, event: Value, class: AppendClass) -> Result<()> {
         self.check_pending()?;
-        let bytes = encode(&event)?;
+        let bytes = Bytes::from(encode(&event)?);
         self.check_capacity(bytes.len(), class)?;
         self.commit(Arc::new(event), bytes).map(drop)
     }
-    fn commit(&mut self, event: Arc<Value>, bytes: Vec<u8>) -> Result<Vec<u8>> {
+    fn commit(&mut self, event: Arc<Value>, bytes: Bytes) -> Result<Bytes> {
         self.pending = Some(bytes);
         let written = self.write_pending()?;
         self.records.push(event);
+        self.lines.push(written.clone());
         self.ends.push(self.size);
         Ok(written)
     }
     /// Write and sync the pending bytes; they leave `pending` only once
     /// durable.
-    fn write_pending(&mut self) -> Result<Vec<u8>> {
+    fn write_pending(&mut self) -> Result<Bytes> {
         let bytes = self.pending.as_ref().expect("pending record");
         self.storage.write_all(bytes)?;
         // every admitted command is durable before execution or publication.
@@ -247,7 +266,7 @@ impl Journal {
     }
     /// Replace an uncertain write with the exact pending bytes; returns the
     /// record and the bytes now durable.
-    pub fn retry(&mut self) -> Result<Option<(Arc<Value>, Vec<u8>)>> {
+    pub fn retry(&mut self) -> Result<Option<(Arc<Value>, Bytes)>> {
         let Some(bytes) = self.pending.as_ref() else {
             return Ok(None);
         };
@@ -255,8 +274,13 @@ impl Journal {
         self.storage.truncate(self.size)?;
         let written = self.write_pending()?;
         self.records.push(Arc::clone(&event));
+        self.lines.push(written.clone());
         self.ends.push(self.size);
         Ok(Some((event, written)))
+    }
+    /// Each record's journaled line, newline included.
+    pub fn lines(&self) -> &[Bytes] {
+        &self.lines
     }
     /// The journaled lines of the records from index `after` on, byte for
     /// byte as they were written.
@@ -304,20 +328,16 @@ fn private_options(options: &mut OpenOptions) {
     }
 }
 
-fn read_records(file: &File) -> Result<(Vec<Arc<Value>>, Vec<u64>, u64)> {
-    let mut records = Vec::new();
-    let (ends, size) = scan(file, |event| {
-        records.push(Arc::new(event));
-        Ok(())
-    })?;
-    Ok((records, ends, size))
-}
-
-/// Decode each complete record in order. A torn final record ends the scan;
+/// Decode each complete record in order and pass it with its line, which
+/// shares one buffer with the others. A torn final record ends the scan;
 /// damage before the end is an error.
-fn scan(mut file: &File, mut each: impl FnMut(Value) -> Result<()>) -> Result<(Vec<u64>, u64)> {
+fn scan(
+    mut file: &File,
+    mut each: impl FnMut(Value, Bytes) -> Result<()>,
+) -> Result<(Vec<u64>, u64)> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
+    let bytes = Bytes::from(bytes);
     let complete = memchr::memrchr(b'\n', &bytes).map_or(0, |last| last + 1);
     let mut ends = Vec::new();
     let mut start = 0;
@@ -342,7 +362,7 @@ fn scan(mut file: &File, mut each: impl FnMut(Value) -> Result<()>) -> Result<(V
             {
                 break;
             }
-            each(event)?;
+            each(event, bytes.slice(start..line_end))?;
             ends.push(line_end as u64);
             start = line_end;
         }
@@ -352,16 +372,16 @@ fn scan(mut file: &File, mut each: impl FnMut(Value) -> Result<()>) -> Result<(V
 
 /// [`scan`] from byte `start`, decoding each line on its own.
 fn scan_lines(
-    bytes: &[u8],
+    bytes: &Bytes,
     mut start: usize,
     mut ends: Vec<u64>,
-    mut each: impl FnMut(Value) -> Result<()>,
+    mut each: impl FnMut(Value, Bytes) -> Result<()>,
 ) -> Result<(Vec<u64>, u64)> {
     while let Some(newline) = memchr::memchr(b'\n', &bytes[start..]) {
         let end = start + newline + 1;
         match serde_json::from_slice(&bytes[start..end]) {
             Ok(event) => {
-                each(event)?;
+                each(event, bytes.slice(start..end))?;
                 ends.push(end as u64);
                 start = end;
             }
@@ -444,6 +464,7 @@ mod tests {
             storage: Box::new(storage),
             size,
             records: Vec::new(),
+            lines: Vec::new(),
             ends: Vec::new(),
             pending: None,
             fail_sync: false,
@@ -462,6 +483,7 @@ mod tests {
             }),
             size: MAX_LOG_BYTES - record_size,
             records: Vec::new(),
+            lines: Vec::new(),
             ends: Vec::new(),
             pending: None,
             fail_sync: false,
@@ -616,6 +638,7 @@ mod tests {
             }),
             size: 0,
             records: vec![],
+            lines: Vec::new(),
             ends: Vec::new(),
             pending: None,
             #[cfg(test)]
@@ -692,13 +715,13 @@ mod tests {
         for bytes in cases {
             std::fs::write(&path, bytes).unwrap();
             let mut streamed = Vec::new();
-            let scanned = scan(&File::open(&path).unwrap(), |event| {
+            let scanned = scan(&File::open(&path).unwrap(), |event, _| {
                 streamed.push(event);
                 Ok(())
             })
             .map_err(|e| e.message);
             let mut lined = Vec::new();
-            let expected = scan_lines(bytes, 0, Vec::new(), |event| {
+            let expected = scan_lines(&Bytes::from_static(bytes), 0, Vec::new(), |event, _| {
                 lined.push(event);
                 Ok(())
             })
@@ -766,6 +789,7 @@ mod ownership_tests {
             storage: Box::new(file),
             size: 0,
             records: Vec::new(),
+            lines: Vec::new(),
             ends: Vec::new(),
             pending: None,
             #[cfg(test)]

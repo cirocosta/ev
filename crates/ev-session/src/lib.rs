@@ -461,9 +461,9 @@ impl Manager {
         {
             let mut owner = lock(&session.inner);
             let Inner { journal, state, .. } = &mut *owner;
-            for event in &journal.records {
+            for (event, line) in journal.records.iter().zip(journal.lines()) {
                 state
-                    .apply_shared(event)
+                    .apply_line(event, line)
                     .map_err(|e| SessionError::invalid(e.to_string()))?;
             }
             if text(&owner.state.session, "id") != id {
@@ -1265,9 +1265,10 @@ impl Session {
         // the journal, the retained messages, and subscribers share one value.
         let event = Arc::new(event);
         let encoded = owner.journal.encode_checked(&event, class)?;
+        let line = encoded.line().clone();
         let prepared = owner
             .state
-            .prepare_shared(&event)
+            .prepare_line(&event, &line)
             .map_err(|e| SessionError::invalid(e.to_string()))?;
         let line = match owner.journal.append_encoded(encoded) {
             Ok(line) => line,
@@ -1304,7 +1305,7 @@ impl Session {
         let Ok(line) = journal::encode(&frame) else {
             return;
         };
-        self.publish(owner, Arc::new(frame), line);
+        self.publish(owner, Arc::new(frame), line.into());
     }
     /// Hand `event` and its encoded `line` to every subscriber. A durable
     /// record is only published after its append succeeded.
@@ -1312,14 +1313,11 @@ impl Session {
         clippy::unused_self,
         reason = "publication remains on the session owning subscriber lifetimes"
     )]
-    fn publish(&self, owner: &mut Inner, event: Arc<Value>, line: Vec<u8>) {
+    fn publish(&self, owner: &mut Inner, event: Arc<Value>, line: bytes::Bytes) {
         if owner.subscribers.is_empty() {
             return;
         }
-        let published = Published {
-            event,
-            line: line.into(),
-        };
+        let published = Published { event, line };
         let persisted = published["seq"].as_u64().unwrap_or(0) > 0;
         owner
             .subscribers
@@ -1340,7 +1338,7 @@ impl Session {
         if let Some((event, line)) = owner.journal.retry()? {
             owner
                 .state
-                .apply_shared(&event)
+                .apply_line(&event, &line)
                 .map_err(|e| SessionError::invalid(e.to_string()))?;
             if text(&event, "type") == "message" && text(&event["message"], "role") == "assistant" {
                 owner.partial.clear();
