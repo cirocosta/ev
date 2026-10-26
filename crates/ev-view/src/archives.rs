@@ -456,6 +456,7 @@ impl Library {
                     })),
             );
         let actions = div()
+            .debug_selector(|| "archive-detail-actions".into())
             .flex()
             .flex_wrap()
             .gap_2()
@@ -484,13 +485,13 @@ impl Library {
                         })),
                 )
             });
-        div().id("archive-detail").flex_1().min_w_0().overflow_y_scroll().px_8().py_6()
-            .child(div().max_w(px(theme::MEASURE)).flex().flex_col().gap_6()
+        div().id("archive-detail").flex_1().min_w_0().flex().flex_col().overflow_y_scroll().px_8().py_6()
+            .child(div().flex_none().w_full().max_w(px(theme::MEASURE)).flex().flex_col().gap_6()
                 .child(header)
                 .when(workspace_removed(session), |d| d.child(note("Workspace removed · Full session record retained")))
                 .child(tabs)
-                .child(div().text_sm().line_height(px(23.)).child(record.summary().to_string()))
-                .child(note(if approved { "Approved by you. Background summary refreshes do not change this record." } else { "This older session has not been reviewed. Its full record is still available." }))
+                .child(div().debug_selector(|| "archive-detail-summary".into()).flex_none().w_full().text_sm().line_height(px(23.)).child(record.summary().to_string()))
+                .child(note(if approved { "Approved by you. Background summary refreshes do not change this record." } else { "This older session has not been reviewed. Its full record is still available." }).debug_selector(|| "archive-detail-notice".into()))
                 .when(cleanup_pending(session), |d| d.child(div().text_sm().text_color(theme::danger()).child("Workspace cleanup is incomplete. Finish cleanup before learning workflows can use this session.")))
                 .when(retained_legacy(session), |d| d.child(note("This legacy archive kept its workspace and cannot enter the reviewed learning flow. Its original record remains available.")))
                 .when(record.offline, |d| d.child(note("This machine is offline. The listing may be out of date; opening the full record requires a connection.")))
@@ -701,6 +702,50 @@ mod tests {
             offline: false,
             session,
         }
+    }
+
+    #[gpui::test]
+    fn detail_reserves_wrapped_summary_height(cx: &mut gpui::TestAppContext) {
+        let mut record = record();
+        record.session.archive = Some(ev_client::Archive {
+            complete: true,
+            keep_workspace: false,
+        });
+        record.session.review.as_mut().unwrap().summary = (1..=20)
+            .map(|line| format!("Summary line {line}: preserve the decisions and context from this session so future work can continue without losing important details."))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (_, cx) = cx.add_window_view(|_, cx| Library::new(vec![record], None, cx));
+        let mut previous_height = None;
+        for width in [1400., 1800.] {
+            cx.simulate_resize(gpui::size(px(width), px(500.)));
+            cx.update(|window, cx| window.draw(cx).clear());
+            let summary = cx.debug_bounds("archive-detail-summary").unwrap();
+            let notice = cx.debug_bounds("archive-detail-notice").unwrap();
+            let actions = cx.debug_bounds("archive-detail-actions").unwrap();
+            assert!(notice.top() >= summary.bottom());
+            assert!(actions.top() >= notice.bottom());
+            assert!(summary.size.width <= px(theme::MEASURE));
+            assert!(
+                summary.size.height >= px(20. * 23.),
+                "width {width}: {summary:?}"
+            );
+            if let Some(height) = previous_height {
+                assert_eq!(
+                    summary.size.height, height,
+                    "wrapping must use the capped detail width"
+                );
+            }
+            previous_height = Some(summary.size.height);
+        }
+        cx.simulate_resize(gpui::size(px(900.), px(400.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let summary = cx.debug_bounds("archive-detail-summary").unwrap();
+        let notice = cx.debug_bounds("archive-detail-notice").unwrap();
+        let actions = cx.debug_bounds("archive-detail-actions").unwrap();
+        assert!(summary.size.height > previous_height.unwrap());
+        assert!(notice.top() >= summary.bottom());
+        assert!(actions.top() >= notice.bottom());
     }
 
     #[gpui::test]
