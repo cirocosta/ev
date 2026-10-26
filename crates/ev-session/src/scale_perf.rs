@@ -186,10 +186,17 @@ fn bench_server_scale_loaded_sessions() {
         "fds"
     );
     // journals of about 400 KB each: the mixes differ in record count.
-    for (mix, events) in [(Mix::Real, 100), (Mix::Small, 650)] {
-        for sessions in [100, 1000] {
-            loaded(mix, events, sessions);
-        }
+    // Then long sessions of 10k records: about 45 MB (Real) and 6 MB
+    // (Small) of journal each, fewer of them.
+    for (mix, events, sessions) in [
+        (Mix::Real, 100, 100),
+        (Mix::Real, 100, 1000),
+        (Mix::Small, 650, 100),
+        (Mix::Small, 650, 1000),
+        (Mix::Real, 10_000, 4),
+        (Mix::Small, 10_000, 20),
+    ] {
+        loaded(mix, events, sessions);
     }
     for sessions in [100, 1000] {
         created(sessions);
@@ -404,15 +411,18 @@ fn bench_server_scale_children() {
         "\n== concurrent turns: S parents at once, each starting M children with `subagent` \
          (scripted provider, {} per model call; a child reads a file twice and answers; \
          fd soft limit {}).\n   \
+         loaded, heap/sess: sessions loaded and live heap per loaded session once turns ended;\n   \
          thr, RSS, heap: process peaks; the allocator keeps freed pages, so RSS includes \
          earlier cases",
         ms(LATENCY),
         process::fd_limit()
     );
     println!(
-        "{:<12} {:>5} {:>5} {:>8} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>6} {:>6} {:>6} {:>9} {:>9} {:>6} {:>8} {:>8}",
+        "{:<12} {:>5} {:>6} {:>9} {:>5} {:>8} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>6} {:>6} {:>6} {:>9} {:>9} {:>6} {:>8} {:>8}",
         "case",
         "sess",
+        "loaded",
+        "heap/sess",
         "turns",
         "wall",
         "parent50",
@@ -519,6 +529,7 @@ fn turns(parents: u64, children: usize) -> Viewers {
     config.runtime = Some(Arc::new(Scripted { children }));
     let manager = Manager::open(config).unwrap();
     let cwd = root.to_str().unwrap();
+    let empty = snapshot();
     let sessions: Vec<_> = (1..=parents)
         .map(|n| {
             manager
@@ -539,16 +550,23 @@ fn turns(parents: u64, children: usize) -> Viewers {
     let base = snapshot();
     let done = Arc::new(AtomicBool::new(false));
     let sampler = thread::spawn({
-        let done = done.clone();
+        let (done, manager) = (done.clone(), manager.clone());
         move || {
             let (mut rss, mut threads) = (0, 0);
+            // loaded sessions about every 100 ms.
+            let mut loaded = Vec::new();
+            let mut sampled = None::<Instant>;
             while !done.load(Ordering::Acquire) {
                 let (now_rss, now_threads) = process::memory();
                 rss = rss.max(now_rss);
                 threads = threads.max(now_threads);
+                if sampled.is_none_or(|at| at.elapsed() >= Duration::from_millis(100)) {
+                    sampled = Some(Instant::now());
+                    loaded.push(lock(&manager.sessions).len());
+                }
                 thread::sleep(Duration::from_millis(5));
             }
-            (rss, threads)
+            (rss, threads, loaded)
         }
     });
     let lister = thread::spawn({
@@ -642,9 +660,12 @@ fn turns(parents: u64, children: usize) -> Viewers {
     let spent = counters::since(counts);
     let peak_heap = alloc::peak();
     done.store(true, Ordering::Release);
-    let (peak_rss, peak_threads) = sampler.join().unwrap();
+    let (peak_rss, peak_threads, loaded_series) = sampler.join().unwrap();
     let list = lister.join().unwrap();
     let stream = streamer.join().unwrap();
+    // what the sessions keep once their turns ended, all still loaded.
+    let loaded = lock(&manager.sessions).len();
+    let retained = alloc::live() - empty.live;
 
     let mut parent_turns = Vec::new();
     let mut child_turns = Vec::new();
@@ -719,8 +740,9 @@ fn turns(parents: u64, children: usize) -> Viewers {
     let syncs = spent.record_syncs + spent.other_syncs;
     let per_turn = syncs as f64 / turns.max(1) as f64;
     println!(
-        "{case:<12} {:>5} {turns:>5} {:>8} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {syncs:>6} {per_turn:>6.1} {:>6} {:>9} {:>9} {peak_threads:>6} {:>8} {:>8}",
+        "{case:<12} {:>5} {loaded:>6} {:>9} {turns:>5} {:>8} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {syncs:>6} {per_turn:>6.1} {:>6} {:>9} {:>9} {peak_threads:>6} {:>8} {:>8}",
         ids.len(),
+        signed_size(per(retained, loaded)),
         ms(wall),
         ms(rank(&parent_turns, 50)),
         ms(rank(&parent_turns, 99)),
@@ -738,6 +760,8 @@ fn turns(parents: u64, children: usize) -> Viewers {
         "EV_BENCH {}",
         json!({"workload": "scale.turns", "case": case, "parents": parents,
             "children_each": children, "sessions": ids.len(), "turns": turns,
+            "loaded": loaded, "loaded_series_100ms": loaded_series,
+            "heap_retained": retained, "heap_retained_per_session": per(retained, loaded),
             "records": records, "model_latency_ns": nanos(LATENCY),
             "ns_wall": nanos(wall), "ns_wall_polled": nanos(polled),
             "ns_parent_turn_p50": nanos(rank(&parent_turns, 50)),
