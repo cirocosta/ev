@@ -294,8 +294,7 @@ fn prepare(source: &str) -> Result<Vec<prepared::Prepared>, &'static str> {
     let blocks = markdown::parse_document(source);
     blocks
         .iter()
-        .map(|block| complexity(block, 0))
-        .collect::<Result<Vec<_>, _>>()?;
+        .try_for_each(|block| complexity(block, 0).map(|_| ()))?;
     Ok(blocks.into_iter().map(prepared::Prepared::take).collect())
 }
 
@@ -390,21 +389,13 @@ fn complexity(block: &Block, depth: usize) -> Result<usize, &'static str> {
             if items.len() > 128 {
                 return Err("list exceeds 128 items");
             }
-            items
-                .iter()
-                .flatten()
-                .map(|b| complexity(b, depth + 1))
-                .collect::<Result<Vec<_>, _>>()?
-                .iter()
-                .sum::<usize>()
-                + items.len()
+            items.iter().flatten().try_fold(0, |size, block| {
+                complexity(block, depth + 1).map(|next| size + next)
+            })? + items.len()
         }
-        Block::Quote(blocks) => blocks
-            .iter()
-            .map(|b| complexity(b, depth + 1))
-            .collect::<Result<Vec<_>, _>>()?
-            .iter()
-            .sum(),
+        Block::Quote(blocks) => blocks.iter().try_fold(0, |size, block| {
+            complexity(block, depth + 1).map(|next| size + next)
+        })?,
         Block::Table { head, rows, .. } => {
             if rows.len() > 128 || head.len() > 16 {
                 return Err("table exceeds 128 rows or 16 columns");
