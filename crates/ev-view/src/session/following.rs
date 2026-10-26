@@ -789,7 +789,8 @@ impl SessionView {
             self.want_tool_thumbs();
             self.load_thumbs(cx);
         }
-        self.relayout(false);
+        // a child's rows sit under its call: entries before it keep theirs.
+        self.relayout_from(false, call.0);
         self.keep_tail();
         cx.notify();
     }

@@ -750,6 +750,49 @@ mod tests {
         });
     }
 
+    /// A child's batch lays out only the entries from its call on, and
+    /// leaves the rows a layout of every entry would.
+    #[test]
+    fn a_child_batch_leaves_the_rows_of_a_full_layout() {
+        with_fixture("shell", |view, cx| {
+            install_child(view, 3);
+            let turn = view.transcript.entries[0].clone();
+            view.transcript.entries = vec![turn; 4];
+            view.folds.open.extend(0..4);
+            // the child of a later turn's call, with turns on both sides.
+            let call = (2, 1);
+            let mut child = view.children.remove(&(0, 1)).unwrap();
+            view.folds.calls.remove(&Key::top(0, 1));
+            view.folds.calls.insert(Key::top(call.0, call.1));
+            // the child's turn is still running: its last events follow.
+            let mut events = super::super::fixture::diff_session(3, 1);
+            let rest = events.split_off(events.len() - 2);
+            child.transcript = ev_protocol::Transcript::from_events(&events);
+            view.children.insert(call, child);
+            view.relayout(true);
+            let kept = view
+                .rows
+                .partition_point(|(row, _)| row_entry(*row) < call.0);
+            assert!(kept > 0, "the turns before the call keep their rows");
+            assert!(
+                view.rows
+                    .iter()
+                    .any(|(row, _)| matches!(row, Row::Child(c, _) if *c == call)),
+                "the child's rows show"
+            );
+            let before = view.rows.clone();
+            let batch = rest
+                .into_iter()
+                .map(|e| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e))))
+                .collect();
+            view.child_changed(call, batch, cx);
+            assert_ne!(view.rows, before, "the child's rows changed");
+            let narrow = view.rows.clone();
+            view.relayout(false);
+            assert_eq!(view.rows, narrow);
+        });
+    }
+
     #[test]
     fn closed_histories_do_not_prime_grouping_or_failure_caches() {
         with_fixture("shell", |view, _cx| {

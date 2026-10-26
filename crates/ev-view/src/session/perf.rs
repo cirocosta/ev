@@ -340,9 +340,10 @@ fn session_open(cx: &mut App) -> Vec<Sample> {
 const LIVE_CHILDREN: usize = 24;
 
 /// Times each of 120 frames the running subagents of a long session's
-/// last turn send, in turn, as the parent follows them.
+/// last turn send, in turn, as the parent follows them. A live session
+/// opens every turn, so all of their rows are laid out.
 fn subagent_live(cx: &mut App) -> Vec<Sample> {
-    let view = replayed_view(cx, &long());
+    let view = session_view(cx, &long());
     view.update(cx, |view, cx| {
         let last = view.transcript.entries.len() - 1;
         let calls: Vec<(usize, usize)> = (0..LIVE_CHILDREN).map(|item| (last, item)).collect();
