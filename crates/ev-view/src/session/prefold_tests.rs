@@ -84,8 +84,13 @@ fn replay(events: &[ev_protocol::Event]) -> Vec<Followed> {
 /// What applying a batch leaves in the view, beyond its rows and its
 /// transcript, which compares whole.
 fn state(view: &SessionView) -> String {
+    let keys = |set: &rustc_hash::FxHashSet<Key>| {
+        let mut keys: Vec<_> = set.iter().map(|k| (k.call, k.entry, k.item)).collect();
+        keys.sort_unstable();
+        keys
+    };
     format!(
-        "label {:?}\nactivity {:?} compaction {:?} replayed {} controller {:?}\nopen {:?}\nconnection {:?}",
+        "label {:?}\nactivity {:?} compaction {:?} replayed {} controller {:?}\nopen {:?}\nconnection {:?}\nauto {:?} preview {:?} full {:?}",
         view.label,
         view.activity,
         view.compaction,
@@ -97,6 +102,9 @@ fn state(view: &SessionView) -> String {
             open
         },
         view.connection,
+        keys(&view.folds.auto_full),
+        keys(&view.folds.preview),
+        keys(&view.folds.full),
     )
 }
 
@@ -265,7 +273,7 @@ fn whole_replay_preserves_latest_answer_defaults_and_live_collapse() {
         ];
         for n in 0..count {
             replay.push(event(
-            json!({"type":"message","message":{"role":"assistant","text":format!("answer {n}")}}),
+            json!({"type":"message","message":{"role":"assistant","text":if n + 1 == count { "large answer paragraph.\n\n".repeat(13000) } else { format!("answer {n}") }}}),
             n as u64 + 3,
         ));
         }
@@ -287,6 +295,16 @@ fn whole_replay_preserves_latest_answer_defaults_and_live_collapse() {
         assert!(view.prefolding.is_some());
         view
     });
+    let owned = cx.new(|cx| {
+        let mut view = view(cx);
+        let mut folder = Prefolder::default();
+        let rest = replay()
+            .into_iter()
+            .map(|message| folder.push_owned(message))
+            .collect();
+        view.apply_replay(vec![Followed::Replay(rest)], folder.finish(), cx);
+        view
+    });
     let first_live = || {
         vec![
             event(
@@ -301,8 +319,9 @@ fn whole_replay_preserves_latest_answer_defaults_and_live_collapse() {
     };
     here.update(&mut cx, |view, cx| view.apply(first_live(), cx));
     away.update(&mut cx, |view, cx| view.apply(first_live(), cx));
+    owned.update(&mut cx, |view, cx| view.apply(first_live(), cx));
     cx.run_until_parked();
-    for entity in [&here, &away] {
+    for entity in [&here, &away, &owned] {
         entity.update(&mut cx, |view, cx| {
             assert!(view.prefolding.is_none());
             assert!(!view.folds.text_full(Key::top(0, 0)));
@@ -321,5 +340,9 @@ fn whole_replay_preserves_latest_answer_defaults_and_live_collapse() {
     let (here_folds, here_state) = here.read_with(&cx, |view, _| (view.folds.clone(), state(view)));
     let (away_folds, away_state) = away.read_with(&cx, |view, _| (view.folds.clone(), state(view)));
     assert_eq!(here_folds, away_folds);
+    let (owned_folds, owned_state) =
+        owned.read_with(&cx, |view, _| (view.folds.clone(), state(view)));
+    assert_eq!(here_folds, owned_folds);
+    assert_same(&here_state, &owned_state, "owned whole replay");
     assert_same(&here_state, &away_state, "whole replay");
 }
