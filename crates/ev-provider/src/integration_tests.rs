@@ -377,6 +377,52 @@ printf '%s\n' '{"type":"result","subtype":"success"}'
         .unwrap();
     assert_eq!(host.approvals, 1);
 }
+/// How long a Claude run takes to return after `cancel` sets its flag,
+/// while Claude Code is still working on its answer.
+fn claude_cancel_latency(cancel: fn(&AtomicBool)) -> Duration {
+    let temp = Scratch::new();
+    let started = temp.0.join("started");
+    let provider = script(&temp, &format!(": > '{}'\nsleep 30", started.display()));
+    let flag = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let caller = scope.spawn(|| {
+            let result = provider.run(
+                &Request::default(),
+                &temp.0,
+                &BTreeMap::new(),
+                &flag,
+                &mut ClaudeHost::default(),
+            );
+            (result, Instant::now())
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while !started.exists() {
+            assert!(Instant::now() < until, "Claude Code did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let start = Instant::now();
+        cancel(&flag);
+        let (result, returned) = caller.join().unwrap();
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        returned.duration_since(start)
+    })
+}
+#[test]
+fn a_signalled_cancel_ends_a_claude_run_at_once() {
+    let latency = claude_cancel_latency(|flag| {
+        flag.store(true, Ordering::Release);
+        crate::wake_cancelled();
+    });
+    assert!(latency < Duration::from_millis(100), "{latency:?}");
+}
+#[test]
+fn a_claude_run_sees_an_unsignalled_cancel_by_the_recheck() {
+    let latency = claude_cancel_latency(|flag| flag.store(true, Ordering::Release));
+    assert!(
+        latency < crate::RECHECK + Duration::from_millis(250),
+        "{latency:?}"
+    );
+}
 #[test]
 fn claude_cannot_record_unapproved_native_tool_work() {
     let temp = Scratch::new();

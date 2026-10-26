@@ -12,10 +12,10 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
     time::{Duration, Instant},
 };
+use tokio::sync::mpsc::error::TrySendError;
 
 pub trait Host {
     fn progress(&mut self, progress: Progress);
@@ -43,6 +43,8 @@ struct Signals {
     pending: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     canceled: Arc<Mutex<HashSet<String>>>,
     stopped: Arc<AtomicBool>,
+    /// Ends the cancel watch when the run ends.
+    stop: Arc<tokio::sync::Notify>,
     read_closed: Arc<AtomicBool>,
 }
 impl Signals {
@@ -155,6 +157,7 @@ impl Claude {
     ) -> Result<Usage, Error> {
         crate::check_cancel(cancel)?;
         let content = history(request)?;
+        let shared = crate::shared()?;
         let mut process = self.start(request, cwd, environment)?;
         let mut stdin = process
             .child
@@ -168,13 +171,13 @@ impl Claude {
             .ok_or_else(|| Error::Protocol("missing Claude output pipe".into()))?;
         let signals = Signals::default();
         let reader_signals = signals.clone();
-        let (send, receive) = mpsc::sync_channel(256);
+        let (send, mut receive) = tokio::sync::mpsc::channel(256);
         let reader = std::thread::spawn(move || read_frames(stdout, &send, &reader_signals));
         let result = std::thread::scope(|scope| {
             let signals = &signals;
             let _completion = RunCompletion(signals);
             let pid = process.child.id();
-            scope.spawn(move || watch(cancel, signals, pid));
+            scope.spawn(move || watch(shared, cancel, signals, pid));
             let result = (|| {
                 write(
                     &mut stdin,
@@ -195,17 +198,26 @@ impl Claude {
                     message_id: String::new(),
                     blocks: HashMap::new(),
                 };
+                // one registration for the run, so no signal is lost
+                // between frames.
+                let mut cancelled = std::pin::pin!(crate::cancelled(cancel));
                 loop {
                     crate::check_cancel(cancel)?;
-                    let frame = match receive.recv_timeout(Duration::from_millis(20)) {
-                        Ok(frame) => frame?,
-                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(_) => {
-                            return Err(Error::Transport(
-                                "Claude stream reader stopped before result".into(),
-                            ));
+                    let frame = shared.runtime.block_on(async {
+                        tokio::select! {
+                            biased;
+                            () = cancelled.as_mut() => Err(Error::Cancelled),
+                            frame = receive.recv() => Ok(frame),
                         }
+                    })?;
+                    // stopping Claude Code on a cancel ends its stream too.
+                    crate::check_cancel(cancel)?;
+                    let Some(frame) = frame else {
+                        return Err(Error::Transport(
+                            "Claude stream reader stopped before result".into(),
+                        ));
                     };
+                    let frame = frame?;
                     if let Some(usage) = protocol.consume(&frame)? {
                         return Ok(usage);
                     }
@@ -225,6 +237,8 @@ struct RunCompletion<'a>(&'a Signals);
 impl Drop for RunCompletion<'_> {
     fn drop(&mut self) {
         self.0.stopped.store(true, Ordering::Release);
+        // a permit, if the watch is not waiting yet.
+        self.0.stop.notify_one();
         self.0.cancel_approvals();
     }
 }
@@ -235,22 +249,27 @@ impl Drop for ReaderCompletion<'_> {
         self.0.cancel_approvals();
     }
 }
-fn watch(cancel: &AtomicBool, signals: &Signals, pid: u32) {
-    while !signals.stopped.load(Ordering::Acquire) {
-        if cancel.load(Ordering::Acquire) {
-            signals.cancel_approvals();
-            let _ = nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(i32::try_from(pid).expect("OS process IDs fit i32")),
-                nix::sys::signal::Signal::SIGTERM,
-            );
-            return;
+/// Wait for the run's cancel, signalled or seen on a recheck, while the
+/// run lasts; then deny pending approvals and stop Claude Code, even if
+/// the run waits on its host.
+fn watch(shared: &crate::Shared, cancel: &AtomicBool, signals: &Signals, pid: u32) {
+    let cancelled = shared.runtime.block_on(async {
+        tokio::select! {
+            () = crate::cancelled(cancel) => true,
+            () = signals.stop.notified() => false,
         }
-        std::thread::sleep(Duration::from_millis(20));
+    });
+    if cancelled {
+        signals.cancel_approvals();
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(i32::try_from(pid).expect("OS process IDs fit i32")),
+            nix::sys::signal::Signal::SIGTERM,
+        );
     }
 }
 fn read_frames(
     stdout: ChildStdout,
-    send: &mpsc::SyncSender<Result<Value, Error>>,
+    send: &tokio::sync::mpsc::Sender<Result<Value, Error>>,
     signals: &Signals,
 ) {
     let _completion = ReaderCompletion(signals);
@@ -286,7 +305,7 @@ fn read_frames(
     }
 }
 fn queue_frame(
-    send: &mpsc::SyncSender<Result<Value, Error>>,
+    send: &tokio::sync::mpsc::Sender<Result<Value, Error>>,
     mut frame: Result<Value, Error>,
     signals: &Signals,
 ) -> bool {
@@ -294,8 +313,8 @@ fn queue_frame(
     loop {
         match send.try_send(frame) {
             Ok(()) => return true,
-            Err(mpsc::TrySendError::Disconnected(_)) => return false,
-            Err(mpsc::TrySendError::Full(value)) => {
+            Err(TrySendError::Closed(_)) => return false,
+            Err(TrySendError::Full(value)) => {
                 frame = value;
                 if signals.stopped.load(Ordering::Acquire)
                     || start.elapsed() > Duration::from_secs(5)
