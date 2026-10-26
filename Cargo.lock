@@ -2280,6 +2280,7 @@ dependencies = [
 name = "ev-protocol"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "chrono",
  "rustc-hash 2.1.3",
  "serde",

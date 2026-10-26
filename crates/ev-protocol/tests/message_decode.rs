@@ -53,6 +53,42 @@ fn shared_events_are_retained_without_a_copy() {
 }
 
 #[test]
+fn line_records_decode_as_the_values_they_were_admitted_from() {
+    let mut lines = AuthoritativeState::default();
+    let mut values = AuthoritativeState::default();
+    // a decoded value turns an integer -0 into 0 when it decodes a model
+    // message; a line keeps the number as journaled.
+    let numbers = r#"{"big":1234567890123456789012345678901234567890,"huge":1e400,"x":-1.50}"#;
+    let events = [
+        r#"{"seq":1,"time":"2026-10-23T12:00:00Z","type":"session","session":{"id":"s","cwd":"/tmp"}}"#
+            .to_owned(),
+        r#"{"seq":2,"time":"2026-10-23T12:00:00Z","type":"turn.start","turn_start":{"id":"t"}}"#
+            .to_owned(),
+        format!(
+            r#"{{"type":"message","seq":3,"time":"2026-10-23T12:00:00Z","message":{{"role":"assistant","text":"a \"quoted\" 🦀","future":{numbers},"tool_calls":[{{"id":"c","name":"shell","arguments":{numbers}}}]}}}}"#
+        ),
+        // a repeated key keeps its last value, as the decoded event did.
+        r#"{"seq":4,"time":"2026-10-23T12:00:00Z","type":"message","message":{"role":"user","text":"first"},"message":{"role":"tool","tool_call_id":"c","text":"last"}}"#
+            .to_owned(),
+    ];
+    for event in &events {
+        let line = bytes::Bytes::from(format!("{event}\n"));
+        let raw: Value = serde_json::from_slice(&line).unwrap();
+        lines.apply_line(&raw, &line).unwrap();
+        values.apply(&raw).unwrap();
+    }
+    assert_eq!(lines.message_records.len(), 2);
+    assert_eq!(lines.message_records, values.message_records);
+    assert_eq!(lines.messages(), values.messages());
+    assert_eq!(lines.message_records[1].value()["text"], "last");
+    assert_eq!(lines.open_calls(), values.open_calls());
+    // a change copies the record and leaves the line as journaled.
+    lines.message_records[0].make_mut()["text"] = json!("changed");
+    assert_eq!(lines.message_records[0].value()["text"], "changed");
+    assert_eq!(lines.message_records[0].message().text, "changed");
+}
+
+#[test]
 fn strict_message_decode_preserves_error_order_and_text() {
     let mut state = AuthoritativeState::default();
     apply(&mut state, "session", json!({"id":"s","cwd":"/tmp"}));

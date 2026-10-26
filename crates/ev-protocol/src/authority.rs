@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -67,14 +68,23 @@ pub struct AuthoritativeState {
 }
 
 /// A retained message payload. A journal owner applies events it keeps with
-/// [`AuthoritativeState::apply_shared`], so the record is the `message` of that
-/// shared event rather than a copy; a change copies it first.
+/// [`AuthoritativeState::apply_line`] or [`AuthoritativeState::apply_shared`],
+/// so the record is the `message` of that journal line or shared event rather
+/// than a copy; a change copies it first.
 #[derive(Debug, Clone)]
 pub struct MessageRecord(Retained);
 #[derive(Debug, Clone)]
 enum Retained {
     Event(Arc<Value>),
     Message(Value),
+    /// The event's journal line, decoded when read: bytes take a fraction
+    /// of the memory of a decoded value.
+    Line(Bytes),
+}
+/// The `message` of an event line, ignoring its other fields.
+#[derive(Deserialize)]
+struct LineMessage<T> {
+    message: T,
 }
 impl MessageRecord {
     /// The record's JSON.
@@ -82,22 +92,37 @@ impl MessageRecord {
         match &self.0 {
             Retained::Event(event) => Cow::Borrowed(&event["message"]),
             Retained::Message(message) => Cow::Borrowed(message),
+            Retained::Line(line) => Cow::Owned(
+                serde_json::from_slice::<LineMessage<Value>>(line).map_or_else(
+                    // a line with a repeated key decodes as its value did.
+                    |_| line_value(line)["message"].take(),
+                    |line| line.message,
+                ),
+            ),
         }
     }
     /// The model message the record holds.
     pub fn message(&self) -> model::Message {
+        if let Retained::Line(line) = &self.0
+            && let Ok(line) = serde_json::from_slice::<LineMessage<model::Message>>(line)
+        {
+            return line.message;
+        }
         model::Message::deserialize(&*self.value()).expect("admitted message record")
     }
     /// The record to change; a shared record is copied first.
     pub fn make_mut(&mut self) -> &mut Value {
-        if let Retained::Event(event) = &self.0 {
-            self.0 = Retained::Message(event["message"].clone());
+        if !matches!(self.0, Retained::Message(_)) {
+            self.0 = Retained::Message(self.value().into_owned());
         }
         match &mut self.0 {
             Retained::Message(message) => message,
-            Retained::Event(_) => unreachable!("copied above"),
+            Retained::Event(_) | Retained::Line(_) => unreachable!("copied above"),
         }
     }
+}
+fn line_value(line: &[u8]) -> Value {
+    serde_json::from_slice(line).expect("admitted journal line")
 }
 impl From<Value> for MessageRecord {
     fn from(message: Value) -> Self {
@@ -143,6 +168,8 @@ pub struct PreparedEvent<'a> {
     raw: &'a Value,
     /// The journal's shared copy of `raw`, which retained records reference.
     shared: Option<&'a Arc<Value>>,
+    /// The journal line `raw` was decoded from, which retained records keep.
+    line: Option<&'a Bytes>,
     event: Event,
     message: Option<model::Message>,
     parent_seq: u64,
@@ -162,6 +189,17 @@ impl AuthoritativeState {
         self.apply_prepared(prepared)
     }
 
+    /// [`Self::apply`] for an event the caller keeps as the journal line
+    /// `line`: retained records keep the line rather than decoded values.
+    pub fn apply_line(
+        &mut self,
+        raw: &Value,
+        line: &Bytes,
+    ) -> std::result::Result<(), AuthorityError> {
+        let prepared = self.prepare_line(raw, line)?;
+        self.apply_prepared(prepared)
+    }
+
     /// Commit an admitted event after durability. A different intervening event
     /// invalidates admission; stale preparations never mutate the projection.
     pub fn apply_prepared(
@@ -171,6 +209,7 @@ impl AuthoritativeState {
         let PreparedEvent {
             raw,
             shared,
+            line,
             event,
             message,
             parent_seq,
@@ -188,7 +227,7 @@ impl AuthoritativeState {
         if matches!(event.kind.as_str(), "mail" | "mail.sent") {
             self.retain_mail(raw, &event.kind);
         } else {
-            self.retain(raw, shared, &event, message);
+            self.retain(raw, shared, line, &event, message);
         }
         self.last_seq = seq;
         self.turn.clone_from(&self.view.turn);
@@ -236,6 +275,7 @@ impl AuthoritativeState {
         Ok(PreparedEvent {
             raw,
             shared: None,
+            line: None,
             event,
             message,
             parent_seq: self.last_seq,
@@ -249,6 +289,18 @@ impl AuthoritativeState {
     ) -> std::result::Result<PreparedEvent<'a>, AuthorityError> {
         let mut prepared = self.prepare(raw)?;
         prepared.shared = Some(raw);
+        Ok(prepared)
+    }
+
+    /// [`Self::prepare`] for an event decoded from the journal line `line`,
+    /// which the caller keeps once it is durable.
+    pub fn prepare_line<'a>(
+        &self,
+        raw: &'a Value,
+        line: &'a Bytes,
+    ) -> std::result::Result<PreparedEvent<'a>, AuthorityError> {
+        let mut prepared = self.prepare(raw)?;
+        prepared.line = Some(line);
         Ok(prepared)
     }
 
@@ -759,6 +811,7 @@ impl AuthoritativeState {
         &mut self,
         raw: &Value,
         shared: Option<&Arc<Value>>,
+        line: Option<&Bytes>,
         e: &Event,
         message: Option<model::Message>,
     ) {
@@ -822,10 +875,11 @@ impl AuthoritativeState {
                     self.voice_pending.clear();
                 }
                 self.remember_message(record);
-                self.message_records.push(shared.map_or_else(
-                    || MessageRecord::from(record.clone()),
-                    |event| MessageRecord(Retained::Event(Arc::clone(event))),
-                ));
+                self.message_records.push(match (line, shared) {
+                    (Some(line), _) => MessageRecord(Retained::Line(line.clone())),
+                    (None, Some(event)) => MessageRecord(Retained::Event(Arc::clone(event))),
+                    (None, None) => MessageRecord::from(record.clone()),
+                });
             }
             "file.edit" => {
                 let edit = &raw["file_edit"]["edit"];

@@ -6,6 +6,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+# message records share their journal lines instead of keeping decoded
+# copies.
+bytes = "1"
 chrono.workspace = true
 # hashes the shell lookups the transcript makes per tool result; the
 # viewer already depends on it.
