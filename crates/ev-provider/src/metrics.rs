@@ -1,6 +1,6 @@
 //! Process-local RED metrics; never retains requests, errors, or credentials.
 use crate::{Error, Message, Progress, Provider, Request, Response};
-use ev_protocol::provider_metrics::{ProviderMetricBucket, ProviderMetricRow, ProviderMetrics};
+use ev_protocol::provider_metrics::{ProviderMetricPoint, ProviderMetricRow, ProviderMetrics};
 use std::{
     collections::BTreeMap,
     sync::{Mutex, OnceLock, atomic::AtomicBool},
@@ -8,32 +8,9 @@ use std::{
 };
 
 const SERIES: usize = 128;
-const BOUNDS: [u64; 24] = [
-    10,
-    25,
-    50,
-    100,
-    250,
-    500,
-    1000,
-    2000,
-    5000,
-    10000,
-    15000,
-    30000,
-    45000,
-    60000,
-    90000,
-    120_000,
-    180_000,
-    300_000,
-    600_000,
-    900_000,
-    1_800_000,
-    3_600_000,
-    7_200_000,
-    u64::MAX,
-];
+// two hours support a one-hour chart of rolling one-hour windows.
+const RETENTION: i64 = 7200;
+const DURATIONS: usize = 8192;
 type Key = (String, String, String);
 #[derive(Clone, Default)]
 struct Bucket {
@@ -41,7 +18,8 @@ struct Bucket {
     errors: u64,
     cancelled: u64,
     retries: u64,
-    hist: [u64; 24],
+    successes: u64,
+    durations: Vec<u64>,
 }
 impl Bucket {
     fn add(&mut self, other: &Self) {
@@ -49,36 +27,54 @@ impl Bucket {
         self.errors += other.errors;
         self.cancelled += other.cancelled;
         self.retries += other.retries;
-        for (a, b) in self.hist.iter_mut().zip(other.hist) {
-            *a += b;
-        }
+        self.successes += other.successes;
+        self.durations.extend_from_slice(&other.durations);
     }
-    fn percentile(&self, percent: u64, floor: u64) -> Option<u64> {
-        let count: u64 = self.hist.iter().sum();
-        if count < floor {
+    fn complete(&self) -> bool {
+        self.successes == self.durations.len() as u64
+    }
+    fn percentile(&self, percent: usize, floor: u64) -> Option<u64> {
+        if !self.complete() || self.successes < floor {
             return None;
         }
-        let rank = (count * percent).div_ceil(100);
-        let mut n = 0;
-        for (i, v) in self.hist.iter().enumerate() {
-            n += v;
-            if n >= rank {
-                // the overflow sentinel is not a finite latency estimate.
-                return (BOUNDS[i] != u64::MAX).then_some(BOUNDS[i]);
-            }
-        }
-        None
+        // nearest rank is always an observed integer-millisecond duration.
+        Some(self.durations[(self.durations.len() * percent).div_ceil(100) - 1])
     }
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Series {
     buckets: BTreeMap<i64, Bucket>,
+    stored: usize,
     in_flight: u64,
 }
+impl Series {
+    fn prune(&mut self, at: i64) {
+        while self
+            .buckets
+            .first_key_value()
+            .is_some_and(|(t, _)| *t <= at - RETENTION)
+        {
+            let (_, expired) = self.buckets.pop_first().expect("expired bucket");
+            self.stored -= expired.durations.len();
+        }
+    }
+    fn interval(&self, at: i64, window: i64) -> Bucket {
+        use std::ops::Bound::{Excluded, Included};
+        let mut total = Bucket::default();
+        for (_, bucket) in self.buckets.range((Excluded(at - window), Included(at))) {
+            total.add(bucket);
+        }
+        total.durations.sort_unstable();
+        total
+    }
+}
+#[derive(Clone)]
 pub struct Collector {
     started: i64,
+    watermark: i64,
     rows: BTreeMap<Key, Series>,
     dropped: u64,
+    duration_capacity: usize,
 }
 fn now() -> i64 {
     // anchor wall timestamps once; rolling exposure must not follow clock corrections.
@@ -106,16 +102,23 @@ impl Collector {
     fn new(at: i64) -> Self {
         Self {
             started: at,
+            watermark: at,
+            duration_capacity: DURATIONS,
             rows: BTreeMap::new(),
             dropped: 0,
         }
     }
-    fn begin(&mut self, key: &Key, at: i64) -> bool {
+    fn prune(&mut self, at: i64) {
+        self.watermark = self.watermark.max(at);
         self.rows.retain(|_, row| {
-            row.buckets
-                .retain(|minute, _| *minute >= at / 60 - 59 && *minute <= at / 60);
+            row.prune(self.watermark);
             row.in_flight > 0 || !row.buckets.is_empty()
         });
+    }
+    fn begin(&mut self, key: &Key, at: i64) -> bool {
+        if !self.rows.contains_key(key) {
+            self.prune(at);
+        }
         if !self.rows.contains_key(key) && self.rows.len() >= SERIES {
             self.dropped += 1;
             return false;
@@ -124,51 +127,54 @@ impl Collector {
         true
     }
     fn finish(&mut self, key: &Key, at: i64, result: &Result<Response, Error>, ms: u64) {
+        self.watermark = self.watermark.max(at);
         let Some(row) = self.rows.get_mut(key) else {
             return;
         };
         row.in_flight = row.in_flight.saturating_sub(1);
-        if matches!(result, Err(e) if matches!(e.cause(), Error::CompactionUnsupported)) {
+        row.prune(self.watermark);
+        if at <= self.watermark - RETENTION
+            || matches!(result, Err(e) if matches!(e.cause(), Error::CompactionUnsupported))
+        {
             return;
         }
-        row.buckets
-            .retain(|minute, _| *minute >= at / 60 - 59 && *minute <= at / 60);
-        let bucket = row.buckets.entry(at / 60).or_default();
+        let bucket = row.buckets.entry(at).or_default();
         bucket.calls += 1;
         match result {
             Ok(response) => {
                 bucket.retries += response.stats.retries as u64;
-                let i = BOUNDS.iter().position(|bound| ms <= *bound).unwrap_or(23);
-                bucket.hist[i] += 1;
+                bucket.successes += 1;
+                if row.stored < self.duration_capacity {
+                    bucket.durations.push(ms);
+                    row.stored += 1;
+                }
             }
             Err(e) if matches!(e.cause(), Error::Cancelled) => bucket.cancelled += 1,
             Err(_) => bucket.errors += 1,
         }
     }
     fn snapshot(&self, at: i64, window: u64) -> ProviderMetrics {
-        let first = at / 60 - i64::try_from(window / 60).expect("bounded metrics window") + 1;
+        let width = i64::try_from(window).expect("bounded metrics window");
+        let exposure = |t: i64| u64::try_from(t - self.started.max(t - width)).unwrap_or(0);
         let mut rows = Vec::new();
         for ((provider, model, effort), series) in &self.rows {
-            let mut total = Bucket::default();
-            let mut buckets = Vec::new();
-            for minute in first..=at / 60 {
-                let bucket = series.buckets.get(&minute).cloned().unwrap_or_default();
-                total.add(&bucket);
-                buckets.push(ProviderMetricBucket {
-                    start: stamp(minute * 60),
-                    observed_seconds: u64::try_from(
-                        at.min((minute + 1) * 60) - self.started.max(minute * 60),
-                    )
-                    .unwrap_or(0),
-                    calls: bucket.calls,
-                    errors: bucket.errors,
-                    cancelled: bucket.cancelled,
-                    p50_ms: bucket.percentile(50, 1),
-                });
-            }
+            let total = series.interval(at, width);
             if total.calls == 0 && series.in_flight == 0 {
                 continue;
             }
+            let points = (0..=window / 60)
+                .map(|i| {
+                    let t = at - width + i64::try_from(i * 60).expect("bounded chart");
+                    let interval = series.interval(t, width);
+                    ProviderMetricPoint {
+                        at: stamp(t),
+                        observed_seconds: exposure(t),
+                        successes: interval.successes,
+                        latency_complete: interval.complete(),
+                        p99_ms: interval.percentile(99, 100),
+                    }
+                })
+                .collect();
             rows.push(ProviderMetricRow {
                 provider: provider.clone(),
                 model: model.clone(),
@@ -178,23 +184,26 @@ impl Collector {
                 cancelled: total.cancelled,
                 retries: total.retries,
                 in_flight: series.in_flight,
+                successes: total.successes,
+                latency_complete: total.complete(),
                 p50_ms: total.percentile(50, 1),
                 p95_ms: total.percentile(95, 20),
                 p99_ms: total.percentile(99, 100),
-                buckets,
+                points,
             });
         }
         ProviderMetrics {
             started_at: stamp(self.started),
             window_seconds: window,
-            observed_seconds: u64::try_from(at - self.started.max(first * 60)).unwrap_or(0),
-            bucket_seconds: 60,
+            observed_seconds: exposure(at),
+            point_seconds: 60,
             coverage: "native-provider-calls".into(),
             rows,
             dropped_series_calls: self.dropped,
         }
     }
 }
+
 fn global() -> &'static Mutex<Collector> {
     static METRICS: OnceLock<Mutex<Collector>> = OnceLock::new();
     METRICS.get_or_init(|| Mutex::new(Collector::new(now())))
@@ -203,10 +212,16 @@ pub fn initialize() {
     let _ = global();
 }
 pub fn snapshot(window: u64) -> ProviderMetrics {
-    global()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .snapshot(now(), window)
+    // clone only bounded retained state under the lock; sorting stays outside it.
+    let (collector, at) = {
+        let mut collector = global()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at = now();
+        collector.prune(at);
+        (collector.clone(), at)
+    };
+    collector.snapshot(at, window)
 }
 
 pub(crate) fn wrap(inner: Box<dyn Provider>, provider: &str, effort: &str) -> Box<dyn Provider> {
@@ -245,16 +260,13 @@ impl Measured {
         };
         let start = Instant::now();
         let result = call();
+        let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let completed = now();
         if tracked {
             global()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .finish(
-                    &self.key,
-                    now(),
-                    &result,
-                    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-                );
+                .finish(&self.key, completed, &result, elapsed);
             flight.tracked = false;
         }
         result
@@ -286,64 +298,153 @@ impl Provider for Measured {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn key() -> Key {
+        ("p".into(), "m".into(), "e".into())
+    }
+    fn success(c: &mut Collector, at: i64, ms: u64) {
+        assert!(c.begin(&key(), at));
+        c.finish(&key(), at, &Ok(Response::default()), ms);
+    }
     #[test]
-    fn windows_floors_outcomes_and_expiry() {
+    fn observed_nearest_rank_and_success_floors() {
         let mut c = Collector::new(0);
-        let key = ("codex".into(), "model".into(), "high".into());
-        for _ in 0..100 {
-            assert!(c.begin(&key, 60));
-            c.finish(&key, 60, &Ok(Response::default()), 123);
+        for _ in 0..19 {
+            success(&mut c, 123, 10);
         }
-        assert!(c.begin(&key, 60));
-        c.finish(&key, 60, &Err(Error::Cancelled), 999);
-        assert!(c.begin(&key, 60));
-        c.finish(&key, 60, &Err(Error::Transport("secret".into())), 999);
-        assert!(c.begin(&key, 60));
-        c.finish(&key, 60, &Err(Error::CompactionUnsupported), 999);
-        let s = c.snapshot(60, 900);
-        let row = &s.rows[0];
+        assert_eq!(c.snapshot(123, 900).rows[0].p95_ms, None);
+        success(&mut c, 123, 10);
+        assert_eq!(c.snapshot(123, 900).rows[0].p95_ms, Some(10));
+        for _ in 20..98 {
+            success(&mut c, 123, 10);
+        }
+        success(&mut c, 123, 39);
+        for error in [
+            Error::Cancelled,
+            Error::Transport("secret".into()),
+            Error::CompactionUnsupported,
+        ] {
+            assert!(c.begin(&key(), 123));
+            c.finish(&key(), 123, &Err(error), 999);
+        }
+        assert_eq!(c.snapshot(123, 900).rows[0].p99_ms, None);
+        success(&mut c, 123, 8000);
+        let s = c.snapshot(123, 900);
+        let r = &s.rows[0];
         assert_eq!(
-            (row.calls, row.errors, row.cancelled, row.in_flight),
+            (r.calls, r.errors, r.cancelled, r.in_flight),
             (102, 1, 1, 0)
         );
-        assert_eq!(row.p99_ms, Some(250));
-        assert_eq!(row.buckets.len(), 15);
-        assert_eq!(c.snapshot(3660, 3600).rows, []);
-        assert_eq!(Bucket::default().percentile(50, 1), None);
-        let mut b = Bucket::default();
-        b.hist[0] = 19;
-        assert_eq!(b.percentile(95, 20), None);
-        b.hist[0] = 99;
-        assert_eq!(b.percentile(99, 100), None);
-    }
-    #[test]
-    fn overflow_is_unavailable_not_a_fabricated_latency() {
-        let mut bucket = Bucket::default();
-        bucket.hist[0] = 98;
-        bucket.hist[BOUNDS.len() - 1] = 2;
-        assert_eq!(bucket.percentile(50, 1), Some(10));
-        assert_eq!(bucket.percentile(99, 100), None);
-    }
-
-    #[test]
-    fn exposure_clips_startup_and_partial_minutes() {
-        let mut c = Collector::new(62);
-        let key = ("p".into(), "m".into(), "e".into());
-        assert!(c.begin(&key, 62));
-        c.finish(&key, 63, &Ok(Response::default()), 10);
-        let early = c.snapshot(67, 900);
-        assert_eq!(early.observed_seconds, 5);
-        assert_eq!(early.rows[0].buckets.last().unwrap().observed_seconds, 5);
-        assert!(
-            early.rows[0].buckets[..14]
-                .iter()
-                .all(|b| b.observed_seconds == 0)
+        assert_eq!(
+            (r.p50_ms, r.p95_ms, r.p99_ms),
+            (Some(10), Some(10), Some(39))
         );
-        let later = c.snapshot(125, 900);
-        assert_eq!(later.observed_seconds, 63);
-        assert_eq!(later.rows[0].buckets[13].observed_seconds, 58);
-        assert_eq!(later.rows[0].buckets[14].observed_seconds, 5);
-        assert_eq!(c.snapshot(4000, 900).observed_seconds, 880);
+        assert_eq!(r.points.len(), 16);
+        assert_eq!(r.points.last().unwrap().p99_ms, r.p99_ms);
+    }
+    #[test]
+    fn exact_second_boundaries_exposure_and_stale_window() {
+        let mut c = Collector::new(62);
+        for at in [63, 64, 963, 964] {
+            success(&mut c, at, at as u64);
+        }
+        let s = c.snapshot(963, 900);
+        assert_eq!(s.observed_seconds, 900);
+        assert_eq!(s.rows[0].calls, 2);
+        assert_eq!(s.rows[0].p50_ms, Some(64));
+        assert_eq!(c.snapshot(67, 900).observed_seconds, 5);
+        assert_eq!(c.snapshot(4564, 3600).rows, []);
+    }
+    #[test]
+    fn historical_windows_need_predecessor_hour_and_idle_is_not_a_gap() {
+        let mut c = Collector::new(0);
+        for _ in 0..100 {
+            success(&mut c, 61, 8000);
+        }
+        for _ in 0..100 {
+            success(&mut c, 3601, 39);
+        }
+        let s = c.snapshot(7200, 3600);
+        let r = &s.rows[0];
+        assert_eq!(r.points.len(), 61);
+        assert_eq!(r.points[0].p99_ms, Some(8000));
+        assert_eq!(r.points[1].p99_ms, Some(8000));
+        assert_eq!(r.points[2].p99_ms, Some(39));
+        assert_eq!(r.points.last().unwrap().p99_ms, r.p99_ms);
+        assert_eq!(r.p99_ms, Some(39));
+        assert_eq!(c.snapshot(60, 3600).rows, []);
+    }
+    #[test]
+    fn capacity_keeps_counts_and_recovers_without_biased_quantiles() {
+        let mut c = Collector::new(0);
+        c.duration_capacity = 1;
+        success(&mut c, 1, 10);
+        success(&mut c, 2, 39);
+        let r = &c.snapshot(2, 900).rows[0];
+        assert_eq!((r.calls, r.successes), (2, 2));
+        assert!(!r.latency_complete);
+        assert_eq!((r.p50_ms, r.p95_ms, r.p99_ms), (None, None, None));
+        assert_eq!(c.snapshot(1, 900).rows[0].p50_ms, Some(10));
+        success(&mut c, 7203, 55);
+        let s = c.snapshot(7203, 900);
+        assert!(s.rows[0].latency_complete);
+        assert_eq!(s.rows[0].p50_ms, Some(55));
+    }
+    #[test]
+    fn delayed_completion_does_not_rewind_pruning_or_drop_newer_data() {
+        let mut c = Collector::new(0);
+        assert!(c.begin(&key(), 0));
+        success(&mut c, 8000, 39);
+        c.finish(&key(), 7999, &Ok(Response::default()), 10);
+        assert_eq!(c.watermark, 8000);
+        assert_eq!(c.snapshot(8000, 900).rows[0].calls, 2);
+        assert!(c.begin(&key(), 8000));
+        c.finish(&key(), 1, &Ok(Response::default()), 1);
+        assert_eq!(c.snapshot(8000, 900).rows[0].calls, 2);
+    }
+    #[test]
+    fn retries_in_flight_and_missing_samples_remain_independent() {
+        let mut c = Collector::new(62);
+        assert!(c.begin(&key(), 63));
+        let s = c.snapshot(67, 900);
+        assert_eq!(s.observed_seconds, 5);
+        assert_eq!(s.rows[0].in_flight, 1);
+        assert_eq!(s.rows[0].p50_ms, None);
+        assert!(s.rows[0].points.iter().all(|p| p.p99_ms.is_none()));
+        assert!(
+            s.rows[0].points[..15]
+                .iter()
+                .all(|p| p.observed_seconds == 0)
+        );
+        let mut response = Response::default();
+        response.stats.retries = 3;
+        c.finish(&key(), 68, &Ok(response), 39);
+        let s = c.snapshot(68, 900);
+        assert_eq!((s.rows[0].in_flight, s.rows[0].retries), (0, 3));
+        assert_eq!(s.rows[0].p50_ms, Some(39));
+    }
+    #[test]
+    fn cap_omissions_only_invalidate_affected_windows_and_points() {
+        let mut c = Collector::new(0);
+        c.duration_capacity = 100;
+        for _ in 0..100 {
+            success(&mut c, 1, 39);
+        }
+        success(&mut c, 61, 8000);
+        let s = c.snapshot(901, 900);
+        let r = &s.rows[0];
+        assert!(!r.latency_complete);
+        assert_eq!(r.p99_ms, None);
+        assert!(r.points[0].latency_complete);
+        assert_eq!(r.points[0].p99_ms, Some(39));
+        assert!(!r.points[1].latency_complete);
+        assert_eq!(r.points[1].p99_ms, None);
+        // missing duration expired from the queried window, even before retention.
+        assert!(c.begin(&key(), 962));
+        c.finish(&key(), 962, &Err(Error::Cancelled), 0);
+        let s = c.snapshot(962, 900);
+        assert!(s.rows[0].latency_complete);
+        assert_eq!(s.rows[0].successes, 0);
+        assert_eq!(s.rows[0].calls, 1);
     }
     #[test]
     fn cardinality_and_labels_are_bounded() {

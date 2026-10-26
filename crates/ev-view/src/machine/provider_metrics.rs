@@ -1,5 +1,5 @@
 //! Server-owned provider call metrics. No journal reconstruction or client samples.
-// display ratios and approximate durations need no exact wide-integer precision.
+// display ratios and chart heights need no exact wide-integer precision.
 #![allow(clippy::cast_precision_loss)]
 
 use crate::{feed, projects, theme};
@@ -8,38 +8,10 @@ use gpui::{
     relative,
 };
 
-#[derive(Clone, Copy, Default, PartialEq)]
-enum Trend {
-    #[default]
-    Rate,
-    Errors,
-    Median,
-}
-impl Trend {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Rate => "Rate",
-            Self::Errors => "Errors",
-            Self::Median => "Median duration",
-        }
-    }
-}
-
 #[derive(Clone, Default)]
-struct Bucket {
+struct Point {
     label: String,
-    rate: Option<f64>,
-    errors: Option<f64>,
-    median: Option<f64>,
-}
-impl Bucket {
-    fn value(&self, trend: Trend) -> Option<f64> {
-        match trend {
-            Trend::Rate => self.rate,
-            Trend::Errors => self.errors,
-            Trend::Median => self.median,
-        }
-    }
+    p99_ms: Option<u64>,
 }
 
 #[derive(Clone, Default)]
@@ -53,16 +25,16 @@ struct Row {
     retries: u64,
     rate: Option<f64>,
     errors: Option<f64>,
-    p50: Option<f64>,
-    p95: Option<f64>,
-    p99: Option<f64>,
-    buckets: Vec<Bucket>,
+    p50: Option<u64>,
+    p95: Option<u64>,
+    p99: Option<u64>,
+    points: Vec<Point>,
+    latency_complete: bool,
 }
 
 pub(super) struct ProviderMetrics {
     client: ev_client::Client,
     window: &'static str,
-    trend: Trend,
     expanded: bool,
     rows: Vec<Row>,
     detail: String,
@@ -70,7 +42,7 @@ pub(super) struct ProviderMetrics {
     received: bool,
     select_window: Option<std::sync::Arc<std::sync::Mutex<&'static str>>>,
     poll: Task<()>,
-    controls: Option<[gpui::FocusHandle; 6]>,
+    controls: Option<[gpui::FocusHandle; 3]>,
 }
 
 impl ProviderMetrics {
@@ -83,7 +55,6 @@ impl ProviderMetrics {
         Self {
             client,
             window: "15m",
-            trend: Trend::Rate,
             expanded: false,
             rows: Vec::new(),
             detail: String::new(),
@@ -134,7 +105,7 @@ impl ProviderMetrics {
                 self.rows = snapshot
                     .rows
                     .iter()
-                    .map(|row| project(row, snapshot.observed_seconds))
+                    .map(|row| project(row, snapshot.observed_seconds, snapshot.window_seconds))
                     .collect();
                 self.detail = format!(
                     "{}s observed · {}s window · {} dropped series calls",
@@ -168,44 +139,33 @@ impl ProviderMetrics {
             retries: 3,
             rate: Some(calls as f64 / 15.),
             errors: Some(0.025),
-            p50: Some(4.2 + index as f64),
-            p95: Some(12.5),
-            p99: Some(21.),
-            buckets: (0..30)
-                .map(|i| {
-                    let rate = f64::from(i % 7 + 2) * (index + 1) as f64;
-                    Bucket {
-                        label: format!(
-                            "Synthetic bucket {i} · {rate:.1} calls/min · 2.5% errors · median 4.2s"
-                        ),
-                        rate: Some(rate),
-                        errors: Some(0.025),
-                        median: Some(4.2),
-                    }
+            p50: Some(4200 + index as u64 * 1000),
+            p95: Some(12500),
+            p99: Some(21000),
+            latency_complete: true,
+            points: (0..16)
+                .map(|i| Point {
+                    label: format!("Synthetic rolling 15m p99 point {i} · not measured"),
+                    p99_ms: Some(21000),
                 })
                 .collect(),
         })
         .collect();
     }
-    fn top(&self) -> f64 {
+    fn top(&self) -> u64 {
         self.rows
             .iter()
-            .flat_map(|r| &r.buckets)
-            .filter_map(|b| b.value(self.trend))
-            .fold(
-                if self.trend == Trend::Errors {
-                    1.
-                } else {
-                    0.001
-                },
-                f64::max,
-            )
+            .flat_map(|r| &r.points)
+            .filter_map(|p| p.p99_ms)
+            .max()
+            .unwrap_or(1)
+            .max(1)
     }
     #[expect(
         clippy::cast_possible_truncation,
         reason = "normalized chart heights use subpixel precision"
     )]
-    fn chart(&self, row: &Row, index: usize, top: f64) -> Div {
+    fn chart(&self, row: &Row, index: usize, top: u64) -> Div {
         let mut chart = div()
             .w(px(if self.expanded { 240. } else { 110. }))
             .h(px(if self.expanded { 64. } else { 22. }))
@@ -214,7 +174,7 @@ impl ProviderMetrics {
             .items_end()
             .border_b_1()
             .border_color(theme::border());
-        for (i, bucket) in row.buckets.iter().enumerate() {
+        for (i, bucket) in row.points.iter().enumerate() {
             let tip = bucket.label.clone();
             chart = chart.child(
                 div()
@@ -226,13 +186,13 @@ impl ProviderMetrics {
                     .flex()
                     .items_end()
                     .tooltip(move |_, cx| cx.new(|_| BucketTip(tip.clone())).into())
-                    .children(bucket.value(self.trend).map(|value| {
+                    .children(bucket.p99_ms.map(|value| {
                         div()
                             .debug_selector(move || format!("provider-bar-{index}-{i}"))
                             .w_full()
-                            .when(value <= 0., |bar| bar.h(px(2.)))
-                            .when(value > 0., |bar| {
-                                bar.h(relative((value / top).clamp(0., 1.) as f32))
+                            .when(value == 0, |bar| bar.h(px(2.)))
+                            .when(value > 0, |bar| {
+                                bar.h(relative((value as f64 / top as f64).clamp(0., 1.) as f32))
                             })
                             .bg(theme::muted())
                     })),
@@ -276,34 +236,8 @@ impl Render for ProviderMetrics {
             );
         }
         controls = controls.child(div().flex_1());
-        for (index, trend) in [Trend::Rate, Trend::Errors, Trend::Median]
-            .into_iter()
-            .enumerate()
-        {
-            controls = controls.child(
-                control(
-                    gpui::ElementId::Name(format!("provider-trend-{}", trend.label()).into()),
-                    &focus[index + 2],
-                )
-                .debug_selector(move || format!("provider-trend-{}", trend.label()))
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .text_color(if self.trend == trend {
-                    theme::text()
-                } else {
-                    theme::faint()
-                })
-                .hover(|s| s.bg(theme::hover()))
-                .child(trend.label())
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.trend = trend;
-                    cx.notify();
-                })),
-            );
-        }
         controls = controls.child(
-            control("provider-expand", &focus[5])
+            control("provider-expand", &focus[2])
                 .debug_selector(|| "provider-expand".into())
                 .px_2()
                 .py_1()
@@ -319,7 +253,7 @@ impl Render for ProviderMetrics {
                 if event.keystroke.modifiers.shift { window.focus_prev(); } else { window.focus_next(); }
                 cx.stop_propagation();
             }
-        }).flex().flex_col().gap_3().child(projects::heading("Provider calls", self.detail.clone())).child(projects::note("Native logical calls only (includes retries and compaction); external Claude Code runtime is NOT measured. Durations: successful calls, approximate fixed histogram; p95 ≥20, p99 ≥100 successes.")).child(controls);
+        }).flex().flex_col().gap_3().child(projects::heading("Provider calls", self.detail.clone())).child(projects::note("Native logical calls only (includes retries and compaction); external Claude Code runtime is NOT measured. Durations: observed successful calls in integer milliseconds; p95 ≥20, p99 ≥100 successes. Rolling p99 uses the same selected window; capacity omissions and insufficient samples are gaps.")).child(controls);
         if let Some(error) = &self.error {
             section = section.child(
                 projects::note(format!(
@@ -358,7 +292,7 @@ impl Render for ProviderMetrics {
         header = header.child(
             div()
                 .w(px(if self.expanded { 240. } else { 110. }))
-                .child("Trend · shared axes"),
+                .child(format!("Rolling {} p99", self.window)),
         );
         section = section.child(header);
         let top = self.top();
@@ -375,8 +309,8 @@ impl Render for ProviderMetrics {
                     .child({
                         let label = format!("{} / {} / {}", row.provider, row.model, row.effort);
                         let detail = format!(
-                            "{label}\n{} cancelled · {} in flight · {} retries in successful calls",
-                            row.cancelled, row.in_flight, row.retries
+                            "{label}\n{} cancelled · {} in flight · {} retries in successful calls · {}",
+                            row.cancelled, row.in_flight, row.retries, if row.latency_complete { "all window durations retained" } else { "latency unavailable: sample capacity exceeded" }
                         );
                         cell(label, 0.)
                             .id(("provider-identity", index))
@@ -395,7 +329,7 @@ impl Render for ProviderMetrics {
                     .child(self.chart(row, index, top)),
             );
         }
-        section.child(projects::note(format!("Shared scale: 0–{} · ticks show observed zero; gaps mean unavailable samples · resets on server restart", match self.trend { Trend::Rate => format!("{top:.1} calls/min"), Trend::Errors => format!("{:.0}% errors", top * 100.), Trend::Median => format!("{top:.2}s") })))
+        section.child(projects::note(format!("Shared scale: 0–{} · one endpoint per minute · gaps: fewer than 100 successes or sample capacity exceeded · startup exposure may be partial · resets on server restart", duration(Some(top)))))
     }
 }
 fn control(id: impl Into<gpui::ElementId>, focus: &gpui::FocusHandle) -> gpui::Stateful<Div> {
@@ -424,8 +358,24 @@ fn cell(text: String, width: f32) -> Div {
 fn ratio(value: Option<f64>) -> String {
     value.map_or_else(|| "—".into(), |v| format!("{:.1}%", v * 100.))
 }
-fn duration(value: Option<f64>) -> String {
-    value.map_or_else(|| "—".into(), |v| format!("{v:.2}s"))
+fn duration(value: Option<u64>) -> String {
+    value.map_or_else(
+        || "—".into(),
+        |ms| {
+            if ms < 1000 {
+                return format!("{ms}ms");
+            }
+            let fraction = ms % 1000;
+            if fraction == 0 {
+                format!("{}s", ms / 1000)
+            } else {
+                format!("{}.{:03}", ms / 1000, fraction)
+                    .trim_end_matches('0')
+                    .to_owned()
+                    + "s"
+            }
+        },
+    )
 }
 struct BucketTip(String);
 impl Render for BucketTip {
@@ -439,23 +389,23 @@ impl Render for BucketTip {
     }
 }
 
-fn project(row: &ev_client::provider_metrics::ProviderMetricRow, observed: u64) -> Row {
-    let share = |errors: u64, calls: u64| (calls > 0).then(|| errors as f64 / calls as f64);
+fn project(
+    row: &ev_client::provider_metrics::ProviderMetricRow,
+    observed: u64,
+    window: u64,
+) -> Row {
     Row {
         provider: row.provider.clone(), model: row.model.clone(), effort: row.effort.clone(),
         calls: row.calls, cancelled: row.cancelled, in_flight: row.in_flight, retries: row.retries,
-        rate: rate(row.calls, observed), errors: share(row.errors, row.calls),
-        p50: row.p50_ms.map(seconds), p95: row.p95_ms.map(seconds), p99: row.p99_ms.map(seconds),
-        buckets: row.buckets.iter().map(|b| {
-            let rate = rate(b.calls, b.observed_seconds);
-            let errors = (b.observed_seconds > 0).then(|| share(b.errors, b.calls)).flatten();
-            let median = (b.observed_seconds > 0).then(|| b.p50_ms.map(seconds)).flatten();
-            Bucket { label: format!("{} · {}s observed · {} calls · {} errors · {} cancelled · {} calls/min · {} errors · median {}", b.start, b.observed_seconds, b.calls, b.errors, b.cancelled, rate.map_or_else(|| "unobserved".into(), |v| format!("{v:.2}")), ratio(errors), duration(median)), rate, errors, median }
+        rate: rate(row.calls, observed), errors: (row.calls > 0).then(|| row.errors as f64 / row.calls as f64),
+        p50: row.p50_ms, p95: row.p95_ms, p99: row.p99_ms,
+        latency_complete: row.latency_complete,
+        points: row.points.iter().map(|p| Point {
+            label: format!("{} · rolling {}s (endpoint-window, endpoint] · {}s observed · {} successes · {} · p99 {}", p.at, window, p.observed_seconds, p.successes,
+                if !p.latency_complete { "sample capacity exceeded" } else if p.successes < 100 { "insufficient successes (needs 100)" } else { "all durations retained" }, duration(p.p99_ms)),
+            p99_ms: p.p99_ms,
         }).collect(),
     }
-}
-fn seconds(ms: u64) -> f64 {
-    ms as f64 / 1000.
 }
 fn rate(calls: u64, observed: u64) -> Option<f64> {
     (observed > 0).then(|| calls as f64 * 60. / observed as f64)
@@ -491,24 +441,6 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(entity.read_with(cx, |view, _| view.window), "1h");
-        for _ in 0..2 {
-            cx.simulate_keystrokes("tab");
-            cx.run_until_parked();
-        }
-        cx.simulate_keystrokes("space");
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("space").unwrap(),
-        });
-        cx.run_until_parked();
-        assert!(entity.read_with(cx, |view, _| view.trend == Trend::Errors));
-        cx.simulate_keystrokes("shift-tab");
-        cx.run_until_parked();
-        cx.simulate_keystrokes("enter");
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
-        });
-        cx.run_until_parked();
-        assert!(entity.read_with(cx, |view, _| view.trend == Trend::Rate));
         let expand = cx.debug_bounds("provider-expand").unwrap();
         cx.simulate_click(expand.center(), gpui::Modifiers::default());
         cx.run_until_parked();
@@ -522,40 +454,32 @@ mod tests {
     }
 
     #[gpui::test]
-    fn observed_zero_has_a_tick_while_missing_bucket_stays_blank(cx: &mut gpui::TestAppContext) {
-        let (entity, cx) = cx.add_window_view(|_, _| {
+    fn observed_zero_has_a_tick_while_missing_point_stays_blank(cx: &mut gpui::TestAppContext) {
+        let (_entity, cx) = cx.add_window_view(|_, _| {
             let mut view = view();
             view.received = true;
             view.rows.push(Row {
-                buckets: vec![
-                    Bucket::default(),
-                    Bucket {
-                        rate: Some(0.),
-                        errors: Some(0.),
-                        ..Bucket::default()
+                points: vec![
+                    Point::default(),
+                    Point {
+                        p99_ms: Some(0),
+                        ..Default::default()
                     },
-                    Bucket {
-                        rate: Some(4.),
-                        errors: Some(0.5),
-                        ..Bucket::default()
+                    Point {
+                        p99_ms: Some(39),
+                        ..Default::default()
                     },
                 ],
-                ..Row::default()
+                ..Default::default()
             });
             view
         });
-        for trend in [Trend::Rate, Trend::Errors] {
-            entity.update(cx, |view, cx| {
-                view.trend = trend;
-                cx.notify();
-            });
-            cx.run_until_parked();
-            assert!(cx.debug_bounds("provider-bar-0-0").is_none());
-            let zero = cx.debug_bounds("provider-bar-0-1").unwrap();
-            let positive = cx.debug_bounds("provider-bar-0-2").unwrap();
-            assert_eq!(zero.size.height, px(2.));
-            assert!(positive.size.height > zero.size.height);
-        }
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("provider-bar-0-0").is_none());
+        let zero = cx.debug_bounds("provider-bar-0-1").unwrap();
+        let positive = cx.debug_bounds("provider-bar-0-2").unwrap();
+        assert_eq!(zero.size.height, px(2.));
+        assert!(positive.size.height > zero.size.height);
     }
 
     #[gpui::test]
@@ -578,26 +502,32 @@ mod tests {
         });
     }
     #[test]
-    fn projection_uses_actual_exposure_and_preserves_missing_quantiles() {
-        let row = ev_client::provider_metrics::ProviderMetricRow {
+    fn projection_preserves_exact_milliseconds_and_missing_points() {
+        let row = ev_client::ProviderMetricRow {
             calls: 3,
             errors: 1,
-            buckets: vec![
-                ev_client::provider_metrics::ProviderMetricBucket {
-                    calls: 3,
-                    observed_seconds: 10,
+            p50_ms: Some(39),
+            points: vec![
+                ev_client::ProviderMetricPoint {
+                    p99_ms: Some(39),
+                    successes: 100,
+                    latency_complete: true,
                     ..Default::default()
                 },
-                ev_client::ProviderMetricBucket::default(),
+                ev_client::ProviderMetricPoint::default(),
             ],
             ..Default::default()
         };
-        let row = project(&row, 10);
+        let row = project(&row, 10, 900);
         assert_eq!(row.rate, Some(18.));
         assert_eq!(row.errors, Some(1. / 3.));
-        assert_eq!(row.p99, None);
-        assert_eq!(row.buckets[0].rate, Some(18.));
-        assert_eq!(row.buckets[1].value(Trend::Rate), None);
+        assert_eq!(row.p50, Some(39));
+        assert_eq!(row.points[0].p99_ms, Some(39));
+        assert_eq!(row.points[1].p99_ms, None);
+        assert_eq!(duration(Some(39)), "39ms");
+        assert_eq!(duration(Some(1039)), "1.039s");
+        assert_eq!(duration(Some(1200)), "1.2s");
+        assert_eq!(duration(Some(1000)), "1s");
     }
     #[test]
     fn late_window_is_ignored_and_transient_error_preserves_snapshot() {

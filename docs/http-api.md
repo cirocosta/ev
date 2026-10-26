@@ -71,31 +71,13 @@ transport authentication as `/v1/info`.
 The blocking Rust client exposes `Client::provider_metrics(window)` and shared
 `ev_protocol::provider_metrics` types. Fetch outside UI rendering.
 
-The snapshot includes `started_at`, `window_seconds`, `bucket_seconds: 60`,
-`coverage: "native-provider-calls"`, `dropped_series_calls`, and `rows` grouped
-by `provider`, `model`, and `effort`. Each row reports `calls`, `errors`,
-`cancelled`, `in_flight`, successful-response `retries`, `p50_ms`, `p95_ms`,
-`p99_ms`, and minute `buckets` (`start`, counts, and nullable `p50_ms`).
-Calls are logical native complete/compact operations, including retry waits,
-not physical HTTP attempts. Constructors and unsupported compaction are excluded.
-Claude Code's external runtime is not instrumented; no native latency is inferred.
-
-Calls include successful, failed, and cancelled completions; cancellation is not
-an error. Durations measure successful logical calls only. Percentiles are
-approximate fixed histogram upper bounds (10 ms through two hours, with an overflow
-bucket), not exact samples. Overflow estimates are null, not finite latencies.
-p95 needs 20 successes and p99 needs 100; absent samples are null, including
-empty-minute latency gaps. Snapshot and buckets include
-`observed_seconds`: divide counts by this actual exposure for rates, not the
-requested window. Zero exposure means unobserved, not zero activity. This handles
-startup and partial minutes. Windows contain the current partial minute and
-preceding 14 or 59 minutes; elapsed time uses a monotonic clock anchored at startup.
-
-Telemetry resets on server restart and never reads journals. It retains at most
-128 series and 60 minute buckets per series; new series beyond the cap are
-counted in `dropped_series_calls` until capacity expires. Labels are bounded to
-96 ASCII identifier characters; invalid labels become `other`. No requests,
-prompts, session IDs, error messages, credentials, or endpoint URLs are retained.
+Snapshots report exact nearest-rank successful-call durations in integer
+milliseconds, plus counts, errors, cancellations, retries, and in-flight calls.
+The chart points use the same selected rolling window as the current percentiles,
+not per-minute percentiles. p95 needs 20 successes; p99 needs 100. Missing samples
+or duration-capacity loss produce null latency values, never estimates or zeros.
+See [provider call metrics](provider-metrics.md) for wire fields, completion-time
+boundaries, rolling point semantics, startup exposure, and memory bounds.
 
 ## Use the Rust client
 

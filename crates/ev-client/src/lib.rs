@@ -26,7 +26,7 @@ pub use ev_protocol::{ComputePool, VolumeInfo, VolumeInput};
 pub use volumes::{PodRequest, VolumeSessionCreate};
 pub mod provider_metrics;
 pub mod provider_settings;
-pub use provider_metrics::{ProviderMetricBucket, ProviderMetricRow, ProviderMetrics};
+pub use provider_metrics::{ProviderMetricPoint, ProviderMetricRow, ProviderMetrics};
 mod raw_follow;
 pub use management::MCPMutation;
 pub use raw_follow::ConnectionStatus;

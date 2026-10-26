@@ -1,6 +1,6 @@
 //! Process-local native provider metrics transport.
 use crate::{Client, Error, escape};
-pub use ev_protocol::provider_metrics::{ProviderMetricBucket, ProviderMetricRow, ProviderMetrics};
+pub use ev_protocol::provider_metrics::{ProviderMetricPoint, ProviderMetricRow, ProviderMetrics};
 impl Client {
     /// Rolling native logical calls.
     pub fn provider_metrics(&self, window: &str) -> Result<ProviderMetrics, Error> {
@@ -69,7 +69,7 @@ mod tests {
         let snapshot = ProviderMetrics {
             coverage: "native-provider-calls".into(),
             window_seconds: 900,
-            bucket_seconds: 60,
+            point_seconds: 60,
             ..ProviderMetrics::default()
         };
         let (client, task) =

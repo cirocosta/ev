@@ -57,13 +57,18 @@ credentials and connectivity are not verified, and external CLI authentication
 state is unknown. Failed polls retain last-known provider information.
 
 **Provider calls** shows server-local RED metrics by provider, model, and requested
-effort, with 15-minute or one-hour minute-bucket windows. Switch the shared-scale
-trend between call rate, error ratio, and median duration; hover a bucket for its
-values. Rates use actual observed exposure. Durations are approximate histogram
-estimates for successful logical calls, including retries and compaction; p95
-needs 20 successes and p99 needs 100. Cancellations are separate from errors.
-Metrics are bounded in memory and reset on server restart. External Claude Code
-runtime calls are not instrumented. Missing observations remain gaps, not zeros.
+effort, with exact second-resolution 15-minute or one-hour rolling windows.
+The shared-scale chart shows rolling p99 for the same selected window at one-minute
+endpoints, including the current table value. Hover for endpoint time, window,
+observed exposure, successful sample count, and completeness. It is not per-minute
+p99. Idle minutes can retain valid p99; missing observations remain gaps, not zeros.
+Rates use actual exposure; startup exposure can be partial. Durations are
+nearest-rank observed integer-millisecond samples for successful logical calls,
+including retries and compaction; p95 needs 20 successes and p99 needs 100.
+If bounded duration capacity omits any sample in a window, its latency values are
+unavailable rather than biased estimates; counts and error ratios remain accurate.
+Cancellations are separate from errors. Metrics reset on server restart. External
+Claude Code runtime calls are not instrumented.
 
 The machine's **Running commands** section groups activity by owning session.
 Command details can include the PID, elapsed time, memory, CPU time, and live

@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 pub struct ProviderMetrics {
     pub started_at: String,
     pub window_seconds: u64,
-    /// Actual observed exposure, clipped to the retained minute window.
+    /// Actual exposure in the second-resolution (T-window, T] interval.
     pub observed_seconds: u64,
-    pub bucket_seconds: u64,
+    pub point_seconds: u64,
     pub coverage: String,
     pub rows: Vec<ProviderMetricRow>,
     pub dropped_series_calls: u64,
@@ -22,18 +22,20 @@ pub struct ProviderMetricRow {
     pub cancelled: u64,
     pub in_flight: u64,
     pub retries: u64,
+    pub successes: u64,
+    /// False if the sample capacity omitted any successful duration in this window.
+    pub latency_complete: bool,
     pub p50_ms: Option<u64>,
     pub p95_ms: Option<u64>,
     pub p99_ms: Option<u64>,
-    pub buckets: Vec<ProviderMetricBucket>,
+    pub points: Vec<ProviderMetricPoint>,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProviderMetricBucket {
-    pub start: String,
-    /// Zero means this minute has not been observed, not a zero call rate.
+pub struct ProviderMetricPoint {
+    /// Endpoint T of the same selected-window (T-window, T] rolling p99.
+    pub at: String,
     pub observed_seconds: u64,
-    pub calls: u64,
-    pub errors: u64,
-    pub cancelled: u64,
-    pub p50_ms: Option<u64>,
+    pub successes: u64,
+    pub latency_complete: bool,
+    pub p99_ms: Option<u64>,
 }
