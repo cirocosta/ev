@@ -75,7 +75,10 @@ fn header(
                 .text_color(color)
                 .child(inline.to_string()),
         );
-    tool_status(line, status)
+    tool_status(
+        line.children(timing(tools::timing::completed(tool.result.as_ref()))),
+        status,
+    )
 }
 
 fn body(
@@ -176,22 +179,11 @@ fn controls(
                 .child("Value"),
         );
     if source && (program.folded || !program.structural) {
-        let expand = view.clone();
-        let full_key = view.clone();
-        controls = controls.child(
-            action(hashed("program-full-source", key), "program-full-source")
-                .on_key_down(move |event, _, cx| {
-                    if activation(&event.keystroke.key) {
-                        cx.stop_propagation();
-                        full_key.update(cx, |v, cx| v.toggle_full(key, cx));
-                    }
-                })
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    expand.update(cx, |v, cx| v.toggle_full(key, cx));
-                })
-                .child(if full { "Fold source" } else { "Full source" }),
-        );
+        controls = controls.child(FullSource {
+            key,
+            full,
+            view: view.clone(),
+        });
     }
     controls.child(div().flex_1()).child(
         action(hashed("program-copy", key), "program-copy")
@@ -207,6 +199,39 @@ fn controls(
             })
             .child(if source { "Copy source" } else { "Copy value" }),
     )
+}
+
+#[derive(IntoElement)]
+struct FullSource {
+    key: Key,
+    full: bool,
+    view: Entity<SessionView>,
+}
+
+impl gpui::RenderOnce for FullSource {
+    fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        let Self { key, full, view } = self;
+        // list rows are replaced when their height changes; focus belongs to the call.
+        let focus = view.update(cx, |v, cx| v.raw_output_focus(key, cx));
+        let keyboard = view.clone();
+        action(hashed("program-full-source", key), "program-full-source")
+            .track_focus(&focus)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                window.focus(&focus);
+            })
+            .on_key_down(move |event, _, cx| {
+                if activation(&event.keystroke.key) {
+                    cx.stop_propagation();
+                    keyboard.update(cx, |v, cx| v.toggle_full(key, cx));
+                }
+            })
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                view.update(cx, |v, cx| v.toggle_full(key, cx));
+            })
+            .child(if full { "Fold source" } else { "Full source" })
+    }
 }
 
 fn activation(key: &str) -> bool {
@@ -237,8 +262,9 @@ fn action(id: ElementId, selector: &'static str) -> Stateful<Div> {
                 }
             }
         })
-        .on_key_up(|event, _, cx| {
+        .capture_key_up(|event, window, cx| {
             if activation(&event.keystroke.key) {
+                window.prevent_default();
                 cx.stop_propagation();
             }
         })
