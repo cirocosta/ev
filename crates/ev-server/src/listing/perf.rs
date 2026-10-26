@@ -96,10 +96,35 @@ fn bench_server_session_listing() {
             size,
             &samples,
         );
-
+        mixed(&app, &directory, sessions, size, budget);
         conditional(&rt, &app, sessions, size, budget);
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// `Manager::list` with one journal in a hundred changed since its
+/// summary was kept.
+fn mixed(app: &App, directory: &std::path::Path, sessions: u64, size: u64, budget: Duration) {
+    let mut round = 0;
+    let samples = perf::repeat(2, 10, budget, || {
+        round += 1;
+        let changed = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000 + round);
+        for n in (1..=sessions).filter(|n| n % 100 == round % 100) {
+            let path = directory.join(format!("{}.jsonl", perf::id(n)));
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(changed).unwrap();
+        }
+        let timer = Timer::start();
+        black_box(app.sessions.list().unwrap());
+        timer.stop()
+    });
+    perf::report(
+        "listing.manager",
+        &format!("{sessions} mixed Manager::list"),
+        sessions,
+        size,
+        &samples,
+    );
 }
 
 fn get(rt: &tokio::runtime::Runtime, app: &App) -> axum::body::Bytes {

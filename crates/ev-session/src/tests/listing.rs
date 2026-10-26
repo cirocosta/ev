@@ -102,3 +102,62 @@ fn loading_and_unloading_move_the_generation() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_listing_shows_kept_stale_and_unkept_journals_as_folds_do() {
+    let script = Script::new(vec![]);
+    let (root, manager, first) = fixture(&script);
+    let mut sessions = vec![first];
+    for _ in 0..11 {
+        let settings = Settings {
+            provider: "test".into(),
+            model: "test-model".into(),
+            permissions: "full-access".into(),
+            ..Settings::default()
+        };
+        let cwd = root.to_str().unwrap();
+        sessions.push(
+            manager
+                .create(&new_id(), cwd, Vec::new(), settings, None)
+                .unwrap(),
+        );
+    }
+    let observer = Manager::open(private_config(root.join("sessions"))).unwrap();
+    let (ids, cold) = observer.describe_journals().unwrap();
+    assert_eq!(ids.len(), sessions.len());
+    // stale: the journal changed since its summary was kept.
+    for session in [&sessions[2], &sessions[7]] {
+        let mut owner = lock(&session.inner);
+        let turn = json!({"id":"later"});
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                turn,
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    // unkept: nothing is kept for the journal, so only a fold describes it.
+    let unkept = text(&sessions[5].info(), "id").to_owned();
+    lock(&observer.peeks).map.remove(&unkept);
+    let (listed_ids, mixed) = observer.describe_journals().unwrap();
+    assert_eq!(listed_ids, ids);
+    let folds: Vec<_> = ids
+        .iter()
+        .map(|id| observer.describe_folded(id).unwrap())
+        .collect();
+    let mixed: Vec<_> = mixed.into_iter().map(Result::unwrap).collect();
+    assert_eq!(mixed, folds);
+    let cold: Vec<_> = cold.into_iter().map(Result::unwrap).collect();
+    let changed: Vec<_> = (0..ids.len()).filter(|&n| cold[n] != mixed[n]).collect();
+    let later: Vec<_> = (0..ids.len())
+        .filter(|&n| mixed[n]["turn"] == "later")
+        .collect();
+    assert_eq!(changed, later);
+    assert_eq!(later.len(), 2);
+    observer.shutdown().unwrap();
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
