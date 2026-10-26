@@ -723,6 +723,7 @@ impl Session {
                             if cancel.load(Ordering::Acquire) || clock.elapsed() >= deadline {
                                 timed_out.store(!cancel.load(Ordering::Acquire), Ordering::Release);
                                 operation.store(true, Ordering::Release);
+                                ev_provider::wake_cancelled();
                                 break;
                             }
                         }

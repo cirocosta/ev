@@ -1178,12 +1178,13 @@ impl Session {
         }
         Ok(())
     }
-    /// Wake tool waits, such as shell observations, to see a cancel flag
-    /// just set.
+    /// Wake tool waits, such as shell observations, and provider calls
+    /// to see a cancel flag just set.
     fn wake_tools(&self) {
         if let Some(tools) = self.tools.get() {
             tools.wake();
         }
+        ev_provider::wake_cancelled();
     }
     pub fn decide(&self, client: &str, decision: Decision) -> Result<()> {
         let mut owner = lock(&self.inner);

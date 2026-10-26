@@ -372,17 +372,42 @@ pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<(), Error> {
         Ok(())
     }
 }
+/// Wakes provider calls to see a cancel flag just set. A call checks its
+/// flag again every `RECHECK` too, for a flag set without this signal.
+pub fn wake_cancelled() {
+    CANCELS.notify_waiters();
+}
+static CANCELS: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// How often a provider call checks again for a cancel flag set without
+/// a signal.
+pub(crate) const RECHECK: Duration = Duration::from_millis(250);
+/// Resolves once `cancel` is set and a signal or a recheck shows it.
+/// Hold one for a whole call: each new one registers again.
 pub(crate) async fn cancelled(cancel: &AtomicBool) {
     loop {
+        let signal = CANCELS.notified();
+        tokio::pin!(signal);
+        // registered before the check, so a signal after it is not lost.
+        signal.as_mut().enable();
         if cancel.load(Ordering::Acquire) {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::select! {
+            () = signal => {}
+            () = tokio::time::sleep(RECHECK) => {}
+        }
     }
 }
-pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, Error> {
+/// Threads of the runtime the providers share: they run every pooled
+/// connection's transport and TLS, so one would serialize the streams of
+/// every concurrent call. A call's own future runs on its caller.
+fn workers() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4))
+}
+fn runtime() -> Result<tokio::runtime::Runtime, Error> {
     tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
+        .worker_threads(workers())
+        .thread_name("ev-provider")
         .enable_all()
         .build()
         .map_err(Error::Io)
@@ -510,8 +535,10 @@ pub(crate) async fn read_response(
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
+    let cancelled = cancelled(cancel);
+    tokio::pin!(cancelled);
     loop {
-        let chunk = tokio::select! {()=cancelled(cancel)=>return Err(Error::Cancelled),chunk=response.chunk()=>chunk?};
+        let chunk = tokio::select! {()=&mut cancelled=>return Err(Error::Cancelled),chunk=response.chunk()=>chunk?};
         let Some(chunk) = chunk else {
             break;
         };

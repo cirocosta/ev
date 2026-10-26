@@ -96,6 +96,7 @@ fn complete_side(
             while !finished.load(Ordering::Acquire) {
                 if start.elapsed() > Duration::from_secs(90) {
                     cancel.store(true, Ordering::Release);
+                    ev_provider::wake_cancelled();
                     break;
                 }
                 thread::sleep(Duration::from_millis(20));

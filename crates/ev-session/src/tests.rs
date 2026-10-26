@@ -3,6 +3,7 @@ mod codemode;
 mod groups;
 mod listing;
 mod prefix;
+mod provider_calls;
 mod requests;
 mod unload;
 

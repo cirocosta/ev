@@ -214,6 +214,7 @@ impl BugService {
             && running == source
         {
             cancel.store(true, Ordering::Release);
+            ev_provider::wake_cancelled();
         }
         while queue
             .running
@@ -238,6 +239,7 @@ impl BugService {
             queue.scheduled.clear();
             if let Some((_, cancel)) = &queue.running {
                 cancel.store(true, Ordering::Release);
+                ev_provider::wake_cancelled();
             }
             self.shared.wake.notify_all();
         }
@@ -360,6 +362,7 @@ impl Deadline {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if result.timed_out() && !*guard {
                 cancel.store(true, Ordering::Release);
+                ev_provider::wake_cancelled();
             }
         });
         Self {

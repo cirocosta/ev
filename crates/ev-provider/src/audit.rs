@@ -65,8 +65,9 @@ pub fn decide(
             "decision request exceeds size limit".into(),
         ));
     }
-    crate::runtime()?.block_on(async{
-        let client=crate::client()?;
+    let shared = crate::shared()?;
+    shared.runtime.block_on(async{
+        let client=&shared.client;
         let response=tokio::select!{
             ()=crate::cancelled(cancel)=>return Err(Error::Cancelled),
             response=client.post(ENDPOINT).bearer_auth(&key).json(&body).timeout(Duration::from_secs(20)).send()=>response.map_err(|_|Error::Transport("jev did not answer; try again later".into()))?,

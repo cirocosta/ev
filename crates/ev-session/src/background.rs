@@ -619,6 +619,7 @@ impl Background {
                 while !done.load(Ordering::Acquire) {
                     if self.cancelled(cancel) || Instant::now() >= until {
                         local.store(true, Ordering::Release);
+                        ev_provider::wake_cancelled();
                         break;
                     }
                     thread::sleep(Duration::from_millis(10));

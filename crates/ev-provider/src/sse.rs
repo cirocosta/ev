@@ -19,9 +19,13 @@ pub(crate) async fn read(
     // the unfinished line's bytes already searched, so a long line that
     // arrives in many chunks is scanned once.
     let mut searched = 0;
+    let cancelled = cancelled(cancel);
+    tokio::pin!(cancelled);
     loop {
+        // a flag that consuming the last chunk set has no signal.
+        crate::check_cancel(cancel)?;
         let chunk = tokio::select! {
-            () = cancelled(cancel) => return Err(Error::Cancelled),
+            () = &mut cancelled => return Err(Error::Cancelled),
             chunk = stream.next() => chunk,
         };
         let Some(chunk) = chunk else {

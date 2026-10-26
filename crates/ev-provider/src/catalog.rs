@@ -168,8 +168,9 @@ pub fn openrouter_models(
     if !crate::config::safe_url(base) {
         return Err(Error::Protocol("invalid model listing endpoint".into()));
     }
-    crate::runtime()?.block_on(async{
-        let client=crate::client()?;
+    let shared = crate::shared()?;
+    shared.runtime.block_on(async{
+        let client=&shared.client;
         let response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=client.get(format!("{}/models",base.trim_end_matches('/'))).timeout(Duration::from_secs(10)).send()=>r?};
         if response.status().as_u16()!=200{return Err(Error::Protocol("model list request failed".into()));}
         let bytes=crate::read_response(response,32<<20,cancel).await?;
