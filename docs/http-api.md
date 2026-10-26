@@ -152,7 +152,7 @@ The Rust client provides `new_input_id()` for these request identities.
 | `GET /info` | API version, build, capabilities, and defaults. |
 | `GET /compute` | Local socket only: `{"pools":[...]}`, each pool's settings, status, and open sessions; `refresh=1` checks again. See [pod clusters](pod-clusters.md#list-pools). |
 | `GET /models` | Available providers, models, and reasoning efforts. Each provider may supply its own `efforts`; fall back to top-level `efforts` when absent. |
-| `GET /sessions` | Session summaries; supports `ETag` and `If-None-Match`. |
+| `GET /sessions` | Session summaries; supports `ETag` and `If-None-Match`. Derived fields: `settled` (loading the session would record nothing), `pending_bug_reports`, and `watchers` (connected viewers, also of an unloaded session). |
 | `POST /sessions` | `{"id":"...","cwd":"/absolute/server/path","permissions":"ask"}`; returns a summary. |
 | `GET /sessions/{id}/events?after=0` | Observe durable replay and live frames. Add `claim=1` to take control. |
 | `POST /sessions/{id}/fork` | `{"id":"...","seq":7}`; copy context through a persisted message into an ordinary session. |
@@ -220,7 +220,9 @@ curl -N --unix-socket /tmp/ev-api/ev.sock \
 
 The stream sends persisted records after `after`, a transient `live` frame, and
 then new events. The `live` frame restores the current controller, activity, and
-partial answer. A quiet stream sends `ping` frames every 15 seconds.
+partial answer. When the session unloads or loads during the stream, the server
+sends the records it lacked and another `live` frame, so `live` frames can repeat
+mid-stream. A quiet stream sends `ping` frames every 15 seconds.
 
 Persisted records have a positive `seq`. Transient frames such as `live`, `text`,
 `status`, and `control` have no durable sequence. They update presentation and do

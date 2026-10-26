@@ -151,11 +151,16 @@ a terminal or viewer only disconnects that client. Archiving and deletion are
 explicit session operations with checks for retained work and related resources.
 
 A loaded session that stays idle for 10 minutes is unloaded: it has no turn,
-subscriber, queued input, running child or shell, pod, or other pending work, and
-no caller holds it. Its journal closes and its tools release their resources. The
-next request loads it again, and recovery then finds nothing to record. An
-unloaded session's object appends and publishes nothing, so only one owner writes
-a journal.
+controlling subscriber, queued input, running child or shell, pod, or other pending
+work, and no caller holds it. Viewers do not keep it loaded. Its journal closes and
+its tools release their resources. The next request loads it again, and recovery
+then finds nothing to record. An unloaded session's object appends and publishes
+nothing, so only one owner writes a journal.
+
+A viewer of a settled, unloaded session reads its journal under the same per-id
+reservation a load holds, after any unsynced tail is synced, and waits for the
+session to load, take mail, or go. It then attaches again from its cursor. A
+session that is not settled loads on attach, so recovery runs first.
 
 Cancellation is a request to stop work, not proof that a remote write or tool effect
 never occurred. Cleanup joins owned workers, closes subscriptions, and reaps owned
