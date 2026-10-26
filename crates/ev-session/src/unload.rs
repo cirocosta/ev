@@ -90,6 +90,8 @@ impl Manager {
             }
             sessions.remove(id);
             drop(sessions);
+            self.generation
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
             owner.unloaded = true;
             owner.stopping = true;
             session

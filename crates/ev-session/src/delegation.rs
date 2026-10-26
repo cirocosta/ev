@@ -26,6 +26,7 @@ pub(crate) struct ManagerLink {
     listing: Weak<Mutex<()>>,
     compute: Weak<crate::pods::Listing>,
     environments: Weak<Mutex<HashMap<String, BTreeMap<String, String>>>>,
+    generation: Weak<std::sync::atomic::AtomicU64>,
 }
 impl ManagerLink {
     fn upgrade(&self) -> Option<Manager> {
@@ -38,6 +39,7 @@ impl ManagerLink {
             listing: self.listing.upgrade()?,
             compute: self.compute.upgrade()?,
             environments: self.environments.upgrade()?,
+            generation: self.generation.upgrade()?,
         })
     }
 }
@@ -52,6 +54,7 @@ impl Manager {
             listing: Arc::downgrade(&self.listing),
             compute: Arc::downgrade(&self.compute),
             environments: Arc::downgrade(&self.environments),
+            generation: Arc::downgrade(&self.generation),
         }
     }
 }

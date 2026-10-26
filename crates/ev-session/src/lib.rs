@@ -49,7 +49,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -149,6 +149,9 @@ pub struct Manager {
     /// journal does not keep its environment, which can hold secrets, so a
     /// reload takes it from here. A restart loses it, as before.
     environments: Arc<Mutex<HashMap<String, BTreeMap<String, String>>>>,
+    /// Bumped after anything a listing shows may have changed: a loaded
+    /// session's summary or shells, or which sessions are loaded.
+    generation: Arc<AtomicU64>,
 }
 impl Manager {
     pub fn open(mut config: Config) -> Result<Self> {
@@ -171,6 +174,7 @@ impl Manager {
             listing: Arc::default(),
             compute: Arc::default(),
             environments: Arc::default(),
+            generation: Arc::default(),
         };
         manager.recover_lifecycle()?;
         // finish volume creations and removals a crash interrupted; later
@@ -263,7 +267,7 @@ impl Manager {
             admit_child(parent)?;
         }
         let session = self.write_new(&id, description, environment)?;
-        lock(&self.sessions).insert(id, session.clone());
+        self.insert_loaded(id, &session);
         drop(running);
         drop(reservation);
         Ok(session)
@@ -299,7 +303,7 @@ impl Manager {
             admit_child(parent)?;
         }
         let session = self.write_new(&id, description, environment)?;
-        lock(&self.sessions).insert(id, session.clone());
+        self.insert_loaded(id, &session);
         Ok(session)
     }
     /// Check a new session's description; returns its id.
@@ -380,8 +384,7 @@ impl Manager {
         environment: Vec<String>,
     ) -> Result<Arc<Session>> {
         let journal = Journal::create(&self.path(id))?;
-        let session = Session::new(self.config.clone(), journal, environment);
-        *lock(&session.manager) = Some(self.downgrade());
+        let session = Session::new(self, journal, environment);
         {
             let mut owner = lock(&session.inner);
             session.append(
@@ -468,14 +471,13 @@ impl Manager {
             .get(id)
             .map_or_else(|| std::env::vars().collect(), Clone::clone);
         let session = Session::new(
-            self.config.clone(),
+            self,
             journal,
             environment
                 .into_iter()
                 .map(|(k, v)| format!("{k}={v}"))
                 .collect(),
         );
-        *lock(&session.manager) = Some(self.downgrade());
         {
             let mut owner = lock(&session.inner);
             owner.state = state;
@@ -497,13 +499,23 @@ impl Manager {
     /// Make a recovered session visible, then resume its children and
     /// bug reports.
     fn publish_loaded(&self, id: &str, session: &Arc<Session>) -> Result<()> {
-        lock(&self.sessions).insert(id.to_owned(), session.clone());
+        self.insert_loaded(id.to_owned(), session);
         lock(&self.environments).remove(id);
         session.resume_delegations();
         if let Some(service) = &self.config.bugs {
             service.resume(session)?;
         }
         Ok(())
+    }
+    fn insert_loaded(&self, id: String, session: &Arc<Session>) {
+        lock(&self.sessions).insert(id, session.clone());
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+    /// A number that changes after anything `list` shows of a loaded
+    /// session, or which sessions are loaded, may have changed. Changes
+    /// to journal files made outside this manager do not move it.
+    pub fn listing_generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
     pub fn describe(&self, id: &str) -> Result<Value> {
         validate_id(id)?;
@@ -744,6 +756,13 @@ pub struct Session {
     observer_cancel: Arc<AtomicBool>,
     /// A child's verified task tree for one turn.
     peer_tree: Mutex<Option<(String, peers::Tree)>>,
+    /// Bumped, under `inner`, after a change `summarize` shows.
+    summary_version: AtomicU64,
+    /// The last summary, derived from `inner` at the version it names, so
+    /// a listing need not take `inner` while nothing it shows changed.
+    summary: Mutex<Option<(u64, Value)>>,
+    /// The manager's listing generation, bumped with `summary_version`.
+    generation: Arc<AtomicU64>,
 }
 /// A durable record or live frame as subscribers receive it.
 #[derive(Debug, Clone)]
@@ -789,11 +808,13 @@ impl Drop for Subscription {
             let mut owner = lock(&session.inner);
             owner.subscribers.remove(&self.id);
             owner.active = std::time::Instant::now();
+            session.summary_changed();
         }
     }
 }
 impl Session {
-    fn new(config: Arc<Config>, journal: Journal, environment: Vec<String>) -> Arc<Self> {
+    /// A session of `manager` on `journal`, with no state yet.
+    fn new(manager: &Manager, journal: Journal, environment: Vec<String>) -> Arc<Self> {
         let environment = environment
             .into_iter()
             .filter_map(|s| s.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
@@ -826,7 +847,7 @@ impl Session {
                 unloaded: false,
             }),
             changed: Condvar::new(),
-            config,
+            config: manager.config.clone(),
             tools: OnceLock::new(),
             blob_lock: Mutex::new(()),
             checkpoint: Mutex::new(()),
@@ -835,9 +856,12 @@ impl Session {
             pod_freeing: std::sync::RwLock::new(()),
             memory_edits: Mutex::new(()),
             lifecycle: Mutex::new(()),
-            manager: Mutex::new(None),
+            manager: Mutex::new(Some(manager.downgrade())),
             observer_cancel: Arc::new(AtomicBool::new(false)),
             peer_tree: Mutex::new(None),
+            summary_version: AtomicU64::new(0),
+            summary: Mutex::new(None),
+            generation: manager.generation.clone(),
         })
     }
     pub fn cwd(&self) -> String {
@@ -865,16 +889,41 @@ impl Session {
     }
     pub fn info(&self) -> Value {
         let shells = self.shells().iter().filter(|s| s.running).count();
+        let mut info = self.summary();
+        info["shells"] = json!(shells);
+        info
+    }
+    /// The summary of `info` without `shells`, reused while its version
+    /// stands.
+    fn summary(&self) -> Value {
+        let current = self.summary_version.load(Ordering::Acquire);
+        if let Some((version, summary)) = &*lock(&self.summary)
+            && *version == current
+        {
+            return summary.clone();
+        }
         let owner = lock(&self.inner);
-        let mut info = summarize(
+        // changes bump the version under `inner`, so this one is exact.
+        let version = self.summary_version.load(Ordering::Acquire);
+        let summary = summarize(
             &owner.state,
             &owner.controller,
             owner.subscribers.len(),
             &owner.activity,
             owner.auditing,
         );
-        info["shells"] = json!(shells);
-        info
+        drop(owner);
+        let mut kept = lock(&self.summary);
+        if kept.as_ref().is_none_or(|(kept, _)| *kept < version) {
+            *kept = Some((version, summary.clone()));
+        }
+        summary
+    }
+    /// Note a change `summarize` shows; call it under `inner`, after the
+    /// change.
+    fn summary_changed(&self) {
+        self.summary_version.fetch_add(1, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
     }
     pub fn claim(&self, client: &str) -> Result<()> {
         if client.is_empty() {
@@ -897,6 +946,7 @@ impl Session {
         }
         client.clone_into(&mut owner.controller);
         owner.active = std::time::Instant::now();
+        self.summary_changed();
         self.broadcast(
             &mut owner,
             frame("control", "control", json!({"client":client})),
@@ -929,6 +979,7 @@ impl Session {
         owner.next_subscriber += 1;
         let id = owner.next_subscriber;
         owner.subscribers.insert(id, sender);
+        self.summary_changed();
         let live = frame(
             "live",
             "live",
@@ -1257,6 +1308,7 @@ impl Session {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         owner.subscribers.clear();
+        self.summary_changed();
         let journal = owner.journal.close();
         let cleanup = self.close_resources(owner);
         journal.and(cleanup)
@@ -1342,6 +1394,7 @@ impl Session {
             .state
             .apply_prepared(prepared)
             .map_err(|e| SessionError::invalid(e.to_string()))?;
+        self.summary_changed();
         self.publish(owner, event, line);
         self.changed.notify_all();
         if let Some(callback) = &self.config.changed {
@@ -1365,16 +1418,13 @@ impl Session {
     }
     /// Hand `event` and its encoded `line` to every subscriber. A durable
     /// record is only published after its append succeeded.
-    #[expect(
-        clippy::unused_self,
-        reason = "publication remains on the session owning subscriber lifetimes"
-    )]
     fn publish(&self, owner: &mut Inner, event: Arc<Value>, line: bytes::Bytes) {
         if owner.subscribers.is_empty() {
             return;
         }
         let published = Published { event, line };
         let persisted = published["seq"].as_u64().unwrap_or(0) > 0;
+        let subscribers = owner.subscribers.len();
         owner
             .subscribers
             .retain(|_, sender| match sender.try_send(published.clone()) {
@@ -1382,6 +1432,9 @@ impl Session {
                 Err(flume::TrySendError::Full(_)) => !persisted,
                 Err(flume::TrySendError::Disconnected(_)) => false,
             });
+        if owner.subscribers.len() != subscribers {
+            self.summary_changed();
+        }
     }
     pub(crate) fn repair_storage(&self, owner: &mut Inner) -> Result<()> {
         if owner.unloaded {

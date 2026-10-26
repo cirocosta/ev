@@ -220,6 +220,8 @@ impl Manager {
             return Err(error.into());
         }
         fs::File::open(&self.config.directory)?.sync_all()?;
+        // listed even if loading it fails.
+        self.generation.fetch_add(1, Ordering::Release);
         Ok(())
     }
 
@@ -456,9 +458,8 @@ impl Manager {
                 Err(_) if !self.path(id).exists() => return Ok(()),
                 Err(error) => return Err(error),
             };
-            let session = Session::new(self.config.clone(), journal, Vec::new());
+            let session = Session::new(self, journal, Vec::new());
             lock(&session.inner).state = state;
-            *lock(&session.manager) = Some(self.downgrade());
             session
         };
         let description = {
@@ -523,6 +524,7 @@ impl Manager {
         fs::remove_file(self.path(id))?;
         fs::File::open(&self.config.directory)?.sync_all()?;
         lock(&self.sessions).remove(id);
+        self.generation.fetch_add(1, Ordering::Release);
         lock(&session.inner).broken = Some(SessionError::closed());
         // removing a large volume's data must not hold up other sessions.
         drop(operation);
@@ -871,6 +873,7 @@ impl Session {
             }
         }
         owner.subscribers.clear();
+        self.summary_changed();
         self.close_resources(owner)
     }
 

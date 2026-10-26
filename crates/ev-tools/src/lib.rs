@@ -120,6 +120,12 @@ impl ToolSet {
             server: None,
         }
     }
+    /// Count shells starting and exiting in `changes`.
+    #[must_use]
+    pub fn with_shell_changes(mut self, changes: Arc<std::sync::atomic::AtomicU64>) -> Self {
+        self.shells.count_changes(changes);
+        self
+    }
     /// Name `directory`'s files on this server by their paths below
     /// `server`, for tools that run in an instance whose workspace this
     /// server holds at another path.

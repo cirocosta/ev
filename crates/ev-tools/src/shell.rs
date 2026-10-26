@@ -11,7 +11,7 @@ use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -97,6 +97,9 @@ struct Registry {
 pub struct Manager {
     registry: Mutex<Registry>,
     environment: BTreeMap<String, String>,
+    /// Counts shells starting and exiting, for summaries that show how
+    /// many run.
+    changes: Arc<AtomicU64>,
 }
 impl Manager {
     pub fn new(environment: BTreeMap<String, String>) -> Self {
@@ -107,7 +110,12 @@ impl Manager {
                 processes: VecDeque::new(),
             }),
             environment,
+            changes: Arc::default(),
         }
+    }
+    /// Count starts and exits in `changes` instead.
+    pub fn count_changes(&mut self, changes: Arc<AtomicU64>) {
+        self.changes = changes;
     }
     pub fn reserve_id(&self, id: &str) {
         if let Some(id) = id.strip_prefix("sh").and_then(|s| s.parse::<u64>().ok()) {
@@ -157,8 +165,10 @@ impl Manager {
                 command,
                 directory,
                 &self.environment,
+                self.changes.clone(),
             )?);
             registry.processes.push_back(process.clone());
+            self.changes.fetch_add(1, Ordering::Release);
             process
         };
         Ok(process.observe(wait, cancelled))
@@ -313,8 +323,9 @@ impl Process {
         command: &str,
         directory: &Path,
         environment: &BTreeMap<String, String>,
+        changes: Arc<AtomicU64>,
     ) -> Result<Self> {
-        Self::spawn_with(id, command, directory, environment, |job| {
+        Self::spawn_with(id, command, directory, environment, changes, |job| {
             thread::Builder::new()
                 .name("ev-shell-wait".into())
                 .spawn(job)
@@ -325,6 +336,7 @@ impl Process {
         command: &str,
         directory: &Path,
         environment: &BTreeMap<String, String>,
+        changes: Arc<AtomicU64>,
         start_waiter: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
     ) -> Result<Self> {
         let (reader, writer) = std::io::pipe()?;
@@ -375,6 +387,7 @@ impl Process {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.exit_code = Some(exit);
             state.ended = Some(Instant::now());
+            changes.fetch_add(1, Ordering::Release);
             exit_state.1.notify_all();
             while state.stop_reader.is_none() {
                 state = exit_state
@@ -688,6 +701,7 @@ mod construction_tests {
             "echo $$ > pid; sleep 30 & wait",
             root.path(),
             &std::env::vars().collect(),
+            Arc::default(),
             |_job| {
                 let until = Instant::now() + Duration::from_secs(2);
                 while !pid_file.exists() {

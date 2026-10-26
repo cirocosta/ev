@@ -156,6 +156,7 @@ impl Session {
             if catch_unwind(AssertUnwindSafe(|| session.after_turn(&cancel))).is_err() {
                 let mut owner = lock(&session.inner);
                 owner.auditing = false;
+                session.summary_changed();
                 let _ = session.pause_goal_after_panic(&mut owner);
             }
             let mut owner = lock(&session.inner);
@@ -265,7 +266,9 @@ impl Session {
                     .map_err(|e| ev_tools::ToolError(e.to_string()))?;
                     ev_tools::decisions::Response::parse(value, request)
                 });
+                // listings show how many shells run.
                 let mut tools = ev_tools::ToolSet::new(cwd, environment)
+                    .with_shell_changes(self.generation.clone())
                     .with_skills(skills)
                     .with_extension(Arc::new(browser))
                     .with_extension(Arc::new(computer))
@@ -1055,6 +1058,7 @@ impl Session {
     pub(crate) fn activity(&self, activity: &str) {
         let mut owner = lock(&self.inner);
         owner.activity = activity.into();
+        self.summary_changed();
         self.broadcast(
             &mut owner,
             frame("status", "status", json!({"activity":activity})),
@@ -1135,6 +1139,7 @@ impl Session {
             "done"
         };
         owner.activity.clear();
+        self.summary_changed();
         if interrupted && owner.state.view.delegations.iter().any(|d| !d.paused) {
             self.append(
                 owner,
@@ -1210,6 +1215,7 @@ impl Drop for WorkerCompletion {
         {
             owner.cancel = None;
             owner.auditing = false;
+            self.session.summary_changed();
             self.session.changed.notify_all();
         }
     }

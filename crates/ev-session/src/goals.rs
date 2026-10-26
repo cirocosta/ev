@@ -185,6 +185,7 @@ impl Session {
                 _ => {}
             }
             owner.auditing = true;
+            self.summary_changed();
             (
                 goal,
                 owner.journal.lines().to_vec(),
@@ -197,6 +198,7 @@ impl Session {
             Err(error) => {
                 let mut owner = lock(&self.inner);
                 owner.auditing = false;
+                self.summary_changed();
                 let _ = self.pause_goal(&mut owner, &error.to_string());
                 return;
             }
@@ -214,6 +216,7 @@ impl Session {
             if !available {
                 let mut owner = lock(&self.inner);
                 owner.auditing = false;
+                self.summary_changed();
                 let _ = self.pause_goal(
                     &mut owner,
                     "The completion auditor is disabled or its hourly budget is exhausted",
@@ -233,6 +236,7 @@ impl Session {
         };
         let mut owner = lock(&self.inner);
         owner.auditing = false;
+        self.summary_changed();
         self.changed.notify_all();
         if owner.stopping
             || owner.broken.is_some()
