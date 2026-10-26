@@ -503,20 +503,7 @@ impl Manager {
                 "session journal must be a regular file",
             ));
         }
-        #[cfg(unix)]
-        let stamp = {
-            use std::os::unix::fs::MetadataExt;
-            format!(
-                "{}:{}:{}:{}:{}",
-                metadata.dev(),
-                metadata.ino(),
-                metadata.len(),
-                metadata.mtime(),
-                metadata.mtime_nsec()
-            )
-        };
-        #[cfg(not(unix))]
-        let stamp = format!("{}:{:?}", metadata.len(), metadata.modified());
+        let stamp = stamp(&metadata);
         if let Some((_, summary)) = lock(&self.peeks)
             .map
             .get(id)
@@ -609,6 +596,19 @@ impl Manager {
         described.sort_by_key(|(id, _)| *id);
         described.into_iter().map(|(_, result)| result).collect()
     }
+    /// Keep the listing summary of loaded session `id` for when it is
+    /// not loaded: `state` is folded from the journal as it is now, so
+    /// the summary is the one `describe` would fold. Call it once the
+    /// journal takes no more appends.
+    fn cache_summary(&self, id: &str, state: &AuthoritativeState) {
+        let Ok(metadata) = fs::symlink_metadata(self.path(id)) else {
+            return;
+        };
+        let summary = summarize(state, "", 0, "", false);
+        let mut peeks = lock(&self.peeks);
+        peeks.map.insert(id.to_owned(), (stamp(&metadata), summary));
+        peeks.changed = true;
+    }
     pub fn loaded_infos(&self) -> Vec<Value> {
         let loaded: Vec<_> = lock(&self.sessions).values().cloned().collect();
         loaded.into_iter().map(|session| session.info()).collect()
@@ -629,7 +629,10 @@ impl Manager {
     pub fn shutdown(&self) -> Result<()> {
         self.stopped.store(true, Ordering::Release);
         let operation = self.operation();
-        let sessions: Vec<_> = lock(&self.sessions).values().cloned().collect();
+        let sessions: Vec<_> = lock(&self.sessions)
+            .iter()
+            .map(|(id, session)| (id.clone(), session.clone()))
+            .collect();
         drop(operation);
         let mut failure = None;
         if let Some(service) = &self.config.bugs
@@ -637,11 +640,17 @@ impl Manager {
         {
             failure = Some(error);
         }
-        for session in sessions {
-            if let Err(error) = session.shutdown() {
-                failure = Some(error);
+        for (id, session) in sessions {
+            match session.shutdown() {
+                // the next start lists this session without folding it.
+                Ok(()) => self.cache_summary(&id, &lock(&session.inner).state),
+                Err(error) => failure = Some(error),
             }
         }
+        let mut peeks = lock(&self.peeks);
+        let ids: Vec<_> = peeks.map.keys().cloned().collect();
+        summaries::save(&self.config.directory, &mut peeks, &ids);
+        drop(peeks);
         if let Some(error) = failure {
             Err(error)
         } else {
@@ -1436,6 +1445,25 @@ fn open_journal(path: &Path) -> Result<(Journal, AuthoritativeState)> {
             .map_err(|e| SessionError::invalid(e.to_string()))
     })?;
     Ok((journal, state))
+}
+
+/// What identifies a journal's contents for the summary cache: a write
+/// changes its size or modification time.
+fn stamp(metadata: &fs::Metadata) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!(
+            "{}:{}:{}:{}:{}",
+            metadata.dev(),
+            metadata.ino(),
+            metadata.len(),
+            metadata.mtime(),
+            metadata.mtime_nsec()
+        )
+    }
+    #[cfg(not(unix))]
+    format!("{}:{:?}", metadata.len(), metadata.modified())
 }
 
 /// The parent session on this server that a new session's description

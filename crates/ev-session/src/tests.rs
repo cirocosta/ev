@@ -687,6 +687,24 @@ fn listing_summaries_survive_a_restart_until_the_journal_changes() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+#[test]
+fn shutdown_caches_loaded_summaries_for_the_next_start() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    session.submit("client", input("hello")).unwrap();
+    done(&session);
+    manager.shutdown().unwrap();
+    let restarted = Manager::open(private_config(root.join("sessions"))).unwrap();
+    // listed from the cache, without folding the journal, as a fold would.
+    assert!(lock(&restarted.peeks).map.contains_key(&id));
+    let cached = restarted.describe(&id).unwrap();
+    lock(&restarted.peeks).map.clear();
+    assert_eq!(cached, restarted.describe(&id).unwrap());
+    assert_eq!(text(&cached, "status"), "idle");
+    restarted.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
 struct BranchFactory {
     parent: Script,
     child: Script,
