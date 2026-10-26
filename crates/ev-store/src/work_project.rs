@@ -201,6 +201,7 @@ mod tests {
         let path = root.path().join("catalog/catalog.json");
         fs::private_dir(path.parent().unwrap()).unwrap();
         let first = WorkProject {
+            archived: false,
             id: "a".repeat(32),
             name: "app".into(),
             description: Some("existing notes".into()),
