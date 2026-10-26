@@ -105,14 +105,6 @@ pub struct Center {
     rows: Vec<Row>,
     list: ListState,
     _inbox: Subscription,
-    contexts: std::collections::BTreeMap<
-        Key,
-        (
-            String,
-            gpui::WeakEntity<crate::question::QuestionContext>,
-            Subscription,
-        ),
-    >,
 }
 
 /// A row of a long list: a day's label, or a notification.
@@ -131,30 +123,10 @@ impl Center {
         let observe = cx.observe(&inbox, |_, _, cx| cx.notify());
         Self {
             inbox,
-            contexts: std::collections::BTreeMap::new(),
             rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             _inbox: observe,
         }
-    }
-
-    pub(super) fn register_context(
-        &mut self,
-        key: Key,
-        id: String,
-        context: &Entity<crate::question::QuestionContext>,
-        cx: &mut Context<Self>,
-    ) {
-        if self
-            .contexts
-            .get(&key)
-            .is_some_and(|(_, weak, _)| weak == &context.downgrade())
-        {
-            return;
-        }
-        let subscription = cx.observe(context, |_, _, cx| cx.notify());
-        self.contexts
-            .insert(key, (id, context.downgrade(), subscription));
     }
 
     /// The notifications, today's first, as rows under their labels.
@@ -186,7 +158,7 @@ impl Center {
         let body = match self.rows.get(ix) {
             Some(Row::Label(label)) => day(label).into_any_element(),
             Some(Row::Card(key)) => match inbox.get(key) {
-                Some(n) => owned_card(key, n, inbox, &self.inbox, now, Some(cx.weak_entity())),
+                Some(n) => card(key, n, inbox, &self.inbox, now),
                 None => div().into_any_element(),
             },
             None => div().into_any_element(),
@@ -219,7 +191,7 @@ impl Center {
                     Row::Label(label) => day(label).into_any_element(),
                     Row::Card(key) => inbox.get(key).map_or_else(
                         || div().into_any_element(),
-                        |n| owned_card(key, n, inbox, &self.inbox, now, Some(cx.weak_entity())),
+                        |n| card(key, n, inbox, &self.inbox, now),
                     ),
                 })
                 .collect();
@@ -259,23 +231,8 @@ impl Render for Center {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _trace = crate::perf::span(c"center");
         if !self.inbox.read(cx).open {
-            self.contexts.clear();
             return div().into_any_element();
         }
-        let inbox = self.inbox.read(cx);
-        self.contexts.retain(|key, (id, weak, _)| {
-            weak.upgrade().is_some()
-                && inbox.get(key).is_some_and(|n| {
-                    n.done.is_empty() && n.question.as_ref().is_some_and(|q| &q.id == id)
-                })
-        });
-        let contexts: Vec<_> = self
-            .contexts
-            .values()
-            .filter_map(|(_, weak, _)| weak.upgrade())
-            .filter(|context| context.read(cx).is_open())
-            .collect();
-        let popup_open = !contexts.is_empty();
         let tall = (f32::from(window.viewport_size().height) - theme::BAR - 24.).max(240.);
         let body = self.body(tall, cx);
         let inbox = self.inbox.read(cx);
@@ -299,7 +256,7 @@ impl Render for Center {
             .text_color(theme::text())
             .on_mouse_down_out(move |e, _, cx| {
                 // the bell toggles the panel itself.
-                if !bell.contains(&e.position) && !popup_open {
+                if !bell.contains(&e.position) {
                     handle.update(cx, |inbox, cx| {
                         inbox.open = false;
                         cx.notify();
@@ -326,7 +283,6 @@ impl Render for Center {
                 )
                 .with_priority(3),
             )
-            .children(contexts.into_iter().map(crate::question::ContextPanel))
             .into_any_element()
     }
 }
@@ -382,24 +338,12 @@ fn day(label: &'static str) -> Div {
 
 /// One notification as a compact row: its icon, title, time, the faint
 /// detail, where it happened, and its actions.
-#[cfg(test)]
 fn card(
     key: &Key,
     n: &Notification,
     inbox: &Inbox,
     handle: &Entity<Inbox>,
     now: ev_protocol::Time,
-) -> AnyElement {
-    owned_card(key, n, inbox, handle, now, None)
-}
-
-fn owned_card(
-    key: &Key,
-    n: &Notification,
-    inbox: &Inbox,
-    handle: &Entity<Inbox>,
-    now: ev_protocol::Time,
-    owner: Option<gpui::WeakEntity<Center>>,
 ) -> AnyElement {
     let (icon, color) = look(n);
     let interactive_question = n.done.is_empty() && n.question.is_some();
@@ -461,8 +405,8 @@ fn owned_card(
     if !n.done.is_empty() {
         body = body.child(div().pt_1().child(done_line(&n.done)));
     } else if n.question.is_some() {
-        body = body.child(div().pt_1p5().child(super::question::question_card_owned(
-            key, n, inbox, "center", handle, owner,
+        body = body.child(div().pt_1p5().child(super::question::question_card(
+            key, n, inbox, "center", handle,
         )));
     } else if !n.actions.is_empty() {
         body = body.child(
@@ -541,78 +485,70 @@ fn nothing() -> Div {
 mod tests;
 
 #[cfg(test)]
-mod context_regression {
+mod navigation_regression {
     use super::*;
     use gpui::{AppContext, Modifiers, TestAppContext};
 
     #[gpui::test]
-    fn center_opens_context_without_nested_deferral(cx: &mut TestAppContext) {
+    fn question_text_opens_session_without_context_preview(cx: &mut TestAppContext) {
         let mut n = crate::notify::fixture(1).remove(0);
+        n.id = "question".into();
         n.read = false;
-        n.question = Some(ev_protocol::Question {
-            id: "context".into(),
-            questions: vec![ev_protocol::Query {
-                question: "Choose".into(),
-                hint: "Supporting context".repeat(80),
+        n.done.clear();
+        let session = n.target.session.clone();
+        let query = ev_protocol::Query {
+            question: "Choose".into(),
+            hint: "Supporting context".repeat(80),
+            options: vec![ev_protocol::QueryOption {
+                title: "Local".into(),
                 ..Default::default()
             }],
             ..Default::default()
+        };
+        n.question = Some(ev_protocol::Question {
+            id: "q".into(),
+            questions: vec![query.clone(), query],
+            ..Default::default()
         });
-        n.done.clear();
         let inbox = cx.new(|_| {
             let mut inbox = Inbox::new();
             inbox.open = true;
-            inbox.insert(
-                "machine",
-                ev_client::Client::new(
-                    ev_client::Endpoint::Socket("/nonexistent/center-context.sock".into()),
-                    "test",
-                ),
-                vec![n],
-            );
+            inbox.insert("machine", crate::bench_client(), vec![n]);
             inbox
         });
-        let (center, cx) = cx.add_window_view(|_, cx| Center::new(inbox.clone(), cx));
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|cx| {
+            let events = events.clone();
+            cx.subscribe(&inbox, move |_, event: &super::super::InboxEvent, _| {
+                events.borrow_mut().push(event.clone())
+            })
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| Center::new(inbox.clone(), cx));
         cx.simulate_resize(size(px(800.), px(700.)));
         cx.update(|window, cx| window.draw(cx).clear());
-        let trigger = cx.debug_bounds("context-trigger").unwrap();
-        cx.simulate_mouse_move(trigger.center(), None, Modifiers::default());
-        cx.run_until_parked();
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(351));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-        let context = center.read_with(cx, |center, _| {
-            center
-                .contexts
-                .values()
-                .next()
-                .unwrap()
-                .1
-                .upgrade()
-                .unwrap()
-        });
-        assert!(context.read_with(cx, |context, _| context.is_open()));
-        let popup = cx.debug_bounds("context-panel").unwrap();
-        cx.simulate_mouse_move(popup.center(), None, Modifiers::default());
-        cx.run_until_parked();
+        let option = cx.debug_bounds("center/machine/question/0").unwrap();
+        cx.simulate_click(option.center(), Modifiers::default());
+        assert!(events.borrow().is_empty());
+        let text = cx.debug_bounds("center-question/machine/question").unwrap();
+        cx.simulate_mouse_move(text.center(), None, Modifiers::default());
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(600));
         cx.run_until_parked();
-        assert!(context.read_with(cx, |context, _| context.is_open()));
-        cx.simulate_click(trigger.center(), Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        let panel = cx.debug_bounds("context-panel").unwrap();
-        cx.simulate_click(panel.center(), Modifiers::default());
-        assert!(inbox.read_with(cx, |inbox, _| inbox.open));
-        cx.simulate_keystrokes("escape");
-        assert!(!context.read_with(cx, |context, _| context.is_open()));
-        assert!(inbox.read_with(cx, |inbox, _| inbox.open));
-        inbox.update(cx, |inbox, cx| {
-            inbox.open = false;
-            cx.notify();
+        assert!(cx.debug_bounds("context-trigger").is_none());
+        assert!(cx.debug_bounds("context-panel").is_none());
+        cx.simulate_click(text.center(), Modifiers::default());
+        assert_eq!(
+            *events.borrow(),
+            vec![super::super::InboxEvent::Open {
+                machine: "machine".into(),
+                session
+            }]
+        );
+        inbox.read_with(cx, |inbox, _| {
+            let key = ("machine".into(), "question".into());
+            assert!(inbox.get(&key).unwrap().read);
+            assert!(!inbox.open);
+            assert_eq!(inbox.answers[&key].draft.picks[0], vec![0]);
         });
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert!(center.read_with(cx, |center, _| center.contexts.is_empty()));
     }
 }

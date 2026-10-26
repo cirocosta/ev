@@ -23,17 +23,6 @@ pub fn question_card(
     place: &str,
     handle: &Entity<Inbox>,
 ) -> Div {
-    question_card_owned(key, n, inbox, place, handle, None)
-}
-
-pub(super) fn question_card_owned(
-    key: &Key,
-    n: &Notification,
-    inbox: &Inbox,
-    place: &str,
-    handle: &Entity<Inbox>,
-    owner: Option<gpui::WeakEntity<super::center::Center>>,
-) -> Div {
     let Some(question) = &n.question else {
         return div();
     };
@@ -55,11 +44,7 @@ pub(super) fn question_card_owned(
         .gap_2p5()
         .text_size(px(12.5))
         .line_height(px(19.))
-        .child(
-            div()
-                .font_weight(FontWeight::MEDIUM)
-                .child(query.question.trim().to_string()),
-        )
+        .child(question_text(key, &query.question, place, handle))
         .child(
             div()
                 .flex()
@@ -97,9 +82,7 @@ pub(super) fn question_card_owned(
                 .child(notice.clone()),
         );
     }
-    body = body.child(footer(
-        key, &expected, draft, response, place, handle, owner,
-    ));
+    body = body.child(footer(key, &expected, draft, response, place, handle));
     // Blank space in a form is not a navigation target.
     div().child(
         body.id(gpui::ElementId::Name(
@@ -126,6 +109,28 @@ pub(super) fn question_card_owned(
     )
 }
 
+fn question_text(key: &Key, text: &str, place: &str, handle: &Entity<Inbox>) -> Div {
+    let id = format!("{place}-question/{}/{}", key.0, key.1);
+    let (key, handle) = (key.clone(), handle.clone());
+    div().flex().min_w_0().child(
+        div()
+            .id(gpui::ElementId::Name(id.clone().into()))
+            .debug_selector(move || id.clone())
+            .min_w_0()
+            .cursor_pointer()
+            .focusable()
+            .tab_index(0)
+            .font_weight(FontWeight::MEDIUM)
+            .focus(|text| text.text_color(theme::accent()))
+            .hover(|text| text.text_color(theme::accent()))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                handle.update(cx, |inbox, cx| inbox.open(&key, cx));
+            })
+            .child(text.trim().to_string()),
+    )
+}
+
 fn footer(
     key: &Key,
     question: &Rc<Question>,
@@ -133,25 +138,8 @@ fn footer(
     response: Option<&Response>,
     place: &str,
     handle: &Entity<Inbox>,
-    owner: Option<gpui::WeakEntity<super::center::Center>>,
 ) -> Div {
     let mut footer = div().flex().flex_wrap().items_center().gap_2();
-    if has_context(&question.questions) || question.questions.len() > 1 {
-        let mut trigger = crate::question::context(
-            format!("{place}-context/{}/{}/{}", key.0, key.1, question.id),
-            &question.questions,
-        );
-        if let Some(owner) = owner {
-            let key = key.clone();
-            let id = question.id.clone();
-            trigger = trigger.detached().on_create(move |context, cx| {
-                let _ = owner.update(cx, |owner, cx| {
-                    owner.register_context(key, id, &context, cx);
-                });
-            });
-        }
-        footer = footer.child(trigger);
-    }
     let open_id = format!("{place}-open/{}/{}", key.0, key.1);
     let (open_key, open_handle) = (key.clone(), handle.clone());
     footer = footer

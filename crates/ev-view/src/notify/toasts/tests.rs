@@ -59,6 +59,61 @@ fn show(
 }
 
 #[gpui::test]
+fn question_text_opens_session_and_keeps_draft_without_preview(cx: &mut TestAppContext) {
+    for keyboard in [false, true] {
+        let mut n = question("Which store?", &["Local", "Remote"]);
+        let session = n.target.session.clone();
+        let question = n.question.as_mut().unwrap();
+        question.questions[0].hint = "Supporting context".repeat(20);
+        question.questions.push(question.questions[0].clone());
+        let (inbox, cx) = show(cx, vec![n]);
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|_, cx| {
+            let events = events.clone();
+            cx.subscribe(&inbox, move |_, event: &InboxEvent, _| {
+                events.borrow_mut().push(event.clone())
+            })
+        });
+        let key = ("mac".into(), "question".into());
+        let option = cx.debug_bounds("toast/mac/question/1").unwrap();
+        cx.simulate_click(option.center(), gpui::Modifiers::default());
+        assert!(events.borrow().is_empty());
+        let text = cx
+            .debug_bounds("toast-question/mac/question")
+            .expect("actual question text");
+        cx.simulate_mouse_move(text.center(), None, gpui::Modifiers::default());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(600));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("context-trigger").is_none());
+        assert!(cx.debug_bounds("context-panel").is_none());
+        cx.simulate_click(
+            gpui::point(option.right() - px(2.), text.center().y),
+            gpui::Modifiers::default(),
+        );
+        assert!(events.borrow().is_empty(), "blank space must not navigate");
+        inbox.update(cx, |inbox, _| inbox.open = true);
+        if keyboard {
+            keys(cx, "shift-tab shift-tab enter");
+        } else {
+            cx.simulate_click(text.center(), gpui::Modifiers::default());
+        }
+        assert_eq!(
+            *events.borrow(),
+            vec![InboxEvent::Open {
+                machine: "mac".into(),
+                session
+            }]
+        );
+        inbox.read_with(cx, |inbox, _| {
+            assert!(inbox.get(&key).unwrap().read);
+            assert!(!inbox.open);
+            assert_eq!(inbox.answers[&key].draft.picks[0], vec![1]);
+        });
+    }
+}
+
+#[gpui::test]
 fn same_id_replacement_redraw_uses_the_new_question_snapshot(cx: &mut TestAppContext) {
     let mut note = question("Store?", &["A", "B"]);
     let second = note.question.as_ref().unwrap().questions[0].clone();
