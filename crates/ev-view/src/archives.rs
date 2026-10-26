@@ -325,10 +325,10 @@ impl Library {
         .debug_selector(|| format!("archive-record/{}", session.id))
         .w_full()
         .px_4()
-        .py_3()
+        .py_1()
         .flex()
-        .flex_col()
-        .gap_1()
+        .items_center()
+        .gap_2()
         .border_b_1()
         .border_color(theme::border())
         .when(selected, |row| row.bg(theme::selected()))
@@ -338,17 +338,17 @@ impl Library {
             this.selected = Some(key.clone());
             cx.notify();
         }))
-        .child(div().truncate().text_sm().child(title(session)))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .truncate()
-                .text_xs()
-                .text_color(theme::muted())
-                .child(record.summary().replace('\n', " ")),
+                .text_sm()
+                .child(title(session)),
         )
         .child(
             div()
-                .truncate()
+                .flex_none()
                 .text_xs()
                 .text_color(theme::faint())
                 .child(format!("{} · {}", record.machine, state(record))),
@@ -717,7 +717,8 @@ mod tests {
         let row = cx
             .debug_bounds("archive-record/source")
             .expect("the list must lay out its records");
-        assert!(row.size.height > px(20.));
+        // one compact line, about a third of the former three-line row.
+        assert!(row.size.height > px(20.) && row.size.height <= px(32.));
     }
 
     #[gpui::test]
