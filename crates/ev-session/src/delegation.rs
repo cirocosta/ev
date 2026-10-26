@@ -13,6 +13,9 @@ use std::{sync::Weak, thread, time::Instant};
 
 /// Children one parent may have active at a time.
 pub(crate) const MAX_ACTIVE_CHILDREN: usize = 20;
+/// The longest pause between retries of a local child launch that failed
+/// for lack of a resource; the retries span under 4 s.
+const LAUNCH_RETRY: Duration = Duration::from_secs(2);
 
 pub(crate) struct ManagerLink {
     config: Weak<Config>,
@@ -318,10 +321,10 @@ impl Session {
                         .environment
                         .iter()
                         .map(|(k, v)| format!("{k}={v}"))
-                        .collect(),
+                        .collect::<Vec<_>>(),
                 )
             };
-            let launch = (|| -> Result<Arc<Session>> {
+            let launch = || -> Result<Arc<Session>> {
                 let factory = &session.config.provider;
                 let mut settings = ev_provider::config::Store::new(
                     factory.home.clone(),
@@ -359,9 +362,13 @@ impl Session {
                 };
                 let child = match manager.get(&id) {
                     Ok(child) => child,
-                    Err(error) if error.code == ErrorCode::NotFound => {
-                        manager.create(&id, cwd, environment, settings, Some(parent.clone()))?
-                    }
+                    Err(error) if error.code == ErrorCode::NotFound => manager.create(
+                        &id,
+                        cwd,
+                        environment.clone(),
+                        settings,
+                        Some(parent.clone()),
+                    )?,
                     Err(error) => return Err(error),
                 };
                 let accepted = {
@@ -387,12 +394,28 @@ impl Session {
                     )?;
                 }
                 Ok(child)
-            })();
-            let child = match launch {
-                Ok(child) => child,
-                Err(error) => {
-                    session.update_delegation(&id, "error", &error.to_string());
-                    return;
+            };
+            let mut delay = Duration::from_millis(250);
+            let child = loop {
+                match launch() {
+                    Ok(child) => break child,
+                    // shutdown refuses the launch; recording it would end a
+                    // delegation that resumes when the parent loads again.
+                    Err(_) if manager.stopped.load(Ordering::Acquire) => return,
+                    // storage can run short of descriptors in a burst, so
+                    // retry before recording a failure as final.
+                    Err(error) if error.code == ErrorCode::Unavailable && delay <= LAUNCH_RETRY => {
+                        thread::sleep(delay);
+                        delay *= 2;
+                        let owner = lock(&session.inner);
+                        if owner.stopping || owner.state.closed {
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        session.update_delegation(&id, "error", &error.to_string());
+                        return;
+                    }
                 }
             };
             session.update_delegation(&id, "running", "");

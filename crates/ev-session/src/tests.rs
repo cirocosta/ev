@@ -1860,3 +1860,50 @@ fn loads_racing_a_delete_never_resurrect_the_session() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_child_launch_refused_by_shutdown_stays_resumable() {
+    let (root, manager, session) = fixture(&Script::new(Vec::new()));
+    let parent_id = text(&session.info(), "id").to_owned();
+    let child = ev_protocol::child_id(&parent_id, "call-1");
+    let intent = json!({"action":"start","machine":"","child":child,"call":"call-1",
+        "task":"check the fixture","cwd":"","permissions":"full-access","status":"starting"});
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "delegation",
+                "delegation",
+                intent,
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    // shutdown sets the manager's flag before it stops each session, so
+    // the follower's launch fails while the parent still accepts records.
+    manager.stopped.store(true, Ordering::Release);
+    let status = |session: &Session| {
+        lock(&session.inner)
+            .state
+            .view
+            .delegations
+            .iter()
+            .find(|d| d.child == child)
+            .map(|d| d.status.clone())
+    };
+    let followers = Arc::weak_count(&session);
+    session.resume_delegations();
+    // the follower is done once it drops its weak parent, unless it
+    // recorded an outcome first.
+    wait(|| {
+        Arc::weak_count(&session) == followers || status(&session).as_deref() != Some("starting")
+    });
+    assert_eq!(status(&session).as_deref(), Some("starting"));
+    // the next load resumes the delegation, and the child runs.
+    manager.stopped.store(false, Ordering::Release);
+    session.resume_delegations();
+    wait(|| status(&session).as_deref() == Some("done"));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
