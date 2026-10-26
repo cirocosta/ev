@@ -525,6 +525,10 @@ pub fn follow_folding(
             }
         };
         if let Some(held) = replay.filter(|held| !held.is_empty()) {
+            // a closed session's stream stops at its close, with no live
+            // frame; the fold took what it folded out of `held`, so it
+            // must end for the view to take its transcript.
+            fold.end();
             let _ = tx.send_blocking(Followed::Replay(held));
         }
         let reason = result.err().map(|err: Error| err.to_string());
@@ -1020,10 +1024,16 @@ mod replay_tests {
 
     /// The first replay goes over in one piece, through its live frame,
     /// folded as it arrives, and what follows it one by one.
-    #[test]
-    fn the_first_replay_is_handed_over_whole() {
+    /// Follows a session whose stream is `lines`, then ends, with `seen`
+    /// folding its first replay; returns everything the follow sent, by
+    /// shape, and what the fold saw once the first message arrived.
+    fn follow(lines: &[String]) -> (Vec<String>, Vec<String>, (Vec<String>, bool)) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
+        let body = lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -1031,15 +1041,6 @@ mod replay_tests {
             while reader.read_line(&mut line).unwrap() > 2 {
                 line.clear();
             }
-            let time = "2026-10-25T00:00:00Z";
-            let body = [
-                format!(r#"{{"seq":1,"time":"{time}","type":"session","session":{{"id":"s","cwd":"/tmp"}}}}"#),
-                format!(r#"{{"seq":2,"time":"{time}","type":"message","message":{{"role":"assistant","text":"hi"}}}}"#),
-                format!(r#"{{"time":"{time}","type":"live","live":{{}}}}"#),
-                format!(r#"{{"seq":3,"time":"{time}","type":"close","close":{{}}}}"#),
-            ]
-            .map(|line| line + "\n")
-            .concat();
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1053,17 +1054,8 @@ mod replay_tests {
             "s".into(),
             seen.clone(),
         );
-        let mut got = Vec::new();
-        let first = rx.recv_blocking().unwrap();
-        assert_eq!(
-            *seen.0.lock().unwrap(),
-            (
-                vec!["session".into(), "message".into(), "live".into()],
-                true
-            ),
-            "the fold ends before the replay is handed over"
-        );
-        got.push(first);
+        let mut got = vec![rx.recv_blocking().unwrap()];
+        let folded = seen.0.lock().unwrap().clone();
         while let Ok(message) = rx.recv_blocking() {
             let ended = matches!(message, Followed::Ended(_));
             got.push(message);
@@ -1085,13 +1077,68 @@ mod replay_tests {
                 got.iter().map(shape).collect::<Vec<_>>()
             );
         };
+        (
+            replay.iter().map(shape).collect(),
+            got[1..].iter().map(shape).collect(),
+            folded,
+        )
+    }
+
+    fn line(json: &str) -> String {
+        json.replace("TIME", "2026-10-25T00:00:00Z")
+    }
+
+    fn session() -> String {
+        line(r#"{"seq":1,"time":"TIME","type":"session","session":{"id":"s","cwd":"/tmp"}}"#)
+    }
+
+    fn message() -> String {
+        line(
+            r#"{"seq":2,"time":"TIME","type":"message","message":{"role":"assistant","text":"hi"}}"#,
+        )
+    }
+
+    /// The first replay goes over in one piece, through its live frame,
+    /// folded as it arrives, and what follows it one by one.
+    #[test]
+    fn the_first_replay_is_handed_over_whole() {
+        let (replay, rest, folded) = follow(&[
+            session(),
+            message(),
+            line(r#"{"time":"TIME","type":"live","live":{}}"#),
+            line(r#"{"seq":3,"time":"TIME","type":"close","close":{}}"#),
+        ]);
         assert_eq!(
-            replay.iter().map(shape).collect::<Vec<_>>(),
-            ["connected", "session", "message", "live"]
+            folded,
+            (
+                vec!["session".into(), "message".into(), "live".into()],
+                true
+            ),
+            "the fold ends before the replay is handed over"
         );
+        assert_eq!(replay, ["connected", "session", "message", "live"]);
+        assert_eq!(rest, ["close", "ended None"]);
+    }
+
+    /// A closed session's stream stops at its close, before any live
+    /// frame: its replay still goes over with the fold ended, since the
+    /// fold took what it folded out of the replay's events.
+    #[test]
+    fn a_closed_sessions_replay_is_handed_over_folded() {
+        let (replay, rest, folded) = follow(&[
+            session(),
+            message(),
+            line(r#"{"seq":3,"time":"TIME","type":"close","close":{}}"#),
+        ]);
         assert_eq!(
-            got[1..].iter().map(shape).collect::<Vec<_>>(),
-            ["close", "ended None"]
+            folded,
+            (
+                vec!["session".into(), "message".into(), "close".into()],
+                true
+            ),
+            "the fold ends before the replay is handed over"
         );
+        assert_eq!(replay, ["connected", "session", "message", "close"]);
+        assert_eq!(rest, ["ended None"]);
     }
 }
