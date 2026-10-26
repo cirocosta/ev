@@ -1030,10 +1030,7 @@ mod replay_tests {
     fn follow(lines: &[String]) -> (Vec<String>, Vec<String>, (Vec<String>, bool)) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        let body = lines
-            .iter()
-            .map(|line| format!("{line}\n"))
-            .collect::<String>();
+        let body = lines.join("\n") + "\n";
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
