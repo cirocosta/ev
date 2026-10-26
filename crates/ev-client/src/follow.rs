@@ -194,58 +194,90 @@ const PARALLEL_BYTES: usize = 256 << 10;
 /// About how many bytes of lines one thread decodes at a time.
 const PART_BYTES: usize = 128 << 10;
 
-/// As [`read_events`], but a thread of its own reads the stream while this
-/// one decodes, and decodes what has arrived meanwhile on several threads.
-/// It never holds a decoded event while it waits for more: each wait
-/// follows the delivery of everything read before it. The reading thread
-/// ends at the stream's end, or at its next line once this one returns.
+/// As [`read_events`], but a thread of its own reads the stream and
+/// another decodes what has arrived meanwhile, on several threads, while
+/// this one delivers what was decoded before. Neither holds a decoded
+/// event while it waits for more: each wait follows the hand-off of
+/// everything read before it. The other threads end at the stream's end,
+/// or at its next line once this one returns.
 pub fn read_events_pipelined(
     body: Box<dyn BufRead + Send>,
     after: &mut u64,
     mut handle: impl FnMut(Signal) -> ControlFlow<()>,
 ) -> Result<bool, Error> {
-    let (tx, rx) = std::sync::mpsc::sync_channel(64);
+    let (blocks_tx, blocks_rx) = std::sync::mpsc::sync_channel(64);
+    let (decoded_tx, decoded_rx) = std::sync::mpsc::sync_channel(4);
     std::thread::Builder::new()
         .name("ev-follow-read".into())
-        .spawn(move || read_blocks(body, &tx))?;
+        .spawn(move || read_blocks(body, &blocks_tx))?;
+    std::thread::Builder::new()
+        .name("ev-follow-decode".into())
+        .spawn(move || decode_stream(&blocks_rx, &decoded_tx))?;
+    loop {
+        match decoded_rx.recv() {
+            Ok(Ok(Some(decoded))) => {
+                for line in decoded {
+                    if deliver_decoded(line, after, &mut handle)? {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(Ok(None)) | Err(_) => return Ok(false),
+            Ok(Err(error)) => return Err(error.into()),
+        }
+    }
+}
+
+/// What a stage of the pipelined reader hands on: a block of lines or
+/// what it decodes into, or the stream's end as `None`.
+type Part<T> = std::io::Result<Option<T>>;
+
+/// Decodes the blocks [`read_blocks`] sends, each batch of those that
+/// arrived together at once, and sends on what they decode in order,
+/// until the receiver is gone.
+fn decode_stream(
+    rx: &std::sync::mpsc::Receiver<Part<Vec<u8>>>,
+    tx: &std::sync::mpsc::SyncSender<Part<Vec<Decoded>>>,
+) {
     let mut blocks = Vec::new();
-    let mut decoded = Vec::new();
     loop {
         blocks.clear();
         let mut end = None;
         match rx.recv() {
             Ok(Ok(Some(block))) => blocks.push(block),
-            Ok(Ok(None)) | Err(_) => return Ok(false),
-            Ok(Err(error)) => return Err(error.into()),
+            Ok(Ok(None)) | Err(_) => {
+                let _ = tx.send(Ok(None));
+                return;
+            }
+            Ok(Err(error)) => {
+                let _ = tx.send(Err(error));
+                return;
+            }
         }
-        // what else arrived while the last blocks were delivered.
+        // what else arrived while the last blocks were decoded.
         while end.is_none() && blocks.len() < 256 {
             match rx.try_recv() {
                 Ok(Ok(Some(block))) => blocks.push(block),
-                Ok(Ok(None)) => end = Some(Ok(false)),
-                Ok(Err(error)) => end = Some(Err(Error::from(error))),
+                Ok(Ok(None)) => end = Some(Ok(None)),
+                Ok(Err(error)) => end = Some(Err(error)),
                 Err(_) => break,
             }
         }
-        decoded.clear();
+        let mut decoded = Vec::new();
         decode_blocks(&blocks, &mut decoded);
-        for line in decoded.drain(..) {
-            if deliver_decoded(line, after, &mut handle)? {
-                return Ok(true);
-            }
+        if tx.send(Ok(Some(decoded))).is_err() {
+            return;
         }
         if let Some(end) = end {
-            return end;
+            let _ = tx.send(end);
+            return;
         }
     }
 }
 
 /// Reads `body` in blocks of whole lines for [`read_events_pipelined`],
 /// `None` at its end, until the receiver is gone.
-fn read_blocks(
-    mut body: Box<dyn BufRead + Send>,
-    tx: &std::sync::mpsc::SyncSender<std::io::Result<Option<Vec<u8>>>>,
-) {
+fn read_blocks(mut body: Box<dyn BufRead + Send>, tx: &std::sync::mpsc::SyncSender<Part<Vec<u8>>>) {
     loop {
         let buf = match body.fill_buf() {
             Ok(buf) => buf,
