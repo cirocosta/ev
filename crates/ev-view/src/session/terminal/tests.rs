@@ -334,7 +334,7 @@ fn consolidated_timing_is_not_an_initial_background_observation_duration() {
     process.observations.push(ev_protocol::ShellObservation {
         at: (0, 0),
         seq: 0,
-        output: Some(String::new()),
+        output: Some(String::new().into()),
         running: Some(true),
         exit_code: None,
         truncated: false,
@@ -342,7 +342,7 @@ fn consolidated_timing_is_not_an_initial_background_observation_duration() {
     process.observations.push(ev_protocol::ShellObservation {
         at: (0, 1),
         seq: 1,
-        output: Some(String::new()),
+        output: Some(String::new().into()),
         running: Some(false),
         exit_code: Some(0),
         truncated: false,

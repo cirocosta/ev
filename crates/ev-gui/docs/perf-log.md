@@ -119,6 +119,11 @@ folds its first replay on that thread as each event arrives, leaving the
 fold for the view before it hands the replay over. Reading and folding
 the long session's 18 MB replay: 26.2 ms to 19.7 ms (p50), against 16.1
 ms for the fold alone, so the fold is now the open's critical path.
+The fold now moves each event's payload into the transcript rather than
+copying it (17.9 ms, -61% allocations), and keeps shell output as its
+JSON string until a terminal reads it: folding 3,000 shell results of
+2 KB, 22.6 ms to 17.2 ms on Linux. Unescaping the skipped string by hand
+instead was 11% slower than serde_json's single pass.
 
 ## Tried and dropped
 

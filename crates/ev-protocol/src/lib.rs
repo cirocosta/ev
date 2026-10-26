@@ -26,7 +26,7 @@ pub use authority::{AuthoritativeState, AuthorityError};
 pub use directory::{DirectoryListing, DirectoryStatus, FileEntry};
 pub use event::*;
 pub use goal::*;
-pub use shells::{ShellLocation, ShellObservation, ShellProcess, Shells};
+pub use shells::{ShellLocation, ShellObservation, ShellOutput, ShellProcess, Shells};
 pub use state::{FoldError, Moved, State, title};
 pub use steps::{Step as TurnStep, StepKind};
 pub use transcript::{

@@ -32,7 +32,7 @@ pub struct ShellProcess {
 pub struct ShellObservation {
     pub at: ShellLocation,
     pub seq: u64,
-    pub output: Option<String>,
+    pub output: Option<ShellOutput>,
     pub running: Option<bool>,
     pub exit_code: Option<i64>,
     pub truncated: bool,
@@ -48,12 +48,14 @@ struct Identity<'a> {
 
 // one pass reads the identity and the observation, so the output is
 // scanned once. required literal output prevents incomplete JSON objects
-// from looking like observations.
+// from looking like observations. the output is kept as its JSON string,
+// unescaped only once a terminal reads it.
 #[derive(Deserialize)]
 struct Parsed<'a> {
     #[serde(borrow)]
     id: Cow<'a, str>,
-    output: Option<String>,
+    #[serde(borrow)]
+    output: Option<&'a serde_json::value::RawValue>,
     running: Option<bool>,
     exit_code: Option<i64>,
     #[serde(default)]
@@ -61,7 +63,7 @@ struct Parsed<'a> {
 }
 
 struct Observation {
-    output: String,
+    output: ShellOutput,
     running: Option<bool>,
     exit_code: Option<i64>,
     truncated: bool,
@@ -188,14 +190,26 @@ fn decode(
         return None;
     }
     // an observation that fails the full parse may still carry a valid identity.
-    let (identity, json) = match serde_json::from_str::<Parsed<'_>>(&result.text) {
-        Ok(Parsed {
-            id,
+    let parsed = serde_json::from_str::<Parsed<'_>>(&result.text)
+        .ok()
+        .and_then(|parsed| {
+            let output = match parsed.output {
+                Some(raw) => Some(ShellOutput::from_json(raw.get())?),
+                None => None,
+            };
+            Some((parsed, output))
+        });
+    let (identity, json) = match parsed {
+        Some((
+            Parsed {
+                id,
+                running,
+                exit_code,
+                truncated,
+                ..
+            },
             output,
-            running,
-            exit_code,
-            truncated,
-        }) => (
+        )) => (
             Some(id),
             output.map(|output| Observation {
                 output,
@@ -204,7 +218,7 @@ fn decode(
                 truncated,
             }),
         ),
-        Err(_) => (
+        None => (
             serde_json::from_str::<Identity<'_>>(&result.text)
                 .ok()
                 .map(|identity| identity.id),
@@ -328,7 +342,7 @@ mod tests {
                 running,
                 exit_code,
                 truncated,
-                output: json.map(|j| j.output),
+                output: json.map(|j| j.output.into()),
             },
         ))
     }
@@ -408,6 +422,111 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+}
+
+/// A shell observation's output, kept as the JSON string it was read
+/// from and unescaped when first read: a long replay folds many outputs
+/// that no terminal shows.
+#[derive(Clone)]
+pub struct ShellOutput {
+    /// The JSON string, quotes and all, or empty once `text` holds it.
+    json: Box<str>,
+    text: std::sync::OnceLock<String>,
+}
+
+impl ShellOutput {
+    /// The output `json` holds, a value `serde_json` has read, when it
+    /// is a string a full parse accepts.
+    fn from_json(json: &str) -> Option<Self> {
+        if !json.starts_with('"') {
+            return None;
+        }
+        // a code point escape may be a lone surrogate, which only a full
+        // parse rejects; such strings are rare enough to read now.
+        if json.contains("\\u") {
+            return serde_json::from_str::<String>(json).ok().map(Self::from);
+        }
+        Some(Self {
+            json: json.into(),
+            text: std::sync::OnceLock::new(),
+        })
+    }
+
+    pub fn text(&self) -> &str {
+        if let Some(text) = self.text.get() {
+            return text;
+        }
+        let inner = &self.json[1..self.json.len() - 1];
+        if !inner.contains('\\') {
+            return inner;
+        }
+        self.text
+            .get_or_init(|| serde_json::from_str(&self.json).unwrap_or_default())
+    }
+}
+
+impl From<String> for ShellOutput {
+    fn from(text: String) -> Self {
+        Self {
+            json: Box::default(),
+            text: std::sync::OnceLock::from(text),
+        }
+    }
+}
+
+impl From<&str> for ShellOutput {
+    fn from(text: &str) -> Self {
+        text.to_string().into()
+    }
+}
+
+impl std::ops::Deref for ShellOutput {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.text()
+    }
+}
+
+impl PartialEq for ShellOutput {
+    fn eq(&self, other: &Self) -> bool {
+        self.text() == other.text()
+    }
+}
+
+impl std::fmt::Debug for ShellOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.text().fmt(f)
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::ShellOutput;
+
+    /// Outputs read as `serde_json` reads them, and those it rejects are
+    /// rejected.
+    #[test]
+    fn outputs_read_as_serde_json_reads_them() {
+        let cases = [
+            r#""plain""#,
+            r#""""#,
+            r#""a\nb\tc\r\"q\" \\ \/ \b\f""#,
+            r#""\u00e9 \u4e2d \ud83d\ude00 end""#,
+            r#""\u0000""#,
+            "\"caf\u{e9} \u{1f600}\"",
+            r#""\ud83d""#,
+            r#""\ud83d\u0041""#,
+            r#""\ude00""#,
+            "12",
+            "null",
+        ];
+        for json in cases {
+            let expected = serde_json::from_str::<String>(json).ok();
+            let output = ShellOutput::from_json(json);
+            assert_eq!(output.as_deref(), expected.as_deref(), "{json}");
         }
     }
 }
