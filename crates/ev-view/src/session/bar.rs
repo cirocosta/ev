@@ -673,7 +673,9 @@ mod tests {
                 json!({"action":"update","child":ev_protocol::child_id("parent", "call"),"status":"running"}),
             );
             assert!(std::rc::Rc::ptr_eq(&shell, &card(view, turns[1])));
-            assert_ne!(spawn.status, card(view, turns[0]).status);
+            // a pending delegation's status no longer carries its progress
+            // text, so the rebuild shows as a fresh card.
+            assert!(!std::rc::Rc::ptr_eq(&spawn, &card(view, turns[0])));
         });
     }
 
