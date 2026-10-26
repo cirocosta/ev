@@ -366,6 +366,17 @@ impl Background {
                     continue;
                 }
                 let id = text(info, "id");
+                let previous = self.results.get("label", id).map_err(store_error)?;
+                // a session not yet due stays as it is: loading it only to
+                // skip it would reload an unloaded one on every tick.
+                let listed = format!(
+                    "{}:{}",
+                    info["label"]["through"].as_u64().unwrap_or_default(),
+                    info["source_seq"].as_u64().unwrap_or_default()
+                );
+                if !self.due(&listed, previous.as_ref()) {
+                    continue;
+                }
                 let session = self.manager.get(id)?;
                 let marker = {
                     let owner = lock(&session.inner);
@@ -379,8 +390,7 @@ impl Background {
                     }
                     format!("{base}:{source}")
                 };
-                let previous = self.results.get("label", id).map_err(store_error)?;
-                if !self.due(&marker, previous.as_ref()) {
+                if marker != listed && !self.due(&marker, previous.as_ref()) {
                     continue;
                 }
                 let result = self.observe_locked(id, cancel);

@@ -1425,3 +1425,44 @@ fn companion_request_keeps_utf8_clipping_after_native_projection() {
     drop(requests);
     cleanup(root, manager, background);
 }
+
+#[test]
+fn a_label_not_yet_due_leaves_its_session_unloaded() {
+    let script = Script::new();
+    let (root, manager, background) = fixture(script.clone(), 10);
+    let session = source_session(&manager, &root);
+    let id = text(&session.info(), "id").to_owned();
+    drop(session);
+    let listed = manager.describe(&id).unwrap();
+    let marker = format!("0:{}", listed["source_seq"].as_u64().unwrap());
+    // a failed label waits `retry` before it runs again.
+    background
+        .save_result(
+            "label",
+            &id,
+            &marker,
+            None,
+            Err(SessionError::unavailable("the model failed")),
+        )
+        .unwrap();
+    background.shutdown().unwrap();
+    manager.shutdown().unwrap();
+    let mut config = Config::new(root.join("sessions"));
+    config.config_directory = root.join("home");
+    config.user_home = root.clone();
+    config.runtime = Some(Arc::new(script.clone()));
+    let manager = Arc::new(Manager::open(config).unwrap());
+    let background = Background::with_config(
+        manager.clone(),
+        Arc::new(Jobs::open(root.join("routines.json")).unwrap()),
+        Arc::new(Store::new(root.join("results"))),
+        BackgroundConfig {
+            policy: Some(Arc::new(|role| Ok((role != "decisions", 10)))),
+            ..Default::default()
+        },
+    );
+    background.tick(&AtomicBool::new(false)).unwrap();
+    assert!(!lock(&manager.sessions).contains_key(&id));
+    assert!(lock(&script.requests).is_empty());
+    cleanup(root, manager, background);
+}
