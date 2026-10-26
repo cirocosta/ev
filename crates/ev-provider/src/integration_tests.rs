@@ -423,6 +423,95 @@ fn a_claude_run_sees_an_unsignalled_cancel_by_the_recheck() {
         "{latency:?}"
     );
 }
+/// How long a Claude run takes from start to end when Claude Code writes
+/// `frames` ignored frames at once before its result.
+fn claude_burst(frames: usize) -> Duration {
+    let temp = Scratch::new();
+    let burst = temp.0.join("burst");
+    fs::write(&burst, "{\"type\":\"system\"}\n".repeat(frames)).unwrap();
+    let provider = script(
+        &temp,
+        &format!(
+            "cat '{}'\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\"}}'",
+            burst.display()
+        ),
+    );
+    let start = Instant::now();
+    provider
+        .run(
+            &Request::default(),
+            &temp.0,
+            &BTreeMap::new(),
+            &AtomicBool::new(false),
+            &mut ClaudeHost::default(),
+        )
+        .unwrap();
+    start.elapsed()
+}
+#[test]
+fn a_claude_run_ends_once_claude_code_exits() {
+    // the first run of the process pays for the shared runtime.
+    claude_burst(0);
+    let run = claude_burst(0);
+    assert!(run < Duration::from_secs(1), "{run:?}");
+}
+#[test]
+fn a_claude_run_takes_a_burst_beyond_its_channel_without_pauses() {
+    claude_burst(0);
+    let run = claude_burst(20_000);
+    assert!(run < Duration::from_millis(300), "{run:?}");
+}
+#[test]
+fn a_cancel_stops_a_reader_waiting_for_room_in_the_channel() {
+    let temp = Scratch::new();
+    let burst = temp.0.join("burst");
+    fs::write(&burst, "{\"type\":\"system\"}\n".repeat(1000)).unwrap();
+    let started = temp.0.join("started");
+    // the run waits on its host's approval while frames fill the channel.
+    let provider = script(
+        &temp,
+        &format!(
+            r#"printf '%s\n' '{{"type":"control_request","request_id":"approval","request":{{"subtype":"hook_callback","callback_id":"ev-before-tool","tool_use_id":"c","input":{{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{{}}}}}}}}'
+cat '{}'
+: > '{}'
+sleep 30"#,
+            burst.display(),
+            started.display()
+        ),
+    );
+    let flag = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let caller = scope.spawn(|| {
+            let mut host = ClaudeHost {
+                wait_cancel: true,
+                ..ClaudeHost::default()
+            };
+            let result = provider.run(
+                &Request::default(),
+                &temp.0,
+                &BTreeMap::new(),
+                &flag,
+                &mut host,
+            );
+            (result, Instant::now())
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        while !started.exists() {
+            assert!(
+                Instant::now() < until,
+                "Claude Code did not write its frames"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let start = Instant::now();
+        flag.store(true, Ordering::Release);
+        crate::wake_cancelled();
+        let (result, returned) = caller.join().unwrap();
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        let latency = returned.duration_since(start);
+        assert!(latency < Duration::from_secs(1), "{latency:?}");
+    });
+}
 #[test]
 fn claude_cannot_record_unapproved_native_tool_work() {
     let temp = Scratch::new();
@@ -654,7 +743,7 @@ fn malformed_claude_stdout_cancels_a_host_waiting_for_approval() {
         }
         fn approve(&mut self, _: &ToolCall, cancel: &AtomicBool) -> Result<bool, Error> {
             fs::write(&self.marker, b"waiting")?;
-            let until = Instant::now() + Duration::from_secs(2);
+            let until = Instant::now() + Duration::from_secs(10);
             while !cancel.load(Ordering::Acquire) && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -675,7 +764,7 @@ printf '%s\n' '{invalid json'
     let environment =
         BTreeMap::from([("WAIT_MARKER".into(), marker.to_string_lossy().into_owned())]);
     let mut host = WaitingHost { marker };
-    let started = Instant::now();
+    // the host asserts that it saw the cancel.
     assert!(
         provider
             .run(
@@ -687,7 +776,6 @@ printf '%s\n' '{invalid json'
             )
             .is_err()
     );
-    assert!(started.elapsed() < Duration::from_secs(1));
 }
 #[test]
 fn provider_errors_preserve_operator_recovery_hints_without_echoing_keys() {

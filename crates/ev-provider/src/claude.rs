@@ -13,7 +13,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::sync::mpsc::error::TrySendError;
 
@@ -42,7 +42,6 @@ impl Default for Claude {
 struct Signals {
     pending: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     canceled: Arc<Mutex<HashSet<String>>>,
-    stopped: Arc<AtomicBool>,
     /// Ends the cancel watch when the run ends.
     stop: Arc<tokio::sync::Notify>,
     read_closed: Arc<AtomicBool>,
@@ -172,13 +171,14 @@ impl Claude {
         let signals = Signals::default();
         let reader_signals = signals.clone();
         let (send, mut receive) = tokio::sync::mpsc::channel(256);
-        let reader = std::thread::spawn(move || read_frames(stdout, &send, &reader_signals));
+        let reader =
+            std::thread::spawn(move || read_frames(shared, stdout, &send, &reader_signals));
         let result = std::thread::scope(|scope| {
             let signals = &signals;
             let _completion = RunCompletion(signals);
             let pid = process.child.id();
             scope.spawn(move || watch(shared, cancel, signals, pid));
-            let result = (|| {
+            (|| {
                 write(
                     &mut stdin,
                     &json!({"type":"control_request","request_id":"ev-initialize","request":{"subtype":"initialize","hooks":{"PreToolUse":[{"hookCallbackIds":["ev-before-tool"]}]}}}),
@@ -218,15 +218,21 @@ impl Claude {
                         ));
                     };
                     let frame = frame?;
-                    if let Some(usage) = protocol.consume(&frame)? {
-                        return Ok(usage);
+                    match protocol.consume(&frame) {
+                        Ok(Some(usage)) => return Ok(usage),
+                        Ok(None) => {}
+                        // stopping Claude Code on a cancel breaks its input
+                        // pipe too, as an answer to it is being written.
+                        Err(error) => {
+                            crate::check_cancel(cancel)?;
+                            return Err(error);
+                        }
                     }
                 }
-            })();
-            signals.stopped.store(true, Ordering::Release);
-            result
+            })()
         });
-        signals.stopped.store(true, Ordering::Release);
+        // a reader waiting for room in the channel stops at once.
+        drop(receive);
         drop(stdin);
         drop(process);
         let _ = reader.join();
@@ -236,7 +242,6 @@ impl Claude {
 struct RunCompletion<'a>(&'a Signals);
 impl Drop for RunCompletion<'_> {
     fn drop(&mut self) {
-        self.0.stopped.store(true, Ordering::Release);
         // a permit, if the watch is not waiting yet.
         self.0.stop.notify_one();
         self.0.cancel_approvals();
@@ -268,6 +273,7 @@ fn watch(shared: &crate::Shared, cancel: &AtomicBool, signals: &Signals, pid: u3
     }
 }
 fn read_frames(
+    shared: &crate::Shared,
     stdout: ChildStdout,
     send: &tokio::sync::mpsc::Sender<Result<Value, Error>>,
     signals: &Signals,
@@ -299,33 +305,33 @@ fn read_frames(
             continue;
         }
         let terminal = frame.is_err();
-        if !queue_frame(send, frame, signals) || terminal {
+        if !queue_frame(shared, send, frame, signals) || terminal {
             return;
         }
     }
 }
+/// Queue `frame` for the run, waiting while the channel is full until the
+/// run takes one or ends, for at most 5 seconds.
 fn queue_frame(
+    shared: &crate::Shared,
     send: &tokio::sync::mpsc::Sender<Result<Value, Error>>,
-    mut frame: Result<Value, Error>,
+    frame: Result<Value, Error>,
     signals: &Signals,
 ) -> bool {
-    let start = Instant::now();
-    loop {
-        match send.try_send(frame) {
-            Ok(()) => return true,
-            Err(TrySendError::Closed(_)) => return false,
-            Err(TrySendError::Full(value)) => {
-                frame = value;
-                if signals.stopped.load(Ordering::Acquire)
-                    || start.elapsed() > Duration::from_secs(5)
-                {
-                    signals.cancel_approvals();
-                    return false;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-    }
+    let frame = match send.try_send(frame) {
+        Ok(()) => return true,
+        Err(TrySendError::Closed(_)) => return false,
+        Err(TrySendError::Full(frame)) => frame,
+    };
+    // the run drops its receiver when it ends, which ends this wait.
+    let queued = shared
+        .runtime
+        .block_on(async { tokio::time::timeout(Duration::from_secs(5), send.send(frame)).await });
+    let Ok(queued) = queued else {
+        signals.cancel_approvals();
+        return false;
+    };
+    queued.is_ok()
 }
 struct Process {
     child: Child,
@@ -336,14 +342,20 @@ impl Drop for Process {
             i32::try_from(self.child.id()).expect("OS process IDs fit i32"),
         );
         let _ = nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGTERM);
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(3) {
-            if self.child.try_wait().ok().flatten().is_some() {
-                break;
+        let child = &mut self.child;
+        std::thread::scope(|scope| {
+            // a waiter reports the exit, so the group is killed after it
+            // at once, or after a 3 second grace period.
+            let (exited, exit) = std::sync::mpsc::channel();
+            let waiter = std::thread::Builder::new().spawn_scoped(scope, move || {
+                let _ = child.wait();
+                let _ = exited.send(());
+            });
+            if waiter.is_ok() {
+                let _ = exit.recv_timeout(Duration::from_secs(3));
             }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let _ = nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGKILL);
+            let _ = nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGKILL);
+        });
         let _ = self.child.wait();
     }
 }
