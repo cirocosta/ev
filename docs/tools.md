@@ -139,6 +139,12 @@ server's definition changes its fingerprint and requires fresh trust. Profile
 definitions are trusted; a profile entry overrides a project entry of the same
 name. `ev mcp list --connect` also starts or contacts usable servers.
 
+The model finds tools with `mcp_search` and selects one with
+`mcp_select_tool`. A selected tool is offered from the next model request
+until the session unloads or closes, while its server stays usable. Selected
+tools follow the built-in tools in selection order, so a request repeats the
+tool list of the request before it.
+
 Use `ev mcp auth NAME` or `ev mcp logout NAME` on the execution host for servers
 with OAuth support. These interactive auth commands do not accept `--remote`.
 

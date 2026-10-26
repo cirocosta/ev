@@ -81,6 +81,11 @@ impl ToolResult {
 /// Returning `None` leaves a name available to the next extension.
 pub trait ToolExtension: Send + Sync {
     fn specs(&self) -> Vec<Tool>;
+    /// Tools added while the session runs, such as selected MCP tools,
+    /// in the order they were added.
+    fn added_specs(&self) -> Vec<Tool> {
+        Vec::new()
+    }
     fn effect(&self, call: &ToolCall) -> Option<Result<Option<String>>>;
     fn execute(&self, call: &ToolCall, cancelled: &AtomicBool) -> Option<ToolResult>;
     fn read_policy(&self, _call: &ToolCall) -> Option<ReadPolicy> {
@@ -226,7 +231,27 @@ impl ToolSet {
         self.shells.close();
     }
 
+    /// Every tool: the fixed ones, then the added ones.
     pub fn specs(&self) -> Vec<Tool> {
+        let mut specs = self.fixed_specs();
+        self.add_specs(&mut specs);
+        specs
+    }
+    /// The tools added while the session runs, appended to `specs`
+    /// unless named there already. A model request lists them after
+    /// every fixed tool: a provider caches a prompt only as far as the
+    /// next request repeats it, so adding a tool keeps the list before.
+    pub fn add_specs(&self, specs: &mut Vec<Tool>) {
+        for extension in &self.extensions {
+            for tool in extension.added_specs() {
+                if !specs.iter().any(|existing| existing.name == tool.name) {
+                    specs.push(tool);
+                }
+            }
+        }
+    }
+    /// The tools offered whatever the session has done.
+    pub fn fixed_specs(&self) -> Vec<Tool> {
         let mut specs = vec![
             spec(
                 "shell",

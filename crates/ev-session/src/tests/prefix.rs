@@ -1,8 +1,8 @@
 //! Prompt prefix stability. A provider reads a cached prompt only as far
 //! as a later request repeats it, so each request of a session should
 //! repeat the one before it and add to its end. The harness drives a
-//! session through turns with tool calls and images, and renders every
-//! request with each adapter.
+//! session through turns with tool calls, images and MCP selections,
+//! and renders every request with each adapter.
 use super::*;
 use std::sync::Weak;
 
@@ -68,6 +68,37 @@ impl ev_tools::ToolExtension for Camera {
     }
 }
 
+/// A trusted stdio MCP server with two tools, named so that the one
+/// selected second sorts first.
+fn mcp_server(root: &Path) {
+    let script = root.join("mcp.sh");
+    fs::write(&script, r#"
+while IFS= read -r line; do
+    id=${line#*\"id\":}; id=${id%%,*}
+    case "$line" in
+        *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}\n' "$id" ;;
+        *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"zulu","description":"Zulu lookup","inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}},{"name":"alpha","description":"Alpha lookup","inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}}]}}\n' "$id" ;;
+        *'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"found"}],"isError":false}}\n' "$id" ;;
+    esac
+done
+"#).unwrap();
+    ev_mcp::Config {
+        profile_dir: root.join("home"),
+        workspace: root.into(),
+    }
+    .save(
+        "local",
+        ev_mcp::Server {
+            transport: "stdio".into(),
+            command: "/bin/sh".into(),
+            args: vec![script.to_string_lossy().into_owned()],
+            operation_timeout_ms: Some(5000),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
 fn calls(calls: &[(&str, Value)]) -> Message {
     Message {
         role: "assistant".into(),
@@ -95,6 +126,7 @@ fn reply(text: &str) -> Message {
 /// read their images.
 fn conversation(check: impl FnOnce(&[Request], &[usize])) {
     let snap = || ("snap", json!({}));
+    let select = |tool: &str| ("mcp_select_tool", json!({"server":"local","tool":tool}));
     let turns = vec![
         vec![
             calls(&[(
@@ -104,15 +136,31 @@ fn conversation(check: impl FnOnce(&[Request], &[usize])) {
             calls(&[snap()]),
             reply("saw one"),
         ],
-        vec![calls(&[snap(), snap()]), reply("saw two")],
-        vec![calls(&[snap(), snap(), snap()]), reply("saw three")],
-        vec![calls(&[snap(), snap(), snap()]), reply("saw four")],
+        vec![
+            calls(&[snap(), snap()]),
+            calls(&[select("zulu")]),
+            calls(&[("mcp__local__zulu", json!({"q":"z"}))]),
+            reply("saw two"),
+        ],
+        vec![
+            calls(&[select("alpha")]),
+            calls(&[("mcp__local__alpha", json!({"q":"a"}))]),
+            calls(&[snap(), snap(), snap()]),
+            reply("saw three"),
+        ],
+        // a selection of an earlier turn stays callable.
+        vec![
+            calls(&[("mcp__local__zulu", json!({"q":"again"}))]),
+            calls(&[snap(), snap(), snap()]),
+            reply("saw four"),
+        ],
         vec![calls(&[snap()]), reply("saw five")],
         vec![reply("done")],
     ];
     let recording = Recording::default();
     let root = std::env::temp_dir().join(format!("ev-prefix-{}", new_id()));
     fs::create_dir(&root).unwrap();
+    mcp_server(&root);
     let mut config = private_config(root.join("sessions"));
     config.runtime = Some(Arc::new(recording.clone()));
     config.tool_extensions = Some(Arc::new(|session: &Session| {
@@ -288,16 +336,26 @@ fn successive_requests_extend_the_previous_prompt() {
             .map(|m| m.attachments.len())
             .sum();
         assert_eq!(images, 11);
+        let failed: Vec<_> = requests
+            .last()
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|m| m.role == "tool" && m.text.contains("error"))
+            .map(|m| &m.text)
+            .collect();
+        assert!(failed.is_empty(), "{failed:?}");
         for (name, render) in [("chat", chat as fn(&Request) -> Rendered), ("codex", codex)] {
             let rendered: Vec<_> = requests.iter().map(render).collect();
             let found = breaks(&rendered);
-            // three images beyond the eight shown age out together.
+            // each selection adds a tool after the others; three images
+            // beyond the eight shown age out together.
             assert_eq!(
                 found
                     .iter()
                     .map(|(_, _, reason)| reason)
                     .collect::<Vec<_>>(),
-                [&Break::ImageAged],
+                [&Break::ToolsAdded, &Break::ToolsAdded, &Break::ImageAged],
                 "{name}: {found:?}"
             );
         }

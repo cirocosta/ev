@@ -64,7 +64,7 @@ fn browser_and_computer_validate_effects_before_execution() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 #[test]
-fn mcp_selection_becomes_callable_only_after_next_catalog_and_resets_each_turn() {
+fn mcp_selection_becomes_callable_after_next_catalog_and_lasts_for_the_session() {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("server.sh");
     std::fs::write(&script,r#"
@@ -115,6 +115,13 @@ done
     );
     tools.end_turn();
     assert!(tools.effect(&call(name, json!({}))).is_err());
+    // the selection lasts for the session, so requests keep their tools.
     tools.begin_turn();
-    assert!(!tools.specs().iter().any(|spec| spec.name == name));
+    assert_eq!(tools.specs().last().unwrap().name, name);
+    assert_eq!(
+        tools.execute(&call(name, json!({})), &cancelled).text,
+        "observed"
+    );
+    tools.close();
+    assert!(tools.effect(&call(name, json!({}))).is_err());
 }

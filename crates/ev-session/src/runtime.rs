@@ -334,7 +334,7 @@ impl Session {
             None => conversation.decode(),
         };
         let instructions = crate::prompts::compose(&session, self.config.annotations);
-        let mut specs = tools.map_or_else(Vec::new, ev_tools::ToolSet::specs);
+        let mut specs = tools.map_or_else(Vec::new, ev_tools::ToolSet::fixed_specs);
         if tools.is_some() {
             specs.push(ev_tools::codemode::spec());
         }
@@ -353,6 +353,9 @@ impl Session {
         }
         if tools.is_some() && self.config.memory.is_some() {
             specs.push(memory_spec());
+        }
+        if let Some(tools) = tools {
+            tools.add_specs(&mut specs);
         }
         let weak = Arc::downgrade(self);
         Request {

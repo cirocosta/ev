@@ -47,13 +47,16 @@ struct Peer {
     tools: Option<BTreeMap<String, ToolDefinition>>,
 }
 
-/// One native turn owns this manager. Creation performs no disk or network work.
+/// A session's native turns own this manager in turn. Creation performs no
+/// disk or network work.
 pub struct Manager {
     config: Config,
     environment: BTreeMap<String, String>,
     peers: BTreeMap<String, Peer>,
-    pending: BTreeMap<String, Selection>,
-    active: BTreeMap<String, Selection>,
+    /// Selections in the order they were made; a model request lists
+    /// tools in this order, so a new selection only adds to the end.
+    pending: Vec<Selection>,
+    active: Vec<Selection>,
     loaded: bool,
     problem: Option<String>,
     closed: bool,
@@ -64,8 +67,8 @@ impl Manager {
             config,
             environment,
             peers: BTreeMap::new(),
-            pending: BTreeMap::new(),
-            active: BTreeMap::new(),
+            pending: Vec::new(),
+            active: Vec::new(),
             loaded: false,
             problem: None,
             closed: false,
@@ -197,14 +200,19 @@ impl Manager {
             remote: remote.into(),
             spec: spec.clone(),
         };
-        let mut all = self.active.clone();
-        all.extend(self.pending.clone());
-        all.insert(spec.name.clone(), selection.clone());
-        if serde_json::to_vec(&all.values().map(|s| &s.spec).collect::<Vec<_>>())?.len() > 256 << 10
-        {
+        let mut all: Vec<_> = self
+            .active
+            .iter()
+            .chain(&self.pending)
+            .map(|s| &s.spec)
+            .filter(|s| s.name != spec.name)
+            .collect();
+        all.push(&spec);
+        if serde_json::to_vec(&all)?.len() > 256 << 10 {
             return Err(err("MCP selected schema limit exceeded"));
         }
-        self.pending.insert(spec.name.clone(), selection);
+        self.pending.retain(|s| s.spec.name != spec.name);
+        self.pending.push(selection);
         Ok(spec)
     }
     /// Call only when constructing the next model request, after current calls settle.
@@ -212,15 +220,30 @@ impl Manager {
         if self.closed {
             return Vec::new();
         }
-        self.active.append(&mut self.pending);
-        self.active.values().map(|s| s.spec.clone()).collect()
+        for selection in self.pending.drain(..) {
+            match self
+                .active
+                .iter_mut()
+                .find(|s| s.spec.name == selection.spec.name)
+            {
+                Some(active) => *active = selection,
+                None => self.active.push(selection),
+            }
+        }
+        // a server that is no longer usable takes its tools away.
+        if self.loaded {
+            let peers = &self.peers;
+            self.active.retain(|s| peers.contains_key(&s.entry.name));
+        }
+        self.active.iter().map(|s| s.spec.clone()).collect()
     }
     pub fn lookup(&self, name: &str) -> Option<(&str, &str)> {
         if self.closed {
             return None;
         }
         self.active
-            .get(name)
+            .iter()
+            .find(|s| s.spec.name == name)
             .map(|s| (s.entry.name.as_str(), s.remote.as_str()))
     }
     pub fn call(&mut self, name: &str, args: &Value, cancel: &AtomicBool) -> Result<ToolResult> {
@@ -232,10 +255,12 @@ impl Manager {
         }
         let selected = self
             .active
-            .get(name)
+            .iter()
+            .find(|s| s.spec.name == name)
             .filter(|_| !self.closed)
             .ok_or_else(|| err("MCP tool was not advertised; select it for the next request"))?
             .clone();
+        self.load()?;
         self.ready(&selected.entry.name, cancel)?;
         self.config.revalidate(&selected.entry)?;
         let peer = self
@@ -309,6 +334,22 @@ impl Manager {
         self.peers.clear();
         self.pending.clear();
         self.active.clear();
+    }
+    /// End a turn: drop the connections and refuse calls until `renew`,
+    /// but keep the tools selected so far.
+    pub fn pause(&mut self) {
+        self.closed = true;
+        self.peers.clear();
+    }
+    /// Start the next turn: read the configuration again, and offer the
+    /// tools selected so far while their servers stay usable. A model
+    /// request lists the tools before the conversation, so a list that
+    /// changes misses the provider's prompt cache.
+    pub fn renew(&mut self) {
+        self.pause();
+        self.loaded = false;
+        self.problem = None;
+        self.closed = false;
     }
 }
 impl Drop for Manager {
@@ -618,6 +659,58 @@ done
         assert!(manager.call(&spec.name, &json!({}), &cancel).is_err());
         manager.close();
         assert!(manager.lookup(&spec.name).is_none());
+    }
+    #[test]
+    fn selections_keep_their_order_across_turns_while_the_server_is_usable() {
+        let (dir, config) = fixture();
+        let script = dir.path().join("two.sh");
+        fs::write(&script, r#"
+while IFS= read -r line; do
+    id=${line#*\"id\":}; id=${id%%,*}
+    case "$line" in
+        *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}\n' "$id" ;;
+        *'"method":"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"zulu","description":"Z","inputSchema":{"type":"object"}},{"name":"alpha","description":"A","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+    esac
+done
+"#).unwrap();
+        config
+            .save(
+                "local",
+                crate::Server {
+                    transport: "stdio".into(),
+                    command: "/bin/sh".into(),
+                    args: vec![script.to_string_lossy().into_owned()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::new(config.clone(), BTreeMap::new());
+        let names = |manager: &mut Manager| -> Vec<String> {
+            manager.definitions().into_iter().map(|d| d.name).collect()
+        };
+        manager.select("local", "zulu", &off).unwrap();
+        assert_eq!(names(&mut manager), ["mcp__local__zulu"]);
+        manager.select("local", "alpha", &off).unwrap();
+        // a later selection follows the earlier ones, whatever its name.
+        assert_eq!(
+            names(&mut manager),
+            ["mcp__local__zulu", "mcp__local__alpha"]
+        );
+        manager.pause();
+        assert!(manager.lookup("mcp__local__zulu").is_none());
+        manager.renew();
+        assert!(manager.available());
+        assert_eq!(
+            names(&mut manager),
+            ["mcp__local__zulu", "mcp__local__alpha"]
+        );
+        manager.pause();
+        config.remove("local").unwrap();
+        manager.renew();
+        assert!(!manager.available());
+        assert_eq!(names(&mut manager), Vec::<String>::new());
+        manager.close();
     }
     #[test]
     fn catalog_notifications_during_listing_remain_dirty_for_the_next_selection() {
