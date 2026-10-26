@@ -22,7 +22,7 @@ Rust edition, and lint policy live in the root `Cargo.toml`.
 | `ev-session` | Session journal, recovery, turn loop, lifecycle, delegation, memory integration, and background work. |
 | `ev-provider` | Provider selection, credentials, native model streams, replay, and the Claude Code adapter. |
 | `ev-tools` | Native files, search, shell execution, permissions, skills, and tool adapters. |
-| `ev-store` | Managed project resources, durable memory versions, routine definitions, and notifications. |
+| `ev-store` | Managed project resources, durable memory versions, background observation results, and notifications. |
 | `ev-server` | HTTP routes, listener admission, host assembly, and service shutdown. |
 | `ev-cli` | The `ev` executable, daemon commands, terminal interaction, and viewer launch. |
 | `ev-remote` | Same-owner Tailscale discovery, SSH workers, session pods driven by kubectl, docker, or ssh, and immutable worker bundles. |
