@@ -117,6 +117,20 @@ fn invalid_project_destination_never_resolves_or_materializes_inputs() {
 }
 
 #[test]
+fn uppercase_commit_pins_are_refused_before_acquisition() {
+    let fixture = Fixture::new();
+    for commit in ["A".repeat(40), "aA".repeat(20)] {
+        let error = fixture.create(&new_id(), &json!([{"name":"app","repository":fixture.source,"branch":"main","commit":commit}])).err().unwrap();
+        assert!(
+            error.to_string().contains("lowercase hexadecimal"),
+            "{error}"
+        );
+        assert!(!fixture.root.join("managed").exists());
+        assert!(fixture.manager.list().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn explicit_git_targets_are_part_of_retry_identity() {
     let fixture = Fixture::new();
     let inputs = json!([{"name":"api","repository":fixture.source,"branch":"main"}]);

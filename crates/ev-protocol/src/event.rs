@@ -1837,9 +1837,13 @@ impl VolumeInput {
             input.repository = parts.next().unwrap_or_default().into();
             input.branch = parts.next().unwrap_or_default().into();
             if let Some(commit) = parts.next() {
-                if commit.len() != 40 || !commit.bytes().all(|c| c.is_ascii_hexdigit()) {
+                if commit.len() != 40
+                    || !commit
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                {
                     return Err(format!(
-                        "input {spec:?} needs a full 40-character Git commit"
+                        "input {spec:?} needs a full 40-character lowercase hexadecimal Git commit"
                     ));
                 }
                 input.commit = commit.into();
@@ -2187,6 +2191,22 @@ pub(crate) fn derived_id(parts: &[&[u8]]) -> String {
 
 #[cfg(test)]
 mod input_tests {
+    #[test]
+    fn git_commit_pins_require_lowercase_hexadecimal() {
+        for commit in ["A".repeat(40), "aA".repeat(20), "g".repeat(40)] {
+            assert!(
+                VolumeInput::parse(&format!("app=git:https://host/app.git#main#{commit}")).is_err()
+            );
+        }
+        assert!(
+            VolumeInput::parse(&format!(
+                "app=git:https://host/app.git#main#{}",
+                "a1".repeat(20)
+            ))
+            .is_ok()
+        );
+    }
+
     #[test]
     fn directory_inputs_need_a_name() {
         assert!(super::VolumeInput::parse("=dir:/srv/app").is_err());

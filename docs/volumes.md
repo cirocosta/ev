@@ -39,7 +39,7 @@ The input sources are:
 | Source | Meaning |
 | --- | --- |
 | `git:ENDPOINT#BRANCH` | The branch tip of an explicit Git endpoint, resolved at creation. |
-| `git:ENDPOINT#BRANCH#COMMIT` | A full 40-character commit in the history of that branch. |
+| `git:ENDPOINT#BRANCH#COMMIT` | A full 40-character lowercase hexadecimal commit in the history of that branch. |
 | `volume:HANDLE` | A copy of another volume. |
 | `volume:HANDLE/PATH` | A copy of one directory of another volume. |
 | `dir:PATH` | A copy of a directory on the server, without what Git ignores; local callers only. |
@@ -188,7 +188,7 @@ A pod request adds `"pod":{"context":"NAME","image":"IMAGE"}`; see
 server to choose a pool by its labels, the first match in the byte order of
 pool names, so uppercase names sort first. See
 [pod clusters](pod-clusters.md#choose-a-pool-by-labels). An input object has `name` and either `repository` (the Git endpoint)
-with a required `branch` and optional full `commit`, `volume` with an optional
+with a required `branch` and optional full lowercase hexadecimal `commit`, `volume` with an optional
 `path`, or `directory`, an absolute path on the server. These sources are
 mutually exclusive. The server records each Git input with its resolved commit
 before composing the session volume. There is no alias lookup or live attachment.

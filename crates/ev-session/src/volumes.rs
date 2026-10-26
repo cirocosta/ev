@@ -226,10 +226,13 @@ impl Manager {
                 .map_err(store_error)?;
                 if !request.commit.is_empty()
                     && (request.commit.len() != 40
-                        || !request.commit.bytes().all(|c| c.is_ascii_hexdigit()))
+                        || !request
+                            .commit
+                            .bytes()
+                            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
                 {
                     return Err(SessionError::invalid(
-                        "a Git commit is a full 40-character hexadecimal ID",
+                        "a Git commit is a full 40-character lowercase hexadecimal ID",
                     ));
                 }
             }
