@@ -73,8 +73,6 @@ pub(super) enum Refocus {
     Kept,
     /// Back to the message box.
     Box,
-    /// Back to reading the transcript.
-    Feed,
     /// Only if an asynchronous close still owns the keys.
     IfFocused(gpui::FocusHandle),
 }
@@ -172,10 +170,6 @@ impl SessionView {
         } else if self.naming.is_none() {
             let focus = match std::mem::replace(&mut self.refocus, Refocus::Kept) {
                 Refocus::Box => true,
-                Refocus::Feed => {
-                    self.feed_focus.focus(window);
-                    false
-                }
                 Refocus::IfFocused(owner) => owner.contains_focused(window, cx),
                 Refocus::Kept => false,
             };

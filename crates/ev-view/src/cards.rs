@@ -544,7 +544,7 @@ fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
     label.child(arg)
 }
 
-/// Commands lead with an action, not connection flags. The original stays in
+/// Commands lead with their preview, not a generic action. The original stays in
 /// the expanded body and remains the source for quoting.
 fn activity_text(
     tool: &ToolCallItem,
@@ -575,23 +575,36 @@ fn activity_text(
                 )
             });
     }
-    if tool.call.name == "shell" {
+    if matches!(tool.call.name.as_str(), "shell" | "experiment") {
+        let (action, host) = tools::shell_action(&tool.call);
+        let labeled = !action.is_empty() && host.is_none();
         return div()
             .flex()
             .items_center()
             .min_w_0()
             .text_color(color)
-            .child(shell_action(&tool.call))
+            .when(labeled, |row| row.child(shell_action(&tool.call)))
             .child(
                 div()
-                    .ml_2()
+                    .when(labeled, gpui::Styled::ml_2)
                     .min_w_0()
                     .truncate()
                     .font_family(theme::MONO)
                     .text_xs()
                     .text_color(theme::faint())
+                    .debug_selector(|| "activity-command-preview".into())
                     .child(tools::shell_hint(&tool.call)),
-            );
+            )
+            .children(host.map(|host| {
+                div()
+                    .ml_2()
+                    .flex_shrink_0()
+                    .max_w(relative(0.65))
+                    .min_w_0()
+                    .truncate()
+                    .debug_selector(|| "activity-shell-host".into())
+                    .child(format!("on {host}"))
+            }));
     }
     if let Some(text) = memory_detail::forgotten_text(tool) {
         return call_text("memory", "Removed memory", text.to_string(), color);
@@ -900,7 +913,16 @@ pub fn tool(
     // flex column.
     let mut card = div().id(hashed("selection-item", key)).child(line);
     if expanded && !shown.inline {
-        card = card.flex().flex_col();
+        card = card
+            .flex()
+            .flex_col()
+            .children(experiment_metadata(&tool.call).map(|text| {
+                div()
+                    .ml(px(DISCLOSURE_WIDTH + MARK_WIDTH))
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child(crate::selection::plain(text))
+            }));
         let more = view.clone();
         let show_all = move |_: &mut gpui::Window, cx: &mut gpui::App| {
             more.update(cx, |v, cx| v.toggle_full(key, cx));
@@ -918,6 +940,24 @@ pub fn tool(
         }
     }
     card.into_any_element()
+}
+
+/// experiment evidence belongs with expanded output, not the command preview.
+pub(crate) fn experiment_metadata(call: &ev_protocol::ToolCall) -> Option<String> {
+    if call.name != "experiment" {
+        return None;
+    }
+    let hypothesis = call
+        .arguments
+        .get("hypothesis")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let expected = call
+        .arguments
+        .get("expected")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    Some(format!("Hypothesis: {hypothesis}\nExpected: {expected}"))
 }
 
 fn tool_status(mut line: Stateful<Div>, status: &Status) -> Stateful<Div> {
@@ -2213,6 +2253,20 @@ pub fn recalled(
 mod tests {
     use super::*;
     use gpui::{Context, Render, TestAppContext, Window};
+
+    #[test]
+    fn experiment_details_keep_hypothesis_and_expected_text() {
+        let call = ev_protocol::ToolCall {
+            id: "e".into(),
+            name: "experiment".into(),
+            arguments: serde_json::json!({"command":"printf exact", "hypothesis":"all bytes\nremain", "expected":"exact output"}),
+        };
+        assert_eq!(
+            experiment_metadata(&call).as_deref(),
+            Some("Hypothesis: all bytes\nremain\nExpected: exact output")
+        );
+        assert_eq!(tools::shell_hint(&call), "printf exact");
+    }
 
     #[test]
     fn diagram_repair_labels_do_not_impersonate_messages_or_keep_fixing() {

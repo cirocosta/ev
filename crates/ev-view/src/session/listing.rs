@@ -9,7 +9,7 @@ use gpui::{Context, ListOffset, Pixels, px};
 use super::rows::shape;
 use super::rows::{
     Folds, Row, Step, TestRow, ToolCache, find_run_with, row_entry, rows_with_originals,
-    shape_with, stream_rows, voice_rows,
+    shape_with_originals, stream_rows, voice_rows,
 };
 use super::{Connection, Key, SessionView, flip};
 use crate::tools;
@@ -65,6 +65,7 @@ impl SessionView {
     /// Keeps the last row in view when it was.
     pub(super) fn keep_tail(&self) {
         if self.at_tail.get() && !self.search_follow.get() {
+            self.stream_anchor.set(None);
             // past the end: the list clamps it to show the last rows, even
             // before it has measured them.
             self.list.scroll_to(ListOffset {
@@ -106,6 +107,7 @@ impl SessionView {
                 &self.rows[kept..],
                 visible,
                 from,
+                self.feed_search.is_some(),
             );
         }
         let mut rows: Vec<(Row, u64)> = rows_with_originals(
@@ -118,12 +120,13 @@ impl SessionView {
         )
         .into_iter()
         .map(|row| {
-            let shape = shape_with(
+            let shape = shape_with_originals(
                 &self.transcript,
                 &self.folds,
                 &self.children,
                 row,
                 Some(&self.tool_views),
+                self.feed_search.is_some(),
             ) ^ self.comment_shape(row)
                 ^ self.verdict_shape(row)
                 ^ self.voice_shape(row)
@@ -331,11 +334,56 @@ impl SessionView {
             })
     }
 
+    /// defaults are sticky for this visit; a new answer never folds one being read.
+    pub(super) fn auto_expand_answer(&mut self, key: Key) {
+        self.folds.auto_full.insert(key);
+        if let Some(search) = &mut self.feed_search {
+            search.auto_expand_answer(key);
+        }
+        if let Some(reading) = &mut self.search_restore {
+            reading.folds.auto_full.insert(key);
+        }
+    }
+
+    pub(super) fn auto_expand_latest_answer(&mut self) {
+        let key = if self.streamed.text.is_empty() {
+            self.transcript
+                .entries
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(entry, value)| {
+                    let ev_protocol::Entry::Turn(turn) = value else {
+                        return None;
+                    };
+                    turn.items
+                        .iter()
+                        .rposition(|item| matches!(item, Item::Assistant { .. }))
+                        .map(|item| Key::top(entry, item))
+                })
+        } else {
+            super::rows::stream_key(&self.transcript)
+        };
+        if let Some(key) = key {
+            self.auto_expand_answer(key);
+        }
+    }
+
     pub fn toggle_full(&mut self, key: Key, cx: &mut Context<Self>) {
         if self.text_fold_locked(key) {
             return;
         }
-        flip(&mut self.folds.full, key);
+        if self.folds.auto_full.contains(&key) {
+            if self.folds.text_full(key) {
+                self.folds.full.remove(&key);
+                self.folds.preview.insert(key);
+            } else {
+                self.folds.preview.remove(&key);
+                self.folds.full.insert(key);
+            }
+        } else {
+            flip(&mut self.folds.full, key);
+        }
         self.relayout_from(false, key.row_entry());
         cx.notify();
     }
@@ -428,10 +476,14 @@ impl SessionView {
         }
         if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.0)
             && let Some((start, _)) = find_run_with(
-                &self.transcript,
+                super::rows::RunContext {
+                    transcript: &self.transcript,
+                    folds: &self.folds,
+                    key: Key::top(key.0, 0),
+                    originals: self.feed_search.is_some(),
+                },
                 turn,
                 &self.tool_views,
-                Key::top(key.0, 0),
                 |r| r.0 <= key.1 && key.1 < r.1,
             )
         {
@@ -520,6 +572,8 @@ fn inspected_call(row: Row) -> Option<Key> {
 }
 
 /// newly formed runs must not swallow something the reader was inspecting.
+#[allow(clippy::too_many_arguments)] // row and lookup visibility must agree during protection.
+#[allow(clippy::too_many_lines)] // preserve old run visibility and new membership in one pass.
 fn protect_regrouping(
     transcript: &ev_protocol::Transcript,
     children: &std::collections::HashMap<(usize, usize), crate::subagent::Child>,
@@ -528,6 +582,7 @@ fn protect_regrouping(
     old: &[(Row, u64)],
     visible: Option<Row>,
     from: usize,
+    originals: bool,
 ) {
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -546,7 +601,7 @@ fn protect_regrouping(
     {
         return;
     }
-    if !views.grouping_changed(transcript, children, folds, visible, from) {
+    if !views.grouping_changed(transcript, children, folds, visible, from, originals) {
         return;
     }
     #[cfg(test)]
@@ -554,19 +609,21 @@ fn protect_regrouping(
         .protection_passes
         .set(views.protection_passes.get() + 1);
     let mut protected = BTreeMap::new();
-    let mut protect = |key: Key| {
+    let mut protect = |key: Key, origin: Option<usize>| {
         if key.row_entry() >= from {
             protected
                 .entry((key.call, key.entry))
-                .or_insert_with(BTreeSet::new)
-                .insert(key.item);
+                .or_insert_with(BTreeMap::new)
+                .entry(key.item)
+                .and_modify(|old: &mut Option<usize>| *old = old.or(origin))
+                .or_insert(origin);
         }
     };
     for &key in &folds.calls {
-        protect(key);
+        protect(key, None);
     }
     if let Some(key) = visible {
-        protect(key);
+        protect(key, None);
     }
     let mut previous_runs = BTreeSet::new();
     let mut expanded = BTreeMap::new();
@@ -578,17 +635,20 @@ fn protect_regrouping(
         };
         if let Some(key) = run {
             previous_runs.insert((key.call, key.entry, key.item));
-            expanded.insert((key.call, key.entry), folds.runs.contains(&key));
+            expanded.insert(
+                (key.call, key.entry),
+                folds.runs.contains(&key).then_some(key.item),
+            );
         } else if let Some(key) = inspected_call(*row) {
             let scope = (key.call, key.entry);
             match row {
                 Row::Nested(..) | Row::Child(_, Step::Nested(..)) => {
-                    if expanded.get(&scope) == Some(&true) {
-                        protect(key);
+                    if let Some(Some(start)) = expanded.get(&scope) {
+                        protect(key, Some(*start));
                     }
                 }
                 Row::Item(..) | Row::Child(_, Step::Item(..)) => {
-                    expanded.insert(scope, false);
+                    expanded.insert(scope, None);
                 }
                 _ => {}
             }
@@ -605,18 +665,23 @@ fn protect_regrouping(
         // visit each affected turn once, including turns inside child sessions.
         let opened = std::cell::RefCell::new(Vec::new());
         find_run_with(
-            source.expect("source turn"),
+            super::rows::RunContext {
+                transcript: source.expect("source turn"),
+                folds,
+                key: Key {
+                    call,
+                    entry,
+                    item: 0,
+                },
+                originals,
+            },
             turn,
             views,
-            Key {
-                call,
-                entry,
-                item: 0,
-            },
             |(start, end)| {
-                if !previous_runs.contains(&(call, entry, start))
-                    && items.range(start..end).next().is_some()
-                {
+                if items.range(start..end).any(|(_, origin)| {
+                    !previous_runs.contains(&(call, entry, start))
+                        || origin.is_some_and(|old_start| old_start != start)
+                }) {
                     opened.borrow_mut().push(Key {
                         call,
                         entry,
@@ -842,6 +907,7 @@ mod tests {
             &old,
             None,
             0,
+            false,
         );
         assert!(folds.runs.contains(&Key::top(0, 1)));
         assert!(folds.runs.contains(&Key::top(0, 6)));
@@ -855,11 +921,64 @@ mod tests {
             &old,
             None,
             0,
+            false,
         );
         assert!(
             folds.runs.is_empty(),
             "a collapsed run must not propagate expansion"
         );
+    }
+
+    #[test]
+    fn merging_existing_runs_preserves_the_expanded_later_group() {
+        let transcript =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(9, 1));
+        for call in [None, Some((0, 1))] {
+            let key = |item| Key {
+                call,
+                entry: 0,
+                item,
+            };
+            let row = |step| match call {
+                Some(call) => Row::Child(call, step),
+                None => match step {
+                    Step::Run(e, i) => Row::Run(e, i),
+                    Step::Nested(e, i) => Row::Nested(e, i),
+                    Step::Item(e, i) => Row::Item(e, i),
+                    _ => unreachable!(),
+                },
+            };
+            let mut children = std::collections::HashMap::default();
+            if let Some(call) = call {
+                let mut child = crate::subagent::Child::new("local".into(), "child".into());
+                child.transcript = transcript.clone();
+                children.insert(call, child);
+            }
+            let mut folds = Folds::default();
+            folds.runs.insert(key(6));
+            // a previously visible boundary is now transparent. the first run
+            // stays at its old start, but must retain the second run's contents.
+            let mut old = vec![
+                (row(Step::Run(0, 1)), 0),
+                (row(Step::Item(0, 5)), 0),
+                (row(Step::Run(0, 6)), 0),
+            ];
+            old.extend((6..=9).map(|item| (row(Step::Nested(0, item)), 0)));
+            protect_regrouping(
+                &transcript,
+                &children,
+                &ToolCache::default(),
+                &mut folds,
+                &old,
+                None,
+                0,
+                false,
+            );
+            assert!(
+                folds.runs.contains(&key(1)),
+                "expanded contents swallowed: {call:?}"
+            );
+        }
     }
 
     #[test]
@@ -1171,6 +1290,17 @@ mod tests {
                 );
                 view.apply(vec![Followed::Signal(Signal::Reset)], cx);
                 view.apply(events.into_iter().map(signal).collect(), cx);
+                // compare both paths after replay has reached the live boundary,
+                // where the newest answer receives its default expansion.
+                view.apply(
+                    vec![signal(
+                        serde_json::from_value(
+                            serde_json::json!({"type":"live", "time":"2026-10-18T21:41:58Z"}),
+                        )
+                        .unwrap(),
+                    )],
+                    cx,
+                );
                 view.folds.open.insert(0);
                 view.toggle_run(Key::top(0, 1), cx);
                 assert_eq!(view.rows, streamed_rows);

@@ -117,7 +117,10 @@ impl SessionView {
         let Some(local) = self.restore_anchor.take() else {
             return;
         };
+        let automatic = std::mem::take(&mut self.folds.auto_full);
         self.folds = local.folds;
+        self.folds.auto_full.extend(automatic);
+        self.auto_expand_latest_answer();
         self.sync_children(cx);
         self.relayout(false);
         self.at_tail.set(local.tail);

@@ -272,6 +272,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         let _trace = crate::perf::span(c"apply");
+        let reading = self.reading_before_batch(&batch);
         let mut reset = false;
         let was_replayed = self.replayed;
         // ordinary rows change only at the current end of history.
@@ -312,7 +313,7 @@ impl SessionView {
                 only_activity &= kind == TYPE_STATUS
                     && e.status.as_ref().is_none_or(|s| s.activity != "compacting");
                 ended |= kind == TYPE_TURN_END;
-                streamed |= self.streamed.apply(e);
+                streamed |= self.apply_stream(e);
                 if kind == TYPE_TEXT {
                     continue;
                 }
@@ -388,8 +389,21 @@ impl SessionView {
             }
             return;
         }
+        self.reading_after_batch(reading, reset);
         self.refresh_after_events(reset, from, only_activity, &terminal_entries, cx);
         self.apply_restored_anchor(cx);
+    }
+
+    fn apply_stream(&mut self, event: &ev_protocol::Event) -> bool {
+        let changed = self.streamed.apply(event);
+        if event.kind == TYPE_TEXT
+            && self.replayed
+            && !self.streamed.text.is_empty()
+            && let Some(key) = super::rows::stream_key(&self.transcript)
+        {
+            self.auto_expand_answer(key);
+        }
+        changed
     }
 
     /// Refreshes derived rows and panes after a batch, beyond the text
@@ -461,6 +475,7 @@ impl SessionView {
         self.strip.forget();
         self.summary_memo = summary::Memo::default();
         self.folds = Folds::default();
+        self.stream_anchor.set(None);
         self.replayed = false;
         self.markdown.borrow_mut().clear();
         self.answer_texts.borrow_mut().clear();
@@ -529,6 +544,7 @@ impl SessionView {
                     self.replayed = true;
                     // open history once; later frames respect the reader's folds.
                     self.folds.open.extend(self.turn_entries());
+                    self.auto_expand_latest_answer();
                 }
                 (None, usize::MAX)
             }
@@ -552,6 +568,12 @@ impl SessionView {
                     .message
                     .as_ref()
                     .is_some_and(|m| m.role == ev_protocol::ROLE_TOOL && !m.attachments.is_empty());
+                let answer = (self.replayed
+                    && e.message.as_ref().is_some_and(|message| {
+                        message.role == ev_protocol::ROLE_ASSISTANT && !message.text.is_empty()
+                    }))
+                .then(|| super::rows::stream_key(&self.transcript))
+                .flatten();
                 let started = e.kind == TYPE_TURN_START;
                 if started || e.kind == TYPE_TURN_END {
                     self.activity.clear();
@@ -577,6 +599,12 @@ impl SessionView {
                         .is_none_or(|current| current.through <= label.through)
                 {
                     self.label = Some(label);
+                }
+                if let Some(key) = answer
+                    && matches!(self.transcript.entries.get(key.entry), Some(Entry::Turn(turn))
+                        if matches!(turn.items.get(key.item), Some(Item::Assistant { .. })))
+                {
+                    self.auto_expand_answer(key);
                 }
                 if tool_images {
                     self.want_tool_thumbs();

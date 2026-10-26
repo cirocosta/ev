@@ -212,18 +212,19 @@ impl SessionView {
 
     /// A run of calls that starts at `key`, as one line.
     fn run_card(&self, ix: usize, turn: &Turn, key: Key, view: &Entity<Self>) -> AnyElement {
-        let end = run_end_with(
-            self.shell_transcript(key).expect("run transcript"),
-            turn,
-            &self.tool_views,
+        let context = super::rows::RunContext {
+            transcript: self.shell_transcript(key).expect("run transcript"),
+            folds: &self.folds,
             key,
-        );
+            originals: self.feed_search.is_some(),
+        };
+        let end = run_end_with(context, turn, &self.tool_views);
         let mut failed = 0;
         let calls: Vec<_> = turn.items[key.item..end]
             .iter()
             .enumerate()
             .filter_map(|(index, item)| match item {
-                Item::Tool(tool) if !tool.is_plan() => {
+                Item::Tool(tool) if !tool.is_plan() && !context.hidden(key.item + index) => {
                     let call_key = Key {
                         item: key.item + index,
                         ..key
@@ -303,13 +304,9 @@ impl SessionView {
                 } else {
                     self.child_markdown(key, &blocks, &diagrams)
                 };
-                let markdown = cards::disclosure::markdown(
-                    key,
-                    self.folds.full.contains(&key),
-                    markdown,
-                    view,
-                )
-                .into_any_element();
+                let markdown =
+                    cards::disclosure::markdown(key, self.folds.text_full(key), markdown, view)
+                        .into_any_element();
                 let fork = self.fork_button(ix, key, view);
                 let card = cards::assistant(ix, text, markdown, *interrupted, fork);
                 if key.call.is_none() {
@@ -453,7 +450,7 @@ impl SessionView {
         crate::selection::scope_as(id, |selection| {
             markdown::render(blocks, &diagrams.selectable(selection))
         })
-        .clip_height((!self.folds.full.contains(&key)).then(|| px(cards::disclosure::CAP)))
+        .clip_height((!self.folds.text_full(key)).then(|| px(cards::disclosure::CAP)))
         .into_any_element()
     }
 

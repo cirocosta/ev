@@ -114,6 +114,11 @@ pub(crate) struct Folds {
     /// Prompts and open calls that show all of their text, not only its
     /// start.
     pub(super) full: rustc_hash::FxHashSet<Key>,
+    /// explicit previews survive replay; automatically opened answers do not become saved choices.
+    #[serde(default)]
+    pub(super) preview: rustc_hash::FxHashSet<Key>,
+    #[serde(skip)]
+    pub(super) auto_full: rustc_hash::FxHashSet<Key>,
     /// Structured results shown as raw output, independently of the text cap.
     pub(super) raw: rustc_hash::FxHashSet<Key>,
     /// Process origins explicitly opened as their original tool observations.
@@ -130,6 +135,10 @@ pub(crate) struct Folds {
 }
 
 impl Folds {
+    pub(super) fn text_full(&self, key: Key) -> bool {
+        self.full.contains(&key) || (self.auto_full.contains(&key) && !self.preview.contains(&key))
+    }
+
     pub(super) fn plan_open(&self, turn: &Turn, key: Key) -> bool {
         turn.end.is_none() != self.plans.contains(&key)
     }
@@ -292,6 +301,7 @@ impl ToolCache {
         folds: &Folds,
         visible: Option<Key>,
         from: usize,
+        originals: bool,
     ) -> bool {
         let scopes: FxHashSet<_> = folds
             .calls
@@ -317,7 +327,12 @@ impl ToolCache {
             let mut runs = Vec::new();
             each_run_with(
                 turn,
-                source.map(|t| (t, key.entry)),
+                source.map(|transcript| RunContext {
+                    transcript,
+                    folds,
+                    key,
+                    originals,
+                }),
                 |item, tool| self.failed(Key { item, ..key }, tool),
                 |run| {
                     runs.push(run);
@@ -502,58 +517,102 @@ fn each_run(turn: &Turn, mut f: impl FnMut((usize, usize)) -> ControlFlow<()>) {
     );
 }
 
+/// all consumers use the same visible item sequence, including child turns.
+#[derive(Clone, Copy)]
+pub(super) struct RunContext<'a> {
+    pub(super) transcript: &'a Transcript,
+    pub(super) folds: &'a Folds,
+    pub(super) key: Key,
+    pub(super) originals: bool,
+}
+
+impl RunContext<'_> {
+    pub(super) fn hidden(self, item: usize) -> bool {
+        super::terminal::consumed(
+            self.transcript,
+            self.folds,
+            Key { item, ..self.key },
+            self.originals,
+        )
+    }
+
+    fn command(self, item: usize, value: &Item) -> bool {
+        foreground_shell(self.transcript, self.key.entry, item, value)
+    }
+}
+
 fn each_run_with(
     turn: &Turn,
-    source: Option<(&Transcript, usize)>,
+    source: Option<RunContext<'_>>,
     failed: impl Fn(usize, &ev_protocol::ToolCallItem) -> bool,
     mut f: impl FnMut((usize, usize)) -> ControlFlow<()>,
 ) {
     let plan = first_plan(turn);
-    // the first item of the open run and how many calls it has.
-    let mut open: Option<(usize, usize)> = None;
+    let hidden = |index| source.is_some_and(|source| source.hidden(index));
+    let command = |index, item: &Item| source.is_some_and(|source| source.command(index, item));
+    // preserve mixed runs of four; shorter segments may contain command pairs.
+    let mut emit = |first, end, calls| {
+        if calls >= 4 {
+            return f((first, end));
+        }
+        let mut commands = None;
+        for index in first..=end {
+            if index < end
+                && (hidden(index) || (is_plan(&turn.items[index]) && Some(index) != plan))
+            {
+                continue;
+            }
+            if index < end && command(index, &turn.items[index]) {
+                let (start, count) = commands.unwrap_or((index, 0));
+                commands = Some((start, count + 1));
+            } else if let Some((start, count)) = commands.take()
+                && count >= 2
+                && f((start, index)).is_break()
+            {
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    };
+    let mut open = None;
     for (index, item) in turn.items.iter().enumerate() {
-        if is_plan(item) && Some(index) != plan {
+        if hidden(index) || (is_plan(item) && Some(index) != plan) {
             continue;
         }
-        match open {
-            _ if joins_runs(
-                item,
-                source.is_some_and(|(t, entry)| foreground_shell(t, entry, index, item)),
-                |tool| failed(index, tool),
-            ) && !is_plan(item) =>
-            {
-                let (first, calls) = open.unwrap_or((index, 0));
-                open = Some((first, calls + 1));
-            }
-            Some((first, calls)) => {
-                if calls >= 4 && f((first, index)).is_break() {
-                    return;
-                }
-                open = None;
-            }
-            None => {}
+        if joins_runs(item, command(index, item), |tool| failed(index, tool)) && !is_plan(item) {
+            let (first, calls) = open.unwrap_or((index, 0));
+            open = Some((first, calls + 1));
+        } else if let Some((first, calls)) = open.take()
+            && emit(first, index, calls).is_break()
+        {
+            return;
         }
     }
-    if let Some((first, calls)) = open
-        && calls >= 4
-    {
-        let _ = f((first, turn.items.len()));
+    if let Some((first, calls)) = open {
+        let _ = emit(first, turn.items.len(), calls);
     }
 }
 
 /// Cache-aware lookup for rendering and reveal paths; `key` scopes the turn.
 pub(super) fn find_run_with(
-    transcript: &Transcript,
+    context: RunContext<'_>,
     turn: &Turn,
     views: &ToolCache,
-    key: Key,
     pick: impl Fn((usize, usize)) -> bool,
 ) -> Option<(usize, usize)> {
     let mut found = None;
     each_run_with(
         turn,
-        Some((transcript, key.entry)),
-        |item, tool| views.failed(Key { item, ..key }, tool),
+        Some(context),
+        |item, tool| {
+            views.failed(
+                Key {
+                    item,
+                    ..context.key
+                },
+                tool,
+            )
+        },
         |run| {
             if pick(run) {
                 found = Some(run);
@@ -566,13 +625,9 @@ pub(super) fn find_run_with(
     found
 }
 
-pub(super) fn run_end_with(
-    transcript: &Transcript,
-    turn: &Turn,
-    views: &ToolCache,
-    key: Key,
-) -> usize {
-    find_run_with(transcript, turn, views, key, |r| r.0 == key.item).map_or(key.item, |r| r.1)
+pub(super) fn run_end_with(context: RunContext<'_>, turn: &Turn, views: &ToolCache) -> usize {
+    find_run_with(context, turn, views, |r| r.0 == context.key.item)
+        .map_or(context.key.item, |r| r.1)
 }
 
 /// Buffers that the steps of one turn after another reuse.
@@ -596,13 +651,13 @@ fn steps_with(
     open: impl Fn(usize) -> bool,
     scratch: &mut Scratch,
     cache: Option<(&ToolCache, Key)>,
-    source: Option<&Transcript>,
+    source: Option<RunContext<'_>>,
 ) {
     let Scratch { steps, runs } = scratch;
     runs.clear();
     each_run_with(
         turn,
-        source.map(|t| (t, entry)),
+        source,
         |item, tool| {
             cache.map_or_else(
                 || tools::failed(&tool.call, tool.result.as_ref()),
@@ -623,7 +678,8 @@ fn steps_with(
             run += 1;
             steps.push(Step::Run(entry, start));
             if open(start) {
-                let calls = (start..end).filter(|i| !is_plan(&turn.items[*i]));
+                let calls = (start..end)
+                    .filter(|i| !is_plan(&turn.items[*i]) && !source.is_some_and(|s| s.hidden(*i)));
                 steps.extend(calls.map(|i| Step::Nested(entry, i)));
             }
             item = end;
@@ -663,7 +719,12 @@ fn child_steps_with(
             open,
             &mut scratch,
             views.map(|v| (v, Key::child(call, entry, 0))),
-            Some(t),
+            Some(RunContext {
+                transcript: t,
+                folds,
+                key: Key::child(call, entry, 0),
+                originals,
+            }),
         );
         all.extend(scratch.steps.iter().copied().filter(|s| {
             !matches!(s, Step::Item(_, i) if matches!(turn.items[*i], Item::User { .. })
@@ -773,7 +834,12 @@ pub(super) fn rows_with_originals(
             open,
             &mut scratch,
             Some((views, Key::top(entry, 0))),
-            Some(t),
+            Some(RunContext {
+                transcript: t,
+                folds,
+                key: Key::top(entry, 0),
+                originals,
+            }),
         );
         for &step in &scratch.steps {
             match step {
@@ -992,12 +1058,24 @@ pub(super) fn shape(
     shape_with(t, folds, children, row, None)
 }
 
+#[cfg(any(test, feature = "perf"))]
 pub(super) fn shape_with(
     t: &Transcript,
     folds: &Folds,
     children: &HashMap<(usize, usize), Child>,
     row: Row,
     views: Option<&ToolCache>,
+) -> u64 {
+    shape_with_originals(t, folds, children, row, views, false)
+}
+
+pub(super) fn shape_with_originals(
+    t: &Transcript,
+    folds: &Folds,
+    children: &HashMap<(usize, usize), Child>,
+    row: Row,
+    views: Option<&ToolCache>,
+    originals: bool,
 ) -> u64 {
     if let Some(Entry::Setup(setup)) = t.entries.get(row_entry(row)) {
         use std::hash::{Hash, Hasher};
@@ -1024,13 +1102,15 @@ pub(super) fn shape_with(
         Row::Turn(entry) => {
             u64::from(turn.end.is_some()) | u64::from(folds.open.contains(&entry)) << 1
         }
-        Row::Run(entry, start) => run_shape(t, turn, folds, Key::top(entry, start), views),
+        Row::Run(entry, start) => {
+            run_shape(t, turn, folds, Key::top(entry, start), views, originals)
+        }
         Row::Plan(entry, item) => plan_shape(turn, folds, Key::top(entry, item)),
         Row::Item(entry, item) | Row::Nested(entry, item) => {
             item_shape(turn, folds, Key::top(entry, item))
         }
         Row::Child(call, step) => children.get(&call).map_or(0, |child| {
-            step_shape(&child.transcript, folds, call, step, views)
+            step_shape(&child.transcript, folds, call, step, views, originals)
         }),
         Row::Test(row) => test_facts(turn.items.get(row.item))
             .and_then(|t| t.files.get(row.file))
@@ -1093,7 +1173,7 @@ pub(super) fn stream_rows(
                 .fold(0, |shape, hash| shape ^ hash)
         })
     };
-    if stream_key(t).is_some_and(|key| !folds.full.contains(&key)) {
+    if stream_key(t).is_some_and(|key| !folds.text_full(key)) {
         return vec![(
             Row::Stream(entry, usize::MAX),
             streamed.text.len() as u64 ^ sources(kept) ^ sources(tail),
@@ -1142,6 +1222,7 @@ fn step_shape(
     call: (usize, usize),
     step: Step,
     views: Option<&ToolCache>,
+    originals: bool,
 ) -> u64 {
     let (Step::Run(entry, item)
     | Step::Item(entry, item)
@@ -1155,7 +1236,7 @@ fn step_shape(
     };
     let key = Key::child(call, entry, item);
     match step {
-        Step::Run(..) => run_shape(t, turn, folds, key, views),
+        Step::Run(..) => run_shape(t, turn, folds, key, views, originals),
         Step::Plan(..) => plan_shape(turn, folds, key),
         _ => item_shape(turn, folds, key),
     }
@@ -1176,12 +1257,23 @@ fn run_shape(
     folds: &Folds,
     key: Key,
     views: Option<&ToolCache>,
+    originals: bool,
 ) -> u64 {
     let fallback = ToolCache::default();
-    let end = run_end_with(t, turn, views.unwrap_or(&fallback), key);
+    let context = RunContext {
+        transcript: t,
+        folds,
+        key,
+        originals,
+    };
+    let end = run_end_with(context, turn, views.unwrap_or(&fallback));
     let done = turn.items[key.item..end]
         .iter()
-        .filter(|i| matches!(i, Item::Tool(tool) if tool.result.is_some()))
+        .enumerate()
+        .filter(|(index, i)| {
+            !context.hidden(key.item + index)
+                && matches!(i, Item::Tool(tool) if !tool.is_plan() && tool.result.is_some())
+        })
         .count();
     let open = folds.runs.contains(&key);
     (end as u64) << 32 | (done as u64) << 1 | u64::from(open)
@@ -1217,7 +1309,7 @@ fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
             .sources
             .iter()
             .filter(|(k, _)| *k == key)
-            .fold(u64::from(folds.full.contains(&key)), |shape, &(_, hash)| {
+            .fold(u64::from(folds.text_full(key)), |shape, &(_, hash)| {
                 shape ^ hash
             }),
         _ => 0,
@@ -1295,6 +1387,32 @@ mod tests {
             folded_shape,
             shape(&t, &folds, &no_children(), Row::Run(0, 0))
         );
+    }
+
+    #[test]
+    fn two_completed_commands_form_a_run() {
+        let t = foreground_shells(2);
+        let mut folds = Folds::default();
+        folds.open.insert(0);
+        assert!(rows(&t, &folds, &no_children(), 0).contains(&Row::Run(0, 0)));
+    }
+
+    #[test]
+    fn short_mixed_segments_only_group_the_command_pair() {
+        let mut t = foreground_shells(3);
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            unreachable!()
+        };
+        let Item::Tool(tool) = &mut turn.items[0] else {
+            unreachable!()
+        };
+        tool.call.name = "read_file".into();
+        let mut folds = Folds::default();
+        folds.open.insert(0);
+        let shown = rows(&t, &folds, &no_children(), 0);
+        assert!(shown.contains(&Row::Item(0, 0)));
+        assert!(shown.contains(&Row::Run(0, 1)));
+        assert!(!shown.contains(&Row::Run(0, 0)));
     }
 
     #[test]
@@ -1376,15 +1494,11 @@ mod tests {
             let mut folds = Folds::default();
             folds.open.insert(0);
             assert!(
-                !rows(&t, &folds, &no_children(), 0)
-                    .iter()
-                    .any(|r| matches!(r, Row::Run(..))),
+                rows(&t, &folds, &no_children(), 0).contains(&Row::Item(0, 1)),
                 "{scenario}"
             );
             assert!(
-                !child_steps(&t, &folds, (2, 3), false)
-                    .iter()
-                    .any(|r| matches!(r, Step::Run(..))),
+                child_steps(&t, &folds, (2, 3), false).contains(&Step::Item(0, 1)),
                 "child {scenario}"
             );
         }
@@ -1415,26 +1529,59 @@ mod tests {
         tool.result.as_mut().unwrap().facts = original_tool.result.as_ref().unwrap().facts.clone();
         let mut folds = Folds::default();
         folds.open.insert(0);
-        assert!(
-            !rows(&t, &folds, &no_children(), 0)
-                .iter()
-                .any(|r| matches!(r, Row::Run(..)))
-        );
+        assert!(rows(&t, &folds, &no_children(), 0).contains(&Row::Item(0, 1)));
     }
 
-    #[test]
-    fn consumed_polls_are_hard_group_boundaries() {
-        let mut events = foreground_events(7);
-        let mut call = serde_json::to_value(&events[8]).unwrap();
+    fn foreground_with_consumed_poll(count: usize, poll: usize) -> Transcript {
+        let mut events = foreground_events(count);
+        let at = 2 + poll * 2;
+        let mut call = serde_json::to_value(&events[at]).unwrap();
         call["message"]["tool_calls"][0]["arguments"] =
             serde_json::json!({"action":"poll", "id":"sh0"});
-        events[8] = serde_json::from_value(call).unwrap();
-        let mut result = serde_json::to_value(&events[9]).unwrap();
+        events[at] = serde_json::from_value(call).unwrap();
+        let mut result = serde_json::to_value(&events[at + 1]).unwrap();
         result["message"]["text"] =
             serde_json::json!(r#"{"id":"sh0","running":false,"exit_code":0,"output":""}"#);
         result["message"]["facts"]["shell"]["id"] = "sh0".into();
-        events[9] = serde_json::from_value(result).unwrap();
-        let t = Transcript::from_events(&events);
+        events[at + 1] = serde_json::from_value(result).unwrap();
+        Transcript::from_events(&events)
+    }
+
+    #[test]
+    fn edit_and_read_groups_merge_across_a_consumed_poll() {
+        let mut t = foreground_with_consumed_poll(16, 8);
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            unreachable!()
+        };
+        for (index, item) in turn.items.iter_mut().enumerate() {
+            let Item::Tool(tool) = item else { continue };
+            match index {
+                0 => tool.result.as_mut().unwrap().failed = true,
+                1..=7 => tool.call.name = "edit_file".into(),
+                9..=15 => tool.call.name = "read_file".into(),
+                _ => {}
+            }
+        }
+        let mut folds = Folds::default();
+        folds.open.insert(0);
+        folds.runs.insert(Key::top(0, 1));
+        let shown = rows(&t, &folds, &no_children(), 0);
+        assert!(shown.contains(&Row::Item(0, 0)));
+        assert!(shown.contains(&Row::Run(0, 1)));
+        assert!(!shown.contains(&Row::Run(0, 9)));
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|r| matches!(r, Row::Nested(..)))
+                .count(),
+            14
+        );
+        assert!(!shown.contains(&Row::Nested(0, 8)));
+    }
+
+    #[test]
+    fn consumed_polls_are_transparent_to_groups() {
+        let t = foreground_with_consumed_poll(7, 3);
         let mut folds = Folds::default();
         folds.open.insert(0);
         assert!(super::super::terminal::consumed(
@@ -1443,11 +1590,48 @@ mod tests {
             Key::top(0, 3),
             false
         ));
-        assert!(
-            !rows(&t, &folds, &no_children(), 0)
-                .iter()
-                .any(|r| matches!(r, Row::Run(..)))
+        assert!(rows(&t, &folds, &no_children(), 0).contains(&Row::Run(0, 0)));
+        folds.runs.insert(Key::top(0, 0));
+        folds.runs.insert(Key::child((2, 3), 0, 0));
+        assert!(!rows(&t, &folds, &no_children(), 0).contains(&Row::Nested(0, 3)));
+        let child = child_steps(&t, &folds, (2, 3), false);
+        assert!(child.contains(&Step::Run(0, 0)));
+        assert!(!child.contains(&Step::Nested(0, 3)));
+        let turn = t.turns().next().unwrap();
+        let cache = ToolCache::default();
+        let key = Key::top(0, 0);
+        let context = RunContext {
+            transcript: &t,
+            folds: &folds,
+            key,
+            originals: false,
+        };
+        assert_eq!(find_run_with(context, turn, &cache, |_| true), Some((0, 7)));
+        assert_eq!(run_end_with(context, turn, &cache), 7);
+        assert_eq!(
+            run_shape(&t, turn, &folds, key, Some(&cache), false),
+            (7 << 32) | (6 << 1) | 1
         );
+        assert!(cache.grouping_changed(&t, &no_children(), &folds, Some(key), 0, false));
+        assert!(!cache.grouping_changed(&t, &no_children(), &folds, Some(key), 0, false));
+        assert!(cache.grouping_changed(&t, &no_children(), &folds, Some(key), 0, true));
+        assert_eq!(
+            find_run_with(
+                RunContext {
+                    originals: true,
+                    ..context
+                },
+                turn,
+                &cache,
+                |_| true
+            ),
+            Some((0, 3))
+        );
+        let originals =
+            rows_with_originals(&t, &folds, &no_children(), &ToolCache::default(), 0, true);
+        assert!(originals.contains(&Row::Item(0, 3)));
+        folds.shells.insert(Key::top(0, 0));
+        assert!(rows(&t, &folds, &no_children(), 0).contains(&Row::Item(0, 3)));
     }
 
     fn failure_tool() -> ev_protocol::ToolCallItem {
@@ -1507,8 +1691,33 @@ mod tests {
             };
             let views = ToolCache::default();
             let key = Key::top(0, 0);
-            assert_eq!(find_run_with(&t, turn, &views, key, |_| true), None);
-            assert_eq!(run_end_with(&t, turn, &views, key), 0);
+            assert_eq!(
+                find_run_with(
+                    RunContext {
+                        transcript: &t,
+                        folds: &Folds::default(),
+                        key,
+                        originals: false
+                    },
+                    turn,
+                    &views,
+                    |_| true
+                ),
+                None
+            );
+            assert_eq!(
+                run_end_with(
+                    RunContext {
+                        transcript: &t,
+                        folds: &Folds::default(),
+                        key,
+                        originals: false
+                    },
+                    turn,
+                    &views
+                ),
+                0
+            );
             assert!(views.failures.borrow().is_empty());
             let mut folds = Folds::default();
             folds.open.insert(0);

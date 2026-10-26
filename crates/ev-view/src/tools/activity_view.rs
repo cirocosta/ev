@@ -12,8 +12,8 @@ pub fn shell_action(call: &ToolCall) -> (&'static str, Option<&str>) {
         "stop" => ("Stopped command", None),
         "list" => ("Listed commands", None),
         "" | "run" => match remote(call) {
-            Some((host, _)) => ("Ran command on", Some(host)),
-            None => ("Ran command", None),
+            Some((host, _)) => ("on", Some(host)),
+            None => ("", None),
         },
         _ => ("Shell", None),
     }
@@ -25,7 +25,9 @@ pub fn shell_hint(call: &ToolCall) -> String {
     if let Some((_, command)) = remote(call) {
         return shell_preview(command, false);
     }
-    if call.name == "shell" && matches!(argument(call, "action"), "" | "run") {
+    if matches!(call.name.as_str(), "shell" | "experiment")
+        && matches!(argument(call, "action"), "" | "run")
+    {
         return shell_preview(argument(call, "command"), true);
     }
     display_atom(&hint(call))
@@ -320,7 +322,7 @@ mod tests {
             "ssh -- xps uname -a",
         ] {
             let call = shell(command);
-            assert_eq!(shell_title(&call), "Ran command on xps");
+            assert_eq!(shell_title(&call), "on xps");
             assert_eq!(shell_hint(&call), "uname -a");
             assert_eq!(exact_hint(&call), command);
             assert!(
@@ -348,7 +350,7 @@ mod tests {
             "ssh -o xps",
         ] {
             let call = shell(command);
-            assert_eq!(shell_title(&call), "Ran command", "{command}");
+            assert_eq!(shell_title(&call), "", "{command}");
             assert_eq!(shell_hint(&call), display_atom(&hint(&call)), "{command}");
             assert!(
                 matches!(body(&call, None), Body::Command { command: original, .. } if original == command)
@@ -500,8 +502,8 @@ mod tests {
             ("stop", "Stopped command"),
             ("list", "Listed commands"),
             ("future", "Shell"),
-            ("run", "Ran command on xps"),
-            ("", "Ran command on xps"),
+            ("run", "on xps"),
+            ("", "on xps"),
         ] {
             let mut call = shell("ssh xps pwd");
             call.arguments["action"] = json!(action);

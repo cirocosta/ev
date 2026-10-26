@@ -33,10 +33,14 @@ fn format(ms: i64) -> String {
     if ms < 1000 {
         format!("{ms}ms")
     } else if ms < 60_000 {
-        let hundredths = (ms + 5) / 10;
-        format!("{}.{:02}s", hundredths / 100, hundredths % 100)
+        let tenths = (ms + 50) / 100;
+        if tenths % 10 == 0 {
+            format!("{}s", tenths / 10)
+        } else {
+            format!("{}.{:01}s", tenths / 10, tenths % 10)
+        }
     } else {
-        format!("{}m{:02}s", ms / 60_000, ms / 1000 % 60)
+        format!("{}m", ms / 60_000)
     }
 }
 
@@ -66,9 +70,12 @@ mod tests {
         for (ms, expected) in [
             (0, "0ms"),
             (323, "323ms"),
-            (1000, "1.00s"),
-            (1234, "1.23s"),
-            (128_000, "2m08s"),
+            (232, "232ms"),
+            (4300, "4.3s"),
+            (720_000, "12m"),
+            (1000, "1s"),
+            (1234, "1.2s"),
+            (128_000, "2m"),
         ] {
             assert_eq!(completed(Some(&result(ms))).as_deref(), Some(expected));
         }
@@ -103,8 +110,8 @@ mod tests {
         let mut b = make(Some(result(2000)));
         b.result.as_mut().unwrap().run.as_mut().unwrap().start +=
             chrono::Duration::milliseconds(1000);
-        assert_eq!(group(&[&a, &b]).as_deref(), Some("3.00s"));
-        assert_eq!(group(&[&b, &a]).as_deref(), Some("3.00s"));
+        assert_eq!(group(&[&a, &b]).as_deref(), Some("3s"));
+        assert_eq!(group(&[&b, &a]).as_deref(), Some("3s"));
         assert_eq!(group(&[&a, &make(None)]), None);
         assert_eq!(group(&[]), None);
     }

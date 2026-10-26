@@ -156,7 +156,7 @@ impl SessionView {
         });
     }
 
-    /// Esc leaves the box without changing the running turn.
+    /// Esc dismisses overlays first, then stops without leaving or sending the draft.
     pub(super) fn escape(&mut self, cx: &mut Context<Self>) {
         if self.feed_search.is_some() || self.diagram_preview.is_some() {
             return;
@@ -164,9 +164,7 @@ impl SessionView {
         if self.close_overlay(cx) {
             return;
         }
-        self.at_tail.set(false);
-        self.refocus = super::naming::Refocus::Feed;
-        cx.notify();
+        self.interrupt(cx);
     }
 
     /// Stops the running turn, taking control first when another client

@@ -142,6 +142,7 @@ enum Action {
 pub(crate) struct Terminal {
     command: String,
     timing: Option<String>,
+    metadata: Option<String>,
     title: String,
     id: String,
     seen: usize,
@@ -164,6 +165,7 @@ impl Terminal {
             title: command_title(&command),
             command,
             timing: None,
+            metadata: None,
             id: String::new(),
             seen: 0,
             revision: 0,
@@ -174,6 +176,20 @@ impl Terminal {
             originals,
             resize: Rc::new(|_| {}),
         }
+    }
+
+    pub(crate) fn set_metadata(&mut self, metadata: Option<String>) {
+        self.metadata = metadata;
+    }
+
+    fn metadata(&self) -> Option<gpui::Div> {
+        self.metadata.clone().map(|text| {
+            div()
+                .debug_selector(|| "terminal-experiment-details".into())
+                .text_xs()
+                .text_color(theme::muted())
+                .child(crate::selection::plain(text))
+        })
     }
 
     pub(crate) fn on_resize(&mut self, resize: Rc<dyn Fn(&mut App)>) {
@@ -442,6 +458,7 @@ impl Render for Terminal {
                         .ml_2()
                         .border_l_1()
                         .border_color(theme::border())
+                        .children(self.metadata())
                         .child(self.output())
                         .when(preview(&self.tail.text).len() < self.tail.text.len(), |d| {
                             d.child(Self::button(

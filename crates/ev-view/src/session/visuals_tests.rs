@@ -1,4 +1,5 @@
 use super::*;
+use crate::cards;
 use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
 use serde_json::json;
 
@@ -51,6 +52,384 @@ fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear();
+    });
+}
+
+fn feed_event(
+    view: &Entity<SessionView>,
+    cx: &mut VisualTestContext,
+    mut value: serde_json::Value,
+) {
+    view.update(cx, |view, cx| {
+        if value["type"] != "text" {
+            value["seq"] = (view.transcript.state.last_seq + 1).into();
+        }
+        value["time"] = "2026-10-25T15:00:00Z".into();
+        view.apply(
+            vec![Followed::Signal(ev_client::Signal::Event(Box::new(
+                serde_json::from_value(value).unwrap(),
+            )))],
+            cx,
+        );
+    });
+}
+
+fn feed_wheel(cx: &mut VisualTestContext, delta: f32) {
+    let position = point(px(500.), px(250.));
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+}
+
+#[gpui::test]
+fn latest_answer_starts_expanded_and_can_be_explicitly_collapsed(cx: &mut TestAppContext) {
+    let text = "A paragraph in the latest answer.\n\n".repeat(40);
+    let (view, cx) = session(cx, &text);
+    assert!(
+        cx.debug_bounds("answer-clip").unwrap().size.height > px(cards::disclosure::CAP),
+        "the latest answer must not start with a bounded preview"
+    );
+    view.update(cx, |view, cx| view.toggle_full(Key::top(0, 0), cx));
+    draw(cx);
+    draw(cx);
+    assert_eq!(
+        cx.debug_bounds("answer-clip").unwrap().size.height,
+        px(cards::disclosure::CAP)
+    );
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"status","status":{"activity":"idle"}}),
+    );
+    draw(cx);
+    assert_eq!(
+        cx.debug_bounds("answer-clip").unwrap().size.height,
+        px(cards::disclosure::CAP)
+    );
+    view.update(cx, |view, cx| view.toggle_full(Key::top(0, 0), cx));
+    draw(cx);
+    assert!(cx.debug_bounds("answer-clip").unwrap().size.height > px(cards::disclosure::CAP));
+}
+
+#[gpui::test]
+fn paused_stream_keeps_visible_content_through_append_and_finalization(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "Earlier answer.");
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.start","turn_start":{"id":"stream"}}),
+    );
+    let mut text = "Earlier paragraph.\n\n".repeat(30);
+    text.push_str("| Reading anchor | Value |\n|---|---|\n| Keep this table still | 42 |\n\n");
+    text.push_str(&"A paragraph below the reading anchor.\n\n".repeat(4));
+    // isolate scroll anchoring from the separate default-expansion regression.
+    view.update(cx, |view, _| {
+        view.folds
+            .full
+            .insert(super::rows::stream_key(&view.transcript).unwrap());
+    });
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"text","text":{"turn":"stream","offset":0,"delta":text}}),
+    );
+    for _ in 0..4 {
+        draw(cx);
+    }
+    feed_wheel(cx, 25.);
+    let anchor = cx
+        .debug_bounds("table-viewport")
+        .expect("visible reading anchor");
+    view.read_with(cx, |view, _| {
+        assert!(!view.at_tail.get());
+        assert!(anchor.top() < view.list.viewport_bounds().bottom());
+        assert!(anchor.bottom() > view.list.viewport_bounds().top());
+    });
+    let check = |cx: &mut VisualTestContext, stage: &str| {
+        for _ in 0..3 {
+            draw(cx);
+        }
+        let after = cx
+            .debug_bounds("table-viewport")
+            .expect("reading anchor remains rendered");
+        assert!(
+            (after.top() - anchor.top()).abs() <= px(1.),
+            "{stage}: reading anchor moved: {anchor:?} -> {after:?}"
+        );
+        view.read_with(cx, |view, _| assert!(!view.at_tail.get()));
+    };
+    for _ in 0..8 {
+        let delta = "More text arrives below the reading position. ";
+        let offset = text.len();
+        text.push_str(delta);
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"text","text":{"turn":"stream","offset":offset,"delta":delta}}),
+        );
+        check(cx, "append");
+    }
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"message","message":{"role":"assistant","text":text}}),
+    );
+    check(cx, "finalize");
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.end","turn_end":{"id":"stream","status":"done"}}),
+    );
+    check(cx, "turn end");
+}
+
+#[gpui::test]
+fn reading_anchor_corrects_small_and_fractional_displacements(cx: &mut TestAppContext) {
+    let mut text = "Earlier paragraph.\n\n".repeat(30);
+    text.push_str("| Reading anchor | Value |\n|---|---|\n| Keep this table still | 42 |\n\n");
+    text.push_str(&"A paragraph below the reading anchor.\n\n".repeat(4));
+    let (view, cx) = session(cx, "Earlier answer.");
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.start","turn_start":{"id":"stream"}}),
+    );
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"text","text":{"turn":"stream","offset":0,"delta":text}}),
+    );
+    for _ in 0..4 {
+        draw(cx);
+    }
+    feed_wheel(cx, 25.);
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"message","message":{"role":"assistant","text":text}}),
+    );
+    for _ in 0..4 {
+        draw(cx);
+    }
+    for displacement in [8., -8., 0.75, -0.75, 25., -25.] {
+        let before = cx.debug_bounds("table-viewport").unwrap();
+        let wanted = before.top() - px(displacement);
+        view.update(cx, |view, _| {
+            assert!(!view.at_tail.get());
+            view.stream_anchor.set(Some(super::reading::Anchor {
+                key: Key::top(1, 0),
+                block: 30,
+                top: wanted,
+                viewport: view.list.viewport_bounds(),
+            }));
+        });
+        for _ in 0..4 {
+            draw(cx);
+        }
+        let after = cx.debug_bounds("table-viewport").unwrap();
+        assert!(
+            (after.top() - wanted).abs() <= px(0.5),
+            "{displacement}px correction: {before:?} -> {after:?}, wanted {wanted:?}"
+        );
+        view.read_with(cx, |view, _| assert!(view.stream_anchor.get().is_none()));
+    }
+}
+
+#[gpui::test]
+fn following_stream_stays_at_real_bottom_through_finalization(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "Earlier answer.");
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.start","turn_start":{"id":"stream"}}),
+    );
+    view.update(cx, |view, _| {
+        view.folds
+            .full
+            .insert(super::rows::stream_key(&view.transcript).unwrap());
+    });
+    let mut text = String::new();
+    let check = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            draw(cx);
+        }
+        view.read_with(cx, |view, _| {
+            assert!(view.at_tail.get());
+            let bottom = view
+                .list
+                .bounds_for_item(view.rows.len() - 1)
+                .unwrap()
+                .bottom()
+                + px(super::TRANSCRIPT_BOTTOM_PADDING);
+            assert!(
+                (bottom - view.list.viewport_bounds().bottom()).abs() <= px(1.),
+                "tail is not at bottom: {bottom:?} vs {:?}",
+                view.list.viewport_bounds()
+            );
+        });
+    };
+    for _ in 0..5 {
+        let delta = "New paragraph in a streaming answer.\n\n".repeat(12);
+        let offset = text.len();
+        text.push_str(&delta);
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"text","text":{"turn":"stream","offset":offset,"delta":delta}}),
+        );
+        check(cx);
+    }
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"message","message":{"role":"assistant","text":text}}),
+    );
+    check(cx);
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.end","turn_end":{"id":"stream","status":"done"}}),
+    );
+    check(cx);
+}
+
+#[gpui::test]
+fn replay_only_opens_latest_and_live_answers_remain_open(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "Initial answer.");
+    view.update(cx, |view, cx| {
+        view.apply(vec![Followed::Signal(ev_client::Signal::Reset)], cx);
+    });
+    for value in [
+        json!({"type":"session","session":{"id":"replay","cwd":"/w"}}),
+        json!({"type":"turn.start","turn_start":{"id":"replay"}}),
+        json!({"type":"message","message":{"role":"assistant","text":"Old answer"}}),
+        json!({"type":"message","message":{"role":"assistant","text":"Newest answer"}}),
+        json!({"type":"turn.end","turn_end":{"id":"replay","status":"done"}}),
+        json!({"type":"live","live":{}}),
+    ] {
+        feed_event(&view, cx, value);
+    }
+    view.read_with(cx, |view, _| {
+        assert!(!view.folds.text_full(Key::top(0, 0)));
+        assert!(view.folds.text_full(Key::top(0, 1)));
+    });
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.start","turn_start":{"id":"next"}}),
+    );
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"message","message":{"role":"assistant","text":"First live answer"}}),
+    );
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"message","message":{"role":"assistant","text":"Second live answer"}}),
+    );
+    view.read_with(cx, |view, _| {
+        assert!(view.folds.text_full(Key::top(0, 1)));
+        assert!(view.folds.text_full(Key::top(1, 0)));
+        assert!(view.folds.text_full(Key::top(1, 1)));
+    });
+}
+
+#[gpui::test]
+fn explicit_stream_preview_survives_finalization_and_local_restore(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "Initial answer.");
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.start","turn_start":{"id":"next"}}),
+    );
+    let mut text = "A streamed paragraph.\n\n".repeat(40);
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"text","text":{"turn":"next","offset":0,"delta":text}}),
+    );
+    let key = Key::top(1, 0);
+    view.read_with(cx, |view, _| {
+        assert!(view.folds.text_full(key));
+        assert!(
+            view.rows
+                .iter()
+                .any(|(row, _)| matches!(row, Row::Stream(1, part) if *part != usize::MAX))
+        );
+    });
+    view.update(cx, |view, cx| view.toggle_full(key, cx));
+    let offset = text.len();
+    text.push_str("A final paragraph.\n\n");
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"text","text":{"turn":"next","offset":offset,"delta":"A final paragraph.\n\n"}}),
+    );
+    view.read_with(cx, |view, _| {
+        assert!(!view.folds.text_full(key));
+        assert!(
+            view.rows
+                .iter()
+                .any(|(row, _)| *row == Row::Stream(1, usize::MAX))
+        );
+    });
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"message","message":{"role":"assistant","text":text}}),
+    );
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.end","turn_end":{"id":"next","status":"done"}}),
+    );
+    let saved = view.read_with(cx, |view, cx| {
+        assert!(!view.folds.text_full(key));
+        let (local, _) = view.capture_local(cx);
+        serde_json::to_value(local).unwrap()
+    });
+    assert!(saved["folds"].get("auto_full").is_none());
+    let local: super::local::LocalState = serde_json::from_value(saved).unwrap();
+    assert!(local.folds.auto_full.is_empty());
+    view.update(cx, |view, cx| view.restore_local(local, "unsent draft", cx));
+    view.read_with(cx, |view, _| assert!(!view.folds.text_full(key)));
+}
+
+#[gpui::test]
+fn answers_arriving_during_search_keep_their_reading_defaults(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "Initial answer.");
+    view.update(cx, |view, cx| view.toggle_full(Key::top(0, 0), cx));
+    cx.update(|window, cx| view.update(cx, |view, cx| view.start_feed_search(window, cx)));
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.start","turn_start":{"id":"next"}}),
+    );
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"text","text":{"turn":"next","offset":0,"delta":"A new answer.\n\n"}}),
+    );
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"message","message":{"role":"assistant","text":"A new answer.\n\n"}}),
+    );
+    view.update(cx, SessionView::cancel_feed_search);
+    for _ in 0..3 {
+        draw(cx);
+    }
+    view.read_with(cx, |view, _| {
+        assert!(view.feed_search.is_none());
+        assert!(!view.folds.text_full(Key::top(0, 0)));
+        assert!(view.folds.text_full(Key::top(1, 0)));
     });
 }
 
@@ -164,7 +543,7 @@ fn chat_svg_expands_beyond_inline_cap_and_stays_inside_resized_window(cx: &mut T
     let inline = cx.debug_bounds("svg-expand").unwrap();
     assert!(inline.size.height <= px(600.));
     let clip = cx.debug_bounds("answer-clip").unwrap();
-    assert_eq!(clip.size.height, px(crate::cards::disclosure::CAP));
+    assert!(clip.size.height > px(crate::cards::disclosure::CAP));
     cx.simulate_click(
         point(inline.center().x, clip.center().y),
         Modifiers::default(),
@@ -296,7 +675,6 @@ fn failed_svg_and_svg_source_are_not_expansion_targets(cx: &mut TestAppContext) 
 fn feed_wheel_yields_within_last_row_and_resumes_only_at_bottom(cx: &mut TestAppContext) {
     let text = "a long answer on its own line\n".repeat(200);
     let (view, cx) = session(cx, &text);
-    view.update(cx, |view, cx| view.toggle_full(Key::top(0, 0), cx));
     view.read_with(cx, |view, _| view.keep_tail());
     draw(cx);
     draw(cx);

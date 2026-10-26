@@ -147,6 +147,7 @@ pub struct SessionView {
     /// The move answer columns ask of the list, to keep the reader's
     /// place as they measure blocks above the view.
     shift: crate::markdown::column::Pending,
+    stream_anchor: Rc<Cell<Option<reading::Anchor>>>,
     /// The last observed SVG completion, for async transcript reflow.
     svg_revision: Cell<u64>,
     activity: String,
@@ -402,8 +403,11 @@ impl SessionView {
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         let at_tail = Rc::new(Cell::new(true));
         let search_follow = Rc::new(Cell::new(false));
+        let stream_anchor = Rc::new(Cell::new(None));
+        let anchor = stream_anchor.clone();
         let view = cx.weak_entity();
         list.set_scroll_handler(move |_, _, cx| {
+            anchor.set(None);
             // gpui holds the list's mutable borrow here. inspect the updated
             // position after dispatch, not the event's old visible row range.
             let view = view.clone();
@@ -461,6 +465,7 @@ impl SessionView {
             search_ranges: RefCell::default(),
             search_reveal_attempts: 0,
             shift: Rc::default(),
+            stream_anchor,
             svg_revision: Cell::new(0),
             activity: String::new(),
             compaction: None,
@@ -789,6 +794,7 @@ pub mod perf;
 #[cfg(feature = "perf")]
 pub mod preview;
 mod quoting;
+mod reading;
 mod reviewing;
 mod rows;
 mod steering;
