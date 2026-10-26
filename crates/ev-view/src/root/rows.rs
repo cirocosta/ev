@@ -543,7 +543,7 @@ impl Root {
             (!gone).then(|| Self::archive_button(&machine, &s.id, armed, cx))
         };
         let drag_key = key.clone();
-        let draggable = s.parent.is_none() && s.routine.is_none() && s.aside.is_none() && !gone;
+        let draggable = s.parent.is_none() && s.routine.is_none() && !gone;
         let menu_key = key;
         let stale = self.stale(&machine);
         let voice = self.voice_mark(&s.id, cx);

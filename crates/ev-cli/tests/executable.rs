@@ -482,6 +482,28 @@ fn desktop_work_projects(client: &Client) {
     };
     let session = client.create(&create).unwrap();
     assert_eq!(session.project_id.as_deref(), Some(original.id.as_str()));
+    let destination = ev_client::WorkProject {
+        id: ev_client::new_input_id(),
+        name: "Moved".into(),
+        ..original.clone()
+    };
+    client.put_work_project(&destination, None).unwrap();
+    client.claim(&session.id).unwrap();
+    client
+        .associate_project(
+            &session.id,
+            &ev_protocol::ProjectAssociation {
+                request_id: ev_client::new_input_id(),
+                expected_revision: 0,
+                project_id: destination.id.clone(),
+            },
+        )
+        .unwrap();
+    let retried = client.create(&create).unwrap();
+    assert_eq!(retried.project_id, Some(destination.id.clone()));
+    assert_eq!(retried.cwd, session.cwd);
+    assert_eq!(retried.project_revision, 1);
+    client.remove_work_project(&destination).unwrap();
     client.remove_work_project(&edited).unwrap();
     assert_eq!(client.work_projects().unwrap(), []);
     assert_eq!(client.create(&create).unwrap().id, session.id);

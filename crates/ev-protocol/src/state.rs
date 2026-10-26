@@ -108,11 +108,7 @@ impl State {
             .project_association
             .as_deref()
             .ok_or("missing project association")?;
-        if self.closed
-            || self.session.parent.is_some()
-            || self.session.aside.is_some()
-            || self.session.companion.is_some()
-        {
+        if self.closed || self.session.parent.is_some() || self.session.companion.is_some() {
             return Err("only open root normal sessions can move projects".into());
         }
         if !valid_id(&change.request_id) || !valid_id(&change.project_id) {

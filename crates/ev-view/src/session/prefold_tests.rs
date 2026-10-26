@@ -245,3 +245,81 @@ fn assert_same(here: &str, away: &str, name: &str) {
     }
     assert_eq!(here.len(), away.len(), "{name}");
 }
+
+#[test]
+fn whole_replay_preserves_latest_answer_defaults_and_live_collapse() {
+    use serde_json::json;
+    let mut cx = gpui::TestAppContext::single();
+    let event = |mut raw: serde_json::Value, seq: u64| {
+        raw["seq"] = seq.into();
+        raw["time"] = "2026-10-25T00:00:00Z".into();
+        Followed::Signal(Signal::Event(Box::new(
+            serde_json::from_value(raw).unwrap(),
+        )))
+    };
+    let count = following::PREFOLD_FROM + 8;
+    let replay = || {
+        let mut replay = vec![
+            event(json!({"type":"session","session":{"id":"s","cwd":"/w"}}), 1),
+            event(json!({"type":"turn.start","turn_start":{"id":"old"}}), 2),
+        ];
+        for n in 0..count {
+            replay.push(event(
+            json!({"type":"message","message":{"role":"assistant","text":format!("answer {n}")}}),
+            n as u64 + 3,
+        ));
+        }
+        replay.push(event(
+            json!({"type":"turn.end","turn_end":{"id":"old","status":"done"}}),
+            count as u64 + 3,
+        ));
+        replay.push(event(json!({"type":"live","live":{}}), 0));
+        replay
+    };
+    let here = cx.new(|cx| {
+        let mut view = view(cx);
+        view.apply_with(replay(), Fold::Here, cx);
+        view
+    });
+    let away = cx.new(|cx| {
+        let mut view = view(cx);
+        view.apply(vec![Followed::Replay(replay())], cx);
+        assert!(view.prefolding.is_some());
+        view
+    });
+    let first_live = || {
+        vec![
+            event(
+                json!({"type":"turn.start","turn_start":{"id":"next"}}),
+                count as u64 + 4,
+            ),
+            event(
+                json!({"type":"text","text":{"turn":"next","offset":0,"delta":"stream"}}),
+                0,
+            ),
+        ]
+    };
+    here.update(&mut cx, |view, cx| view.apply(first_live(), cx));
+    away.update(&mut cx, |view, cx| view.apply(first_live(), cx));
+    cx.run_until_parked();
+    for entity in [&here, &away] {
+        entity.update(&mut cx, |view, cx| {
+            assert!(view.prefolding.is_none());
+            assert!(!view.folds.text_full(Key::top(0, 0)));
+            assert!(view.folds.text_full(Key::top(0, count - 1)));
+            assert!(view.folds.text_full(Key::top(1, 0)));
+            view.toggle_full(Key::top(1, 0), cx);
+            view.apply(vec![
+                event(json!({"type":"text","text":{"turn":"next","offset":6,"delta":" done"}}), 0),
+                event(json!({"type":"message","message":{"role":"assistant","text":"stream done"}}), count as u64 + 5),
+                event(json!({"type":"turn.end","turn_end":{"id":"next","status":"done"}}), count as u64 + 6),
+            ], cx);
+            assert!(!view.folds.text_full(Key::top(1, 0)));
+            assert!(view.folds.text_full(Key::top(0, count - 1)));
+        });
+    }
+    let (here_folds, here_state) = here.read_with(&cx, |view, _| (view.folds.clone(), state(view)));
+    let (away_folds, away_state) = away.read_with(&cx, |view, _| (view.folds.clone(), state(view)));
+    assert_eq!(here_folds, away_folds);
+    assert_same(&here_state, &away_state, "whole replay");
+}

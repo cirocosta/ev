@@ -60,10 +60,7 @@ fn freeze_jobs(
     let mut jobs = VecDeque::new();
     let mut seen = HashSet::new();
     for root in all.iter().filter(|(_, s)| {
-        s.project_id.as_deref() == Some(id)
-            && s.parent.is_none()
-            && s.routine.is_none()
-            && s.aside.is_none()
+        s.project_id.as_deref() == Some(id) && s.parent.is_none() && s.routine.is_none()
     }) {
         if seen.contains(&root.0) {
             continue;

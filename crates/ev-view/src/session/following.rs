@@ -265,6 +265,10 @@ impl SessionView {
         self.apply_with(batch, Fold::Done(folded.into_iter()), cx);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one batch coordinates folding, streaming, and the reader's anchor"
+    )]
     pub(super) fn apply_with(
         &mut self,
         batch: Vec<Followed>,
