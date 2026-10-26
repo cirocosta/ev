@@ -27,8 +27,13 @@ pub(super) struct Markup {
 type Saved = (Arc<Prepared>, Arc<Vec<u8>>, ev_protocol::Attachment);
 
 impl SessionView {
-    pub(crate) fn has_image_edit(&self) -> bool {
-        self.attaching.markup.is_some()
+    /// Whether an open annotation holds marks or is saving them: a preview
+    /// opens ready to draw, and only viewing it loses nothing.
+    pub(crate) fn has_image_edit(&self, cx: &gpui::App) -> bool {
+        self.attaching
+            .markup
+            .as_ref()
+            .is_some_and(|m| m.saving.is_some() || m.editor.read(cx).has_marks())
     }
 
     pub(super) fn start_markup(&mut self, cx: &mut Context<Self>) {
