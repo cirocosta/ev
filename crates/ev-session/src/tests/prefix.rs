@@ -293,6 +293,15 @@ fn codex(request: &Request) -> Rendered {
         &["tools", "instructions", "input"],
     )
 }
+/// The Claude CLI's first request of a turn: its system prompt, then the
+/// transcript blocks.
+fn claude(request: &Request) -> Rendered {
+    split(
+        json!({"system": request.instructions, "content": ev_provider::claude::history(request).unwrap()}),
+        &["system", "content"],
+    )
+}
+
 /// Why a request does not repeat the one before it.
 #[derive(Debug, PartialEq, Eq)]
 enum Break {
@@ -344,7 +353,7 @@ fn breaks(rendered: &[Rendered]) -> Vec<(usize, usize, Break)> {
 
 #[test]
 fn successive_requests_extend_the_previous_prompt() {
-    conversation(|requests, _starts| {
+    conversation(|requests, starts| {
         let images: usize = requests
             .last()
             .unwrap()
@@ -380,6 +389,9 @@ fn successive_requests_extend_the_previous_prompt() {
                 "{name}: {found:?}"
             );
         }
+        // the Claude CLI runs a turn's calls itself; ev sends the turns.
+        let turns: Vec<_> = starts.iter().map(|&i| claude(&requests[i])).collect();
+        assert_eq!(breaks(&turns), []);
         // an Anthropic model reads the cache at a breakpoint the request
         // before wrote: where that request ended is marked again.
         let bodies: Vec<_> = requests.iter().map(|r| chat_body(r, true)).collect();

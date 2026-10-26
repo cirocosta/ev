@@ -50,6 +50,10 @@ Claude sessions use the Claude CLI's native tool loop. ev supplies a permission
 bridge and disables the CLI's background tasks and inherited MCP servers.
 ev's own browser, computer, and MCP tool catalog is not injected into this loop.
 
+Each turn starts the CLI with the conversation so far, quoted as transcript
+blocks. A later turn repeats the earlier blocks unchanged, so the CLI's prompt
+cache covers them.
+
 ### API keys and custom endpoints
 
 In **Providers**, use **Set key** to save a key. The key field is write only.

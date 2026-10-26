@@ -421,6 +421,45 @@ fn claude_history_excludes_native_replay_and_quotes_original_roles() {
     assert!(history.contains("quoted, attributed conversation context"));
     assert!(history.contains("request"));
 }
+#[test]
+fn claude_history_of_a_later_turn_repeats_the_earlier_blocks() {
+    let gif: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+    let message = |role: &str, text: &str, images: usize| Message {
+        role: role.into(),
+        text: text.into(),
+        attachments: (0..images)
+            .map(|_| ev_protocol::model::Attachment {
+                r#ref: "a".repeat(64),
+                name: "image".into(),
+                mime: "image/gif".into(),
+                size: 1,
+                ..ev_protocol::model::Attachment::default()
+            })
+            .collect(),
+        ..Message::default()
+    };
+    let mut request = Request {
+        messages: vec![message("user", "first", 1)],
+        blobs: Some(Arc::new(move |_: &str| Ok(gif.to_vec()))),
+        ..Request::default()
+    };
+    let first = claude::history(&request).unwrap();
+    request.messages.extend([
+        message("assistant", "answer", 0),
+        message("tool", "seen", 2),
+        message("user", "second", 0),
+    ]);
+    let second = claude::history(&request).unwrap();
+    let (first, second) = (first.as_array().unwrap(), second.as_array().unwrap());
+    // intro, first input and its image; then the turn and its images.
+    assert_eq!(first.len(), 3);
+    assert_eq!(second[..3], first[..]);
+    let kinds: Vec<_> = second.iter().map(|b| b["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["text", "text", "image", "text", "image", "image"]);
+    let lines = second[3]["text"].as_str().unwrap();
+    assert_eq!(lines.lines().count(), 3);
+    assert!(lines.lines().last().unwrap().contains("second"));
+}
 
 #[test]
 fn failed_completion_preserves_consumed_tokens_for_budget_accounting() {
