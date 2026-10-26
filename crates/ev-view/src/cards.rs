@@ -633,7 +633,7 @@ fn activity_label(
                 machine,
                 child.session.clone(),
                 if name.is_empty() {
-                    child.session.clone()
+                    crate::session::short(&child.session).to_string()
                 } else {
                     name
                 },
@@ -898,7 +898,22 @@ pub fn tool(
         let show_all = move |_: &mut gpui::Window, cx: &mut gpui::App| {
             more.update(cx, |v, cx| v.toggle_full(key, cx));
         };
-        card = if let Some(listing) = listing {
+        card = if !shown.full
+            && let Some(summary) = tools::coordination_summary(&tool.call, result)
+        {
+            card.child(
+                div()
+                    .ml(px(DISCLOSURE_WIDTH + MARK_WIDTH))
+                    .my_1()
+                    .pl_3()
+                    .border_l_1()
+                    .border_color(theme::border())
+                    .text_size(px(theme::ACTIVITY_TEXT))
+                    .text_color(theme::muted())
+                    .child(crate::selection::plain(summary))
+                    .child(output_footer(row, false, show_all)),
+            )
+        } else if let Some(listing) = listing {
             let (summary, raw) = listing.body(key, tool, row, shown.full, view);
             card.child(summary).when(raw, |card| {
                 card.child(expanded_body(body, row, shown.full, show_all))

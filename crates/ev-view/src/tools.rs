@@ -35,6 +35,7 @@ impl Status {
         match self {
             Status::Running => "running".into(),
             Status::Done => "done".into(),
+            Status::Background(id) if id.is_empty() => "still working".into(),
             Status::Background(id) => format!("in background as {id}"),
             Status::Skipped => "skipped for new input".into(),
             Status::Failed(why) => why.clone(),
@@ -328,7 +329,103 @@ pub fn hint(call: &ToolCall) -> String {
 
 /// A UI hint relative to the session that owns the call.
 pub fn hint_in(call: &ToolCall, cwd: &str) -> String {
-    one_line(&full_hint(call, true, cwd))
+    match call.name.as_str() {
+        "session_send" => recipient_hint(call),
+        "subagent" => agent_hint(call),
+        _ => one_line(&full_hint(call, true, cwd)),
+    }
+}
+
+fn recipient_hint(call: &ToolCall) -> String {
+    let recipients = call
+        .arguments
+        .get("recipients")
+        .and_then(serde_json::Value::as_array);
+    match recipients.map(Vec::as_slice) {
+        Some([recipient]) => recipient
+            .get("session")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map_or_else(
+                || "a session".into(),
+                |id| format!("session {}", crate::session::short(id)),
+            ),
+        Some(recipients) if !recipients.is_empty() => format!("{} sessions", recipients.len()),
+        _ => "sessions".into(),
+    }
+}
+
+/// Readable coordination evidence; exact arguments and receipts stay in the body.
+pub(crate) fn coordination_summary(call: &ToolCall, result: Option<&ToolResult>) -> Option<String> {
+    if call.name == "session_send" {
+        let delivery = match result {
+            None => "Delivery pending.".into(),
+            Some(result) if result.skipped => "Not sent: call skipped.".into(),
+            Some(result) if result.interrupted => "Delivery interrupted; outcome unknown. Inspect the original result before retrying.".into(),
+            Some(result) => {
+                let value = (result.text.len() <= PARSE_BYTES).then(|| serde_json::from_str::<serde_json::Value>(&result.text).ok()).flatten();
+                match value.as_ref().and_then(|v| v.get("receipts")).and_then(serde_json::Value::as_array) {
+                    Some(receipts) if !receipts.is_empty() => {
+                        let accepted = receipts.iter().filter(|r| r.get("status").and_then(serde_json::Value::as_str) == Some("accepted")).count();
+                        let expected = call.arguments.get("recipients").and_then(serde_json::Value::as_array).map_or(0, Vec::len);
+                        if !result.failed && accepted == expected && receipts.len() == expected {
+                            "Accepted - not confirmed read or completed.".into()
+                        } else {
+                            format!("Accepted {accepted} of {expected}; other delivery outcomes are not confirmed. Inspect the original receipts before retrying. Acceptance does not confirm reading or completed work.")
+                        }
+                    }
+                    _ => "Delivery outcome unknown. Inspect the original result before retrying.".into(),
+                }
+            }
+        };
+        return Some(format!(
+            "To {}\n\n{}\n\n{delivery}",
+            recipient_hint(call),
+            preview(argument(call, "text"))
+        ));
+    }
+    if call.name != "subagent" {
+        return None;
+    }
+    let state = match result {
+        None => "Request in progress.".into(),
+        Some(result) if result.failed || result.interrupted || result.skipped => {
+            "Request did not complete successfully. Inspect the original result for details.".into()
+        }
+        Some(result) => facts(result)
+            .and_then(|f| f.subagent.as_ref())
+            .map(|agent| format!("Agent status: {}", display_atom(&agent.status)))
+            .unwrap_or_else(|| "Request returned. Inspect the original result for details.".into()),
+    };
+    let task = argument(call, "task");
+    Some(if task.is_empty() {
+        format!("{}\n\n{state}", agent_hint(call))
+    } else {
+        format!("{}\n\n{state}", preview(task))
+    })
+}
+
+fn agent_hint(call: &ToolCall) -> String {
+    let detail = if argument(call, "action") == "models" {
+        String::new()
+    } else if !argument(call, "task").is_empty() && argument(call, "action") != "stop" {
+        display_atom(&one_line(argument(call, "task")))
+    } else {
+        let id = argument(call, "session");
+        if id.is_empty() {
+            "agent".into()
+        } else {
+            format!("agent {}", crate::session::short(id))
+        }
+    };
+    let machine = display_atom(argument(call, "machine"));
+    if machine.is_empty() {
+        detail
+    } else if detail.is_empty() {
+        machine
+    } else {
+        format!("{machine} · {detail}")
+    }
 }
 
 /// The hint with paths as the call wrote them, for text the agent reads.
@@ -698,7 +795,7 @@ pub fn status(call: &ToolCall, result: Option<&ToolResult>) -> Status {
         return Status::Failed("failed".into());
     }
     if call.name == "subagent" && ev_protocol::delegation_pending(&result.text) {
-        return Status::Background(result.text.lines().next().unwrap_or_default().to_string());
+        return Status::Background(String::new());
     }
     if call.name != "shell" {
         return Status::Done;
@@ -753,7 +850,9 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
                 argument(call, "new_string"),
             ))),
         },
-        "computer" => Body::Text(format!("{}\n\n{text}", json_preview(&call.arguments))),
+        "computer" | "session_send" | "subagent" => {
+            Body::Text(format!("{}\n\n{text}", json_preview(&call.arguments)))
+        }
         "write_file" => Body::Text(format!("{}\n\n{text}", argument(call, "content"))),
         _ => Body::Text(text),
     }
@@ -1076,6 +1175,39 @@ pub fn call_verb<'a>(call: &'a ToolCall, result: Option<&ToolResult>) -> &'a str
     if created {
         return "Created";
     }
+    if call.name == "session_send" {
+        return match result {
+            None => "Sending a note to",
+            Some(result) if result.failed || result.interrupted || result.skipped => {
+                "Send a note to"
+            }
+            Some(_) => "Sent a note to",
+        };
+    }
+    if call.name == "subagent" {
+        if result.is_some_and(|r| r.failed || r.interrupted || r.skipped) {
+            return match (argument(call, "action"), argument(call, "task").is_empty()) {
+                ("models", _) => "List agent models",
+                ("stop", _) => "Stop",
+                (_, true) => "Wait for",
+                _ => "Start agent",
+            };
+        }
+        return match (
+            argument(call, "action"),
+            argument(call, "task").is_empty(),
+            result.is_some(),
+        ) {
+            ("models", _, false) => "Listing agent models",
+            ("models", _, true) => "Listed agent models",
+            ("stop", _, false) => "Stopping",
+            ("stop", _, true) => "Stopped",
+            (_, true, false) => "Waiting for",
+            (_, true, true) => "Waited for",
+            (_, false, false) => "Starting agent",
+            (_, false, true) => "Started agent",
+        };
+    }
     if call.name == "memory" {
         return memory_verb(argument(call, "action"));
     }
@@ -1143,6 +1275,69 @@ mod tests {
     use super::activity_view::activity_tally;
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn session_notes_and_agent_waits_have_compact_action_labels() {
+        let id = "a".repeat(32);
+        let send = call(
+            "session_send",
+            json!({"key":"receipt-key","recipients":[{"session":id}],"text":"a long private payload"}),
+        );
+        assert_eq!(hint(&send), "session aaaaaaaaaaaa");
+        assert_eq!(call_verb(&send, None), "Sending a note to");
+        assert!(!hint(&send).contains("payload"));
+        let Body::Text(body) = body(&send, None) else {
+            panic!("expanded payload")
+        };
+        assert!(body.contains("a long private payload"));
+        let many = call(
+            "session_send",
+            json!({"recipients":[{"session":id},{"session":"b".repeat(32)}]}),
+        );
+        assert_eq!(hint(&many), "2 sessions");
+        let wait = call("subagent", json!({"session":id}));
+        assert_eq!(hint(&wait), "agent aaaaaaaaaaaa");
+        assert_eq!(call_verb(&wait, None), "Waiting for");
+        assert_eq!(
+            call_verb(
+                &call("subagent", json!({"action":"stop","session":id})),
+                None
+            ),
+            "Stopping"
+        );
+        let task = call(
+            "subagent",
+            json!({"task":"Review these changes. ".repeat(100)}),
+        );
+        assert_eq!(call_verb(&task, None), "Starting agent");
+        assert!(hint(&task).chars().count() <= 96);
+        assert!(exact_hint(&task).len() > hint(&task).len());
+    }
+
+    #[test]
+    fn note_delivery_distinguishes_receipts_from_reading_and_unknown_outcomes() {
+        let send = call(
+            "session_send",
+            json!({"recipients":[{"session":"a".repeat(32)}],"text":"Review the changes"}),
+        );
+        let accepted = result(r#"{"receipts":[{"status":"accepted"}]}"#, false);
+        let summary = coordination_summary(&send, Some(&accepted)).unwrap();
+        assert!(summary.contains("Review the changes"));
+        assert!(summary.contains("Accepted - not confirmed read or completed"));
+        assert!(!summary.contains("{\""));
+        let unknown = result("response lost", true);
+        assert!(
+            coordination_summary(&send, Some(&unknown))
+                .unwrap()
+                .contains("outcome unknown")
+        );
+        let rejected = result(r#"{"receipts":[{"status":"rejected"}]}"#, true);
+        assert!(
+            coordination_summary(&send, Some(&rejected))
+                .unwrap()
+                .contains("Accepted 0 of 1")
+        );
+    }
 
     #[test]
     fn programs_show_their_source_and_returned_value() {
@@ -1596,7 +1791,7 @@ mod tests {
         );
         assert_eq!(
             hint(&call("subagent", json!({"session":"5d78c948"}))),
-            "continue 5d78c948"
+            "agent 5d78c948"
         );
         assert_eq!(hint(&call("machines", json!({}))), "");
     }
@@ -1794,8 +1989,8 @@ mod tests {
             &child,
             Some(&result("running (paused)\nchild output", false)),
         );
-        assert_eq!(paused, Status::Background("running (paused)".into()));
-        assert!(paused.label().contains("running (paused)"));
+        assert_eq!(paused, Status::Background(String::new()));
+        assert_eq!(paused.label(), "still working");
     }
 
     #[test]
