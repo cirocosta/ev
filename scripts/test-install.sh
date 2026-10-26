@@ -23,7 +23,7 @@ cp "$root/scripts/install.sh" "$fixture/scripts/install.sh"
 cat > "$work/commands/cargo" <<'EOF'
 #!/bin/sh
 set -eu
-printf '%s | bundle=%s\n' "$*" "${EV_WORKER_BUNDLE_ID-}" >> "$INSTALL_TEST_ROOT/cargo.log"
+printf '%s | bundle=%s | debug=%s incremental=%s\n' "$*" "${EV_WORKER_BUNDLE_ID-}" "${CARGO_PROFILE_RELEASE_DEBUG-}" "${CARGO_INCREMENTAL-}" >> "$INSTALL_TEST_ROOT/cargo.log"
 case "$1" in
     run) printf '%s\n' fixture-bundle ;;
     build)
@@ -83,6 +83,20 @@ native_pair() {
     "$BINDIR/ev" && "$BINDIR/ev-view" || fail 'native executables do not run'
 }
 
+run_make dev-install || fail 'development make install'
+native_pair
+for package in ev-cli ev-view; do
+    grep -F "build --profile release -p $package | bundle= | debug=1 incremental=0" "$work/cargo.log" >/dev/null || fail "development flags missing for $package"
+done
+[ ! -e "$work/docker.log" ] || fail 'development install accessed Docker'
+echo 'PASS dev-install uses release debug info, no incremental cache, and the supplied install/cache paths'
+
+reset
+run_make dev-install INSTALL_VIEW= || fail 'headless development install'
+[ -x "$BINDIR/ev" ] && [ ! -e "$BINDIR/ev-view" ] || fail 'development headless artifact set'
+echo 'PASS dev-install preserves the headless opt-out'
+
+reset
 run_make install || fail 'plain make install'
 native_pair
 [ ! -e "$work/docker.log" ] && [ ! -e "$work/producer.log" ] || fail 'native install accessed Docker or worker producer'
