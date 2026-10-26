@@ -553,7 +553,6 @@ fn streaming_and_committed_multiblock_markdown_keep_the_same_geometry(cx: &mut T
             .height;
         columns.push((column.left(), column.size.width));
     }
-    streamed_height -= cx.debug_bounds("stream-less").unwrap().size.height;
     session.update(cx, |session, _| {
         session.streamed.text.clear();
         session.transcript = Transcript::from_events(&events[..5]);
