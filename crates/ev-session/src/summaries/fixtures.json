@@ -32,8 +32,7 @@
       "title": "Use the subagent tool on machine xps with the task: write the file /tmp/ev-relay",
       "turn": "",
       "updated": "2026-10-18T17:54:52.711866+02:00",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "child": {
       "activity": "",
@@ -71,8 +70,7 @@
       "title": "Run `nproc` on this machine and report the output. Do not change files.",
       "turn": "",
       "updated": "2026-10-18T18:09:05+02:00",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "continuous-shell": {
       "activity": "",
@@ -102,8 +100,7 @@
       "title": "",
       "turn": "",
       "updated": "2026-10-20T12:00:00Z",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "edge": {
       "activity": "",
@@ -143,8 +140,7 @@
       "title": "first task",
       "turn": "",
       "updated": "2026-10-18T10:00:15+02:00",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "facts": {
       "activity": "",
@@ -178,8 +174,7 @@
       "title": "Create hello.txt with two lines (hello, world). Then edit the second line to say",
       "turn": "",
       "updated": "2026-10-18T21:42:08.987602+02:00",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "idle": {
       "activity": "",
@@ -213,8 +208,7 @@
       "title": "first",
       "turn": "",
       "updated": "2026-10-18T10:06:40Z",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "interrupted": {
       "activity": "",
@@ -248,8 +242,7 @@
       "title": "Use the subagent tool on machine xps with the task: run 'sleep 60 && echo late' ",
       "turn": "",
       "updated": "2026-10-18T17:54:34.279680+02:00",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "multiturn": {
       "activity": "",
@@ -283,8 +276,7 @@
       "title": "Run the tests in this module and tell me which cases fail and why. Do not change",
       "turn": "",
       "updated": "2026-10-18T22:22:36.379215+02:00",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "plan": {
       "activity": "",
@@ -336,8 +328,7 @@
       "title": "make a module",
       "turn": "",
       "updated": "2026-10-18T22:00:16+02:00",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "question": {
       "activity": "",
@@ -371,8 +362,7 @@
       "title": "add a settings page",
       "turn": "",
       "updated": "2026-10-18T18:00:17+02:00",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "recall": {
       "activity": "",
@@ -407,8 +397,7 @@
       "title": "Run the tests.",
       "turn": "",
       "updated": "2026-10-19T05:09:54.975674+02:00",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "remember": {
       "activity": "",
@@ -461,8 +450,7 @@
       "title": "make test fails here. Figure out how to run the tests so they pass, without edit",
       "turn": "",
       "updated": "2026-10-19T05:09:43.822167+02:00",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "shell": {
       "activity": "",
@@ -496,8 +484,7 @@
       "title": "using subagents, tell me, how many files do we have here? use 3 luna subagents",
       "turn": "",
       "updated": "2026-10-18T16:45:37.008857+02:00",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "subagent": {
       "activity": "",
@@ -531,8 +518,7 @@
       "title": "Pick the idle machine of my tailnet with the most CPUs, other than this one, and",
       "turn": "",
       "updated": "2026-10-18T18:09:09.302515+02:00",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "tests": {
       "activity": "",
@@ -567,8 +553,7 @@
       "title": "run the tests",
       "turn": "",
       "updated": "2026-10-18T22:58:42.657514+02:00",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "timed": {
       "activity": "",
@@ -603,8 +588,7 @@
       "title": "Run these three shell commands one at a time: 'uname -a', 'sleep 2 && date', and",
       "turn": "",
       "updated": "2026-10-18T22:03:04.613218+02:00",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "timed-child": {
       "activity": "",
@@ -642,8 +626,7 @@
       "title": "On this machine, run wc -l /etc/hosts and report the line count.",
       "turn": "",
       "updated": "2026-10-18T22:03:02.388518+02:00",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     },
     "timeline-study": {
       "activity": "",
@@ -678,9 +661,8 @@
       "title": "",
       "turn": "",
       "updated": "2026-11-02T10:05:13Z",
-      "watchers": 0,
-      "workflow_pending": false
+      "watchers": 0
     }
   },
-  "version": 2
+  "version": 3
 }

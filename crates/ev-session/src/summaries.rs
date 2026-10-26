@@ -25,7 +25,7 @@ pub(crate) struct Peeks {
 /// `summarize` or the authoritative fold changes what a journal
 /// summarizes to: a saved summary of another format is folded again.
 /// `fixtures_summarize_as_this_version_recorded` fails until it is.
-pub(crate) const VERSION: u64 = 2;
+pub(crate) const VERSION: u64 = 3;
 
 /// The summaries `directory` keeps for this format; none when it keeps
 /// none, they are unreadable, or another format wrote them.
