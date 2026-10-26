@@ -296,7 +296,9 @@ pub fn compress(json: &[u8]) -> Result<Option<Vec<u8>>, Error> {
     if json.len() < COMPRESS_FROM {
         return Ok(None);
     }
-    zstd::bulk::compress(json, 3).map(Some).map_err(Error::Io)
+    // level 1 compresses a 15 MiB body in 9 ms instead of 11-14 ms at
+    // level 3, for 1.5% more bytes; a reused context saved nothing.
+    zstd::bulk::compress(json, 1).map(Some).map_err(Error::Io)
 }
 /// The body without its input, which goes where `input` is null.
 fn envelope(model: &str, effort: &str, request: &Request) -> Result<Value, Error> {
