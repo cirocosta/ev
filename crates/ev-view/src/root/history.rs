@@ -1,0 +1,302 @@
+//! Window visits retain pages, not old workbench layouts.
+
+use std::rc::Rc;
+
+use gpui::{Context, ParentElement, Styled, Subscription, div, prelude::*, px};
+
+use super::{Key, Page, Root};
+
+const LIMIT: usize = 32;
+
+#[derive(Clone)]
+pub(super) enum Destination {
+    Home,
+    Machine(String),
+    Memory(String),
+    Session(Key),
+    Setup(String),
+    Page(Page, Rc<Vec<Subscription>>),
+}
+
+#[derive(Clone)]
+struct Visit {
+    destination: Destination,
+    settings: bool,
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    back: Vec<Visit>,
+    forward: Vec<Visit>,
+    pub(super) restoring: bool,
+}
+
+impl Root {
+    pub(super) fn navigation_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut controls = div().flex().items_center().gap_1().px_4().py_2();
+        for (forward, label) in [(false, "←"), (true, "→")] {
+            let available = self.history_available(forward)
+                && self.archive_review.is_none()
+                && self.connection.is_none();
+            controls = controls.child(
+                crate::cards::clickable(if forward {
+                    "navigation-forward"
+                } else {
+                    "navigation-back"
+                })
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .text_color(if available {
+                    crate::theme::muted()
+                } else {
+                    crate::theme::faint()
+                })
+                .when(available, |button| {
+                    button
+                        .hover(|button| button.bg(crate::theme::hover()))
+                        .on_click(
+                            cx.listener(move |root, _, _, cx| root.traverse_history(forward, cx)),
+                        )
+                })
+                .tooltip(move |_, cx| {
+                    cx.new(|_| {
+                        crate::cards::Tip(if forward {
+                            "Forward (Cmd-])"
+                        } else {
+                            "Back (Cmd-[)"
+                        })
+                    })
+                    .into()
+                })
+                .child(label),
+            );
+        }
+        controls.child(
+            crate::cards::clickable("navigation-home")
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .text_sm()
+                .text_color(crate::theme::muted())
+                .hover(|button| button.bg(crate::theme::hover()))
+                .on_click(cx.listener(|root, _, _, cx| root.show_new_session(cx)))
+                .child("Home"),
+        )
+    }
+
+    fn visit(&self, cx: &gpui::App) -> Visit {
+        let destination = match &self.page {
+            Some(Page::NewSession(_)) => Destination::Home,
+            Some(Page::Machine(page)) => Destination::Machine(page.read(cx).machine.clone()),
+            Some(Page::Memory(page)) => Destination::Memory(page.read(cx).key.clone()),
+            Some(Page::Starting(view)) => self
+                .setups
+                .iter()
+                .find(|setup| setup.view == *view)
+                .map_or(Destination::Home, |setup| {
+                    Destination::Setup(setup.id.clone())
+                }),
+            Some(page) => Destination::Page(page.clone(), self.page_events.clone()),
+            None => self
+                .selected
+                .clone()
+                .map_or(Destination::Home, Destination::Session),
+        };
+        Visit {
+            destination,
+            settings: self.settings.visible,
+        }
+    }
+
+    pub(super) fn remember_navigation(&mut self, cx: &gpui::App) {
+        if self.history.restoring {
+            return;
+        }
+        let visit = self.visit(cx);
+        if self.history.back.len() == LIMIT {
+            self.history.back.remove(0);
+        }
+        self.history.back.push(visit);
+        self.history.forward.clear();
+    }
+
+    pub(super) fn complete_setup_visit(&mut self, id: &str, key: &Key) {
+        for visit in self
+            .history
+            .back
+            .iter_mut()
+            .chain(&mut self.history.forward)
+        {
+            if matches!(&visit.destination, Destination::Setup(setup) if setup == id) {
+                visit.destination = Destination::Session(key.clone());
+            }
+        }
+    }
+
+    pub(super) fn dismiss_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings.visible
+            && self
+                .history
+                .back
+                .last()
+                .is_some_and(|visit| !visit.settings)
+        {
+            // settings overlays its retained destination; closing needs no reconstruction.
+            let current = self.visit(cx);
+            self.history.forward.push(current);
+            self.history.back.pop();
+        }
+        self.hide_settings(cx);
+    }
+
+    pub(super) fn history_available(&self, forward: bool) -> bool {
+        if forward {
+            !self.history.forward.is_empty()
+        } else {
+            !self.history.back.is_empty()
+        }
+    }
+
+    pub(super) fn traverse_history(&mut self, forward: bool, cx: &mut Context<Self>) {
+        // operation surfaces own their explicit cancel/resolve actions.
+        if self.connection.is_some()
+            || self.archive_review.is_some()
+            || !self.history_available(forward)
+        {
+            return;
+        }
+        let target = if forward {
+            self.history.forward.last()
+        } else {
+            self.history.back.last()
+        };
+        let available = target.is_some_and(|visit| match &visit.destination {
+            Destination::Session(key) => self.client_for(&key.0).is_some(),
+            Destination::Machine(name) => self.machines.as_ref().is_ok_and(|machines| {
+                machines
+                    .iter()
+                    .any(|machine| machine.server.machine == *name)
+            }),
+            Destination::Memory(_) => self
+                .machines
+                .as_ref()
+                .is_ok_and(|machines| machines.iter().any(|machine| machine.server.local)),
+            _ => true,
+        });
+        if !available {
+            self.report(
+                "info",
+                "Destination unavailable",
+                "Reconnect the machine before returning to this destination",
+                cx,
+            );
+            return;
+        }
+        let current = self.visit(cx);
+        let target = if forward {
+            let target = self.history.forward.pop().expect("forward visit");
+            self.history.back.push(current);
+            target
+        } else {
+            let target = self.history.back.pop().expect("back visit");
+            self.history.forward.push(current);
+            target
+        };
+        self.history.restoring = true;
+        self.hide_settings(cx);
+        match target.destination {
+            Destination::Home => self.show_new_session(cx),
+            Destination::Machine(name) => self.show_machine(&name, cx),
+            Destination::Memory(key) => self.show_memory(&key, cx),
+            Destination::Session(key) => self.select_tab(&key, cx),
+            Destination::Setup(id) => {
+                if self.setups.iter().any(|setup| setup.id == id) {
+                    self.show_setup(&id, cx);
+                } else {
+                    self.show_new_session(cx);
+                }
+            }
+            Destination::Page(page, events) => {
+                self.show_page(page, Vec::new(), cx);
+                self.page_events = events;
+                self.refresh_machine_page(cx);
+                self.refresh_archive_page(cx);
+            }
+        }
+        if target.settings {
+            self.request_settings(cx);
+        }
+        self.history.restoring = false;
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{attention::Seen, root::fixture};
+    use gpui::{AppContext as _, TestAppContext};
+
+    #[test]
+    fn history_traverses_visits_without_replacing_tabs() {
+        let mut cx = TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
+            root
+        });
+        root.update(&mut cx, |root, cx| {
+            let key = |id| ("mac".into(), format!("{id:032x}"));
+            let a = key(5);
+            let b = key(6);
+            let c = key(7);
+            root.select_tab(&a, cx);
+            root.select_tab(&b, cx);
+            let tabs = root.tabs.clone();
+            root.traverse_history(false, cx);
+            assert_eq!(root.selected.as_ref(), Some(&a));
+            assert_eq!(root.tabs, tabs);
+            root.traverse_history(true, cx);
+            assert_eq!(root.selected.as_ref(), Some(&b));
+            root.traverse_history(false, cx);
+            root.select_tab(&c, cx);
+            assert!(!root.history_available(true));
+            let count = root.history.back.len();
+            root.select_tab(&c, cx);
+            assert_eq!(
+                root.history.back.len(),
+                count,
+                "same destination is not a visit"
+            );
+        });
+    }
+
+    #[test]
+    fn completed_setup_replaces_both_history_branches() {
+        let mut history = History::default();
+        let setup = || Visit {
+            destination: Destination::Setup("attempt".into()),
+            settings: false,
+        };
+        history.back.push(setup());
+        history.forward.push(setup());
+        let mut cx = TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx));
+        root.update(&mut cx, |root, _| {
+            root.history = history;
+            let key = ("mac".into(), "session".into());
+            root.complete_setup_visit("attempt", &key);
+            for visit in root.history.back.iter().chain(&root.history.forward) {
+                assert!(
+                    matches!(&visit.destination, Destination::Session(target) if target == &key)
+                );
+            }
+            assert!(root.selected.is_none(), "completion does not navigate");
+        });
+    }
+}

@@ -442,6 +442,8 @@ impl Root {
         self.tabs.remove(index);
         self.workbench.remove(key);
         self.tab_used.retain(|used| used != key);
+        let restoring = self.history.restoring;
+        self.history.restoring = true;
         if closes_selection {
             self.selected = None;
             self.session = None;
@@ -457,6 +459,7 @@ impl Root {
             }
             self.focus_composer(cx);
         }
+        self.history.restoring = restoring;
         // hidden local work still participates in quit and deletion safeguards.
         self.drop_hidden(None, cx);
         cx.notify();
@@ -550,23 +553,30 @@ impl Root {
     /// Closes the top page or overlay: Settings, a page such as the
     /// directory form or a machine, then the session's timeline, Changes or
     /// file pane; the box takes the keys.
-    pub(super) fn back(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_page(&mut self, cx: &mut Context<Self>) {
         if !self.leave_archive_review(cx) {
             return;
         }
         if self.settings.visible {
-            self.hide_settings(cx);
+            self.dismiss_settings(cx);
         } else if self.page.is_some() {
             self.page = None;
-            self.page_events.clear();
+            self.page_events = Default::default();
             // a page replaced the conversation used last: it comes back.
             if let Some(key) = self.tab_used.last().cloned() {
+                let restoring = self.history.restoring;
+                self.history.restoring = true;
                 self.select_tab(&key, cx);
+                self.history.restoring = restoring;
             }
         } else if let Some(session) = &self.session {
             session.update(cx, crate::session::SessionView::close_overlay);
         }
         self.focus_composer(cx);
+    }
+
+    pub(super) fn back(&mut self, cx: &mut Context<Self>) {
+        self.traverse_history(false, cx);
     }
 
     /// Puts the cursor in the open session's message box.
@@ -644,13 +654,19 @@ pub(super) fn window_keys(
     on::<super::MoveBeside>(root, cx, Root::move_beside);
     on::<super::FocusNextPane>(root, cx, |r, cx| {
         if let Some(key) = r.workbench.adjacent(false) {
+            let restoring = r.history.restoring;
+            r.history.restoring = true;
             r.select_tab(&key, cx);
+            r.history.restoring = restoring;
             r.focus_composer(cx);
         }
     });
     on::<super::FocusPreviousPane>(root, cx, |r, cx| {
         if let Some(key) = r.workbench.adjacent(true) {
+            let restoring = r.history.restoring;
+            r.history.restoring = true;
             r.select_tab(&key, cx);
+            r.history.restoring = restoring;
             r.focus_composer(cx);
         }
     });
@@ -668,6 +684,8 @@ pub(super) fn window_keys(
     on::<SelectTab8>(root, cx, |r, cx| r.select_tab_at(Some(7), cx));
     on::<SelectLastTab>(root, cx, |r, cx| r.select_tab_at(None, cx));
     on::<super::Back>(root, cx, Root::back);
+    on::<super::Forward>(root, cx, |root, cx| root.traverse_history(true, cx));
+    on::<super::Home>(root, cx, Root::show_new_session);
     on::<super::FocusComposer>(root, cx, Root::focus_composer);
     on::<super::TogglePalette>(root, cx, Root::toggle_palette);
     on::<super::OpenFilePicker>(root, cx, Root::toggle_file_picker);

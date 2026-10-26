@@ -11,6 +11,7 @@ use crate::attention::{self, Mark};
 use crate::crumbs::Reveal;
 use crate::machine::MachineView;
 use crate::session::{JevContinue, Named, NewSession, OpenSession, SessionView, short};
+use std::rc::Rc;
 
 /// A session to open at startup, across the cluster or only locally.
 pub enum OpenTarget {
@@ -29,6 +30,7 @@ pub(super) struct Wanted {
 }
 
 /// A page the main pane shows instead of a session.
+#[derive(Clone)]
 pub(super) enum Page {
     Machine(Entity<MachineView>),
     Starting(Entity<super::starting::Starting>),
@@ -141,6 +143,12 @@ impl Root {
         if !self.leave_archive_review(cx) {
             return;
         }
+        if self.page.is_some()
+            || self.settings.visible
+            || self.selected.as_ref() != Some(&(machine.clone(), id.clone()))
+        {
+            self.remember_navigation(cx);
+        }
         self.hide_settings(cx);
         self.select(machine, id, client, cx);
         self.sync_focus(cx);
@@ -173,7 +181,7 @@ impl Root {
             });
         }
         self.page = None;
-        self.page_events.clear();
+        self.page_events = Rc::default();
         self.selected = Some((machine.clone(), id.clone()));
         self.reveal(&machine, &id);
         // a newer choice replaces a request still waiting for its session.
@@ -481,13 +489,9 @@ impl Root {
                 local: m.server.local,
             })
             .collect();
-        let page = self
-            .project_manager
-            .clone()
-            .filter(|page| page.read(cx).has_draft())
-            .unwrap_or_else(|| {
-                cx.new(|cx| crate::project_manager::ProjectManager::new(places, cx))
-            });
+        let page = self.project_manager.clone().unwrap_or_else(|| {
+            cx.new(|cx| crate::project_manager::ProjectManager::new(places, cx))
+        });
         self.project_manager = Some(page.clone());
         let mut events = vec![cx.subscribe(
             &page,
@@ -546,6 +550,18 @@ impl Root {
         if !self.leave_archive_review(cx) {
             return;
         }
+        let same = self
+            .page
+            .as_ref()
+            .is_some_and(|current| current.view().entity_id() == page.view().entity_id());
+        let creating = matches!(page, Page::Starting(_))
+            && matches!(self.page, Some(Page::NewSession(_) | Page::Directory(_)));
+        if (!same || self.settings.visible)
+            && !creating
+            && (self.page.is_some() || self.selected.is_some() || self.settings.visible)
+        {
+            self.remember_navigation(cx);
+        }
         self.hide_settings(cx);
         if let Some(session) = &self.session {
             session.update(cx, |view, cx| {
@@ -555,7 +571,7 @@ impl Root {
         }
         self.open = None;
         self.page = Some(page);
-        self.page_events = events;
+        self.page_events = Rc::new(events);
         self.selected = None;
         self.sync_focus(cx);
         self.session = None;

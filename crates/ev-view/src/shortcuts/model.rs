@@ -266,7 +266,7 @@ pub fn canonical(key: &str) -> Result<String, String> {
     Ok(stroke.unparse())
 }
 
-fn fixed_bindings() -> [KeyBinding; 15] {
+fn fixed_bindings() -> [KeyBinding; 16] {
     use crate::root::{NextTab, PreviousTab};
     [
         // Safari, Chrome and Zed move between tabs with Cmd-Shift-[ and ];
@@ -285,6 +285,7 @@ fn fixed_bindings() -> [KeyBinding; 15] {
         KeyBinding::new("cmd-8", crate::root::SelectTab8, None),
         KeyBinding::new("cmd-9", crate::root::SelectLastTab, None),
         KeyBinding::new("cmd-[", crate::root::Back, None),
+        KeyBinding::new("cmd-]", crate::root::Forward, None),
         KeyBinding::new("ctrl-w", crate::root::CloseTab, None),
     ]
 }

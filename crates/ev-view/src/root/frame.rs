@@ -195,7 +195,7 @@ impl Root {
             super::ReopenClosedTab, super::NextTab, super::PreviousTab,
             super::SelectTab1, super::SelectTab2, super::SelectTab3, super::SelectTab4,
             super::SelectTab5, super::SelectTab6, super::SelectTab7, super::SelectTab8,
-            super::SelectLastTab, super::Back, super::FocusComposer,
+            super::SelectLastTab, super::Back, super::Forward, super::Home, super::FocusComposer,
             super::TogglePalette, super::OpenFilePicker, super::NextNeedingYou,
             crate::session::ToggleChanges, crate::session::OpenExplorer,
             crate::session::FindFeed, crate::voice::ToggleVoice,
@@ -288,7 +288,7 @@ impl Root {
             && self.page.is_some()
             && !self.settings.visible
         {
-            self.back(cx);
+            self.dismiss_page(cx);
             cx.stop_propagation();
         }
     }

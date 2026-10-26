@@ -24,6 +24,7 @@ mod empty;
 #[cfg(any(test, feature = "perf"))]
 pub(crate) mod fixture;
 mod frame;
+mod history;
 #[cfg(test)]
 mod idle;
 mod listing;
@@ -103,6 +104,8 @@ actions!(
         SelectTab8,
         SelectLastTab,
         Back,
+        Forward,
+        Home,
         FocusComposer,
         TogglePalette,
         OpenFilePicker,
@@ -158,7 +161,8 @@ pub struct Root {
     /// The page shown instead of a session, and what the root hears
     /// from it.
     page: Option<Page>,
-    page_events: Vec<Subscription>,
+    page_events: Rc<Vec<Subscription>>,
+    history: history::History,
     settings: settings::Surface,
     connection: Option<connect::Surface>,
     connection_return: Option<FocusHandle>,
@@ -468,7 +472,8 @@ impl Root {
             tab_reveal: None,
             tab_used: Vec::new(),
             page: None,
-            page_events: Vec::new(),
+            page_events: Rc::default(),
+            history: history::History::default(),
             settings: settings::Surface::default(),
             connection: None,
             connection_return: None,

@@ -645,7 +645,6 @@ impl Root {
         if !self.leave_archive_review(cx) {
             return;
         }
-        self.hide_settings(cx);
         let Some(setup) = self.setup(id) else {
             return;
         };
@@ -882,6 +881,12 @@ impl Root {
     /// the session opens if the page shows; out of sight, a draft waits in
     /// the sidebar, and a setup that holds nothing more leaves it.
     fn settle(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(setup) = self.setups.iter().find(|setup| setup.id == id)
+            && let Some(session) = &setup.session
+        {
+            let key = (setup.machine.clone(), session.clone());
+            self.complete_setup_visit(id, &key);
+        }
         if self.shows_setup(id) {
             self.open_setup(id, cx);
             return;
@@ -938,7 +943,7 @@ impl Root {
         }
         if self.shows_setup(id) {
             self.page = None;
-            self.page_events.clear();
+            self.page_events = Default::default();
         }
         self.setups.remove(at);
         cx.notify();
@@ -962,6 +967,7 @@ impl Root {
         };
         let setup = self.setups.remove(at);
         let key = (setup.machine.clone(), session.clone());
+        self.complete_setup_visit(id, &key);
         let view = self
             .retained
             .entry(key)

@@ -93,7 +93,7 @@ impl Root {
                 }
             }),
             cx.subscribe(&page, |root, _, _: &crate::directory_session::Back, cx| {
-                root.back(cx);
+                root.dismiss_page(cx);
             }),
             cx.subscribe(&page, |root, _, request: &super::ConnectRequest, cx| {
                 root.connection_wanted = Some(request.0);

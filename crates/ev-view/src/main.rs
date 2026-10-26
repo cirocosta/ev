@@ -323,7 +323,9 @@ fn menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("Open Palette", root::TogglePalette),
                 MenuItem::action("Open File", root::OpenFilePicker),
+                MenuItem::action("Home", root::Home),
                 MenuItem::action("Back", root::Back),
+                MenuItem::action("Forward", root::Forward),
                 MenuItem::action("Focus Message Box", root::FocusComposer),
                 MenuItem::separator(),
                 MenuItem::action("Next Session Needing You", root::NextNeedingYou),

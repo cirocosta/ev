@@ -384,7 +384,7 @@ mod tests {
                     .read(cx)
                     .has_draft(cx)
             );
-            root.page_events.clear();
+            root.page_events = Default::default();
         });
         let selected = std::rc::Rc::new(std::cell::RefCell::new(None));
         let captured = selected.clone();

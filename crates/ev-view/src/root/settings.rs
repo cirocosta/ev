@@ -34,6 +34,9 @@ impl Root {
         if self.connection.is_some() || !self.leave_archive_review(cx) {
             return;
         }
+        if !self.settings.visible {
+            self.remember_navigation(cx);
+        }
         self.connection_selection = None;
         if let Some(session) = &self.session {
             session.update(cx, crate::session::SessionView::cancel_dictation);
@@ -68,7 +71,7 @@ impl Root {
         if self.settings.view.is_none() {
             let view = cx.new(|cx| Settings::embedded(window, cx));
             self.settings.closed = Some(cx.subscribe(&view, |root, _, _: &Closed, cx| {
-                root.hide_settings(cx);
+                root.dismiss_settings(cx);
                 root.sync_focus(cx);
                 root.mark_shown(cx);
                 root.settings.restore_pending = true;

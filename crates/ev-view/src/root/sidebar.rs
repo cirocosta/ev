@@ -159,6 +159,7 @@ impl Root {
             .border_r_1()
             .border_color(theme::border())
             .child(bar)
+            .child(self.navigation_controls(cx))
             .child(list)
             .into_any_element()
     }

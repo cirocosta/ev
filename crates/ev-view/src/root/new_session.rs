@@ -38,7 +38,6 @@ impl Root {
         let page = self
             .work_project_manager
             .clone()
-            .filter(|page| page.read(cx).has_draft(cx))
             .unwrap_or_else(|| cx.new(|cx| crate::work_project_manager::Manager::new(places, cx)));
         self.work_project_manager = Some(page.clone());
         let events = vec![
@@ -106,6 +105,9 @@ impl Root {
     }
 
     pub(super) fn show_new_session(&mut self, cx: &mut Context<Self>) {
+        if !self.leave_archive_review(cx) {
+            return;
+        }
         let places = self.directory_places();
         let page = self.new_session.clone().unwrap_or_else(|| {
             cx.new(|cx| crate::new_session::NewSession::new(places.clone(), cx))
