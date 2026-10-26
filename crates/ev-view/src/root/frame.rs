@@ -263,8 +263,12 @@ impl Root {
         if self.connection.is_some() {
             return;
         }
-        if matches!(&self.page, Some(super::Page::Starting(view)) if view.read(cx).editing_draft())
-        {
+        let editing_draft = match &self.page {
+            Some(super::Page::Starting(view)) => view.read(cx).editing_draft(cx),
+            Some(super::Page::NewSession(view)) => view.read(cx).editing_draft(cx),
+            _ => false,
+        };
+        if editing_draft {
             return;
         }
         if keys.key == "escape"

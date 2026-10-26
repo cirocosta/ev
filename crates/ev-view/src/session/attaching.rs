@@ -122,8 +122,15 @@ impl Attaching {
             cx.drop_image(thumb.image, None);
             cx.drop_image(thumb.icon, None);
         }
-        for icon in self.pending.drain(..).filter_map(|p| p.icon) {
-            cx.drop_image(icon, None);
+        for pending in self.pending.drain(..) {
+            if matches!(pending.state, Upload::Local)
+                && let Some(prepared) = pending.prepared
+            {
+                cx.drop_image(prepared.thumb.image.clone(), None);
+            }
+            if let Some(icon) = pending.icon {
+                cx.drop_image(icon, None);
+            }
         }
     }
 
@@ -175,7 +182,7 @@ impl Attaching {
                 Upload::Failed(_) => {
                     return Err(format!("{} did not upload. Retry it or remove it.", p.name));
                 }
-                Upload::Preparing | Upload::Uploading(_) => {
+                Upload::Local | Upload::Preparing | Upload::Uploading(_) => {
                     return Err(format!("{} is still uploading", p.name));
                 }
             }
@@ -205,6 +212,8 @@ pub struct Pending {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Upload {
     Preparing,
+    /// prepared locally; a real session must exist before upload.
+    Local,
     /// The percent sent.
     Uploading(u8),
     Ready(Attachment),
@@ -238,6 +247,9 @@ pub struct Preview {
 
 impl SessionView {
     pub(super) fn markup_target_ready(&self, target: Option<u64>) -> bool {
+        if self.initial.is_some() {
+            return false;
+        }
         target.is_none_or(|key| {
             self.attaching
                 .pending
@@ -280,6 +292,75 @@ impl SessionView {
             .thumbs
             .insert(attachment.reference, Loaded::Ready(prepared.thumb.clone()));
         true
+    }
+
+    pub(crate) fn initial_images(&self) -> Result<Vec<super::initial::Image>, String> {
+        if self.draft.is_some() || self.attaching.markup.is_some() {
+            return Err("Finish editing the draft before sending".into());
+        }
+        self.attaching
+            .pending
+            .iter()
+            .map(|pending| match (&pending.state, &pending.prepared) {
+                (Upload::Local, Some(prepared)) => Ok(super::initial::Image {
+                    key: pending.key,
+                    name: pending.name.clone(),
+                    prepared: prepared.clone(),
+                }),
+                (Upload::Failed(why), _) => {
+                    Err(format!("{}: {why}. Retry or remove it.", pending.name))
+                }
+                _ => Err(format!("{} is still being prepared", pending.name)),
+            })
+            .collect()
+    }
+
+    pub(super) fn bind_initial_images(
+        &mut self,
+        frozen: &std::collections::HashSet<u64>,
+        images: &[super::initial::Image],
+        uploaded: &[Attachment],
+        cx: &mut Context<Self>,
+    ) {
+        for (image, attachment) in images.iter().zip(uploaded) {
+            self.attaching.thumbs.insert(
+                attachment.reference.clone(),
+                Loaded::Ready(image.prepared.thumb.clone()),
+            );
+        }
+        for pending in self
+            .attaching
+            .pending
+            .extract_if(.., |pending| frozen.contains(&pending.key))
+        {
+            let cached = images
+                .iter()
+                .take(uploaded.len())
+                .any(|image| image.key == pending.key);
+            if !cached {
+                if let Some(prepared) = pending.prepared {
+                    cx.drop_image(prepared.thumb.image.clone(), None);
+                }
+                if let Some(icon) = pending.icon {
+                    cx.drop_image(icon, None);
+                }
+            }
+        }
+        let ready: Vec<_> = self
+            .attaching
+            .pending
+            .iter()
+            .filter(|pending| matches!(pending.state, Upload::Local))
+            .filter_map(|pending| {
+                pending
+                    .prepared
+                    .clone()
+                    .map(|prepared| (pending.key, prepared))
+            })
+            .collect();
+        for (key, prepared) in ready {
+            self.upload(key, prepared, cx);
+        }
     }
 
     /// Takes the images pasted into the box.
@@ -384,6 +465,13 @@ impl SessionView {
     /// Uploads a prepared image to the session's server, with its
     /// progress on the chip.
     fn upload(&mut self, key: u64, prepared: Arc<Prepared>, cx: &mut Context<Self>) {
+        if self.initial.is_some() {
+            if let Some(p) = self.pending_mut(key) {
+                p.state = Upload::Local;
+            }
+            cx.notify();
+            return;
+        }
         if let Some(p) = self.pending_mut(key) {
             p.state = Upload::Uploading(0);
         }
@@ -465,6 +553,13 @@ impl SessionView {
     }
 
     pub fn retry_attachment(&mut self, key: u64, cx: &mut Context<Self>) {
+        if self
+            .initial
+            .as_ref()
+            .is_some_and(|initial| initial.frozen.contains(&key))
+        {
+            return;
+        }
         let Some(p) = self.pending_mut(key) else {
             return;
         };
@@ -485,10 +580,22 @@ impl SessionView {
     }
 
     pub fn remove_attachment(&mut self, key: u64, cx: &mut Context<Self>) {
+        if self
+            .initial
+            .as_ref()
+            .is_some_and(|initial| initial.frozen.contains(&key))
+        {
+            return;
+        }
         let Some(at) = self.attaching.pending.iter().position(|p| p.key == key) else {
             return;
         };
         let removed = self.attaching.pending.remove(at);
+        if matches!(removed.state, Upload::Local)
+            && let Some(prepared) = &removed.prepared
+        {
+            cx.drop_image(prepared.thumb.image.clone(), None);
+        }
         // an uploaded image's icon stays for the transcript; others go.
         if let (Some(icon), false) = (removed.icon, matches!(removed.state, Upload::Ready(_))) {
             cx.drop_image(icon, None);
@@ -832,7 +939,16 @@ impl SessionView {
             .gap_1p5()
             .pr(px(32.))
             .overflow_x_scroll()
-            .children(self.attaching.pending.iter().map(|p| chip(p, view)));
+            .debug_selector(|| "composer-attachments".into())
+            .children(self.attaching.pending.iter().map(|p| {
+                chip(
+                    p,
+                    view,
+                    self.initial
+                        .as_ref()
+                        .is_some_and(|initial| initial.frozen.contains(&p.key)),
+                )
+            }));
         Some(
             div()
                 .relative()
@@ -1085,14 +1201,14 @@ fn fit(width: u32, height: u32, max_w: f32, max_h: f32) -> (f32, f32) {
 
 /// One chip: a slim pill with the image, its name, and its size, or
 /// what keeps it from going.
-fn chip(p: &Pending, view: &Entity<SessionView>) -> AnyElement {
+fn chip(p: &Pending, view: &Entity<SessionView>, locked: bool) -> AnyElement {
     let key = p.key;
     let group: gpui::SharedString = format!("attachment-{key}").into();
     let failed = matches!(p.state, Upload::Failed(_));
     let detail = match &p.state {
         Upload::Preparing => "Preparing".to_string(),
         Upload::Uploading(percent) => format!("{percent}%"),
-        Upload::Ready(_) => theme::bytes(p.size),
+        Upload::Local | Upload::Ready(_) => theme::bytes(p.size),
         Upload::Failed(_) => "Failed".to_string(),
     };
     let dim = matches!(p.state, Upload::Preparing | Upload::Uploading(_));
@@ -1163,7 +1279,7 @@ fn chip(p: &Pending, view: &Entity<SessionView>) -> AnyElement {
                 })
                 .child(detail),
         );
-    if failed {
+    if failed && !locked {
         let retry = view.clone();
         pill = pill.child(
             chip_button(
@@ -1173,16 +1289,18 @@ fn chip(p: &Pending, view: &Entity<SessionView>) -> AnyElement {
             .on_click(move |_, _, cx| retry.update(cx, |v, cx| v.retry_attachment(key, cx))),
         );
     }
-    pill.child(
-        chip_button(
-            ElementId::NamedInteger("attachment-remove".into(), key),
-            Icon::X,
+    pill.when(!locked, |pill| {
+        pill.child(
+            chip_button(
+                ElementId::NamedInteger("attachment-remove".into(), key),
+                Icon::X,
+            )
+            .when(!failed, |b| {
+                b.opacity(0.5).group_hover(group, |b| b.opacity(1.))
+            })
+            .on_click(move |_, _, cx| remove.update(cx, |v, cx| v.remove_attachment(key, cx))),
         )
-        .when(!failed, |b| {
-            b.opacity(0.5).group_hover(group, |b| b.opacity(1.))
-        })
-        .on_click(move |_, _, cx| remove.update(cx, |v, cx| v.remove_attachment(key, cx))),
-    )
+    })
     .into_any_element()
 }
 

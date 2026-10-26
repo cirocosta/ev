@@ -1374,10 +1374,8 @@ impl Render for Editor {
             .on_action(cx.listener(|_, _: &Interrupt, _, cx| {
                 cx.emit(EditorEvent::Interrupt);
             }))
-            .on_action(cx.listener(|editor, _: &Complete, _, cx| {
-                if editor.suggesting || editor.key_context == "Editor NewSessionDraft" {
-                    cx.emit(EditorEvent::Complete);
-                }
+            .on_action(cx.listener(|_, _: &Complete, _, cx| {
+                cx.emit(EditorEvent::Complete);
             }))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))

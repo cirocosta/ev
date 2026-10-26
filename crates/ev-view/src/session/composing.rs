@@ -34,6 +34,10 @@ pub(super) struct Slash {
 }
 
 impl SessionView {
+    pub(crate) fn editing_draft(&self) -> bool {
+        self.draft.is_some()
+    }
+
     pub(crate) fn close_draft(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(draft) = self
             .draft
@@ -122,6 +126,7 @@ impl SessionView {
     pub(super) fn box_events(editor: &Entity<Editor>, cx: &mut Context<Self>) -> [Subscription; 2] {
         [
             cx.subscribe(editor, |view, _, e: &EditorEvent, cx| match e {
+                _ if view.initial_event(*e, cx) => {}
                 _ if view.feed_search.is_some() => {}
                 EditorEvent::Interrupt if view.dictation.is_some() => view.cancel_dictation(cx),
                 _ if view.dictation.is_some() => {}
@@ -170,6 +175,9 @@ impl SessionView {
     /// one, or queued for the next turn. When another client has control,
     /// the reader confirms first, by `take` or by a second Enter.
     pub fn send(&mut self, queue: bool, take: bool, cx: &mut Context<Self>) {
+        if self.initial_send(queue, cx) {
+            return;
+        }
         if self.attaching.markup.is_some() {
             self.notice = Some("Finish or cancel the image annotation before sending".into());
             cx.notify();
@@ -404,6 +412,10 @@ impl SessionView {
 
     /// Makes the suggestions for what the box holds.
     pub(super) fn suggest(&mut self, cx: &mut Context<Self>) {
+        if self.initial.is_some() {
+            self.slash = Slash::default();
+            return;
+        }
         if self.dictation.is_some() {
             return;
         }
@@ -740,11 +752,14 @@ impl SessionView {
         self.suggest(cx);
     }
 
-    fn picked_provider(&self) -> &str {
+    pub(super) fn picked_provider(&self) -> &str {
         if !self.choice.provider.is_empty() {
             return &self.choice.provider;
         }
-        let current = &self.transcript.state.session.settings.provider;
+        let current = self.initial.as_ref().map_or(
+            &self.transcript.state.session.settings.provider,
+            |initial| &initial.defaults.provider,
+        );
         if current.is_empty() && !self.models.providers.is_empty() {
             "codex"
         } else {
@@ -777,7 +792,12 @@ impl SessionView {
 
     /// The model and effort the next message runs with.
     pub(super) fn picked(&self) -> (String, String) {
-        let settings = &self.transcript.state.session.settings;
+        let settings = self
+            .initial
+            .as_ref()
+            .map_or(&self.transcript.state.session.settings, |initial| {
+                &initial.defaults
+            });
         let pick = |pick: &String, now: &String| {
             if pick.is_empty() {
                 now.clone()
@@ -803,15 +823,19 @@ impl SessionView {
 
     pub(super) fn fetch_goal_support(client: Client, generation: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let support = cx
+            let (support, defaults) = cx
                 .background_executor()
                 .spawn(async move {
                     match client.info() {
-                        Ok(info) if info.capabilities.iter().any(|c| c == "goals") => {
-                            commands::GoalSupport::Available
+                        Ok(info) => {
+                            let support = if info.capabilities.iter().any(|c| c == "goals") {
+                                commands::GoalSupport::Available
+                            } else {
+                                commands::GoalSupport::Unavailable
+                            };
+                            (support, Some(info.defaults))
                         }
-                        Ok(_) => commands::GoalSupport::Unavailable,
-                        Err(_) => commands::GoalSupport::Failed,
+                        Err(_) => (commands::GoalSupport::Failed, None),
                     }
                 })
                 .await;
@@ -820,6 +844,9 @@ impl SessionView {
                     return;
                 }
                 view.goals = support;
+                if let (Some(initial), Some(defaults)) = (&mut view.initial, defaults) {
+                    initial.defaults = defaults;
+                }
                 view.suggest(cx);
                 cx.notify();
             });
@@ -961,8 +988,8 @@ impl SessionView {
                 self.goal_status().is_some_and(crate::goal::Stand::active),
             ),
             choice: Choice {
-                model: &model,
-                effort: &effort,
+                model: self.initial_label(&model, "Server default model"),
+                effort: self.initial_label(&effort, "Default effort"),
                 provider: self.picked_provider(),
                 models: &self.models,
                 efforts: self.models.efforts_of(self.picked_provider()),
@@ -970,6 +997,7 @@ impl SessionView {
                 view,
             },
             chips,
+            send_focus: self.initial.as_ref().map(|initial| initial.send.clone()),
             planning: self.transcript.state.planning.as_ref(),
             attachments: self.attachment_row(view),
             voice,
@@ -996,13 +1024,20 @@ impl SessionView {
                 || self.fork_composer_pending()
                 || self.dictation.is_some()
                 || self.submitting.is_some()
+                || self.initial.as_ref().is_some_and(|initial| initial.pending)
                 || self
                     .slash
                     .items
                     .as_ref()
                     .and_then(|items| items.get(self.slash.at))
                     .is_some_and(|s| s.pick == Pick::Unavailable),
-            dictating: self.dictation.is_some(),
+            dictation: if self.initial.is_some() {
+                composer::Dictation::Unavailable
+            } else if self.dictation.is_some() {
+                composer::Dictation::Recording
+            } else {
+                composer::Dictation::Ready
+            },
         }
         .render(
             Box::new(cx.listener(|view, _, _, cx| view.send(false, true, cx))),

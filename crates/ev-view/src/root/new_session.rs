@@ -127,14 +127,20 @@ impl Root {
                         request: None,
                     }
                 };
-                if root.start_setup_with_input(
+                if root.start_setup_with_origin(
                     submit.machine.clone(),
                     submit.client.clone(),
                     plan,
                     Some(submit.first.clone()),
+                    Some(crate::session::initial::Origin {
+                        view: submit.composer.clone(),
+                        images: submit.images.clone(),
+                        uploaded: Vec::new(),
+                    }),
                     cx,
                 ) {
                     draft.update(cx, crate::new_session::NewSession::accepted);
+                    root.new_session = None;
                 } else {
                     draft.update(cx, crate::new_session::NewSession::rejected);
                 }
