@@ -250,9 +250,48 @@ impl Session {
                     .map_err(|e| ev_tools::ToolError(e.to_string()))?;
                     ev_tools::decisions::Response::parse(value, request)
                 });
+                let weak = Arc::downgrade(self);
+                let lifecycle: ev_tools::shell::LifecycleSink = Arc::new(move |event| {
+                    let session = weak
+                        .upgrade()
+                        .ok_or_else(|| ev_tools::ToolError("session closed".into()))?;
+                    let terminal = matches!(
+                        event.phase,
+                        ev_protocol::ShellPhase::Exited { .. }
+                            | ev_protocol::ShellPhase::TrackingLost { .. }
+                    );
+                    let class = if terminal {
+                        AppendClass::Finalization
+                    } else {
+                        AppendClass::Normal
+                    };
+                    let mut owner = lock(&session.inner);
+                    let result = session.append(
+                        &mut owner,
+                        ev_protocol::TYPE_SHELL_LIFECYCLE,
+                        "shell_lifecycle",
+                        json!(event),
+                        class,
+                    );
+                    if terminal && let Err(error) = &result {
+                        // terminal evidence cannot be retried by polling. capacity and
+                        // admission rejection must fence just as uncertain writes do.
+                        owner.broken.get_or_insert_with(|| error.clone());
+                        if let Some(cancel) = &owner.cancel {
+                            cancel.store(true, Ordering::Release);
+                        }
+                        if let Some(cancel) = &owner.side_cancel {
+                            cancel.store(true, Ordering::Release);
+                        }
+                        session.changed.notify_all();
+                        session.wake_tools();
+                    }
+                    result.map_err(|error| ev_tools::ToolError(error.to_string()))
+                });
                 // listings show how many shells run.
                 let mut tools = ev_tools::ToolSet::new(cwd, environment)
                     .with_shell_changes(self.generation.clone())
+                    .with_shell_lifecycle(lifecycle)
                     .with_skills(skills)
                     .with_extension(Arc::new(browser))
                     .with_extension(Arc::new(computer))
@@ -265,6 +304,9 @@ impl Session {
                     for extension in factory(self) {
                         tools = tools.with_extension(extension);
                     }
+                }
+                for id in lock(&self.inner).state.view.shell_processes.keys() {
+                    tools.reserve_shell_id(id);
                 }
                 Arc::new(tools)
             })

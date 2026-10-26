@@ -1,0 +1,186 @@
+use super::*;
+
+fn shell(session: &Arc<Session>, command: &str) -> ev_tools::ToolResult {
+    session.toolset().execute(
+        &ToolCall {
+            id: "launch".into(),
+            name: "shell".into(),
+            arguments: json!({"command":command,"yield_ms":0}),
+        },
+        &AtomicBool::new(false),
+    )
+}
+
+#[test]
+fn shell_lifecycle_persists_exit_without_poll_and_shutdown_joins_publishers() {
+    let (_root, manager, session) = fixture(&Script::new(vec![]));
+    assert!(!shell(&session, "exit 7").failed);
+    wait(|| {
+        lock(&session.inner)
+            .state
+            .view
+            .shell_processes
+            .get("sh1")
+            .is_some_and(|p| p.end.is_some())
+    });
+    let process = lock(&session.inner).state.view.shell_processes["sh1"].clone();
+    assert_eq!(process.call_id, "launch");
+    assert!(matches!(
+        process.end,
+        Some(ev_protocol::ShellEnd::Exited { exit_code: 7, .. })
+    ));
+    assert!(!shell(&session, "sleep 30").failed);
+    manager.shutdown().unwrap();
+    let owner = lock(&session.inner);
+    let process = &owner.state.view.shell_processes["sh2"];
+    assert_eq!(process.stop_requests.len(), 1);
+    assert!(
+        matches!(process.end, Some(ev_protocol::ShellEnd::Exited { exit_code, .. }) if exit_code < 0)
+    );
+    assert!(!owner.journal.pending());
+}
+
+#[test]
+fn shell_lifecycle_recovery_marks_idle_history_unknown_and_reserves_its_id() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let id = text(&session.info(), "id").to_owned();
+    session
+        .append(
+            &mut lock(&session.inner),
+            ev_protocol::TYPE_SHELL_LIFECYCLE,
+            "shell_lifecycle",
+            json!({"id":"sh40","time":now(),"phase":"started",
+            "call_id":"interrupted","command":"sleep 30","cwd":"/","pid":1}),
+            AppendClass::Finalization,
+        )
+        .unwrap();
+    assert!(!crate::unload::settled(&lock(&session.inner).state));
+    // no runtime process: the durable start simulates a crash before a result.
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let manager = Manager::open(private_config(root.join("sessions"))).unwrap();
+    let session = manager.get(&id).unwrap();
+    let process = lock(&session.inner).state.view.shell_processes["sh40"].clone();
+    assert!(matches!(
+        process.end,
+        Some(ev_protocol::ShellEnd::TrackingLost { .. })
+    ));
+    let result = shell(&session, "true");
+    assert!(!result.failed, "{}", result.text);
+    let observation: Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(observation["id"], "sh41");
+    manager.shutdown().unwrap();
+}
+
+#[test]
+fn shell_lifecycle_start_journal_failure_cleans_process_without_deadlock() {
+    let (_root, manager, session) = fixture(&Script::new(vec![]));
+    lock(&session.inner).journal.fail_next_sync();
+    let result = shell(&session, "sleep 30");
+    assert!(result.failed);
+    assert!(
+        result.text.contains("effects may have occurred"),
+        "{}",
+        result.text
+    );
+    assert!(session.shells().iter().all(|p| !p.running));
+    assert!(lock(&session.inner).broken.is_some());
+    let _ = manager.shutdown();
+}
+
+#[test]
+fn shell_lifecycle_stop_after_leader_exit_still_cleans_descendants() {
+    let (_root, manager, session) = fixture(&Script::new(vec![]));
+    assert!(!shell(&session, "sleep 30 & exit 0").failed);
+    wait(|| {
+        lock(&session.inner)
+            .state
+            .view
+            .shell_processes
+            .get("sh1")
+            .is_some_and(|p| p.end.is_some())
+    });
+    let result = session.toolset().execute(
+        &ToolCall {
+            id: "stop".into(),
+            name: "shell".into(),
+            arguments: json!({"action":"stop","id":"sh1","force":true}),
+        },
+        &AtomicBool::new(false),
+    );
+    assert!(!result.failed, "{}", result.text);
+    let process = lock(&session.inner).state.view.shell_processes["sh1"].clone();
+    let Some(ev_protocol::ShellEnd::Exited {
+        time, exit_code: 0, ..
+    }) = process.end
+    else {
+        panic!()
+    };
+    assert!(process.stop_requests[0].time >= time);
+    manager.shutdown().unwrap();
+}
+
+#[test]
+fn shell_lifecycle_shutdown_keeps_journal_writer_lock_through_cleanup() {
+    struct Probe {
+        path: PathBuf,
+        locked: Arc<AtomicBool>,
+    }
+    impl ev_tools::ToolExtension for Probe {
+        fn specs(&self) -> Vec<ev_protocol::model::ToolSpec> {
+            vec![]
+        }
+        fn effect(&self, _: &ToolCall) -> Option<ev_tools::Result<Option<String>>> {
+            None
+        }
+        fn execute(&self, _: &ToolCall, _: &AtomicBool) -> Option<ev_tools::ToolResult> {
+            None
+        }
+        fn close(&self) {
+            self.locked
+                .store(Journal::open(&self.path).is_err(), Ordering::Release);
+        }
+    }
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let locked = Arc::new(AtomicBool::new(false));
+    let tools = ev_tools::ToolSet::new(root, BTreeMap::new()).with_extension(Arc::new(Probe {
+        path: manager.path(text(&session.info(), "id")),
+        locked: locked.clone(),
+    }));
+    assert!(session.tools.set(Arc::new(tools)).is_ok());
+    manager.shutdown().unwrap();
+    assert!(
+        locked.load(Ordering::Acquire),
+        "shutdown unlocked the journal before cleanup finished"
+    );
+}
+
+#[test]
+fn shell_lifecycle_starts_cannot_spend_finalization_headroom() {
+    let (_root, manager, session) = fixture(&Script::new(vec![]));
+    lock(&session.inner).journal.size = crate::journal::MAX_LOG_BYTES;
+    let result = shell(&session, "sleep 30");
+    assert!(result.failed, "a start consumed cleanup headroom");
+    assert!(lock(&session.inner).state.view.shell_processes.is_empty());
+    assert!(session.shells().iter().all(|process| !process.running));
+    let _ = manager.shutdown();
+}
+
+#[test]
+fn shell_lifecycle_terminal_capacity_rejection_fences_without_pending_write() {
+    let (_root, manager, session) = fixture(&Script::new(vec![]));
+    assert!(!shell(&session, "sleep 0.1").failed);
+    lock(&session.inner).journal.size =
+        crate::journal::MAX_LOG_BYTES + crate::journal::ENDING_HEADROOM;
+    wait(|| session.shells().iter().all(|process| !process.running));
+    let owner = lock(&session.inner);
+    assert!(!owner.journal.pending());
+    assert!(
+        owner.broken.is_some(),
+        "terminal admission failure did not fence the session"
+    );
+    assert!(owner.state.view.shell_processes["sh1"].end.is_none());
+    drop(owner);
+    let _ = manager.shutdown();
+}

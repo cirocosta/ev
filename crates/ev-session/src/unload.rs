@@ -131,7 +131,12 @@ impl Manager {
 /// working goal, or pending bug report; no unready workspace; no pod,
 /// which holds remote work and a runner.
 pub(crate) fn settled(state: &AuthoritativeState) -> bool {
-    state.turn.is_none()
+    state
+        .view
+        .shell_processes
+        .values()
+        .all(|process| process.end.is_some())
+        && state.turn.is_none()
         && state.queue().is_empty()
         && state.voice_live.is_none()
         && state

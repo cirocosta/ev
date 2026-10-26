@@ -1422,9 +1422,11 @@ impl Session {
         }
         owner.subscribers.clear();
         self.summary_changed();
-        let journal = owner.journal.close();
+        // cleanup joins autonomous lifecycle publishers, which need the inner lock
+        // and a writable journal even after logical close.
         let cleanup = self.close_resources(owner);
-        journal.and(cleanup)
+        let journal = lock(&self.inner).journal.close();
+        cleanup.and(journal)
     }
     #[expect(
         clippy::unused_self,
@@ -1738,6 +1740,29 @@ impl Session {
         Ok(())
     }
     fn recover(&self, owner: &mut Inner) -> Result<()> {
+        let unfinished: Vec<_> = owner
+            .state
+            .view
+            .shell_processes
+            .values()
+            .filter(|process| process.end.is_none())
+            .map(|process| process.id.clone())
+            .collect();
+        for id in unfinished {
+            self.append(
+                owner,
+                ev_protocol::TYPE_SHELL_LIFECYCLE,
+                "shell_lifecycle",
+                json!(ev_protocol::ShellLifecycle {
+                    id,
+                    time: chrono::Utc::now().into(),
+                    phase: ev_protocol::ShellPhase::TrackingLost {
+                        reason: "the server restarted; process exit is unknown".into()
+                    }
+                }),
+                AppendClass::Finalization,
+            )?;
+        }
         if owner.state.turn.is_some() {
             self.end_turn(
                 owner,
