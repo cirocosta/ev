@@ -911,6 +911,15 @@ impl Client {
         .map(drop)
     }
 
+    /// Confirms teardown already committed by archive, preserving its decisions.
+    /// This cannot archive an open session, change retention, or approve a review.
+    pub fn confirm_archive_cleanup(&self, session: &str) -> Result<(), Error> {
+        self.post(
+            &format!("/v1/sessions/{}/archive-cleanup", escape(session)),
+            &serde_json::json!({}),
+        )
+    }
+
     /// Stops a turn, if it still runs.
     pub fn interrupt(&self, session: &str, turn: &str) -> Result<(), Error> {
         #[derive(Serialize)]

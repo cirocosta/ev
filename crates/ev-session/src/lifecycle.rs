@@ -346,6 +346,37 @@ impl Manager {
         Ok(())
     }
 
+    /// Confirm resource teardown for an existing archive, without changing its
+    /// durable review, retention choice, or controller. Ordinary load recovery applies.
+    pub fn confirm_archive_cleanup(&self, id: &str) -> Result<()> {
+        let session = self.get(id)?;
+        let _lifecycle = lock(&session.lifecycle);
+        let operation = self.operation();
+        if !lock(&self.sessions)
+            .get(id)
+            .is_some_and(|current| Arc::ptr_eq(current, &session))
+        {
+            return Err(SessionError::not_found());
+        }
+        let owner = lock(&session.inner);
+        if owner.unloaded
+            || !owner.state.closed
+            || owner
+                .state
+                .archive
+                .as_ref()
+                .is_none_or(|a| a["complete"].as_bool() != Some(true))
+        {
+            return Err(SessionError::conflict(
+                "resource cleanup confirmation requires a completed archive",
+            ));
+        }
+        // teardown can need manager activity; only the per-session lifecycle
+        // guard stays held, so deletion cannot retire this object mid-cleanup.
+        drop(operation);
+        session.close_resources(owner)
+    }
+
     pub fn archive(&self, id: &str, client: &str, keep: bool, force: bool) -> Result<()> {
         self.archive_inner(id, client, None, keep, force)
     }
@@ -2234,6 +2265,52 @@ mod tests {
             lock(&archived.inner).state.archive.as_ref().unwrap()["keep_workspace"],
             true
         );
+    }
+
+    #[test]
+    fn cleanup_confirmation_waits_without_changing_archive_decisions() {
+        let fixture = Fixture::new();
+        let archived = fixture.session();
+        let id = text(&archived.info(), "id").to_owned();
+        fixture.manager.archive(&id, "owner", true, false).unwrap();
+        let original = archived.events();
+        lock(&archived.inner).resource_cleanup = ResourceCleanup::Pending;
+        let blocker = Arc::new(BlockingClose {
+            closed: AtomicBool::new(false),
+            entered: std::sync::Barrier::new(2),
+            release: std::sync::Barrier::new(2),
+        });
+        let tools = ev_tools::ToolSet::new(fixture.root.clone(), BTreeMap::new())
+            .with_extension(blocker.clone());
+        assert!(archived.tools.set(Arc::new(tools)).is_ok());
+        let manager = fixture.manager.clone();
+        let cleanup_id = id.clone();
+        let cleanup = std::thread::spawn(move || manager.confirm_archive_cleanup(&cleanup_id));
+        blocker.entered.wait();
+        let manager = fixture.manager.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let second =
+            std::thread::spawn(move || tx.send(manager.confirm_archive_cleanup(&id)).unwrap());
+        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+        // teardown must release the global fence even while a confirmation waits.
+        let manager = fixture.manager.clone();
+        let (other_tx, other_rx) = std::sync::mpsc::channel();
+        let unrelated = std::thread::spawn(move || {
+            other_tx
+                .send(manager.create(&new_id(), "/tmp", Vec::new(), settings(), None))
+                .unwrap();
+        });
+        let other = other_rx.recv_timeout(Duration::from_secs(2));
+        blocker.release.wait();
+        cleanup.join().unwrap().unwrap();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+        second.join().unwrap();
+        unrelated.join().unwrap();
+        other
+            .expect("cleanup confirmation must release the global operation fence")
+            .unwrap();
+        assert_eq!(archived.events(), original);
+        assert_eq!(archived.info()["archive"]["keep_workspace"], true);
     }
 
     fn git(directory: &Path, args: &[&str]) -> String {

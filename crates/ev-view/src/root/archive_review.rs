@@ -10,12 +10,14 @@ pub(super) struct Target {
     key: Key,
     client: Client,
     claim: bool,
+    cleanup_only: bool,
 }
 
 struct Outcome {
     key: Key,
     result: Result<(), ev_client::Error>,
     stored: Option<ev_client::SessionInfo>,
+    cleanup_only: bool,
 }
 
 #[derive(Default)]
@@ -53,6 +55,7 @@ impl Target {
             key: self.key,
             result,
             stored,
+            cleanup_only: self.cleanup_only,
         }
     }
 
@@ -62,6 +65,9 @@ impl Target {
         review: &ArchiveReview,
         force: bool,
     ) -> Result<(), ev_client::Error> {
+        if self.cleanup_only {
+            return self.client.confirm_archive_cleanup(&self.key.1);
+        }
         if self.claim {
             self.client.claim(&self.key.1)?;
         }
@@ -88,11 +94,9 @@ fn archive_targets(
     for target in targets.into_iter().filter(|t| !completed.contains(&t.key)) {
         let discard = discard_key == Some(&target.key);
         let outcome = target.archive(owner.as_ref(), review, discard);
-        let stop = outcome.result.is_err()
-            && !outcome
-                .stored
-                .as_ref()
-                .is_some_and(|s| s.archive.as_ref().is_some_and(|a| a.complete));
+        // the durable archive flag precedes tool cleanup. only a successful
+        // close response confirms resources have settled; readback cannot.
+        let stop = outcome.result.is_err();
         outcomes.push(outcome);
         // never archive an owner while a descendant's cleanup is unconfirmed.
         if stop {
@@ -181,7 +185,13 @@ impl Root {
                 return;
             };
             let claim = !session.controller.is_empty() && session.controller != client.id();
-            targets.push(Target { key, client, claim });
+            let cleanup_only = session.archive.as_ref().is_some_and(|a| a.complete);
+            targets.push(Target {
+                key,
+                client,
+                claim,
+                cleanup_only,
+            });
         }
         let suggestion = session.label.as_ref().map_or("", |l| l.summary.as_str());
         let view = cx.new(|cx| {
@@ -193,6 +203,12 @@ impl Root {
                 cx,
             )
         });
+        if session.archive.as_ref().is_some_and(|a| a.complete) {
+            view.update(cx, |view, _| {
+                view.confirmation = Some("Confirm resource cleanup for this existing archive. Its workspace retention, review, and controller remain unchanged.".into());
+                view.confirmation_phase = crate::archive_review::ConfirmationPhase::Ready;
+            });
+        }
         let owner = key.clone();
         cx.subscribe(&view, move |root, view, event, cx| {
             if root.archive_review.as_ref() != Some(&view) {
@@ -203,7 +219,9 @@ impl Root {
         .detach();
         self.menu = None;
         self.hide_card(cx);
-        let suggest = session.review.is_none() && suggestion.trim().is_empty();
+        let suggest = session.archive.as_ref().is_none_or(|a| !a.complete)
+            && session.review.is_none()
+            && suggestion.trim().is_empty();
         self.hide_settings(cx);
         if !matches!(self.page, Some(super::Page::Archive(_))) {
             self.open_archived_record(&key.0, &key.1, false, cx);
@@ -344,11 +362,9 @@ impl Root {
             key,
             result,
             stored,
+            cleanup_only,
         } in outcomes
         {
-            let complete = stored
-                .as_ref()
-                .is_some_and(|s| s.archive.as_ref().is_some_and(|a| a.complete));
             if let Some(stored) = stored {
                 if Some(&key) == owner {
                     applied.owner_known = true;
@@ -356,11 +372,8 @@ impl Root {
                 }
                 self.reconcile_archive_readback(&key, stored);
             }
-            if complete {
-                applied.completed.push(key);
-                continue;
-            }
             match result {
+                Ok(()) if cleanup_only => applied.completed.push(key),
                 Ok(()) => {
                     let owner_review = (Some(&key) == owner).then_some(review);
                     self.archive_completed(&key, owner_review, cx);
@@ -477,7 +490,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn uncertain_descendant_readback_prevents_resending_completed_cleanup() {
+    fn uncertain_descendant_readback_retains_durable_archive_without_confirming_cleanup() {
         let mut stored = serde_json::to_value(serde_json::json!({"id":"a".repeat(32),"cwd":"/tmp","status":"closed","updated":"2026-10-23T12:00:00Z","archive":{"complete":true,"keep_workspace":false}})).unwrap();
         // real list decoding supplies all legacy defaults just as a normal listing does.
         stored["title"] = serde_json::json!("");
@@ -489,6 +502,7 @@ pub(super) mod tests {
             key: ("mac".into(), "a".repeat(32)),
             client,
             claim: false,
+            cleanup_only: false,
         };
         let outcome = target.archive(
             Some(&("mac".into(), "b".repeat(32))),
@@ -498,6 +512,114 @@ pub(super) mod tests {
         assert!(outcome.result.is_err());
         assert!(outcome.stored.unwrap().archive.unwrap().complete);
         assert_eq!(task.join().unwrap().len(), 2);
+    }
+
+    #[gpui::test]
+    fn cleanup_confirmation_does_not_claim_or_rewrite_archive(cx: &mut gpui::TestAppContext) {
+        let (client, task) = stub(vec![(200, serde_json::json!({}))]);
+        let key = ("mac".into(), "a".repeat(32));
+        let outcome = Target {
+            key: key.clone(),
+            client,
+            claim: true,
+            cleanup_only: true,
+        }
+        .archive(Some(&key), &ArchiveReview::default(), true);
+        assert!(outcome.result.is_ok());
+        assert_eq!(task.join().unwrap(), vec![serde_json::json!({})]);
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        root.update(cx, |root, cx| {
+            let mut stored = super::super::fixture::session(5);
+            stored.id.clone_from(&key.1);
+            stored.status = "closed".into();
+            stored.controller = "original-controller".into();
+            stored.archive = Some(ev_client::Archive {
+                keep_workspace: true,
+                complete: true,
+            });
+            root.machines = Ok(super::super::fixture::listing(std::iter::once(
+                stored.clone(),
+            )));
+            let applied = root.apply_archive_outcomes(
+                vec![outcome],
+                Some(&key),
+                &ArchiveReview::default(),
+                cx,
+            );
+            assert_eq!(applied.completed, vec![key.clone()]);
+            assert_eq!(applied.failures, Vec::<String>::new());
+            assert!(applied.stored_review.is_none());
+            let current = root.listed(&key).unwrap();
+            assert_eq!(current.archive, stored.archive);
+            assert_eq!(current.review, stored.review);
+            assert_eq!(current.controller, stored.controller);
+        });
+    }
+
+    #[gpui::test]
+    fn archive_flag_cannot_confirm_failed_resource_cleanup(cx: &mut gpui::TestAppContext) {
+        let stored = serde_json::json!({"id":"a".repeat(32),"cwd":"/tmp","status":"closed",
+            "updated":"2026-10-23T12:00:00Z","archive":{"complete":true,"keep_workspace":false}});
+        let (client, task) = stub(vec![
+            (
+                503,
+                serde_json::json!({"code":"unavailable","error":"resource cleanup failed; retry closing"}),
+            ),
+            (200, serde_json::json!([stored])),
+        ]);
+        let leaf = ("mac".into(), "a".repeat(32));
+        let owner = ("mac".into(), "b".repeat(32));
+        let targets = vec![
+            Target {
+                key: leaf.clone(),
+                client,
+                claim: false,
+                cleanup_only: false,
+            },
+            Target {
+                key: owner.clone(),
+                client: Client::new(
+                    ev_client::Endpoint::Socket("/nonexistent/owner-must-not-close.sock".into()),
+                    "test",
+                ),
+                claim: false,
+                cleanup_only: false,
+            },
+        ];
+        let outcomes = archive_targets(targets, &[], &ArchiveReview::default(), None);
+        assert_eq!(task.join().unwrap().len(), 2);
+        assert_eq!(
+            outcomes.len(),
+            1,
+            "the owner cannot run after an uncertain child cleanup"
+        );
+        assert!(outcomes[0].result.is_err());
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        root.update(cx, |root, cx| {
+            let applied =
+                root.apply_archive_outcomes(outcomes, Some(&owner), &ArchiveReview::default(), cx);
+            assert!(
+                applied.completed.is_empty(),
+                "a listing is not a cleanup acknowledgement"
+            );
+            assert_eq!(applied.failures.len(), 1);
+        });
     }
 
     #[test]
@@ -519,6 +641,7 @@ pub(super) mod tests {
                 key: key.clone(),
                 client: client.clone(),
                 claim: false,
+                cleanup_only: false,
             })
             .collect();
         let outcomes = archive_targets(targets, &[], &ArchiveReview::default(), Some(&keys[0]));
