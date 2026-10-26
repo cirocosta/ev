@@ -146,6 +146,8 @@ pub(crate) struct Library {
     focus: gpui::FocusHandle,
     needs_focus: bool,
     controls: [gpui::FocusHandle; CONTROL_COUNT],
+    /// whether records come from more than one machine, so rows name it.
+    machines: bool,
     _search: Subscription,
 }
 
@@ -164,8 +166,7 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| {
-            let mut editor =
-                Editor::new("Search titles, summaries, labels, or machines", cx).single_line();
+            let mut editor = Editor::new("Search records", cx).single_line();
             editor.set_tab_stop(true);
             editor
         });
@@ -173,6 +174,7 @@ impl Library {
             this.filter(true, cx);
         });
         let mut this = Self {
+            machines: several_machines(&records),
             records,
             visible: Vec::new(),
             search,
@@ -197,6 +199,7 @@ impl Library {
             .map(|i| self.records[*i].key())
             .collect();
         let anchor = before.get(top.item_ix).cloned();
+        self.machines = several_machines(&records);
         self.records = records;
         self.filter(false, cx);
         let after: Vec<_> = self
@@ -467,8 +470,11 @@ impl Library {
             .size(px(14.))
             .rounded(px(3.))
             .border_1()
+            // the border colour is the selected row's own background.
             .border_color(if checked {
                 theme::text()
+            } else if selected {
+                theme::faint()
             } else {
                 theme::border()
             })
@@ -496,7 +502,7 @@ impl Library {
                 .flex_none()
                 .text_xs()
                 .text_color(theme::faint())
-                .child(format!("{} · {}", record.machine, state(record))),
+                .child(row_meta(record, self.machines)),
         )
         .into_any_element()
     }
@@ -801,6 +807,23 @@ fn retained_legacy(session: &SessionInfo) -> bool {
 fn cleanup_pending(session: &SessionInfo) -> bool {
     session.review.is_some() && !session.archive.as_ref().is_some_and(|a| a.complete)
         || session.workspace.is_some() && !session.archive.as_ref().is_some_and(|a| a.complete)
+}
+
+fn several_machines(records: &[Record]) -> bool {
+    records
+        .split_first()
+        .is_some_and(|(first, rest)| rest.iter().any(|r| r.machine != first.machine))
+}
+
+/// What a row adds to its title: every record here is archived, and one
+/// machine needs no naming, so the title keeps the narrow row's room.
+fn row_meta(record: &Record, machines: bool) -> String {
+    let state = state(record).trim_start_matches("Archived · ");
+    if machines {
+        format!("{} · {state}", record.machine)
+    } else {
+        state.to_owned()
+    }
 }
 
 fn state(record: &Record) -> &'static str {
@@ -1159,5 +1182,10 @@ mod tests {
             complete: true,
         });
         assert_eq!(state(&record), "Archived · Reviewed");
+        assert_eq!(row_meta(&record, false), "Reviewed");
+        assert_eq!(
+            row_meta(&record, true),
+            format!("{} · Reviewed", record.machine)
+        );
     }
 }
