@@ -1284,6 +1284,8 @@ impl Session {
                     if let Some(cancel) = &owner.cancel {
                         cancel.store(true, Ordering::Release);
                     }
+                    // waits for a decision or an answer end on a break.
+                    self.changed.notify_all();
                 }
                 return Err(error);
             }
@@ -1398,6 +1400,10 @@ impl Session {
         Ok(())
     }
 }
+
+/// How often a wait the session signals checks again for a cancel flag
+/// set without a signal; interrupts, closes, and storage failures signal.
+const RECHECK: Duration = Duration::from_millis(250);
 
 pub fn new_id() -> String {
     ev_store::random_id(16).expect("operating system random source")

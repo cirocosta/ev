@@ -987,7 +987,7 @@ impl Session {
         {
             owner = self
                 .changed
-                .wait_timeout(owner, Duration::from_millis(100))
+                .wait_timeout(owner, crate::RECHECK)
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
@@ -1014,7 +1014,7 @@ impl Session {
         while owner.answer.is_none() && !cancel.load(Ordering::Acquire) && owner.broken.is_none() {
             owner = self
                 .changed
-                .wait_timeout(owner, Duration::from_millis(100))
+                .wait_timeout(owner, crate::RECHECK)
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }

@@ -263,9 +263,10 @@ impl Session {
                         "results are delivered automatically at a safe turn boundary",
                     ));
                 }
+                let remaining = until.saturating_duration_since(Instant::now());
                 drop(
                     self.changed
-                        .wait_timeout(owner, Duration::from_millis(100))
+                        .wait_timeout(owner, remaining.min(crate::RECHECK))
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                 );
             }
