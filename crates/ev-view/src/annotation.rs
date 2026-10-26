@@ -30,7 +30,16 @@ pub struct Toolbar {
 
 impl Toolbar {
     pub fn new(editor: gpui::Entity<Editor>, cx: &mut Context<Self>) -> Self {
-        let changes = cx.observe(&editor, |_, _, cx| cx.notify());
+        // the editor notifies on every pointer move of a stroke; the
+        // toolbar draws again only when what it shows changes.
+        let mut shown = editor.read(cx).shown();
+        let changes = cx.observe(&editor, move |_, editor, cx| {
+            let now = editor.read(cx).shown();
+            if now != shown {
+                shown = now;
+                cx.notify();
+            }
+        });
         Self {
             editor,
             _changes: changes,
@@ -42,6 +51,16 @@ impl Render for Toolbar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.editor.update(cx, |editor, cx| editor.toolbar(cx))
     }
+}
+
+#[derive(PartialEq)]
+struct Shown {
+    tool: Tool,
+    color: Color,
+    marks: bool,
+    redo: bool,
+    saving: bool,
+    error: Option<String>,
 }
 
 pub struct Editor {
@@ -251,6 +270,18 @@ impl Editor {
             }))
     }
 
+    /// What the toolbar shows of the editor.
+    fn shown(&self) -> Shown {
+        Shown {
+            tool: self.tool,
+            color: self.color,
+            marks: !self.shapes.is_empty(),
+            redo: !self.redo.is_empty(),
+            saving: self.saving,
+            error: self.error.clone(),
+        }
+    }
+
     fn enabled(&self, control: Control) -> bool {
         if matches!(control, Control::Cancel) {
             return true;
@@ -389,6 +420,7 @@ impl Control {
             Self::Tool(Tool::Rectangle) => "Rectangle (R)",
             Self::Undo => "Undo (Cmd/Ctrl Z)",
             Self::Redo => "Redo (Cmd/Ctrl Shift Z)",
+            Self::Cancel => "Cancel (Esc)",
             _ => self.label(),
         }
     }
