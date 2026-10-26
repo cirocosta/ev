@@ -4,17 +4,26 @@ use ev_client::{Server, SessionInfo};
 use crate::{Error, Result};
 
 pub fn select(
-    mut sessions: Vec<SessionInfo>,
+    sessions: Vec<SessionInfo>,
     reference: &str,
     cwd: Option<&str>,
 ) -> Result<Option<SessionInfo>> {
     if reference.is_empty() || reference == "last" {
-        sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
-        return Ok(sessions.into_iter().find(|session| {
-            session.status != "closed"
-                && session.parent.is_none()
-                && cwd.is_none_or(|cwd| session.cwd == cwd)
-        }));
+        return Ok(sessions
+            .into_iter()
+            .filter(|session| {
+                session.status != "closed"
+                    && session.parent.is_none()
+                    && cwd.is_none_or(|cwd| session.cwd == cwd)
+            })
+            .reduce(|latest, session| {
+                // equal timestamps keep the first eligible input, as the stable sort did.
+                if session.updated > latest.updated {
+                    session
+                } else {
+                    latest
+                }
+            }));
     }
     let mut matches = sessions
         .into_iter()
@@ -140,6 +149,58 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn last_matches_stable_sort_across_orderings_and_eligibility() {
+        let choices = [
+            session("older", "/a", "idle", "2026-10-23T11:00:00Z", &Value::Null),
+            session("first", "/a", "idle", "2026-10-23T12:00:00Z", &Value::Null),
+            session("second", "/a", "idle", "2026-10-23T12:00:00Z", &Value::Null),
+            session(
+                "closed",
+                "/a",
+                "closed",
+                "2026-10-23T13:00:00Z",
+                &Value::Null,
+            ),
+            session("other", "/b", "idle", "2026-10-23T13:00:00Z", &Value::Null),
+            session(
+                "child",
+                "/a",
+                "idle",
+                "2026-10-23T13:00:00Z",
+                &json!({"session":"parent","call":"call"}),
+            ),
+        ];
+        for length in 0..=4 {
+            for mut ordering in 0..choices.len().pow(length) {
+                let rows: Vec<_> = (0..length)
+                    .map(|_| {
+                        let row = choices[ordering % choices.len()].clone();
+                        ordering /= choices.len();
+                        row
+                    })
+                    .collect();
+                for cwd in [None, Some("/a"), Some("/b"), Some("/missing")] {
+                    let mut sorted = rows.clone();
+                    sorted.sort_by_key(|row| std::cmp::Reverse(row.updated));
+                    let expected = sorted.into_iter().find(|row| {
+                        row.status != "closed"
+                            && row.parent.is_none()
+                            && cwd.is_none_or(|cwd| row.cwd == cwd)
+                    });
+                    for reference in ["", "last"] {
+                        let actual = select(rows.clone(), reference, cwd).unwrap();
+                        assert_eq!(
+                            actual.map(|row| row.id),
+                            expected.as_ref().map(|row| row.id.clone()),
+                            "reference={reference:?}, cwd={cwd:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn listing_cells_cannot_insert_rows_or_terminal_controls() {
         assert_eq!(single_line("title\n\x1b[2J\tmore"), "title  [2J more");
