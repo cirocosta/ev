@@ -1277,7 +1277,7 @@ impl Folded {
 /// A first replay folded into a transcript away from the drawing thread,
 /// with its batch intact for what applying it does beyond the transcript.
 pub(super) struct Prefolded {
-    batch: Vec<Followed>,
+    pub(super) batch: Vec<Followed>,
     transcript: Transcript,
     folded: Vec<Folded>,
     /// The summary of the finished turns, which the view would otherwise
@@ -1346,6 +1346,46 @@ impl Prefolder {
         }
     }
 
+    /// As [`Prefolder::push`], but moves what the transcript takes of an
+    /// event into it, rather than copying it; returns the rest, with what
+    /// applying the event on the drawing thread reads.
+    pub(super) fn push_owned(&mut self, message: Followed) -> Followed {
+        let Followed::Signal(Signal::Event(e)) = message else {
+            self.push(&message);
+            return message;
+        };
+        if matches!(
+            e.kind.as_str(),
+            TYPE_TEXT | TYPE_STATUS | TYPE_LIVE | TYPE_CONTROL
+        ) {
+            return Followed::Signal(Signal::Event(e));
+        }
+        let revision = self.transcript.shells.revision();
+        let observation = e.kind == ev_protocol::TYPE_OBSERVATION;
+        let input = e.input.as_ref().map(|input| input.id.clone());
+        let message = e
+            .message
+            .as_ref()
+            .map(|m| (m.role.clone(), m.attachments.clone()));
+        let mut rest = self.transcript.fold_owned(e);
+        if rest.input.is_none() {
+            rest.input = input.map(|id| ev_protocol::Input {
+                id,
+                ..Default::default()
+            });
+        }
+        if rest.message.is_none() {
+            rest.message = message.map(|(role, attachments)| ev_protocol::Message {
+                role,
+                attachments,
+                ..Default::default()
+            });
+        }
+        self.folded
+            .push(Folded::after(&self.transcript, revision, observation));
+        Followed::Signal(Signal::Event(rest))
+    }
+
     /// The fold, with an empty batch for its replay's messages.
     pub(super) fn finish(self) -> Prefolded {
         let mut summary_memo = summary::Memo::default();
@@ -1374,9 +1414,10 @@ struct ReplayFolder {
 }
 
 impl crate::feed::ReplayFold for ReplayFolder {
-    fn push(&mut self, message: &Followed) {
-        if let Some(folder) = &mut self.folder {
-            folder.push(message);
+    fn push(&mut self, message: Followed) -> Followed {
+        match &mut self.folder {
+            Some(folder) => folder.push_owned(message),
+            None => message,
         }
     }
 

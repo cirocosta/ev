@@ -188,10 +188,9 @@ fn replays_folded_as_they_arrive_leave_the_view_as_folding_here_does() {
     let mut cx = gpui::TestAppContext::single();
     for (name, events) in fixtures() {
         let (replayed, after) = events.split_at(events.len() - events.len().min(2));
-        // the follow's thread folds the replay, then hands it over whole
-        // with what came after it.
-        let batch = || {
-            let mut batch = vec![Followed::Replay(replay(replayed))];
+        // the replay handed over whole, with what came after it.
+        let batch = |replay: Vec<Followed>| {
+            let mut batch = vec![Followed::Replay(replay)];
             batch.extend((replayed.len() as u64 + 1..).zip(after).map(|(seq, e)| {
                 let mut e = e.clone();
                 e.seq = seq;
@@ -201,16 +200,19 @@ fn replays_folded_as_they_arrive_leave_the_view_as_folding_here_does() {
         };
         let here = cx.new(|cx| {
             let mut view = view(cx);
-            view.apply_with(Followed::flatten(batch()), Fold::Here, cx);
+            let batch = Followed::flatten(batch(replay(replayed)));
+            view.apply_with(batch, Fold::Here, cx);
             view
         });
         let away = cx.new(|cx| {
             let mut view = view(cx);
+            // the follow's thread moves what the fold takes of each event.
             let mut folder = Prefolder::default();
-            for message in &replay(replayed) {
-                folder.push(message);
-            }
-            view.apply_replay(batch(), folder.finish(), cx);
+            let rest = replay(replayed)
+                .into_iter()
+                .map(|message| folder.push_owned(message))
+                .collect();
+            view.apply_replay(batch(rest), folder.finish(), cx);
             view
         });
         cx.run_until_parked();

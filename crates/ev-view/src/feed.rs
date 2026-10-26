@@ -458,8 +458,9 @@ impl Followed {
 /// Work a follow does on its first replay, on its own thread, as each
 /// message of the replay arrives.
 pub trait ReplayFold: Send + 'static {
-    /// The replay's next message.
-    fn push(&mut self, message: &Followed);
+    /// The replay's next message; returns what the replay hands over of
+    /// it.
+    fn push(&mut self, message: Followed) -> Followed;
     /// The replay ended, at its live frame or the stream's loss; called
     /// before the replay is handed over. A replay cut short by the
     /// follow's end has no end.
@@ -467,7 +468,9 @@ pub trait ReplayFold: Send + 'static {
 }
 
 impl ReplayFold for () {
-    fn push(&mut self, _: &Followed) {}
+    fn push(&mut self, message: Followed) -> Followed {
+        message
+    }
     fn end(&mut self) {}
 }
 
@@ -502,8 +505,7 @@ pub fn follow_folding(
                     match &mut replay {
                         Some(held) => {
                             let ends = message.ends_replay();
-                            fold.push(&message);
-                            held.push(message);
+                            held.push(fold.push(message));
                             if ends {
                                 fold.end();
                                 send(&tx, Followed::Replay(replay.take().unwrap_or_default()))
@@ -1005,11 +1007,11 @@ mod replay_tests {
     struct Seen(std::sync::Arc<std::sync::Mutex<(Vec<String>, bool)>>);
 
     impl ReplayFold for Seen {
-        fn push(&mut self, message: &Followed) {
-            let Followed::Signal(Signal::Event(e)) = message else {
-                return;
-            };
-            self.0.lock().unwrap().0.push(e.kind.clone());
+        fn push(&mut self, message: Followed) -> Followed {
+            if let Followed::Signal(Signal::Event(e)) = &message {
+                self.0.lock().unwrap().0.push(e.kind.clone());
+            }
+            message
         }
         fn end(&mut self) {
             self.0.lock().unwrap().1 = true;
