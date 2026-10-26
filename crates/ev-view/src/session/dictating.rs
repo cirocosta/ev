@@ -129,7 +129,7 @@ impl SessionView {
         if self.dictation.is_some() {
             return;
         }
-        if self.transcript.state.closed || self.composer_hidden() {
+        if self.initial.is_some() || self.transcript.state.closed || self.composer_hidden() {
             return;
         }
         if self.voice.as_ref().is_some_and(|(hub, _)| {

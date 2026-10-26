@@ -4,8 +4,7 @@ use std::collections::{HashMap, HashSet};
 use ev_client::{Client, ConfiguredProject, Create, WorkProject};
 use ev_protocol::{Input, VolumeInput};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Window, div,
-    prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, Subscription, Window, div, prelude::*, px,
 };
 
 use crate::{
@@ -67,6 +66,8 @@ pub struct Submit {
     pub create: Create,
     pub inputs: Vec<VolumeInput>,
     pub first: Input,
+    pub composer: Entity<crate::session::SessionView>,
+    pub images: Vec<crate::session::initial::Image>,
 }
 
 enum Focus {
@@ -81,8 +82,8 @@ pub struct NewSession {
     selected: usize,
     unavailable: Option<String>,
     editor: Entity<Editor>,
+    session: Entity<crate::session::SessionView>,
     send: FocusHandle,
-    prompt_scroll: gpui::ScrollHandle,
     catalog: Vec<Reference>,
     references: HashMap<String, Reference>,
     generation: u64,
@@ -99,9 +100,22 @@ impl EventEmitter<Submit> for NewSession {}
 
 impl NewSession {
     pub fn new(places: Vec<Place>, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| {
-            Editor::new("What would you like to do? Type @ to add context", cx).new_session()
-        });
+        let selected = places.iter().position(|p| p.local).unwrap_or(0);
+        let (machine, client) = places.get(selected).map_or_else(
+            || {
+                (
+                    String::new(),
+                    Client::new(
+                        ev_client::Endpoint::Socket("/dev/null/ev-empty-session.sock".into()),
+                        "empty-session",
+                    ),
+                )
+            },
+            |place| (place.machine.clone(), place.client.clone()),
+        );
+        let session = cx.new(|cx| crate::session::SessionView::empty(machine, client, cx));
+        let editor = session.read(cx).composer_editor();
+        let send = session.read(cx).initial_send_focus();
         let events = vec![
             cx.observe(&editor, |this: &mut Self, _, cx| {
                 this.dismissed = false;
@@ -111,46 +125,48 @@ impl NewSession {
                     .update(cx, |editor, _| editor.set_suggesting(suggesting));
                 cx.notify();
             }),
-            cx.subscribe(&editor, |this: &mut Self, _, event, cx| match event {
-                EditorEvent::Send | EditorEvent::Queue => {
-                    if this.picking(cx) && this.choice_count(cx) > 0 {
-                        this.choose(cx);
-                    } else {
-                        this.submit(cx);
-                    }
-                }
-                EditorEvent::Move(delta) if this.picking(cx) => {
-                    let count = this.choice_count(cx);
-                    if count > 0 {
-                        this.highlighted = if *delta < 0 {
-                            (this.highlighted + count - 1) % count
+            cx.subscribe(
+                &session,
+                |this: &mut Self, _, event: &crate::session::initial::Event, cx| match &event.0 {
+                    EditorEvent::Send | EditorEvent::Queue => {
+                        if this.picking(cx) && this.choice_count(cx) > 0 {
+                            this.choose(cx);
                         } else {
-                            (this.highlighted + 1) % count
-                        };
+                            this.submit(cx);
+                        }
                     }
-                    cx.notify();
-                }
-                EditorEvent::Complete => {
-                    this.focus = Focus::Send;
-                    cx.notify();
-                }
-                EditorEvent::Interrupt => {
-                    this.dismissed = true;
-                    this.editor
-                        .update(cx, |editor, _| editor.set_suggesting(false));
-                    cx.notify();
-                }
-                _ => {}
-            }),
+                    EditorEvent::Move(delta) if this.picking(cx) => {
+                        let count = this.choice_count(cx);
+                        if count > 0 {
+                            this.highlighted = if *delta < 0 {
+                                (this.highlighted + count - 1) % count
+                            } else {
+                                (this.highlighted + 1) % count
+                            };
+                        }
+                        cx.notify();
+                    }
+                    EditorEvent::Complete => {
+                        this.focus = Focus::Send;
+                        cx.notify();
+                    }
+                    EditorEvent::Interrupt => {
+                        this.dismissed = true;
+                        this.editor
+                            .update(cx, |editor, _| editor.set_suggesting(false));
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            ),
         ];
-        let selected = places.iter().position(|p| p.local).unwrap_or(0);
         let mut this = Self {
             places,
             selected,
             unavailable: None,
             editor,
-            send: cx.focus_handle(),
-            prompt_scroll: gpui::ScrollHandle::new(),
+            session,
+            send,
             catalog: Vec::new(),
             references: HashMap::new(),
             generation: 0,
@@ -211,8 +227,17 @@ impl NewSession {
         }
     }
 
+    pub fn editing_draft(&self, cx: &App) -> bool {
+        self.session.read(cx).editing_draft()
+    }
+
+    pub fn close_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        self.session
+            .update(cx, crate::session::SessionView::close_draft)
+    }
+
     pub fn has_draft(&self, cx: &App) -> bool {
-        !self.editor.read(cx).text().trim().is_empty()
+        self.session.read(cx).initial_has_work(cx)
     }
     pub fn focus_prompt(&mut self, cx: &mut Context<Self>) {
         self.load(cx);
@@ -249,6 +274,9 @@ impl NewSession {
         let Some(place) = self.places.get(self.selected).cloned() else {
             return;
         };
+        self.session.update(cx, |session, cx| {
+            session.retarget_empty(&place.machine, &place.client, cx);
+        });
         self.loading = true;
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -409,7 +437,18 @@ impl NewSession {
             return;
         }
         let text = self.editor.read(cx).text().trim().to_owned();
-        if text.is_empty() || self.editor.read(cx).provisional_range().is_some() {
+        if self.editor.read(cx).provisional_range().is_some() {
+            return;
+        }
+        let images = match self.session.read(cx).initial_images() {
+            Ok(images) => images,
+            Err(why) => {
+                self.error = Some(why);
+                cx.notify();
+                return;
+            }
+        };
+        if text.is_empty() && images.is_empty() {
             return;
         }
         let Some(place) = self.places.get(self.selected) else {
@@ -425,13 +464,19 @@ impl NewSession {
             .filter_map(|m| self.references.get(&m.key))
             .collect();
         let (project_id, inputs) = freeze(&live);
+        let settings = self.session.read(cx).initial_settings();
         let submit = Submit {
+            composer: self.session.clone(),
+            images,
             machine: place.machine.clone(),
             client: place.client.clone(),
             create: Create {
                 id: ev_client::new_input_id(),
                 general: true,
                 project_id,
+                provider: settings.provider,
+                model: settings.model,
+                effort: settings.effort,
                 ..Create::default()
             },
             inputs,
@@ -583,7 +628,7 @@ impl NewSession {
     }
 
     fn machine_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut machines = div().flex().gap_2();
+        let mut machines = div().flex().flex_wrap().gap_2();
         for (index, place) in self.places.iter().enumerate() {
             machines = machines.child(
                 button(("draft-machine", index), place.machine.clone())
@@ -599,96 +644,19 @@ impl NewSession {
         machines
     }
 
-    #[allow(clippy::too_many_lines)] // keep the viewport, footer, and popup in one surface.
     fn prompt_surface(
         &self,
         picker: gpui::Div,
-        height: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let scroll = self.prompt_scroll.clone();
-        let view = cx.entity().downgrade();
         div()
             .id("new-session-prompt")
             .relative()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .border_1()
-            .border_color(theme::border())
-            .rounded_lg()
-            .bg(theme::raised())
-            .p_4()
-            .child(
-                div()
-                    .on_children_prepainted(move |_, window, cx| {
-                        let Some(caret) = window.take_autoscroll() else {
-                            return;
-                        };
-                        let bounds = scroll.bounds();
-                        let delta = if caret.bottom() > bounds.bottom() {
-                            bounds.bottom() - caret.bottom()
-                        } else if caret.top() < bounds.top() {
-                            bounds.top() - caret.top()
-                        } else {
-                            px(0.)
-                        };
-                        let mut offset = scroll.offset();
-                        let y = (offset.y + delta).clamp(-scroll.max_offset().height, px(0.));
-                        if y != offset.y {
-                            offset.y = y;
-                            scroll.set_offset(offset);
-                            let _ = view.update(cx, |_, cx| cx.notify());
-                        }
-                    })
-                    .id("new-session-text")
-                    .debug_selector(|| "new-session-text".into())
-                    .min_h(px(72.))
-                    .max_h(px(height))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.prompt_scroll)
-                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "tab" {
-                            this.send.focus(window);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .child(self.editor.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        crate::cards::link_button("draft-plus")
-                            .px_2()
-                            .child("+")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.pending {
-                                    return;
-                                }
-                                this.editor.update(cx, Editor::open_mentions);
-                                this.editor.read(cx).focus_handle(cx).focus(window);
-                            })),
-                    )
-                    .child(
-                        crate::cards::button("draft-send", true)
-                            .debug_selector(|| "draft-send".into())
-                            .child("Send")
-                            .track_focus(&self.send)
-                            .focus(|d| d.border_2().border_color(theme::attention()))
-                            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                    cx.stop_propagation();
-                                    this.submit(cx);
-                                }
-                            }))
-                            .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                    ),
-            )
-            .when(self.picking(cx), |d| {
-                d.child(gpui::deferred(
+            .w_full()
+            .min_w_0()
+            .child(self.session.clone())
+            .when(self.picking(cx), |surface| {
+                surface.child(gpui::deferred(
                     div()
                         .id("context-picker")
                         .absolute()
@@ -699,7 +667,6 @@ impl NewSession {
                         .max_h(px(240.))
                         .overflow_y_scroll()
                         .p_2()
-                        .mt_2()
                         .rounded_lg()
                         .border_1()
                         .border_color(theme::border())
@@ -714,7 +681,7 @@ impl NewSession {
 impl Render for NewSession {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.focus {
-            Focus::Prompt => self.editor.read(cx).focus_handle(cx).focus(window),
+            Focus::Prompt => self.session.read(cx).focus_box(window, cx),
             Focus::Send => self.send.focus(window),
             Focus::None => {}
             Focus::Folder => self.folder(window, cx),
@@ -722,8 +689,7 @@ impl Render for NewSession {
         self.focus = Focus::None;
         let picker = self.context_picker(cx);
         let machines = self.machine_controls(cx);
-        let height = (f32::from(window.viewport_size().height) * 0.3).clamp(72., 220.);
-        let prompt = self.prompt_surface(picker, height, cx);
+        let prompt = self.prompt_surface(picker, cx);
         div()
             .size_full()
             .flex()
@@ -735,25 +701,39 @@ impl Render for NewSession {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(760.))
-                    .p_8()
+                    .max_w(px(theme::READING_MEASURE + 2. * theme::READING_INSET))
+                    .py_8()
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .child(div().text_2xl().child("What would you like to do?"))
+                    .child(
+                        div()
+                            .px(px(theme::READING_INSET))
+                            .text_2xl()
+                            .child("What would you like to do?"),
+                    )
                     .child(prompt)
                     .children(self.error.as_ref().map(|error| {
                         div()
+                            .px(px(theme::READING_INSET))
                             .text_sm()
                             .text_color(theme::danger())
                             .child(error.clone())
                     }))
-                    .when(self.places.len() > 1, |d| d.child(machines))
+                    .when(self.places.len() > 1, |d| {
+                        d.child(div().px(px(theme::READING_INSET)).child(machines))
+                    })
                     .when(self.places.len() == 1, |d| {
-                        d.child(div().text_xs().text_color(theme::faint()).child(format!(
-                            "Runs on {} · @ adds a project or working copies",
-                            self.places[0].machine
-                        )))
+                        d.child(
+                            div()
+                                .px(px(theme::READING_INSET))
+                                .text_xs()
+                                .text_color(theme::faint())
+                                .child(format!(
+                                    "Runs on {} · @ adds a project or working copies",
+                                    self.places[0].machine
+                                )),
+                        )
                     }),
             )
     }
@@ -769,6 +749,7 @@ fn button(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::Focusable as _;
     fn project(name: &str) -> Reference {
         Reference::Project(WorkProject {
             archived: false,
@@ -776,6 +757,121 @@ mod tests {
             name: name.into(),
             description: None,
         })
+    }
+
+    #[gpui::test]
+    fn empty_session_pastes_screenshots_into_the_real_composer(cx: &mut gpui::TestAppContext) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.update(|_, cx| {
+            cx.bind_keys(crate::editor::bindings());
+            crate::shortcuts::init(cx);
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(8, 6)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.into_inner());
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            draft
+                .read(cx)
+                .editor
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window);
+        });
+        cx.simulate_keystrokes("cmd-v");
+        cx.run_until_parked();
+        draft.update(cx, |draft, cx| {
+            assert!(draft.has_draft(cx), "an image-only draft must be retained");
+            assert_eq!(draft.editor.read(cx).text(), "");
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("composer-field").is_some());
+        assert!(cx.debug_bounds("composer-send-button").is_some());
+        let submitted = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let captured = submitted.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&draft, move |_, submit: &Submit, _| {
+                captured.borrow_mut().push(submit.clone());
+            })
+        });
+        draft.update(cx, |draft, cx| {
+            draft.places = vec![Place {
+                machine: "local".into(),
+                local: true,
+                client: Client::new(
+                    ev_client::Endpoint::Socket("/nonexistent/empty-session-test".into()),
+                    "test",
+                ),
+            }];
+            draft.session.update(cx, |session, cx| {
+                session.pick_model("codex".into(), "picked-model".into(), cx);
+                session.pick(crate::composer::Picker::Effort, "high".into(), cx);
+            });
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            if draft.update(cx, |draft, cx| {
+                draft.session.read(cx).initial_images().is_ok()
+            }) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "local image was not prepared"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        draft.update(cx, NewSession::submit);
+        cx.run_until_parked();
+        let submitted = submitted.borrow();
+        assert_eq!(submitted.len(), 1);
+        let submit = &submitted[0];
+        assert!(submit.first.text.is_empty(), "image-only input is valid");
+        assert_eq!(submit.images.len(), 1);
+        assert_eq!(submit.create.provider, "codex");
+        assert_eq!(submit.create.model, "picked-model");
+        assert_eq!(submit.create.effort, "high");
+        draft.update(cx, |draft, cx| {
+            assert_eq!(submit.composer, draft.session);
+            assert_eq!(submit.composer.read(cx).composer_editor(), draft.editor);
+        });
+    }
+
+    #[gpui::test]
+    fn empty_session_restores_composer_focus_after_closing_the_draft(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+        });
+        draft.update(cx, |draft, cx| {
+            draft
+                .editor
+                .update(cx, |_, cx| cx.emit(EditorEvent::EditDraft));
+        });
+        cx.run_until_parked();
+        draft.update(cx, |draft, cx| {
+            assert!(draft.editing_draft(cx));
+            assert!(draft.close_draft(cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            assert!(!draft.read(cx).editing_draft(cx));
+            assert!(
+                draft
+                    .read(cx)
+                    .editor
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+        });
     }
 
     #[gpui::test]
@@ -814,7 +910,10 @@ mod tests {
     #[gpui::test]
     fn long_prompt_keeps_footer_visible_and_escape_retains_draft(cx: &mut gpui::TestAppContext) {
         let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
-        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        cx.update(|_, cx| {
+            cx.bind_keys(crate::editor::bindings());
+            crate::shortcuts::init(cx);
+        });
         draft.update(cx, |draft, cx| {
             draft.editor.update(cx, |e, cx| {
                 e.set_text(&format!("{}@", "A long prompt line\n".repeat(200)), cx);
@@ -825,8 +924,8 @@ mod tests {
             window.draw(cx).clear();
             window.draw(cx).clear();
         });
-        let text = cx.debug_bounds("new-session-text").unwrap();
-        let send = cx.debug_bounds("draft-send").unwrap();
+        let text = cx.debug_bounds("composer-text").unwrap();
+        let send = cx.debug_bounds("composer-send-button").unwrap();
         assert!(text.size.height <= px(220.));
         cx.update(|window, _| assert!(send.bottom() <= window.viewport_size().height));
         cx.simulate_keystrokes("escape");
@@ -834,16 +933,10 @@ mod tests {
             assert!(!draft.picking(cx));
             assert!(draft.has_draft(cx));
         });
-        draft.update(cx, |draft, _| {
-            assert!(draft.prompt_scroll.offset().y < px(0.));
-        });
         cx.simulate_keystrokes("cmd-up");
         cx.update(|window, cx| {
             window.draw(cx).clear();
             window.draw(cx).clear();
-        });
-        draft.update(cx, |draft, _| {
-            assert_eq!(draft.prompt_scroll.offset().y, px(0.));
         });
         cx.simulate_keystrokes("tab");
         cx.update(|window, cx| {
@@ -855,7 +948,10 @@ mod tests {
     #[gpui::test]
     fn tab_focuses_actual_send_with_or_without_suggestions(cx: &mut gpui::TestAppContext) {
         let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
-        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        cx.update(|_, cx| {
+            cx.bind_keys(crate::editor::bindings());
+            crate::shortcuts::init(cx);
+        });
         for text in ["Prompt", "Prompt @"] {
             draft.update(cx, |draft, cx| {
                 draft.editor.update(cx, |e, cx| e.set_text(text, cx));
@@ -879,7 +975,10 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
-        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        cx.update(|_, cx| {
+            cx.bind_keys(crate::editor::bindings());
+            crate::shortcuts::init(cx);
+        });
         draft.update(cx, |draft, cx| {
             draft.catalog = vec![project("Research")];
             draft

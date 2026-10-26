@@ -208,11 +208,16 @@ impl Root {
         }
         self.workbench.ensure(&key);
         let (machine, id) = key.clone();
+        let preparing = self.preparing_composer(&machine, &id);
         let session = self
             .retained
             .entry(key.clone())
             .or_insert_with(|| {
-                cx.new(|cx| SessionView::new(machine, id, client.clone(), self.clients.clone(), cx))
+                preparing.unwrap_or_else(|| {
+                    cx.new(|cx| {
+                        SessionView::new(machine, id, client.clone(), self.clients.clone(), cx)
+                    })
+                })
             })
             .clone();
         session.update(cx, |view, cx| {

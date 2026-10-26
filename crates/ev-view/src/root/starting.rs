@@ -19,6 +19,9 @@ use crate::composer;
 use crate::editor::{Editor, EditorEvent};
 use crate::theme;
 
+#[path = "starting_origin.rs"]
+mod origin;
+
 /// What a setup does now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum State {
@@ -65,6 +68,7 @@ pub(super) struct Setup {
     plan: Plan,
     /// The session the server made.
     session: Option<String>,
+    origin: Option<crate::session::initial::Origin>,
     /// The running attempt's flag; set, it stops the attempt at its next
     /// step.
     cancel: Option<Arc<AtomicBool>>,
@@ -82,6 +86,7 @@ impl Drop for Setup {
 /// first message.
 pub(super) struct Starting {
     pub(super) editor: Entity<Editor>,
+    composer: Option<Entity<crate::session::SessionView>>,
     /// The directory of a plain setup, which the reader may correct
     /// while `path_open`.
     path: Option<Entity<Editor>>,
@@ -104,12 +109,27 @@ impl EventEmitter<Action> for Starting {}
 
 impl Starting {
     fn new(title: String, path: Option<&str>, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| Editor::new("Write the first message", cx).composer());
-        let mut subscriptions = vec![cx.subscribe(&editor, |view, _, event, cx| match event {
-            EditorEvent::Send | EditorEvent::Queue => view.queue(cx),
-            EditorEvent::EditDraft => view.edit_draft(cx),
-            _ => {}
-        })];
+        Self::with_composer(title, path, None, cx)
+    }
+
+    fn with_composer(
+        title: String,
+        path: Option<&str>,
+        composer: Option<Entity<crate::session::SessionView>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let editor = match &composer {
+            Some(view) => view.read(cx).composer_editor(),
+            None => cx.new(|cx| Editor::new("Write the first message", cx).composer()),
+        };
+        let mut subscriptions = Vec::new();
+        if composer.is_none() {
+            subscriptions.push(cx.subscribe(&editor, |view, _, event, cx| match event {
+                EditorEvent::Send | EditorEvent::Queue => view.queue(cx),
+                EditorEvent::EditDraft => view.edit_draft(cx),
+                _ => {}
+            }));
+        }
         let path = path.map(|path| {
             let field = cx.new(|cx| {
                 let mut field = Editor::new("/path/to/directory or ~/path", cx).single_line();
@@ -125,6 +145,7 @@ impl Starting {
         });
         Self {
             editor,
+            composer,
             path,
             path_open: false,
             title,
@@ -141,6 +162,10 @@ impl Starting {
     /// Focuses the directory while the reader may correct it and has not
     /// begun the first message; else the box.
     pub(super) fn focus(&self, window: &mut Window, cx: &App) {
+        if let Some(composer) = &self.composer {
+            composer.read(cx).focus_box(window, cx);
+            return;
+        }
         if let Some(draft) = &self.draft {
             draft.focus(window, cx);
             return;
@@ -152,11 +177,18 @@ impl Starting {
         editor.read(cx).focus_handle(cx).focus(window);
     }
 
-    pub(super) fn editing_draft(&self) -> bool {
+    pub(super) fn editing_draft(&self, cx: &App) -> bool {
         self.draft.is_some()
+            || self
+                .composer
+                .as_ref()
+                .is_some_and(|view| view.read(cx).editing_draft())
     }
 
     pub(super) fn close_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(composer) = &self.composer {
+            return composer.update(cx, crate::session::SessionView::close_draft);
+        }
         let Some(draft) = &self.draft else {
             return false;
         };
@@ -204,10 +236,17 @@ impl Starting {
         self.queued.is_some()
             || !self.editor.read(cx).text().trim().is_empty()
             || self.draft.as_ref().is_some_and(|draft| draft.dirty(cx))
+            || self
+                .composer
+                .as_ref()
+                .is_some_and(|view| view.read(cx).initial_has_work(cx))
     }
 
     /// Hands over the queued message and the draft.
     fn take(&mut self, cx: &mut Context<Self>) -> (Option<Input>, String) {
+        if self.composer.is_some() {
+            return (self.queued.take(), String::new());
+        }
         let draft = self.editor.read(cx).text().to_owned();
         self.editor.update(cx, |e, cx| e.set_text("", cx));
         (self.queued.take(), draft)
@@ -283,13 +322,16 @@ impl Starting {
                         .text_color(theme::faint())
                         .child(input.text.lines().next().unwrap_or_default().to_string()),
                 )
-                .when(self.state != State::Sending, |row| {
-                    row.child(
-                        link_button("setup-edit-queued")
-                            .child("Edit")
-                            .on_click(cx.listener(|view, _, _, cx| view.edit_queued(cx))),
-                    )
-                }),
+                .when(
+                    self.state != State::Sending && self.composer.is_none(),
+                    |row| {
+                        row.child(
+                            link_button("setup-edit-queued")
+                                .child("Edit")
+                                .on_click(cx.listener(|view, _, _, cx| view.edit_queued(cx))),
+                        )
+                    },
+                ),
         )
     }
 }
@@ -345,7 +387,17 @@ impl Render for Starting {
                     }))
                     .child(self.actions(cx)),
             );
-        let body = if let Some(draft) = &self.draft {
+        let body = if let Some(composer) = &self.composer {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(feed)
+                .child(composer::center(column().children(self.queued_row(cx))))
+                .child(composer.clone())
+                .into_any_element()
+        } else if let Some(draft) = &self.draft {
             draft.split(feed.into_any_element(), cx)
         } else {
             div()
@@ -437,6 +489,15 @@ fn attempt(
                         .map(|mut request| {
                             request.id.clone_from(&create.id);
                             request.project_id.clone_from(&create.project_id);
+                            if !create.provider.is_empty() {
+                                request.settings.provider.clone_from(&create.provider);
+                            }
+                            if !create.model.is_empty() {
+                                request.settings.model.clone_from(&create.model);
+                            }
+                            if !create.effort.is_empty() {
+                                request.settings.effort.clone_from(&create.effort);
+                            }
                             Box::new(request)
                         })
                 },
@@ -502,6 +563,18 @@ impl Root {
         initial: Option<Input>,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.start_setup_with_origin(machine, client, plan, initial, None, cx)
+    }
+
+    pub(super) fn start_setup_with_origin(
+        &mut self,
+        machine: String,
+        client: Client,
+        plan: Plan,
+        initial: Option<Input>,
+        origin: Option<crate::session::initial::Origin>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.leave_archive_review(cx) {
             return false;
         }
@@ -519,8 +592,18 @@ impl Root {
                 (create.id.clone(), format!("New session on {machine}"), None)
             }
         };
+        if let Some(origin) = &origin {
+            origin
+                .view
+                .update(cx, |view, cx| view.prepare_empty(&origin.images, cx));
+        }
         let view = cx.new(|cx| {
-            let mut view = Starting::new(title.clone(), path, cx);
+            let mut view = match &origin {
+                Some(origin) => {
+                    Starting::with_composer(title.clone(), path, Some(origin.view.clone()), cx)
+                }
+                None => Starting::new(title.clone(), path, cx),
+            };
             view.queued = initial;
             view
         });
@@ -533,6 +616,7 @@ impl Root {
             client,
             plan,
             session: None,
+            origin,
             cancel: None,
         });
         self.show_setup(&id, cx);
@@ -566,7 +650,10 @@ impl Root {
             return;
         };
         // a made session opens, with what the reader wrote for it.
-        if setup.session.is_some() && setup.cancel.is_none() && setup.view.read(cx).draft.is_none()
+        if setup.session.is_some()
+            && setup.origin.is_none()
+            && setup.cancel.is_none()
+            && setup.view.read(cx).draft.is_none()
         {
             self.open_setup(id, cx);
             return;
@@ -740,6 +827,10 @@ impl Root {
     /// Sends the first message of the session setup `id` made, unless its
     /// page shows: there the session opens and its box sends it.
     fn send_first(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.setup(id).is_some_and(|setup| setup.origin.is_some()) {
+            self.send_origin(id, cx);
+            return;
+        }
         let shows = self.shows_setup(id);
         let Some(setup) = self.setup(id) else {
             return;
@@ -829,6 +920,22 @@ impl Root {
         else {
             return;
         };
+        if self.setups[at].origin.is_some() {
+            // a listed session may exist even when creation's response was lost.
+            if self.setups[at].session.is_none() {
+                let setup = &self.setups[at];
+                let source = &setup.origin.as_ref().expect("origin").view;
+                let session = self.retained.iter().find_map(|((machine, id), view)| {
+                    (machine == &setup.machine && view == source).then(|| id.clone())
+                });
+                self.setups[at].session = session;
+            }
+            if self.setups[at].session.is_some() {
+                // discard the frozen intent, not the live conversation or next draft.
+                self.activate_origin(id, cx);
+                return;
+            }
+        }
         if self.shows_setup(id) {
             self.page = None;
             self.page_events.clear();
@@ -1409,6 +1516,9 @@ mod tests {
                 Plan::Volume {
                     create: Create {
                         id: "volume-id".into(),
+                        provider: "codex".into(),
+                        model: "picked-model".into(),
+                        effort: "high".into(),
                         ..Create::default()
                     },
                     inputs: vec![ev_protocol::VolumeInput {
@@ -1434,7 +1544,9 @@ mod tests {
             assert_eq!(request, "POST /v1/volume-sessions HTTP/1.1");
             assert_eq!(body["id"], id.as_str(), "a retry keeps the ID");
             assert_eq!(body["inputs"][0]["directory"], "/source");
-            assert_eq!(body["settings"]["model"], "first");
+            assert_eq!(body["settings"]["provider"], "codex");
+            assert_eq!(body["settings"]["model"], "picked-model");
+            assert_eq!(body["settings"]["effort"], "high");
         }
     }
 

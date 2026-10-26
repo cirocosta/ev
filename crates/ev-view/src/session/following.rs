@@ -68,6 +68,9 @@ impl SessionView {
 
     /// Reconnects a retained view without replacing its composer or queued work.
     pub(crate) fn refresh_client(&mut self, client: &ev_client::Client, cx: &mut Context<Self>) {
+        if self.initial.is_some() {
+            return;
+        }
         if self.client.endpoint() == client.endpoint() {
             return;
         }

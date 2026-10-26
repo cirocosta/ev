@@ -26,15 +26,21 @@ scope, type a name or context words, use the arrow keys to select a result, and
 press Enter. Escape closes the palette. See [Command palette](command-palette.md)
 for ranking, scope shortcuts, suggestions, and live updates.
 
-Cmd-N opens a retained new-session prompt. Nothing is created until **Send**.
-Cmd-Shift-N keeps the explicit directory-session workflow.
+Cmd-N opens a local empty session with the same composer used in conversations.
+Nothing is created on the server until **Send**. Cmd-Shift-N keeps the explicit
+directory-session workflow.
 
 ## Start with a prompt
 
 Write what you want to do, then optionally type `@` to choose context from the
 executing server. The highlighted inline tokens carry catalog identities; typing
 or pasting the same words alone does not attach anything. Editing inside a token
-removes its attachment. The small **+** opens the same picker.
+removes its attachment.
+
+Paste screenshots or drop images, with or without text, and pick model/effort.
+Images stay local until Send. The same editor becomes the conversation composer.
+Next drafts stay separate; retries preserve first-message identity and completed uploads.
+Dictation is available only after binding to the created session.
 
 - **Project** organizes the session. At most one can be selected; it does not
   implicitly select a repository.
@@ -64,10 +70,10 @@ resources used as inputs. Project names appear in the sidebar, including empty
 projects; a project's **New session** action inserts only its project mention.
 See [Projects](projects.md#move-and-archive-a-project) for grouping, archival, and CLI workflows.
 
-Native macOS screenshots below use sample data in an isolated preview.
+Native macOS screenshots below use a sample image and an isolated local server.
 
-![Inline project and repository mentions](images/ev-view-session-mentions.png)
-![Project and input picker](images/ev-view-context-picker.png)
+![The empty session uses the real composer](images/empty-session/composer.png)
+![A screenshot pasted before first Send](images/empty-session/screenshot-paste.png)
 
 ## Related conversations
 

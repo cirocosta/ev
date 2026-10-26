@@ -187,8 +187,16 @@ pub enum Chips<'a> {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Dictation {
+    Unavailable,
+    Ready,
+    Recording,
+}
+
 pub struct Composer<'a> {
     pub editor: &'a Entity<Editor>,
+    pub send_focus: Option<gpui::FocusHandle>,
     pub mode: Mode,
     pub choice: Choice<'a>,
     pub chips: Chips<'a>,
@@ -213,7 +221,7 @@ pub struct Composer<'a> {
     pub closed: bool,
     pub empty: bool,
     /// Whether a dictation holds the box: nothing sends until it ends.
-    pub dictating: bool,
+    pub dictation: Dictation,
 }
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App)>;
@@ -237,7 +245,7 @@ impl Composer<'_> {
             _ => crate::shortcuts::hints::composer(
                 self.empty,
                 self.voice.is_some(),
-                self.dictating,
+                self.dictation == Dictation::Recording,
                 cx,
             ),
         }
@@ -245,13 +253,15 @@ impl Composer<'_> {
 
     fn metadata(&self, cx: &gpui::App) -> gpui::Div {
         let hint = self.hint(cx);
-        let hint = if cfg!(target_os = "macos")
-            && (self.dictating || self.voice.is_none())
+        let hint = if self.dictation == Dictation::Unavailable {
+            Hint::Text("@ adds project or working context".into())
+        } else if cfg!(target_os = "macos")
+            && ((self.dictation == Dictation::Recording) || self.voice.is_none())
             && !matches!(self.chips, Chips::Commands { .. })
         {
             let view = self.choice.view.clone();
             Hint::Dictation {
-                active: self.dictating,
+                active: (self.dictation == Dictation::Recording),
                 toggle: Box::new(move |_, window, cx| {
                     view.update(cx, |view, cx| view.toggle_dictation(window, cx));
                 }),
@@ -308,7 +318,10 @@ impl Composer<'_> {
         let footer = self.metadata(cx);
         let actions = action_row(
             self.stop,
-            submit_button(&self.control, self.empty, send, self.submit_label),
+            submit_button(&self.control, self.empty, send, self.submit_label)
+                .when_some(self.send_focus.as_ref(), |button, focus| {
+                    button.track_focus(focus)
+                }),
         );
         let docked = self.context.is_some();
         let chips = chips(&self.chips, self.choice.view, cx);
@@ -597,7 +610,7 @@ fn pickers(choice: &Choice) -> gpui::Div {
                 let next = (!open).then_some(which);
                 view.update(cx, |v, cx| v.open_picker(next, cx));
             })
-            .child(div().min_w_0().truncate().child(value.to_string()))
+            .child(div().min_w_0().truncate().child(value.to_owned()))
             .child(
                 icons::icon(Icon::ChevronDown, 11., theme::faint())
                     .flex_none()
