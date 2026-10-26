@@ -8,15 +8,14 @@ use gpui::{
 
 const CANCEL: usize = 0;
 const REFRESH: usize = 1;
-const LEARNING: usize = 2;
-const SUBMIT: usize = 3;
-const RECORD: usize = 4;
-const TIMELINE: usize = 5;
-const DETAILS: usize = 6;
-const INSPECT: usize = 7;
-const RETURN: usize = 8;
-const CONFIRM: usize = 9;
-const CONTROL_COUNT: usize = 10;
+const SUBMIT: usize = 2;
+const RECORD: usize = 3;
+const TIMELINE: usize = 4;
+const DETAILS: usize = 5;
+const INSPECT: usize = 6;
+const RETURN: usize = 7;
+const CONFIRM: usize = 8;
+const CONTROL_COUNT: usize = 9;
 
 #[derive(Clone)]
 pub(crate) enum ReviewEvent {
@@ -57,7 +56,6 @@ pub(crate) struct Review {
     draft: String,
     pending: Option<ArchiveReview>,
     title: String,
-    learning: bool,
     activity: Activity,
     pub error: Option<String>,
     pub dirty: bool,
@@ -103,7 +101,6 @@ impl Review {
             label_chips: approved
                 .as_ref()
                 .map_or_else(Vec::new, |r| r.labels.clone()),
-            learning: approved.as_ref().is_some_and(|r| r.learning),
             approved,
             draft: suggestion.into(),
             pending: None,
@@ -185,15 +182,8 @@ impl Review {
                 summary: self.summary.read(cx).text().trim().into(),
                 draft: self.draft.clone(),
                 labels: normalized_labels(&self.label_chips, self.labels.read(cx).text()),
-                learning: self.learning,
                 ..Default::default()
             })
-    }
-    fn toggle_learning(&mut self, cx: &mut Context<Self>) {
-        if self.editable() && !self.working() {
-            self.learning = !self.learning;
-            cx.notify();
-        }
     }
     fn add_labels(&mut self, cx: &mut Context<Self>) {
         if !self.editable() || self.working() {
@@ -380,7 +370,6 @@ impl Review {
                 REFRESH => {
                     self.editable() && !self.refreshing() && self.mode != Mode::ConfirmDiscard
                 }
-                LEARNING => self.editable() && self.mode != Mode::ConfirmDiscard,
                 DETAILS => self.has_details() && self.mode != Mode::ConfirmDiscard,
                 INSPECT => self.dirty && self.mode != Mode::ConfirmDiscard,
                 RETURN => self.mode == Mode::ConfirmDiscard,
@@ -422,7 +411,6 @@ impl Review {
             }
             handles.extend(self.chip_focus.iter().map(|(_, h)| h.clone()));
             handles.push(self.labels.focus_handle(cx));
-            handles.push(self.controls[LEARNING].clone());
         }
         handles.push(self.controls[CANCEL].clone());
         handles
@@ -468,7 +456,6 @@ impl Review {
         } else if self.controls[CANCEL].is_focused(window) {
             7
         } else if self.labels.focus_handle(cx).is_focused(window)
-            || self.controls[LEARNING].is_focused(window)
             || self.chip_focus.iter().any(|(_, h)| h.is_focused(window))
         {
             6
@@ -534,7 +521,6 @@ impl Review {
                 cx.notify();
             }
             REFRESH => self.refresh(cx),
-            LEARNING => self.toggle_learning(cx),
             SUBMIT => self.submit(cx),
             RECORD | TIMELINE => cx.emit(ReviewEvent::Open {
                 timeline: index == TIMELINE,
@@ -652,28 +638,21 @@ impl Review {
 
     fn metadata(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let value = self.value(cx);
-        let learning = value.learning;
-        let row = div().flex_none().flex().flex_wrap().items_center().gap_2();
+        let row = div()
+            .debug_selector(|| "archive-metadata".into())
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2();
         if !self.editable() {
-            return row
-                .child(div().text_sm().text_color(theme::muted()).child(
-                    if value.labels.is_empty() {
-                        "No labels".into()
-                    } else {
-                        value.labels.join(" · ")
-                    },
-                ))
-                .child(
-                    div()
-                        .debug_selector(move || format!("archive-learning/{learning}"))
-                        .text_sm()
-                        .text_color(theme::muted())
-                        .child(if learning {
-                            "Learning enabled"
-                        } else {
-                            "Not kept for learning"
-                        }),
-                );
+            return row.child(div().text_sm().text_color(theme::muted()).child(
+                if value.labels.is_empty() {
+                    "No labels".into()
+                } else {
+                    value.labels.join(" · ")
+                },
+            ));
         }
         row.children(self.label_chips.iter().enumerate().map(|(index, label)| {
             let remove = label.clone();
@@ -715,20 +694,6 @@ impl Review {
                 .flex_none()
                 .w(px(140.))
                 .child(input(&self.labels, 30.)),
-        )
-        .child(
-            self.action(
-                "archive-learning",
-                LEARNING,
-                if learning {
-                    "✓ Keep for learning"
-                } else {
-                    "○ Keep for learning"
-                },
-                window,
-            )
-            .debug_selector(move || format!("archive-learning/{learning}"))
-            .on_click(cx.listener(|s, _, _, cx| s.activate(LEARNING, cx))),
         )
     }
 
@@ -1248,42 +1213,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn learning_indicator_uses_immutable_review(cx: &mut TestAppContext) {
-        for approved in [false, true] {
-            for learning in [false, true] {
-                let (view, cx) =
-                    cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
-                view.update(cx, |view, cx| {
-                    let stored = ArchiveReview {
-                        summary: "Stored".into(),
-                        learning,
-                        ..Default::default()
-                    };
-                    view.learning = !learning;
-                    view.approved = approved.then_some(stored.clone());
-                    view.pending = (!approved).then_some(stored);
-                    cx.notify();
-                });
-                cx.update(|window, cx| {
-                    window.draw(cx).clear();
-                });
-                assert!(
-                    cx.debug_bounds(if learning {
-                        "archive-learning/true"
-                    } else {
-                        "archive-learning/false"
-                    })
-                    .is_some()
-                );
-                assert_eq!(
-                    view.read_with(cx, |view, cx| view.value(cx).learning),
-                    learning
-                );
-            }
-        }
-    }
-
-    #[gpui::test]
     fn readonly_summary_keeps_multiline_height_above_metadata(cx: &mut TestAppContext) {
         for state in ["approved", "pending", "dirty"] {
             let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
@@ -1309,14 +1238,14 @@ mod tests {
             cx.simulate_resize(gpui::size(px(500.), px(400.)));
             cx.update(|window, cx| window.draw(cx).clear());
             let summary = cx.debug_bounds("archive-summary").unwrap();
-            let learning = cx.debug_bounds("archive-learning/false").unwrap();
+            let metadata = cx.debug_bounds("archive-metadata").unwrap();
             assert!(
                 summary.size.height >= px(880.),
                 "{state} summary must reserve wrapped lines: {summary:?}"
             );
             assert!(
-                learning.top() >= summary.bottom(),
-                "{state} metadata must follow summary: {summary:?}, {learning:?}"
+                metadata.top() >= summary.bottom(),
+                "{state} metadata must follow summary: {summary:?}, {metadata:?}"
             );
         }
     }
@@ -1385,20 +1314,21 @@ mod tests {
     }
 
     #[gpui::test]
-    fn learning_key_release_does_not_activate_twice(cx: &mut TestAppContext) {
+    fn toggle_key_release_does_not_activate_twice(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+        view.update(cx, |view, _| view.error = Some("Offline".into()));
         cx.update(|window, cx| {
             window.draw(cx).clear();
-            window.focus(&view.read(cx).controls[LEARNING]);
+            window.focus(&view.read(cx).controls[DETAILS]);
             window.draw(cx).clear();
         });
         cx.simulate_keystrokes("space");
-        assert!(view.read_with(cx, |view, _| view.learning));
+        assert!(view.read_with(cx, |view, _| view.mode == Mode::Details));
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: Keystroke::parse("space").unwrap(),
         });
         assert!(
-            view.read_with(cx, |view, _| view.learning),
+            view.read_with(cx, |view, _| view.mode == Mode::Details),
             "release must not toggle again"
         );
     }
@@ -1519,13 +1449,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn learning_and_labels_remain_editable_until_approval(cx: &mut TestAppContext) {
+    fn labels_remain_editable_until_approval(cx: &mut TestAppContext) {
         let view = cx.new(|cx| Review::new("Chat", "Draft", None, 1, cx));
         view.update(cx, |v, cx| {
-            v.toggle_learning(cx);
-            assert!(v.value(cx).learning);
-            v.toggle_learning(cx);
-            assert!(!v.value(cx).learning);
             v.labels.update(cx, |e, cx| {
                 e.set_text(" reliability, debugging, reliability, , ", cx);
             });
@@ -1535,9 +1461,7 @@ mod tests {
             v.remove_label("reliability", cx);
             assert_eq!(v.value(cx).labels, vec!["debugging"]);
             v.approved = Some(v.value(cx));
-            v.toggle_learning(cx);
             v.remove_label("debugging", cx);
-            assert!(!v.value(cx).learning);
             assert_eq!(v.value(cx).labels, vec!["debugging"]);
         });
     }
@@ -1794,23 +1718,24 @@ mod tests {
     }
 
     #[gpui::test]
-    fn learning_and_editor_space_only_affect_the_focused_control(cx: &mut TestAppContext) {
+    fn toggle_and_editor_space_only_affect_the_focused_control(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
+        view.update(cx, |view, _| view.error = Some("Offline".into()));
         cx.update(|window, cx| {
             window.draw(cx).clear();
-            window.focus(&view.read(cx).controls[LEARNING]);
+            window.focus(&view.read(cx).controls[DETAILS]);
         });
         cx.simulate_keystrokes("space");
-        assert!(view.read_with(cx, |v, _| v.learning));
+        assert!(view.read_with(cx, |v, _| v.mode == Mode::Details));
         cx.simulate_keystrokes("enter");
-        assert!(!view.read_with(cx, |v, _| v.learning));
+        assert!(view.read_with(cx, |v, _| v.mode == Mode::Review));
         cx.update(|window, cx| {
             window.focus(&view.read(cx).labels.focus_handle(cx));
             window.draw(cx).clear();
         });
         cx.simulate_keystrokes("space");
         assert!(!view.read_with(cx, |v, _| v.working()));
-        assert!(!view.read_with(cx, |v, _| v.learning));
+        assert!(view.read_with(cx, |v, _| v.mode == Mode::Review));
         assert_eq!(
             view.read_with(cx, |v, cx| v.labels.read(cx).text().to_owned()),
             " "

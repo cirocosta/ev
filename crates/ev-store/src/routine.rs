@@ -351,8 +351,10 @@ pub struct Trigger {
     pub jql: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub learning_only: bool,
+    /// the retired keep-for-learning filter: still accepted so older saved
+    /// workflows and viewers keep working, but ignored and never written.
+    #[serde(rename = "learning_only", skip_serializing)]
+    pub retired_learning_only: bool,
 }
 impl Trigger {
     pub fn scheduled(&self) -> bool {
@@ -360,11 +362,7 @@ impl Trigger {
     }
     pub fn check(&self, schedule: &Schedule) -> Result<()> {
         if self.scheduled() {
-            if !self.repository.is_empty()
-                || !self.jql.is_empty()
-                || !self.labels.is_empty()
-                || self.learning_only
-            {
+            if !self.repository.is_empty() || !self.jql.is_empty() || !self.labels.is_empty() {
                 return Err(invalid("schedule cannot have source filters"));
             }
             return schedule.check();
@@ -402,7 +400,6 @@ impl Trigger {
                     || self.repository.contains("..")
                     || !self.jql.is_empty()
                     || !self.labels.is_empty()
-                    || self.learning_only
                 {
                     return Err(invalid(
                         "GitHub trigger needs owner/repo and no other source filters",
@@ -414,7 +411,6 @@ impl Trigger {
                     || self.jql.len() > 8192
                     || !self.repository.is_empty()
                     || !self.labels.is_empty()
-                    || self.learning_only
                 {
                     return Err(invalid(
                         "jira needs JQL of at most 8 KiB and no other source filters",
@@ -597,14 +593,6 @@ pub fn archive_matches(trigger: &Trigger, review: &Value) -> bool {
     if trigger.kind != "archive" {
         return false;
     }
-    if trigger.learning_only
-        && !review
-            .get("learning")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-    {
-        return false;
-    }
     let labels = review
         .get("labels")
         .and_then(Value::as_array)
@@ -631,5 +619,28 @@ mod overflow_tests {
         };
         let late = chrono::DateTime::<chrono::Utc>::MAX_UTC - Duration::days(2);
         assert!(schedule.next(late.fixed_offset()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod trigger_tests {
+    use super::*;
+
+    #[test]
+    fn retired_learning_filter_loads_but_neither_filters_nor_persists() {
+        let trigger: Trigger = serde_json::from_value(
+            serde_json::json!({"kind":"archive","labels":["rust"],"learning_only":true}),
+        )
+        .unwrap();
+        trigger.check(&Schedule::default()).unwrap();
+        assert!(archive_matches(
+            &trigger,
+            &serde_json::json!({"labels":["rust"]})
+        ));
+        let encoded = serde_json::to_value(&trigger).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::json!({"kind":"archive","labels":["rust"]})
+        );
     }
 }

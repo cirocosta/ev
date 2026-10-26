@@ -127,9 +127,9 @@ instructions, directory, model, and trigger:
 Intervals must be at least five minutes. Recurring clock schedules use the
 executing server's local time. One-shot schedules use an absolute RFC3339
 timestamp with an offset, such as `2027-01-30T09:00:00+01:00`.
-Archive filters can use labels or **Keep for learning**. Archives retaining their
-workspace do not trigger workflows. Workflow sessions and their descendants do
-not retrigger archive workflows.
+Archive filters can use labels. Archives retaining their workspace do not
+trigger workflows. Workflow sessions and their descendants do not retrigger
+archive workflows.
 
 Workflows run while the server runs; the viewer can close. Sessions use `ask`
 permissions, so actions needing approval wait for you. The server allows 30

@@ -244,7 +244,7 @@ pub struct RoutineEditor {
     busy: Busy,
     error: Option<String>,
     focus: FocusHandle,
-    controls: [FocusHandle; 5],
+    controls: [FocusHandle; 4],
     _editors: Vec<Subscription>,
 }
 
@@ -816,10 +816,6 @@ impl RoutineEditor {
                 self.enabled = !self.enabled;
                 cx.notify();
             }
-            Some(4) => {
-                self.trigger.learning_only = !self.trigger.learning_only;
-                cx.notify();
-            }
             _ => {}
         }
     }
@@ -837,7 +833,6 @@ impl RoutineEditor {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
                     .collect(),
-                learning_only: self.trigger.learning_only,
                 ..Trigger::default()
             },
             "github" => Trigger {
@@ -953,10 +948,7 @@ impl RoutineEditor {
                 )));
         body = match self.trigger.kind.as_str() {
             "archive" => body.child(field("Labels", input(&self.labels, 32.)))
-                .child(faint("Match approved archives by label. Leave blank for all labels."))
-                .child(clickable("workflow-learning-only").track_focus(&self.controls[4]).flex().items_center().gap_2()
-                    .on_click(cx.listener(|editor, _, _, cx| { if editor.in_flight() { return; } editor.trigger.learning_only = !editor.trigger.learning_only; cx.notify(); }))
-                    .child(crate::notify::center::switch(self.trigger.learning_only)).child(faint("Only archives marked Keep for learning"))),
+                .child(faint("Match approved archives by label. Leave blank for all labels.")),
             "github" => body.child(field("Repository", input(&self.repository, 32.)))
                 .child(faint("Use owner/repo. Run gh auth login on the executing machine."))
                 .child(faint("Polls PR changes; intermediate changes may be coalesced.")),
@@ -1560,14 +1552,12 @@ mod tests {
                 .update(cx, |e, cx| e.set_text("project = TEAM", cx));
             this.labels
                 .update(cx, |e, cx| e.set_text("rust, reviewed", cx));
-            this.trigger.learning_only = true;
             for kind in ["archive", "github", "jira", "schedule"] {
                 this.trigger.kind = kind.into();
                 let trigger = this.trigger_spec(cx);
                 assert_eq!(!trigger.repository.is_empty(), kind == "github");
                 assert_eq!(!trigger.jql.is_empty(), kind == "jira");
                 assert_eq!(!trigger.labels.is_empty(), kind == "archive");
-                assert_eq!(trigger.learning_only, kind == "archive");
                 if kind != "schedule" {
                     assert_eq!(this.schedule(cx), Schedule::default());
                 }
@@ -1581,7 +1571,6 @@ mod tests {
             Trigger {
                 kind: "archive".into(),
                 labels: vec!["rust".into(), "reviewed".into()],
-                learning_only: true,
                 ..Trigger::default()
             },
             Trigger {

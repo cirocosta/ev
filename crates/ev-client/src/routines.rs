@@ -30,7 +30,6 @@ pub struct Trigger {
     pub jql: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
-    pub learning_only: bool,
 }
 
 impl Trigger {
@@ -169,7 +168,7 @@ mod tests {
     fn workflow_triggers_round_trip() {
         for value in [
             serde_json::json!({"kind": "schedule"}),
-            serde_json::json!({"kind": "archive", "labels": ["rust", "reviewed"], "learning_only": true}),
+            serde_json::json!({"kind": "archive", "labels": ["rust", "reviewed"]}),
             serde_json::json!({"kind": "github", "repository": "cirocosta/ev"}),
             serde_json::json!({"kind": "jira", "jql": "project = TEAM"}),
         ] {

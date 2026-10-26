@@ -10,14 +10,12 @@ use crate::cards::{button, clickable, window_bar};
 use crate::editor::Editor;
 use crate::{routines, theme};
 
-const ALL: usize = 0;
-const LEARNING: usize = 1;
-const LIST: usize = 2;
-const RECORD: usize = 3;
-const TIMELINE: usize = 4;
-const CONTEXT: usize = 5;
-const REVIEW: usize = 6;
-const CONTROL_COUNT: usize = 7;
+const LIST: usize = 0;
+const RECORD: usize = 1;
+const TIMELINE: usize = 2;
+const CONTEXT: usize = 3;
+const REVIEW: usize = 4;
+const CONTROL_COUNT: usize = 5;
 
 #[derive(Clone)]
 pub(crate) struct Record {
@@ -38,10 +36,7 @@ impl Record {
             .map_or("No approved summary yet.", |r| r.summary.as_str())
     }
 
-    fn matches(&self, query: &str, learning: bool) -> bool {
-        if learning && !self.session.review.as_ref().is_some_and(|r| r.learning) {
-            return false;
-        }
+    fn matches(&self, query: &str) -> bool {
         let labels = self
             .session
             .review
@@ -92,7 +87,6 @@ pub(crate) struct Library {
     records: Vec<Record>,
     visible: Vec<usize>,
     search: Entity<Editor>,
-    learning: bool,
     selected: Option<(String, String)>,
     list: ListState,
     focus: gpui::FocusHandle,
@@ -128,7 +122,6 @@ impl Library {
             records,
             visible: Vec::new(),
             search,
-            learning: false,
             selected,
             list: ListState::new(0, ListAlignment::Top, px(240.)),
             focus: cx.focus_handle(),
@@ -169,7 +162,6 @@ impl Library {
     }
 
     pub(crate) fn select(&mut self, key: (String, String), cx: &mut Context<Self>) {
-        self.learning = false;
         self.search.update(cx, |e, cx| e.set_text("", cx));
         self.selected = Some(key);
         self.filter(true, cx);
@@ -181,7 +173,7 @@ impl Library {
             .records
             .iter()
             .enumerate()
-            .filter_map(|(i, r)| r.matches(&query, self.learning).then_some(i))
+            .filter_map(|(i, r)| r.matches(&query).then_some(i))
             .collect();
         if reset || visible != self.visible {
             let top = self.list.logical_scroll_top();
@@ -232,7 +224,7 @@ impl Library {
 
     fn cycle_focus(&self, reverse: bool, window: &mut Window, cx: &Context<Self>) {
         let mut handles = vec![self.search.focus_handle(cx)];
-        handles.extend(self.controls[ALL..=LIST].iter().cloned());
+        handles.push(self.controls[LIST].clone());
         if let Some(record) = self.records.iter().find(|r| Some(r.key()) == self.selected) {
             handles.extend(self.controls[RECORD..=TIMELINE].iter().cloned());
             if record.session.review.is_some() {
@@ -255,11 +247,6 @@ impl Library {
 
     fn activate(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(index) = self.controls.iter().position(|h| h.is_focused(window)) {
-            if matches!(index, ALL | LEARNING) {
-                self.learning = index == LEARNING;
-                self.filter(true, cx);
-                return;
-            }
             let Some(record) = self.records.iter().find(|r| Some(r.key()) == self.selected) else {
                 return;
             };
@@ -385,28 +372,6 @@ impl Library {
             ))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        self.control(ALL, "archive-all", !self.learning, cx)
-                            .child("All sessions")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.learning = false;
-                                this.filter(true, cx);
-                            })),
-                    )
-                    .child(
-                        self.control(LEARNING, "archive-learning", self.learning, cx)
-                            .child("Kept for learning")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.learning = true;
-                                this.filter(true, cx);
-                            })),
-                    ),
-            )
-            .child(
-                div()
                     .text_xs()
                     .text_color(theme::faint())
                     .child(format!("{} records", self.visible.len())),
@@ -418,7 +383,7 @@ impl Library {
         let Some(record) = record else {
             return div().flex_1().p_8().flex().flex_col().gap_3()
                 .child(div().text_lg().child(if self.records.is_empty() { "A place for work worth revisiting" } else { "No matching sessions" }))
-                .child(note(if self.records.is_empty() { "Archive a session to retain its record. Review its summary and labels to make it useful later." } else { "Try fewer search terms, a different label, or All sessions." })).into_any_element();
+                .child(note(if self.records.is_empty() { "Archive a session to retain its record. Review its summary and labels to make it useful later." } else { "Try fewer search terms or a different label." })).into_any_element();
         };
         let session = &record.session;
         let open = record.key();
@@ -492,8 +457,8 @@ impl Library {
                 .child(tabs)
                 .child(div().debug_selector(|| "archive-detail-summary".into()).flex_none().w_full().text_sm().line_height(px(23.)).child(record.summary().to_string()))
                 .child(note(if approved { "Approved by you. Background summary refreshes do not change this record." } else { "This older session has not been reviewed. Its full record is still available." }).debug_selector(|| "archive-detail-notice".into()))
-                .when(cleanup_pending(session), |d| d.child(div().text_sm().text_color(theme::danger()).child("Workspace cleanup is incomplete. Finish cleanup before learning workflows can use this session.")))
-                .when(retained_legacy(session), |d| d.child(note("This legacy archive kept its workspace and cannot enter the reviewed learning flow. Its original record remains available.")))
+                .when(cleanup_pending(session), |d| d.child(div().text_sm().text_color(theme::danger()).child("Workspace cleanup is incomplete. Finish cleanup before archive workflows can use this session.")))
+                .when(retained_legacy(session), |d| d.child(note("This legacy archive kept its workspace and cannot enter the reviewed archive flow. Its original record remains available.")))
                 .when(record.offline, |d| d.child(note("This machine is offline. The listing may be out of date; opening the full record requires a connection.")))
                 .child(actions)
                 .child(note("The session record is retained independently of its workspace. Permanently deleting its history also removes this library entry."))).into_any_element()
@@ -650,8 +615,6 @@ fn cleanup_pending(session: &SessionInfo) -> bool {
 fn state(record: &Record) -> &'static str {
     if cleanup_pending(&record.session) {
         "Cleanup pending"
-    } else if record.session.review.as_ref().is_some_and(|r| r.learning) {
-        "Kept for learning"
     } else if record.session.review.is_some() {
         "Archived · Reviewed"
     } else {
@@ -694,7 +657,6 @@ mod tests {
         session.review = Some(ev_client::ArchiveReview {
             summary: "Concurrent requests are now idempotent.".into(),
             labels: vec!["reliability".into()],
-            learning: true,
             ..Default::default()
         });
         Record {
@@ -759,24 +721,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn library_buttons_do_not_open_the_selected_record(cx: &mut gpui::TestAppContext) {
-        let (library, cx) = cx.add_window_view(|_, cx| Library::new(vec![record()], None, cx));
-        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
-        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
-        let count = opened.clone();
-        let _subscription = cx.update(|_, cx| {
-            cx.subscribe(&library, move |_, action, _| {
-                if matches!(action, Action::Open { .. }) {
-                    count.set(count.get() + 1);
-                }
-            })
-        });
-        cx.run_until_parked();
-        cx.simulate_keystrokes("tab enter");
-        assert_eq!(opened.get(), 0, "filter activation must not open a record");
-    }
-
-    #[gpui::test]
     fn tab_order_and_activation_use_actual_editor_bindings(cx: &mut gpui::TestAppContext) {
         let (library, cx) = cx.add_window_view(|_, cx| Library::new(vec![record()], None, cx));
         cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
@@ -795,7 +739,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         assert_eq!(&*events.borrow(), &["record"]);
-        for index in ALL..=REVIEW {
+        for index in LIST..=REVIEW {
             cx.simulate_keystrokes("tab");
             cx.update(|window, cx| {
                 library.read_with(cx, |library, _| {
@@ -849,11 +793,8 @@ mod tests {
     #[test]
     fn search_matches_summary_labels_machine_and_all_terms() {
         let record = record();
-        assert!(record.matches("reliability concurrent remote", true));
-        assert!(!record.matches("reliability missing", false));
-        let mut unreviewed = record.clone();
-        unreviewed.session.review = None;
-        assert!(!unreviewed.matches("", true));
+        assert!(record.matches("reliability concurrent remote"));
+        assert!(!record.matches("reliability missing"));
     }
 
     #[test]
@@ -882,10 +823,6 @@ mod tests {
         });
         cx.update(|_, cx| {
             library.update(cx, |library, cx| {
-                library.learning = true;
-                library.filter(true, cx);
-                assert_eq!(library.visible.len(), 1);
-                assert_eq!(library.selected.as_ref().unwrap().1, "source");
                 library
                     .search
                     .update(cx, |editor, cx| editor.set_text("no match", cx));
@@ -954,6 +891,6 @@ mod tests {
             keep_workspace: false,
             complete: true,
         });
-        assert_eq!(state(&record), "Kept for learning");
+        assert_eq!(state(&record), "Archived · Reviewed");
     }
 }

@@ -1417,8 +1417,6 @@ struct ArchiveContent {
     draft: String,
     #[serde(default)]
     labels: Vec<String>,
-    #[serde(default)]
-    learning: bool,
 }
 fn normalize_review(review: Value) -> Result<Value> {
     let review: ArchiveContent = serde_json::from_value(review)?;
@@ -1447,13 +1445,11 @@ fn normalize_review(review: Value) -> Result<Value> {
             labels.push(label);
         }
     }
-    Ok(
-        json!({"summary":review.summary,"draft":review.draft,"labels":labels,"learning":review.learning}),
-    )
+    Ok(json!({"summary":review.summary,"draft":review.draft,"labels":labels}))
 }
 
 fn review_content(review: &Value) -> Value {
-    json!({"summary":text(review,"summary"),"draft":text(review,"draft"),"labels":review["labels"],"learning":review["learning"].as_bool().unwrap_or(false)})
+    json!({"summary":text(review,"summary"),"draft":text(review,"draft"),"labels":review["labels"]})
 }
 pub(crate) fn store_error(error: ev_store::Error) -> SessionError {
     match error {
@@ -2123,8 +2119,7 @@ mod tests {
         let session = fixture.session();
         let id = text(&session.info(), "id").to_owned();
         session.claim("owner").unwrap();
-        let review =
-            json!({"summary":"finished","labels":[" Rust ","rust","Journal"],"learning":true});
+        let review = json!({"summary":"finished","labels":[" Rust ","rust","Journal"]});
         fixture
             .manager
             .archive_reviewed(&id, "owner", review.clone(), false)
@@ -2509,7 +2504,7 @@ mod tests {
         let session = fixture.manager.create_project(request, Vec::new()).unwrap();
         let id = text(&session.info(), "id").to_owned();
         let cwd = PathBuf::from(session.cwd());
-        let review = json!({"summary":"finished","labels":[" Rust "],"learning":true});
+        let review = json!({"summary":"finished","labels":[" Rust "]});
         fs::write(cwd.join("untracked"), "keep this work").unwrap();
         let error = fixture
             .manager

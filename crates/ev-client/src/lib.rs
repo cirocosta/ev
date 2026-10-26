@@ -240,8 +240,6 @@ pub struct ArchiveReview {
     pub draft: String,
     #[serde(default)]
     pub labels: Vec<String>,
-    #[serde(default)]
-    pub learning: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub client: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1963,7 +1961,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-            serde_json::json!({"review": {"summary": "Retained context", "labels": [], "learning": false}, "keep_workspace": false, "force": false})
+            serde_json::json!({"review": {"summary": "Retained context", "labels": []}, "keep_workspace": false, "force": false})
         );
     }
 

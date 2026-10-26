@@ -43,7 +43,6 @@ struct Review {
     summary: String,
     draft: String,
     labels: Vec<String>,
-    learning: bool,
     client: String,
     time: Option<Time>,
 }
