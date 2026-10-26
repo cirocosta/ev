@@ -6,7 +6,7 @@ use crate::{
     Arc, AtomicBool, Duration, Inner, Input, Ordering, PathBuf, Result, Session, SessionError,
     Settings, Value, frame, json, lock, new_id, text,
 };
-use ev_protocol::authority::MessageRecord;
+use ev_protocol::authority::{DecodedMessages, MessageRecord};
 use ev_protocol::model::{Message, ToolCall, ToolSpec, Usage};
 use ev_provider::{Progress, Provider, Request};
 use std::borrow::Cow;
@@ -313,12 +313,23 @@ impl Session {
         settings: &Settings,
         tools: &ev_tools::ToolSet,
     ) -> Request {
-        self.request_for(settings, Some(tools))
+        self.request_for(settings, Some(tools), None)
+    }
+    /// The request a turn's next provider call sends; `decoded` keeps the
+    /// messages decoded for earlier calls of the turn.
+    pub(crate) fn turn_request(
+        self: &Arc<Self>,
+        settings: &Settings,
+        tools: &ev_tools::ToolSet,
+        decoded: &mut DecodedMessages,
+    ) -> Request {
+        self.request_for(settings, Some(tools), Some(decoded))
     }
     fn request_for(
         self: &Arc<Self>,
         settings: &Settings,
         tools: Option<&ev_tools::ToolSet>,
+        decoded: Option<&mut DecodedMessages>,
     ) -> Request {
         let (session, conversation) = {
             let owner = lock(&self.inner);
@@ -330,7 +341,10 @@ impl Session {
             )
         };
         // the records decode outside the session's lock.
-        let messages = conversation.decode();
+        let messages = match decoded {
+            Some(decoded) => conversation.decode_reusing(decoded),
+            None => conversation.decode(),
+        };
         let instructions = crate::prompts::compose(&session, self.config.annotations);
         let mut specs = tools.map_or_else(Vec::new, ev_tools::ToolSet::specs);
         if tools.is_some() {
@@ -461,6 +475,8 @@ impl Session {
         let mut empty = 0;
         let mut commentary = 0;
         let mut failed_compaction = false;
+        // each call sends the whole conversation; decode a record once.
+        let mut decoded = DecodedMessages::default();
         loop {
             if cancel.load(Ordering::Acquire) {
                 return (usage, None);
@@ -486,7 +502,7 @@ impl Session {
             if let Err(error) = self.recall(&query, false) {
                 return (usage, Some(error.to_string()));
             }
-            let mut request = self.request(settings, &tools);
+            let mut request = self.turn_request(settings, &tools, &mut decoded);
             if threshold > 0
                 && estimate(provider.as_ref(), &request) >= threshold
                 && request.messages.len() > 4
@@ -500,7 +516,7 @@ impl Session {
                 if let Err(error) = self.recall(&query, true) {
                     return (usage, Some(error.to_string()));
                 }
-                request = self.request(settings, &tools);
+                request = self.turn_request(settings, &tools, &mut decoded);
             }
             if let Err(error) = self.capture_prompt(&request, "system") {
                 return (usage, Some(error.to_string()));
@@ -1177,7 +1193,7 @@ impl Drop for ToolTurn {
         self.0.end_turn();
     }
 }
-fn estimate(provider: &dyn Provider, request: &Request) -> usize {
+pub(crate) fn estimate(provider: &dyn Provider, request: &Request) -> usize {
     request.instructions.len() / 3
         + request
             .tools

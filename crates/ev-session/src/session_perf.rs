@@ -2,6 +2,7 @@
 //! deterministic journals (`make server-perf`).
 use super::*;
 use crate::perf::{self, Mix, Timer};
+use ev_protocol::authority::DecodedMessages;
 use std::hint::black_box;
 use std::time::Duration;
 
@@ -331,4 +332,108 @@ fn fanout(session: &Arc<Session>, name: &str, event: &Arc<Value>) {
         perf::report("fanout.total", &case, BATCH as u64, total, &samples);
         assert_eq!(lock(&session.inner).subscribers.len(), subscribers);
     }
+}
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_request_build() {
+    perf::header("one provider call's request: Session::request, estimate, Codex body");
+    let root = perf::scratch("request");
+    let directory = root.join("sessions");
+    fs::create_dir_all(&directory).unwrap();
+    let settings = Settings {
+        provider: "codex".into(),
+        model: "gpt-5.5".into(),
+        permissions: "full-access".into(),
+        ..Settings::default()
+    };
+    let codex = ev_provider::codex::Codex::new(ev_provider::codex::Config {
+        model: settings.model.clone(),
+        effort: String::new(),
+        home: root.join("home"),
+        codex_home: root.join("codex"),
+        version: "perf".into(),
+    })
+    .unwrap();
+    for (n, events) in [1000, 4000].into_iter().enumerate() {
+        let id = perf::id(n as u64 + 1);
+        let records = perf::journal(&id, root.to_str().unwrap(), events, Mix::Real);
+        let bytes = perf::encode(&records);
+        perf::write(&directory, &id, &bytes);
+        let (count, size) = (records.len() as u64, bytes.len() as u64);
+        drop(records);
+        let manager = Manager::open(config(&root)).unwrap();
+        let session = manager.get(&id).unwrap();
+        let tools = ev_tools::ToolSet::new(root.clone(), BTreeMap::new());
+        let request = session.request(&settings, &tools);
+        let case = format!("Real {count}, {} messages", request.messages.len());
+        let budget = Duration::from_secs(2);
+        let samples = perf::repeat(2, 10, budget, || {
+            let timer = Timer::start();
+            black_box(session.request(&settings, &tools));
+            timer.stop()
+        });
+        perf::report(
+            "request.build",
+            &format!("{case} request"),
+            count,
+            size,
+            &samples,
+        );
+        // a turn's later call: earlier calls decoded all but its new records.
+        let mut decoded = DecodedMessages::default();
+        session.turn_request(&settings, &tools, &mut decoded);
+        let samples = perf::repeat(2, 10, budget, || {
+            let timer = Timer::start();
+            black_box(session.turn_request(&settings, &tools, &mut decoded));
+            timer.stop()
+        });
+        perf::report(
+            "request.build",
+            &format!("{case} turn_request"),
+            count,
+            size,
+            &samples,
+        );
+        let samples = perf::repeat(2, 10, budget, || {
+            let timer = Timer::start();
+            black_box(crate::runtime::estimate(&codex, &request));
+            timer.stop()
+        });
+        perf::report(
+            "request.build",
+            &format!("{case} estimate"),
+            count,
+            size,
+            &samples,
+        );
+        let samples = perf::repeat(2, 10, budget, || {
+            let timer = Timer::start();
+            black_box(codex.body(&request).unwrap());
+            timer.stop()
+        });
+        perf::report(
+            "request.build",
+            &format!("{case} codex body"),
+            count,
+            size,
+            &samples,
+        );
+        let body = codex.body(&request).unwrap();
+        let samples = perf::repeat(2, 10, budget, || {
+            let timer = Timer::start();
+            black_box(serde_json::to_vec(&body).unwrap());
+            timer.stop()
+        });
+        perf::report(
+            "request.build",
+            &format!("{case} encode"),
+            count,
+            size,
+            &samples,
+        );
+        drop(session);
+        manager.shutdown().unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
 }

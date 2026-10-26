@@ -100,7 +100,7 @@ impl Session {
             if let Err(error) = self.recall(&query, false) {
                 return (usage, Some(error.to_string()));
             }
-            let mut request = self.request_for(settings, None);
+            let mut request = self.request_for(settings, None, None);
             host.sources = self.annotation_sources(settings);
             let session = lock(&self.inner).state.session.clone();
             request.instructions = crate::prompts::compose_claude(&session);
