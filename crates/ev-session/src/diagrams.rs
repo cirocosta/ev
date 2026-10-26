@@ -196,6 +196,7 @@ impl Session {
                 loop {
                     if self.repair_interrupted(cancel) {
                         watcher.store(true, Ordering::Release);
+                        ev_provider::wake_cancelled();
                         return;
                     }
                     match receive.recv_timeout(std::time::Duration::from_millis(10)) {

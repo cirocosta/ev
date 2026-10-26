@@ -179,3 +179,86 @@ fn shutdown_ends_provider_calls_in_flight() {
     assert!(latency < Duration::from_millis(500), "{latency:?}");
     fs::remove_dir_all(root).unwrap();
 }
+
+/// Answers a turn's first call with a diagram that does not render; the
+/// repair call that follows streams from `url`, which stalls.
+struct BrokenDiagram {
+    url: String,
+    calls: Arc<AtomicUsize>,
+}
+impl RuntimeFactory for BrokenDiagram {
+    fn provider(&self, _: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+        Ok(Box::new(BrokenDiagramTurn {
+            calls: self.calls.clone(),
+            repair: Endpoint(self.url.clone()).provider(&Settings::default())?,
+        }))
+    }
+}
+struct BrokenDiagramTurn {
+    calls: Arc<AtomicUsize>,
+    repair: Box<dyn Provider>,
+}
+impl Provider for BrokenDiagramTurn {
+    fn model(&self) -> &'static str {
+        "test-model"
+    }
+    fn complete(
+        &self,
+        request: &Request,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
+        if self.calls.fetch_add(1, Ordering::AcqRel) > 0 {
+            return self.repair.complete(request, cancel, progress);
+        }
+        Ok(Response {
+            message: Message {
+                role: "assistant".into(),
+                text: "```svg\n<svg><unclosed>\n```".into(),
+                ..Message::default()
+            },
+            ..Response::default()
+        })
+    }
+}
+
+#[test]
+fn an_interrupt_ends_a_diagram_repair_call_at_once() {
+    let endpoint = Stalling::start();
+    let root = std::env::temp_dir().join(format!("ev-provider-calls-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(BrokenDiagram {
+        url: endpoint.url.clone(),
+        calls: Arc::default(),
+    }));
+    let manager = Manager::open(config).unwrap();
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            settings_for_test(),
+            None,
+        )
+        .unwrap();
+    session.submit("client", input("draw")).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while endpoint.streaming.load(Ordering::Acquire) < 1 {
+        assert!(Instant::now() < until, "the repair never streamed");
+        thread::sleep(Duration::from_millis(2));
+    }
+    let start = Instant::now();
+    session.interrupt("client", "").unwrap();
+    while !ended(&session) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the turn never ended"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+    let latency = start.elapsed();
+    assert!(latency < Duration::from_millis(150), "{latency:?}");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
