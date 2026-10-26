@@ -472,6 +472,27 @@ async fn sent_image_annotation_creates_a_copy(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn viewing_an_image_is_not_work_until_it_is_marked(cx: &mut TestAppContext) {
+    let (client, _requests) = server(false);
+    let (view, cx) = setup(cx, client);
+    let original = attachment("sent-original");
+    cx.update(|window, cx| view.update(cx, |v, cx| v.preview_attachment(&original, window, cx)));
+    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
+    // ready to draw, but quitting or closing loses nothing yet.
+    view.read_with(cx, |v, cx| {
+        assert!(!v.has_image_edit(cx));
+        assert!(!v.has_local_work(cx));
+    });
+    stroke(cx);
+    view.read_with(cx, |v, cx| {
+        assert!(v.has_image_edit(cx));
+        assert!(v.has_local_work(cx));
+    });
+    click(cx, "annotation-Cancel");
+    view.read_with(cx, |v, cx| assert!(!v.has_local_work(cx)));
+}
+
+#[gpui::test]
 async fn markup_blocks_send_queue_take_and_slash_without_touching_draft(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);

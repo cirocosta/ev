@@ -89,6 +89,11 @@ impl Editor {
         self.color = color;
     }
 
+    /// Whether closing the editor would lose a mark, drawn or in progress.
+    pub fn has_marks(&self) -> bool {
+        !self.shapes.is_empty() || self.live.is_some()
+    }
+
     pub fn focus(&self, window: &mut Window) {
         self.focus.focus(window);
     }

@@ -603,7 +603,7 @@ impl Root {
         } else if self
             .retained
             .values()
-            .any(|view| view.read(cx).has_image_edit())
+            .any(|view| view.read(cx).has_image_edit(cx))
         {
             "Finish or cancel image annotations before quitting"
         } else if self.has_dirty_files(cx) {

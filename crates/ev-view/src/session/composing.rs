@@ -74,7 +74,7 @@ impl SessionView {
             || self.file_blocks_close(cx)
             || !self.editor.read(cx).text().trim().is_empty()
             || !self.attaching.pending.is_empty()
-            || self.attaching.markup.is_some()
+            || self.has_image_edit(cx)
             || !self.sending.is_empty()
             || self.submitting.is_some()
     }
