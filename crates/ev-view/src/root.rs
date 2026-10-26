@@ -533,6 +533,12 @@ impl Root {
                     let sidebar = (now[0] - widths[0]).abs() > 0.1;
                     let inspector = (now[1] - widths[1]).abs() > 0.1;
                     widths = now;
+                    if sidebar && now[0] <= 0. {
+                        // the cached sidebar will not draw to retire its last dots.
+                        root.spots.borrow_mut().clear();
+                        root.frames.set(None);
+                        root.sync_breath(cx);
+                    }
                     let external = root.workbench.columns.len() > 1;
                     if sidebar || (inspector && external) {
                         cx.notify();

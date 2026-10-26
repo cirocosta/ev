@@ -68,7 +68,7 @@ impl Render for Root {
                 },
                 crate::layout::Panes::reset_sidebar,
             ))
-            .child(self.halos.clone())
+            .when(width > 0., |frame| frame.child(self.halos.clone()))
             .children(self.voice.as_ref().map(|hub| hub.read(cx).meter.clone()))
             .when(width > 0., |frame| {
                 frame.child(

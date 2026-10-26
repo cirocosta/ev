@@ -359,6 +359,74 @@ fn only_the_dots_breathe() {
     root.read_with(cx, |root, _| assert!(root.breath.is_none()));
 }
 
+#[test]
+fn hiding_sidebar_retires_moving_dots() {
+    for collapse in [false, true] {
+        let mut cx = TestAppContext::single();
+        let waiting = session(1);
+        let (root, cx) = window(&mut cx, listing(std::iter::once(waiting)), true);
+        frame(&root, cx);
+        let halos = root.read_with(cx, |root, _| {
+            assert!(!root.spots.borrow().is_empty());
+            assert!(root.breath.is_some());
+            root.halos.clone()
+        });
+        root.update(cx, |_, cx| {
+            if collapse {
+                crate::layout::Panes::drag_sidebar_to(0., 300., cx);
+            } else {
+                crate::layout::Panes::toggle_sidebar(cx);
+            }
+        });
+        root.read_with(cx, |root, _| {
+            assert!(
+                root.spots.borrow().is_empty(),
+                "hidden dots retain coordinates"
+            );
+            assert!(root.frames.get().is_none());
+            assert!(root.breath.is_none());
+        });
+        let before = halos.read_with(cx, |h, _| h.frames);
+        halos.update(cx, |_, cx| cx.notify());
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(halos.read_with(cx, |h, _| h.frames), before);
+        root.update(cx, |_, cx| crate::layout::Panes::toggle_sidebar(cx));
+        root.read_with(cx, |root, _| {
+            assert!(!root.spots.borrow().is_empty());
+            assert!(root.breath.is_some());
+        });
+    }
+}
+
+#[test]
+fn unread_sidebar_has_no_overlay_or_breath() {
+    let mut cx = TestAppContext::single();
+    let unread = session(5);
+    assert_eq!(
+        crate::attention::mark("mac", &unread, Some(&Seen::new(at(150)))),
+        crate::attention::Mark::Unread
+    );
+    let (root, cx) = window(&mut cx, listing(std::iter::once(unread)), true);
+    frame(&root, cx);
+    root.read_with(cx, |root, _| {
+        assert!(root.spots.borrow().is_empty());
+        assert!(root.breath.is_none());
+    });
+    root.update(cx, |_, cx| crate::layout::Panes::toggle_sidebar(cx));
+    let halos = root.read_with(cx, |root, cx| {
+        assert_eq!(crate::layout::Panes::sidebar_width(cx), 0.);
+        assert!(root.spots.borrow().is_empty());
+        assert!(root.breath.is_none());
+        root.halos.clone()
+    });
+    let before = halos.read_with(cx, |halos, _| halos.frames);
+    halos.update(cx, |_, cx| cx.notify());
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert_eq!(halos.read_with(cx, |halos, _| halos.frames), before);
+}
+
 /// A notification that arrives redraws its own views, the toasts and
 /// the bell, and leaves the sidebar and the session view as they were;
 /// a toast that waits for an answer asks for no frames once it entered.

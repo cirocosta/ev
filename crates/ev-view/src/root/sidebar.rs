@@ -22,7 +22,7 @@ use crate::theme;
 impl Root {
     /// Redraws the dots as often as the moving ones drawn last ask, and
     /// not at all when none moves.
-    fn sync_breath(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_breath(&mut self, cx: &mut Context<Self>) {
         let want = self.frames.get();
         if self.breath.as_ref().map(|(every, _)| *every) == want {
             return;
