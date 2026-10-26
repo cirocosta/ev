@@ -28,7 +28,7 @@ fn built(t: &Transcript, graph: bool, range: Option<Range>) -> Model {
 fn compressed_axis_round_trips_real_timestamps_including_idle() {
     let mut t = fixture();
     // process coverage is activity, not an idle gap.
-    t.shells = Default::default();
+    t.shells = ev_protocol::Shells::default();
     let chart = built(&t, false, None).chart;
     let (start, end) = chart.range();
     for at in (start..=end).step_by(137) {
@@ -434,7 +434,7 @@ fn no_poll_lifecycle_axis_packing_and_scoped_relationships() {
     let model = build(&parent, &children, time(base));
     assert_eq!(model.chart.range(), (base, base + 2000));
     assert_eq!(model.chart.process_heading, Some(0));
-    assert!(model.chart.rows[0].is_empty());
+    assert_eq!(model.chart.rows[0], Vec::<usize>::new());
     let spans = &model.chart.spans;
     assert_eq!(spans[0].id.owner, Some((0, 0)));
     assert_eq!(spans[0].row, spans[1].row, "equal boundary reuses lane");
@@ -682,9 +682,9 @@ fn reused_call_ids_keep_handle_proven_origins_and_ambiguous_lifetimes() {
         serde_json::json!({"type":"message","message":{"role":"tool","tool_call_id":"same","text":"{}"}}),
         serde_json::json!({"type":"turn.end","turn_end":{"id":"second","status":"done"}}),
     ];
-    for (i, mut value) in values.into_iter().enumerate() {
+    for (i, mut value) in (0_i64..).zip(values) {
         value["seq"] = serde_json::json!(i + 1);
-        value["time"] = serde_json::json!(started + chrono::Duration::seconds(i as i64));
+        value["time"] = serde_json::json!(started + chrono::Duration::seconds(i));
         ambiguous.push(&serde_json::from_value(value).unwrap());
     }
     lifecycle_only(&mut ambiguous, "sh99", ms(started), Some(100));

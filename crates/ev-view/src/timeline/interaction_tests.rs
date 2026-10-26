@@ -554,7 +554,7 @@ fn process_heading_is_quiet_and_lifecycle_marker_zooms(cx: &mut TestAppContext) 
     );
     draw(cx);
     view.read_with(cx, |v, _| {
-        assert!(v.panel.detail(&model, |_| "span".into()).is_none())
+        assert!(v.panel.detail(&model, |_| "span".into()).is_none());
     });
     let marker = model
         .chart
@@ -576,7 +576,7 @@ fn process_heading_is_quiet_and_lifecycle_marker_zooms(cx: &mut TestAppContext) 
                 .detail(&model, |_| "span".into())
                 .unwrap()
                 .contains("exit 7")
-        )
+        );
     });
     button(cx, "flame-zoom-selected");
     let range = view.read_with(cx, |v, _| v.panel.range().unwrap());

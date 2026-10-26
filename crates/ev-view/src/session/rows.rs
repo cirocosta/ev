@@ -1847,7 +1847,7 @@ mod tests {
     fn mcp_sections_have_independent_row_shapes_and_do_not_group() {
         let t = Transcript::from_events(&fixture::mcp_session(0, false));
         let turn = t.turns().next().unwrap();
-        assert!(runs(turn).is_empty());
+        assert_eq!(runs(turn).len(), 0);
         let mut folds = Folds::default();
         let key = Key::top(0, 3);
         let original = item_shape(turn, &folds, key);
