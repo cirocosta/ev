@@ -108,7 +108,8 @@ impl SessionView {
                     && *slot != text
                 {
                     *slot = text;
-                    view.panes.redraw_box(cx);
+                    // the owner consumes composer geometry before redrawing its pane.
+                    cx.notify();
                 }
             }),
         ]
@@ -313,6 +314,30 @@ mod tests {
             view.sync_question(cx);
             view
         })
+    }
+
+    #[gpui::test]
+    fn custom_answer_changes_notify_the_composer_owner(cx: &mut TestAppContext) {
+        let view = session(cx, "");
+        cx.run_until_parked();
+        let notifications = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = notifications.clone();
+        let _observer = cx.update(|cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)));
+        let editor = view.read_with(cx, |view, _| view.asking.editor.clone());
+        editor.update(cx, |editor, cx| {
+            editor.set_text(&"wrapped custom answer ".repeat(30), cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            notifications.get() > 0,
+            "composer geometry belongs to SessionView"
+        );
+        view.read_with(cx, |view, cx| {
+            assert_eq!(
+                view.asking.draft.as_ref().unwrap().texts[0],
+                editor.read(cx).text()
+            );
+        });
     }
 
     #[gpui::test]
