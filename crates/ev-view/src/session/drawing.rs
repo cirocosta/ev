@@ -585,12 +585,11 @@ impl SessionView {
         let shown = self.tool_view(key, tool);
         let (status, body) = (&shown.status, &shown.body);
         let raw = self.folds.raw.contains(&key);
-        let listing = if tools::is_mcp(&tool.call) {
+        let listing = if let Some(preview) = shown.mcp.as_ref() {
             Some(cards::Listing::Mcp {
-                preview: shown.mcp.as_ref(),
+                preview,
                 sections: std::array::from_fn(|i| {
                     self.folds.mcp_sections.contains(&(key, i as u8))
-                        != (shown.mcp.is_none() && i != 0)
                 }),
             })
         } else {

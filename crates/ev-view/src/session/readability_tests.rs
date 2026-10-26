@@ -582,3 +582,168 @@ fn streaming_and_committed_multiblock_markdown_keep_the_same_geometry(cx: &mut T
         assert_eq!(streamed, (column.left(), column.size.width));
     }
 }
+
+fn mcp_events(result: Option<(&str, bool)>) -> Vec<Event> {
+    use serde_json::json;
+    let mut events = vec![
+        json!({"type":"session","session":{"id":"s","cwd":"/tmp"}}),
+        json!({"type":"turn.start","turn_start":{"id":"t"}}),
+        json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"mcp","name":"mcp__atlassian__getJiraIssue","arguments":{"issueIdOrKey":"TEST-1"}}]}}),
+    ];
+    if let Some((text, failed)) = result {
+        events.push(json!({"type":"message","message":{"role":"tool","tool_call_id":"mcp","text":text,"failed":failed}}));
+    }
+    events
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut event)| {
+            event["seq"] = (i as u64 + 1).into();
+            event["time"] = "2026-10-19T00:00:00Z".into();
+            serde_json::from_value(event).unwrap()
+        })
+        .collect()
+}
+
+const MCP_ISSUE: &str = r#"{"key":"TEST-1","fields":{"summary":"Synthetic issue title","status":{"name":"Open"},"description":"Actual synthetic description\nwith a second line"}}"#;
+
+#[gpui::test]
+fn mcp_generic_pending_and_failed_keep_existing_inspection(cx: &mut TestAppContext) {
+    let mut pending_height = px(0.);
+    for result in [
+        None,
+        Some(("Unknown response", false)),
+        Some(("Failure details", true)),
+    ] {
+        let view = session(&mcp_events(result), cx);
+        let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
+            session: view.clone(),
+            only: Some(Row::Item(0, 0)),
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let header = cx.debug_bounds("activity-tool-0-0").unwrap();
+        cx.simulate_click(header.center(), gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(
+            cx.debug_bounds("readability-selected-row")
+                .unwrap()
+                .size
+                .height
+                > header.size.height
+        );
+        let height = cx
+            .debug_bounds("readability-selected-row")
+            .unwrap()
+            .size
+            .height;
+        if result.is_none() {
+            pending_height = height;
+        } else {
+            assert!(
+                height > pending_height,
+                "generic result is visible without another disclosure"
+            );
+        }
+        // generic inspection has no semantic controls, hence no inverted disclosure intent.
+        assert!(cx.debug_bounds("mcp-section-1").is_none());
+        view.read_with(cx, |view, _| {
+            assert!(view.folds.calls.contains(&Key::top(0, 0)));
+            assert!(view.folds.mcp_sections.is_empty());
+        });
+        view.update(cx, |view, _| {
+            view.transcript = Transcript::from_events(&mcp_events(Some((MCP_ISSUE, false))));
+            view.tool_views.clear();
+            view.relayout(true);
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("mcp-section-1").is_some());
+        view.read_with(cx, |view, _| {
+            assert!(view.folds.calls.contains(&Key::top(0, 0)));
+            assert!(
+                view.folds.mcp_sections.is_empty(),
+                "semantic originals start closed after generic inspection"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn mcp_semantic_disclosures_mouse_and_keyboard_preserve_parent(cx: &mut TestAppContext) {
+    let view = session(&mcp_events(Some((MCP_ISSUE, false))), cx);
+    let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
+        session: view.clone(),
+        only: Some(Row::Item(0, 0)),
+    });
+    cx.simulate_resize(gpui::size(px(320.), px(900.)));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let header = cx.debug_bounds("activity-tool-0-0").unwrap();
+    cx.simulate_click(header.center(), gpui::Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear());
+    for section in 0..3 {
+        let closed = cx.debug_bounds("readability-selected-row").unwrap();
+        let button = cx
+            .debug_bounds(["mcp-section-0", "mcp-section-1", "mcp-section-2"][section as usize])
+            .unwrap();
+        assert!(button.left() >= closed.left() && button.right() <= closed.right());
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        let opened = cx.debug_bounds("readability-selected-row").unwrap();
+        for selector in [
+            "mcp-issue-title",
+            "mcp-issue-metadata",
+            [
+                "mcp-section-text-0",
+                "mcp-section-text-1",
+                "mcp-section-text-2",
+            ][section as usize],
+        ] {
+            let text = cx.debug_bounds(selector).expect("visible text block");
+            assert!(text.size.height > px(0.) && text.size.width > px(0.));
+            assert!(text.left() >= opened.left() && text.right() <= opened.right());
+            assert!(text.top() >= opened.top() && text.bottom() <= opened.bottom());
+        }
+        assert!(
+            opened.size.height > closed.size.height,
+            "section {section} adds visible text"
+        );
+        view.read_with(cx, |view, _| {
+            assert!(view.folds.calls.contains(&Key::top(0, 0)));
+            for other in 0..3 {
+                assert_eq!(
+                    view.folds.mcp_sections.contains(&(Key::top(0, 0), other)),
+                    other == section
+                );
+            }
+        });
+        // enter the tab order, then retain the same focus across both toggles.
+        let focused = cx.update(|window, cx| {
+            window.blur();
+            for _ in 0..=section {
+                window.focus_next();
+            }
+            window.focused(cx).expect("disclosure is in the tab order")
+        });
+        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(
+            cx.debug_bounds("readability-selected-row")
+                .unwrap()
+                .size
+                .height,
+            closed.size.height
+        );
+        cx.simulate_keystrokes("space");
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+            assert!(focused.is_focused(window), "disclosure focus is stable");
+        });
+        assert_eq!(
+            cx.debug_bounds("readability-selected-row")
+                .unwrap()
+                .size
+                .height,
+            opened.size.height
+        );
+        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+}

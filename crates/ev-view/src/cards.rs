@@ -771,7 +771,7 @@ pub struct Shown {
 /// Display-only facts and their independent original-output disclosure.
 pub enum Listing<'a> {
     Mcp {
-        preview: Option<&'a tools::mcp::Preview>,
+        preview: &'a tools::mcp::Preview,
         sections: [bool; 3],
     },
     Program {
@@ -810,7 +810,7 @@ impl Listing<'_> {
     ) -> (Div, bool) {
         match self {
             Listing::Mcp { preview, sections } => {
-                (mcp::body(key, tool, preview, sections, view, body), false)
+                (mcp::body(key, preview, sections, view, body), false)
             }
             Listing::Program { .. } | Listing::Coordination { .. } => (div(), false),
             Listing::Machines { rows, raw } => (machine_body(key, rows, raw, view), raw),
@@ -865,7 +865,7 @@ pub fn tool(
         return change::card(row, key, tool, diff, &shown, cwd, view);
     }
     let mcp_preview = match &listing {
-        Some(Listing::Mcp { preview, .. }) => *preview,
+        Some(Listing::Mcp { preview, .. }) => Some(*preview),
         _ => None,
     };
     let expanded = shown.expanded;
