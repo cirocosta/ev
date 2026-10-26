@@ -116,9 +116,8 @@ impl Tail {
     fn status(&self) -> String {
         if self.completed {
             return match self.exit {
-                Some(0) => "Completed".into(),
-                Some(code) => format!("Failed · exit {code}"),
-                None => "Completed".into(),
+                Some(code) if code != 0 => format!("Failed · exit {code}"),
+                _ => "Completed".into(),
             };
         }
         if self.running == Some(true) {
@@ -388,85 +387,90 @@ fn timing(text: String) -> gpui::Div {
         .child(text)
 }
 
-impl Render for Terminal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Terminal {
+    /// The clickable line that names the process and folds its output.
+    fn header(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let color = if self.tail.exit.is_some_and(|code| code != 0) {
             theme::danger()
         } else {
             theme::muted()
         };
         div()
+            .id("terminal-header")
+            .debug_selector(|| "terminal-header".into())
+            .w_full()
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|header| header.bg(theme::hover()))
+            .on_click(cx.listener(|this, _, _, cx| this.act(Action::Collapse, cx)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .flex_1()
+                    .child(Self::button(
+                        "collapse-terminal",
+                        crate::cards::chevron(!self.collapsed),
+                        Action::Collapse,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .debug_selector(|| "terminal-icon".into())
+                            .flex()
+                            .items_center()
+                            .flex_none()
+                            .w(px(crate::cards::MARK_WIDTH))
+                            .child(icons::icon(Icon::Terminal, 14., theme::faint())),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "terminal-title".into())
+                            .text_size(px(theme::ACTIVITY_TEXT))
+                            .text_color(theme::muted())
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(if self.collapsed {
+                                self.title.clone()
+                            } else {
+                                "Terminal".into()
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .ml_2()
+                    .gap_1()
+                    .children(self.status_detail().map(|status| {
+                        div()
+                            .debug_selector(|| "terminal-status".into())
+                            .flex_none()
+                            .text_xs()
+                            .text_color(color)
+                            .child(status)
+                    }))
+                    .children(self.timing.clone().map(timing)),
+            )
+    }
+}
+
+impl Render for Terminal {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
             .id("process-terminal")
             .debug_selector(|| "process-terminal".into())
             .w_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .id("terminal-header")
-                    .debug_selector(|| "terminal-header".into())
-                    .w_full()
-                    .h(px(24.))
-                    .flex()
-                    .items_center()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|header| header.bg(theme::hover()))
-                    .on_click(cx.listener(|this, _, _, cx| this.act(Action::Collapse, cx)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .min_w_0()
-                            .flex_1()
-                            .child(Self::button(
-                                "collapse-terminal",
-                                crate::cards::chevron(!self.collapsed),
-                                Action::Collapse,
-                                cx,
-                            ))
-                            .child(
-                                div()
-                                    .debug_selector(|| "terminal-icon".into())
-                                    .flex()
-                                    .items_center()
-                                    .flex_none()
-                                    .w(px(crate::cards::MARK_WIDTH))
-                                    .child(icons::icon(Icon::Terminal, 14., theme::faint())),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| "terminal-title".into())
-                                    .text_size(px(theme::ACTIVITY_TEXT))
-                                    .text_color(theme::muted())
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(if self.collapsed {
-                                        self.title.clone()
-                                    } else {
-                                        "Terminal".into()
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .ml_2()
-                            .gap_1()
-                            .children(self.status_detail().map(|status| {
-                                div()
-                                    .debug_selector(|| "terminal-status".into())
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(color)
-                                    .child(status)
-                            }))
-                            .children(self.timing.clone().map(timing)),
-                    ),
-            )
+            .child(self.header(cx))
             .when(!self.collapsed, |d| {
                 d.child(
                     div()
