@@ -216,3 +216,13 @@ has started or when the archive has been reviewed.
 For ownership errors, preserve the files and journal. Inspect the workspace with
 `git status` and `git log`. Do not edit `.git/ev-owner.json` or journal records to
 force recovery. See [troubleshooting](troubleshooting.md).
+
+Project archive captures reachable machines and owned descendants before review.
+An unavailable machine or unresolved parent-machine identity blocks capture rather
+than silently omitting descendants. Each tree completes from leaves to owner;
+a durable archive flag alone does not confirm that resource teardown succeeded.
+Previously completed archives use `POST /sessions/{id}/archive-cleanup` with `{}`
+(`Client::confirm_archive_cleanup`) instead of claiming or archiving again. This
+waits for resource cleanup without changing the recorded review, workspace
+retention, or controller. It rejects open or incomplete archives. Ordinary loading
+and recovery still apply; the confirmation itself appends no archive decision.

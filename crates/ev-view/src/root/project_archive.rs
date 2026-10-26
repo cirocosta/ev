@@ -70,29 +70,39 @@ fn freeze_jobs(
         while i < tree.len() {
             let parent = tree[i].0.clone();
             seen.insert(parent.clone());
-            for child in all.iter().filter(|(key, s)| {
-                s.routine.is_none()
-                    && s.parent.as_ref().is_some_and(|p| {
-                        p.session == parent.1
-                            && if p.machine.is_empty() {
-                                key.0 == parent.0
-                            } else {
-                                p.machine == parent.0
-                            }
-                    })
+            for child in all.iter().filter(|(_, s)| {
+                s.routine.is_none() && s.parent.as_ref().is_some_and(|p| p.session == parent.1)
             }) {
+                let link = child.1.parent.as_ref().expect("filtered parent");
+                let matches = if link.machine.is_empty() {
+                    child.0.0 == parent.0
+                } else {
+                    link.machine.eq_ignore_ascii_case(&parent.0)
+                };
+                if !matches {
+                    // a hostname or renamed route is not necessarily the listing key.
+                    // without a captured identity mapping, never claim it is unrelated.
+                    if !link.machine.is_empty()
+                        && !all
+                            .iter()
+                            .any(|(key, _)| key.0.eq_ignore_ascii_case(&link.machine))
+                    {
+                        return Err(format!(
+                            "Cannot resolve parent machine {:?} for {} / {}; refresh machine identities before archiving.",
+                            link.machine, child.0.0, child.0.1
+                        ));
+                    }
+                    continue;
+                }
                 if !seen.contains(&child.0) && !tree.iter().any(|(key, _)| key == &child.0) {
                     tree.push(child.clone());
                 }
             }
             i += 1;
         }
-        if tree
-            .iter()
-            .any(|(_, s)| !s.archive.as_ref().is_some_and(|a| a.complete))
-        {
-            jobs.push_back(tree);
-        }
+        // even a durable complete flag may precede unfinished resource cleanup.
+        // re-close captured targets; successful replies alone confirm completion.
+        jobs.push_back(tree);
     }
     // forks share their source's workspace, but still require an independent review.
     // retire these dependents before a source owner can attempt workspace cleanup.
@@ -183,15 +193,7 @@ impl Root {
         };
         if let Some(tree) = batch.jobs.pop_front() {
             let owner = tree[0].0.clone();
-            let complete: Vec<_> = tree
-                .iter()
-                .filter(|(_, s)| s.archive.as_ref().is_some_and(|a| a.complete))
-                .map(|(key, _)| key.clone())
-                .collect();
             self.begin_frozen_archive_review(&owner, tree, Some(&batch.clients), cx);
-            if let Some(view) = &self.archive_review {
-                view.update(cx, |v, _| v.completed = complete);
-            }
             self.project_archive = Some(batch);
             return;
         }
@@ -427,6 +429,54 @@ mod tests {
             assert!(root.project_archive.is_none());
         });
         assert_eq!(task.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn frozen_scope_rejects_unknown_parent_machine_alias() {
+        let mut owner = super::super::fixture::session(1);
+        owner.project_id = Some("p".into());
+        let mut child = super::super::fixture::session(2);
+        child.parent = Some(ev_protocol::Parent {
+            session: owner.id.clone(),
+            machine: "host-name".into(),
+            call: "c".into(),
+        });
+        let all = vec![
+            (("local".into(), owner.id.clone()), owner),
+            (("worker".into(), child.id.clone()), child),
+        ];
+        assert!(
+            freeze_jobs("p", &all).is_err(),
+            "an unresolved durable identity must not silently omit a descendant"
+        );
+    }
+
+    #[test]
+    fn frozen_scope_matches_route_case_and_rechecks_archived_resources() {
+        let mut owner = super::super::fixture::session(1);
+        owner.project_id = Some("p".into());
+        owner.archive = Some(ev_client::Archive {
+            complete: true,
+            keep_workspace: false,
+        });
+        let mut child = super::super::fixture::session(2);
+        child.parent = Some(ev_protocol::Parent {
+            session: owner.id.clone(),
+            machine: "MAC".into(),
+            call: "c".into(),
+        });
+        child.archive = owner.archive.clone();
+        let all = vec![
+            (("mac".into(), owner.id.clone()), owner),
+            (("worker".into(), child.id.clone()), child),
+        ];
+        let jobs = freeze_jobs("p", &all).unwrap();
+        assert_eq!(
+            jobs.len(),
+            1,
+            "durable archive flags cannot prove live resource cleanup"
+        );
+        assert_eq!(jobs[0].len(), 2);
     }
 
     #[test]

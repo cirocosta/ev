@@ -753,6 +753,11 @@ fn session_route(
             session.configure(client, change)?;
             Ok(done())
         }
+        ("POST", ["archive-cleanup"]) => {
+            let _: Value = decode(body, &[])?;
+            app.sessions.confirm_archive_cleanup(id)?;
+            Ok(done())
+        }
         ("POST", ["project-association"]) => {
             let request: ev_protocol::ProjectAssociation =
                 decode(body, &["request_id", "expected_revision", "project_id"])?;
@@ -1099,6 +1104,66 @@ mod tests {
                 "{code:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn archive_cleanup_only_preserves_the_existing_archive_decision() {
+        let (root, app) = fixture(true);
+        let id = "e".repeat(32);
+        assert_eq!(
+            request(
+                app.clone(),
+                "POST",
+                "/v1/sessions",
+                &json!({"id":id,"general":true}).to_string()
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        let path = format!("/v1/sessions/{id}/archive-cleanup");
+        assert_eq!(
+            request(app.clone(), "POST", &path, "{}").await.status(),
+            StatusCode::CONFLICT
+        );
+        let session = app.sessions.get(&id).unwrap();
+        session.claim("original-controller").unwrap();
+        app.sessions
+            .archive(&id, "original-controller", true, false)
+            .unwrap();
+        let original = session.events();
+        assert_eq!(
+            request(app.clone(), "POST", &path, "{}").await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(session.events(), original);
+        assert_eq!(session.info()["controller"], "original-controller");
+        assert_eq!(session.info()["archive"]["keep_workspace"], true);
+        assert!(std::path::Path::new(&session.cwd()).is_dir());
+        assert_eq!(
+            request(app.clone(), "POST", &path, r#"{"force":true}"#)
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        drop(session);
+        app.sessions.shutdown().unwrap();
+        drop(app);
+        let config = crate::Config::new(
+            root.path().join("state"),
+            root.path().join("home"),
+            root.path().into(),
+        );
+        let (shutdown, _) = tokio::sync::watch::channel(false);
+        let app = crate::make_app(config, "secret".into(), shutdown).unwrap();
+        assert_eq!(
+            request(app.clone(), "POST", &path, "{}").await.status(),
+            StatusCode::OK
+        );
+        let reloaded = app.sessions.get(&id).unwrap();
+        assert_eq!(reloaded.events(), original);
+        assert_eq!(reloaded.info()["archive"]["keep_workspace"], true);
+        app.sessions.shutdown().unwrap();
     }
 
     #[tokio::test]
