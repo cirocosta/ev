@@ -10,14 +10,47 @@ pub mod alloc {
     //! are process wide, so run the perf tests on one test thread.
     #![allow(unsafe_code)]
     use std::alloc::{GlobalAlloc, Layout};
-    use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
-    static ALLOCS: AtomicU64 = AtomicU64::new(0);
-    static BYTES: AtomicU64 = AtomicU64::new(0);
-    /// Bytes allocated and not yet freed, and the highest value since
-    /// the last `reset_peak`.
-    static LIVE: AtomicI64 = AtomicI64::new(0);
+    /// Counts, split across threads: one shared counter serialized every
+    /// allocation of parallel work, which made 4 threads slower than one.
+    #[repr(align(128))]
+    struct Shard {
+        allocs: AtomicU64,
+        bytes: AtomicU64,
+        live: AtomicI64,
+    }
+    const SHARDS: usize = 64;
+    static SHARDED: [Shard; SHARDS] = [const {
+        Shard {
+            allocs: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            live: AtomicI64::new(0),
+        }
+    }; SHARDS];
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    /// Live bytes as threads report them in steps of at least `STEP`,
+    /// and their highest value since the last `reset_peak`.
+    static REPORTED: AtomicI64 = AtomicI64::new(0);
     static PEAK: AtomicI64 = AtomicI64::new(0);
+    const STEP: i64 = 64 << 10;
+    thread_local! {
+        static SHARD: Cell<usize> = const { Cell::new(usize::MAX) };
+        static UNREPORTED: Cell<i64> = const { Cell::new(0) };
+    }
+
+    fn shard() -> &'static Shard {
+        let index = SHARD
+            .try_with(|shard| {
+                if shard.get() == usize::MAX {
+                    shard.set(NEXT.fetch_add(1, Ordering::Relaxed) % SHARDS);
+                }
+                shard.get()
+            })
+            .unwrap_or(0);
+        &SHARDED[index]
+    }
 
     /// Allocations (reallocations included) and the bytes they asked for.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -27,35 +60,51 @@ pub mod alloc {
     }
 
     pub fn counted() -> Count {
-        Count {
-            allocs: ALLOCS.load(Ordering::Relaxed),
-            bytes: BYTES.load(Ordering::Relaxed),
-        }
+        SHARDED.iter().fold(Count::default(), |count, shard| Count {
+            allocs: count.allocs + shard.allocs.load(Ordering::Relaxed),
+            bytes: count.bytes + shard.bytes.load(Ordering::Relaxed),
+        })
     }
 
     /// Live heap bytes: what the program asked for and has not freed,
     /// without the allocator's own overhead.
     pub fn live() -> i64 {
-        LIVE.load(Ordering::Relaxed)
+        SHARDED
+            .iter()
+            .map(|shard| shard.live.load(Ordering::Relaxed))
+            .sum()
     }
 
-    /// The highest `live` since the last reset.
+    /// The highest `live` since the last reset, give or take `STEP` bytes
+    /// for each thread.
     pub fn peak() -> i64 {
         PEAK.load(Ordering::Relaxed)
     }
 
     pub fn reset_peak() {
-        PEAK.store(live(), Ordering::Relaxed);
+        let live = live();
+        REPORTED.store(live, Ordering::Relaxed);
+        PEAK.store(live, Ordering::Relaxed);
     }
 
     fn count(size: usize) {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
-        BYTES.fetch_add(size as u64, Ordering::Relaxed);
+        let shard = shard();
+        shard.allocs.fetch_add(1, Ordering::Relaxed);
+        shard.bytes.fetch_add(size as u64, Ordering::Relaxed);
     }
 
     fn grow(delta: isize) {
-        let now = LIVE.fetch_add(delta as i64, Ordering::Relaxed) + delta as i64;
-        PEAK.fetch_max(now, Ordering::Relaxed);
+        shard().live.fetch_add(delta as i64, Ordering::Relaxed);
+        let _ = UNREPORTED.try_with(|unreported| {
+            let pending = unreported.get() + delta as i64;
+            if pending.abs() < STEP {
+                unreported.set(pending);
+                return;
+            }
+            unreported.set(0);
+            let now = REPORTED.fetch_add(pending, Ordering::Relaxed) + pending;
+            PEAK.fetch_max(now, Ordering::Relaxed);
+        });
     }
 
     /// Install with `#[global_allocator]` around the allocator the server
