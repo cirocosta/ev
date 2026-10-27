@@ -192,8 +192,9 @@ pub struct Root {
     /// the one its rows address, for the next splice to find again.
     side_anchor: Option<sidebar::SideAnchor>,
     /// The titles of the listed sessions by id, for the open session's
-    /// links: built once per listing, not once per session opened.
-    titles: Option<Rc<HashMap<String, String>>>,
+    /// links: built once per listing that renames a session, not once
+    /// per listing or per session opened.
+    titles: Titles,
     /// The sidebar's rows as last laid out, the list that draws those in
     /// view, and the place a crumb asked it to show.
     side: Vec<SideRow>,
@@ -257,6 +258,14 @@ pub struct Root {
     probe: Option<gpui::AnyView>,
     refresh: Option<crate::feed::Refresh>,
     _machines: Task<()>,
+}
+
+/// The listed sessions' titles by id, and a hash of the ids and titles
+/// they were built from.
+#[derive(Default)]
+struct Titles {
+    hash: u64,
+    by_id: Option<Rc<HashMap<String, String>>>,
 }
 
 /// The main window's root, which Quit asks about file drafts from any
@@ -323,7 +332,7 @@ impl Root {
             }
         }
         self.replace_listing(update);
-        self.titles = None;
+        self.forget_renamed_titles();
         self.tell_voice(cx);
         self.follow_notifications(cx);
         self.replace();
@@ -477,7 +486,7 @@ impl Root {
             unfolded: HashSet::new(),
             forests: std::cell::RefCell::default(),
             archives: HashSet::new(),
-            titles: None,
+            titles: Titles::default(),
             side_anchor: None,
             side: Vec::new(),
             sidebar_list: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -833,6 +842,28 @@ impl Root {
             .count()
     }
 
+    /// Drops the titles when a listing renamed, added, or dropped a
+    /// session: most listings only move statuses, and the views compare
+    /// the titles they hold by pointer first.
+    fn forget_renamed_titles(&mut self) {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hash = rustc_hash::FxHasher::default();
+        if let Ok(machines) = &self.machines {
+            for s in machines
+                .iter()
+                .filter_map(|m| m.sessions.as_ref().ok())
+                .flatten()
+            {
+                s.id.hash(&mut hash);
+                s.display_title().hash(&mut hash);
+            }
+        }
+        let hash = hash.finish();
+        if hash != self.titles.hash {
+            self.titles = Titles { hash, by_id: None };
+        }
+    }
+
     /// Gives the open session the label its server last listed, and
     /// where it sits among the sessions of every machine.
     fn sync_label(&mut self, cx: &mut Context<Self>) {
@@ -841,6 +872,7 @@ impl Root {
         };
         let titles = self
             .titles
+            .by_id
             .get_or_insert_with(|| {
                 let titles = machines
                     .iter()

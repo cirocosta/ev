@@ -175,9 +175,10 @@ impl Root {
         if self.unfolded.is_empty() {
             return;
         }
-        let listed: rustc_hash::FxHashSet<(&str, &str)> = entries(machines)
-            .into_iter()
-            .map(|(m, s)| (m, s.id.as_str()))
+        let listed: rustc_hash::FxHashSet<(&str, &str)> = machines
+            .iter()
+            .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_ref().ok()?)))
+            .flat_map(|(m, sessions)| sessions.iter().map(move |s| (m, s.id.as_str())))
             .collect();
         let known = |machine: &str| {
             machines
