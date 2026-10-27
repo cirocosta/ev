@@ -33,7 +33,7 @@ pub fn open(cx: &mut App) {
                         ..Default::default()
                     });
                     match mode {
-                        Mode::Compose | Mode::Search | Mode::Answer => {}
+                        Mode::Compose | Mode::Search | Mode::Answer | Mode::Comment => {}
                         Mode::Goal => {
                             view.transcript.state.goal = Some(ev_protocol::Goal {
                                 status: ev_protocol::GOAL_WORKING.into(),
